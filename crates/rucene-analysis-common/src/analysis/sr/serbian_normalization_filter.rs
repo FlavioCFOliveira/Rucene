@@ -22,8 +22,6 @@ use rucene::analysis::{CharTermAttribute, TokenFilter, TokenFilterLogic, TokenSt
 use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
-
 /// The body of [`SerbianNormalizationFilter`]: what Lucene's
 /// `SerbianNormalizationFilter` adds to `TokenFilter`.
 #[derive(Debug)]
@@ -44,7 +42,7 @@ impl TokenFilterLogic for SerbianNormalizationFilterLogic {
             let mut term_att = source
                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            let mut buffer = chars_to_utf16(&term_att.buffer()[..term_att.length()]);
+            let mut buffer = term_att.buffer()[..term_att.length()].to_vec();
             let mut length = buffer.len();
             let mut i = 0;
             while i < length {
@@ -81,8 +79,8 @@ impl TokenFilterLogic for SerbianNormalizationFilterLogic {
                 }
                 i += 1;
             }
-            let chars = utf16_to_term_chars(&buffer[..length]);
-            term_att.copy_buffer(&chars, 0, chars.len());
+            let chars: &[u16] = &buffer[..length];
+            term_att.copy_buffer(chars, 0, chars.len());
             Ok(true)
         } else {
             Ok(false)

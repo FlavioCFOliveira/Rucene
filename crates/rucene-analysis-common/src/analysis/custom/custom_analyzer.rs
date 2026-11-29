@@ -1135,7 +1135,7 @@ impl ConditionalTokenFilterLogic for WhenTermLogic {
             let term_att = source
                 .get_attribute_interface::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            term_att.buffer()[..term_att.length()].iter().collect()
+            term_att.term_string()
         };
         Ok((self.predicate)(&term))
     }
@@ -1517,7 +1517,7 @@ mod owned_stream_tests {
             let term = source
                 .get_attribute_interface::<dyn CharTermAttribute>()
                 .unwrap();
-            terms.push(term.buffer()[..term.length()].iter().collect::<String>());
+            terms.push(term.term_string());
         }
         stream.end().unwrap();
         stream.close().unwrap();

@@ -4,7 +4,6 @@
 
 use std::fmt::Debug;
 
-use crate::analysis::character_utils::term_to_utf16;
 use crate::analysis::filtering_token_filter::{
     new_filtering_token_filter_with, FilteringTokenFilter, FilteringTokenFilterLogic,
 };
@@ -17,13 +16,6 @@ use crate::util::attribute::AttributeSource;
 #[derive(Debug)]
 pub struct StopFilterLogic {
     stop_words: CharArraySet,
-    /// The UTF-16 units of the current term.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java's term buffer is a `char[]`
-    /// that `stopWords.contains` reads directly; this port's
-    /// `CharTermAttribute` holds `char`s while `CharArraySet` keys are
-    /// UTF-16 units (as Java's are), so each term is encoded here first.
-    scratch: Vec<u16>,
     /// `private final CharTermAttribute termAtt = addAttribute(CharTermAttribute.class)`
     /// (`StopFilter.java:28`).
     term_att: AttributeHandle<dyn CharTermAttribute>,
@@ -41,7 +33,6 @@ impl StopFilterLogic {
     pub fn new(stop_words: CharArraySet, source: &mut AttributeSource) -> Result<Self> {
         Ok(Self {
             stop_words,
-            scratch: Vec::new(),
             term_att: AttributeHandle::add(source)?,
         })
     }
@@ -51,25 +42,10 @@ impl FilteringTokenFilterLogic for StopFilterLogic {
     fn accept(&mut self, _source: &AttributeSource) -> Result<bool> {
         // `!stopWords.contains(termAtt.buffer(), 0, termAtt.length())`
         // (`StopFilter.java:96-98`).
-        // PERF: an empty set contains no term, whatever its UTF-16 units: the
-        // conversion below (a port-only step, see `scratch`) is skipped
-        // (rmp #679; `StandardAnalyzer()`'s default set is empty).
-        if self.stop_words.is_empty() {
-            return Ok(true);
-        }
         let term_att = self.term_att.borrow();
-        let length = term_att.length();
-        // PERF: a term of BMP `char`s is looked up as it is held.
-        if let Some(contained) = self
-            .stop_words
-            .contains_bmp_chars(&term_att.buffer()[..length])
-        {
-            return Ok(!contained);
-        }
-        term_to_utf16(&term_att.buffer()[..length], &mut self.scratch);
         Ok(!self
             .stop_words
-            .contains_chars(Some(&self.scratch), 0, self.scratch.len()))
+            .contains_chars(Some(term_att.buffer()), 0, term_att.length()))
     }
 }
 
@@ -113,8 +89,6 @@ where
 #[derive(Debug)]
 pub struct OwnedStopFilter {
     stop_words: CharArraySet,
-    /// The term's UTF-16 units for the set lookup (see [`StopFilterLogic`]).
-    scratch: Vec<u16>,
     /// `FilteringTokenFilter.skippedPositions`.
     skipped_positions: i32,
 }
@@ -124,27 +98,15 @@ impl OwnedStopFilter {
     pub fn new(stop_words: CharArraySet) -> Self {
         Self {
             stop_words,
-            scratch: Vec::new(),
             skipped_positions: 0,
         }
     }
 
     #[inline]
     fn accept(&mut self, attrs: &crate::analysis::owned::TokenAttrs<'_>) -> bool {
-        if self.stop_words.is_empty() {
-            return true;
-        }
-        let length = attrs.term.length();
-        if let Some(contained) = self
-            .stop_words
-            .contains_bmp_chars(&attrs.term.buffer()[..length])
-        {
-            return !contained;
-        }
-        term_to_utf16(&attrs.term.buffer()[..length], &mut self.scratch);
         !self
             .stop_words
-            .contains_chars(Some(&self.scratch), 0, self.scratch.len())
+            .contains_chars(Some(attrs.term.buffer()), 0, attrs.term.length())
     }
 }
 

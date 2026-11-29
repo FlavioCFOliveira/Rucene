@@ -254,11 +254,27 @@ impl TokenizerLogic for MockTokenizerLogic {
             } else if self.is_token_char(cp) {
                 let mut end_offset;
                 loop {
+                    // `int len = Character.toChars(normalize(cp), chars, 0);
+                    // for (...) termAtt.append(chars[i]);`
                     let normalized = self.normalize(cp);
-                    let c = char::from_u32(normalized as u32)
-                        .expect("INVARIANT: a code point read from a valid string");
-                    self.term_att.char_term_mut().append_char(c);
-                    self.term_length16 += c.len_utf16() as i32;
+                    let mut chars = [0u16; 2];
+                    let len = if normalized < 0x1_0000 {
+                        chars[0] = normalized as u16;
+                        1
+                    } else {
+                        let offset = (normalized - 0x1_0000) as u32;
+                        chars[0] = 0xD800 | (offset >> 10) as u16;
+                        chars[1] = 0xDC00 | (offset & 0x3FF) as u16;
+                        2
+                    };
+                    let term_length = {
+                        let mut term = self.term_att.char_term_mut();
+                        for &unit in &chars[..len] {
+                            term.append_char(unit);
+                        }
+                        term.length() as i32
+                    };
+                    self.term_length16 = term_length;
                     end_offset = self.off;
                     if self.term_length16 >= self.max_token_length {
                         break;

@@ -60,15 +60,10 @@ const KANA_COMBINE_HALF_VOICED: [i8; 88] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
-/// The `char` of a BMP code unit that is not a surrogate.
-fn unit_char(unit: u32) -> char {
-    char::from_u32(unit).expect("INVARIANT: a kana or Basic Latin unit, not a surrogate")
-}
-
 /// returns true if we successfully combined the voice mark
 ///
 /// Equivalent to the private static `combine(char[], int, char)`.
-fn combine(text: &mut [char], pos: usize, ch: u32) -> bool {
+fn combine(text: &mut [u16], pos: usize, ch: u32) -> bool {
     let prev = text[pos - 1] as u32;
     if (0x30A6..=0x30FD).contains(&prev) {
         let diff = if ch == 0xFF9F {
@@ -76,7 +71,7 @@ fn combine(text: &mut [char], pos: usize, ch: u32) -> bool {
         } else {
             KANA_COMBINE_VOICED[(prev - 0x30A6) as usize]
         };
-        text[pos - 1] = unit_char((prev as i32 + i32::from(diff)) as u32);
+        text[pos - 1] = (prev as i32 + i32::from(diff)) as u16;
         return text[pos - 1] as u32 != prev;
     }
     false
@@ -88,10 +83,7 @@ fn combine(text: &mut [char], pos: usize, ch: u32) -> bool {
 pub struct CJKWidthFilterLogic;
 
 impl TokenFilterLogic for CJKWidthFilterLogic {
-    /// Equivalent to `CJKWidthFilter.incrementToken()`. Java walks the
-    /// term's UTF-16 units; every unit it rewrites, and the unit before a
-    /// voice mark it combines with, is a BMP character, so walking the
-    /// term's `char`s gives the same term.
+    /// Equivalent to `CJKWidthFilter.incrementToken()`.
     fn increment_token(
         &mut self,
         source: &mut AttributeSource,
@@ -108,7 +100,7 @@ impl TokenFilterLogic for CJKWidthFilterLogic {
                 let ch = text[i] as u32;
                 if (0xFF01..=0xFF5E).contains(&ch) {
                     // Fullwidth ASCII variants
-                    text[i] = unit_char(ch - 0xFEE0);
+                    text[i] = (ch - 0xFEE0) as u16;
                 } else if (0xFF65..=0xFF9F).contains(&ch) {
                     // Halfwidth Katakana variants
                     if (ch == 0xFF9E || ch == 0xFF9F) && i > 0 && combine(text, i, ch) {
@@ -116,7 +108,7 @@ impl TokenFilterLogic for CJKWidthFilterLogic {
                         // `i--`, undone by the loop's `i++`
                         i -= 1;
                     } else {
-                        text[i] = unit_char(u32::from(KANA_NORM[(ch - 0xFF65) as usize]));
+                        text[i] = KANA_NORM[(ch - 0xFF65) as usize];
                     }
                 }
                 i += 1;

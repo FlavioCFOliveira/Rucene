@@ -31,7 +31,6 @@ use rucene::util::sorter::{InPlaceMergeSorter, Sorter};
 use rucene::util::ArrayUtil;
 
 use super::word_delimiter_iterator::{WordDelimiterIterator, DEFAULT_WORD_DELIM_TABLE, DONE};
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
 
 /// Equivalent to `WordDelimiterFilter.LOWER`.
 pub const LOWER: i32 = 0x01;
@@ -355,8 +354,8 @@ impl WordDelimiterFilterLogic {
         source.clear_attributes();
         let current = self.iterator.current;
         let end = self.iterator.end;
-        let chars = utf16_to_term_chars(&self.iterator.text[current as usize..end as usize]);
-        term_att(source).copy_buffer(&chars, 0, chars.len());
+        let chars: &[u16] = &self.iterator.text[current as usize..end as usize];
+        term_att(source).copy_buffer(chars, 0, chars.len());
 
         let start_offset = self.saved_start_offset + current;
         let end_offset = self.saved_start_offset + end;
@@ -430,15 +429,11 @@ impl WordDelimiterFilterLogic {
     /// Equivalent to `WordDelimiterConcatenation.write()`.
     fn write_concatenation(&mut self, source: &AttributeSource, which: Which) {
         source.clear_attributes();
-        let (chars, start_offset, end_offset) = {
+        let (start_offset, end_offset) = {
             let concatenation = self.concatenation(which);
-            (
-                utf16_to_term_chars(&concatenation.buffer),
-                concatenation.start_offset,
-                concatenation.end_offset,
-            )
+            term_att(source).copy_buffer(&concatenation.buffer, 0, concatenation.buffer.len());
+            (concatenation.start_offset, concatenation.end_offset)
         };
-        term_att(source).copy_buffer(&chars, 0, chars.len());
 
         {
             let mut offset_att = offset_att(source);
@@ -519,7 +514,7 @@ impl TokenFilterLogic for WordDelimiterFilterLogic {
                 }
                 let term_buffer = {
                     let term_att = term_att(source);
-                    chars_to_utf16(&term_att.buffer()[..term_att.length()])
+                    term_att.buffer()[..term_att.length()].to_vec()
                 };
                 let term_length = term_buffer.len();
                 self.accum_pos_inc += pos_inc_att(source).get_position_increment();

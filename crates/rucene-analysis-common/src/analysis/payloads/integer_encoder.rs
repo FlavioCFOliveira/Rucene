@@ -43,19 +43,14 @@ impl AbstractEncoder for IntegerEncoder {
     /// Equivalent to `IntegerEncoder.encode(char[], int, int)`:
     /// `ArrayUtil.parseInt(buffer, offset, length)`, written as
     /// `PayloadHelper.encodeInt` writes it. `ArrayUtil.parseInt` reads each
-    /// UTF-16 unit with `Character.digit(char, int)`; a surrogate unit,
-    /// never a digit, is read as U+FFFD, which is not one either.
+    /// UTF-16 unit with `Character.digit(char, int)`.
     ///
     /// # Errors
     ///
     /// The `NumberFormatException` of `ArrayUtil.parseInt`.
     fn encode_range(&self, buffer: &[u16], offset: usize, length: usize) -> Result<BytesRef> {
         // TODO: improve this so that we don't have to new Strings
-        let units: Vec<char> = buffer[offset..offset + length]
-            .iter()
-            .map(|&unit| char::from_u32(u32::from(unit)).unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect();
-        let payload = ArrayUtil::parse_int(&units, 0, units.len())?;
+        let payload = ArrayUtil::parse_int(buffer, offset, length)?;
         let bytes = PayloadHelper::encode_int(payload);
         Ok(BytesRef::new(bytes))
     }

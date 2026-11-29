@@ -31,8 +31,6 @@ use rucene::util::automaton::{
 };
 use rucene::util::ArrayUtil;
 
-use crate::jdk::character::utf16_to_term_chars;
-
 /// `Character.toCodePoint(char, char)`, with Java's `int` arithmetic, which
 /// the tokenizer also applies to a high surrogate followed by something
 /// other than a low one (`(char) -1` at the end of the input).
@@ -44,11 +42,9 @@ pub(crate) fn to_code_point(high: i32, low: i32) -> i32 {
 /// `SimplePatternTokenizer` adds to `Tokenizer`.
 ///
 /// **Divergence from Lucene 10.5.0.** Java scans the units straight into the
-/// term's `char[]` and pushes back from it; `rucene`'s term buffer holds
-/// `char`s, not UTF-16 units, so the units of the token being scanned are
-/// held by this logic (`token`) and decoded into the term when a token is
-/// emitted, an unpaired surrogate becoming U+FFFD
-/// (`jdk::character::utf16_to_term_chars`).
+/// term's `char[]` and pushes back from it; the units of the token being
+/// scanned are held by this logic (`token`) and copied into the term when a
+/// token is emitted.
 #[derive(Debug)]
 pub struct SimplePatternTokenizerLogic {
     run_dfa: CharacterRunAutomaton,
@@ -209,11 +205,11 @@ impl TokenizerLogic for SimplePatternTokenizerLogic {
                     if extra != 0 {
                         self.push_back(extra);
                     }
-                    let chars = utf16_to_term_chars(&self.token[..last_accept_length as usize]);
+                    let chars: &[u16] = &self.token[..last_accept_length as usize];
                     source
                         .get_attribute_interface_mut::<dyn CharTermAttribute>()
                         .expect("INVARIANT: the constructor added the CharTermAttribute")
-                        .copy_buffer(&chars, 0, chars.len());
+                        .copy_buffer(chars, 0, chars.len());
                     let start = Tokenizer::<Self>::correct_offset_of(Some(&*input), offset_start);
                     let end = Tokenizer::<Self>::correct_offset_of(
                         Some(&*input),

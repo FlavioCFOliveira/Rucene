@@ -191,7 +191,7 @@ fn dump(name: &str, ts: &mut dyn TokenStream, out: &mut String) -> Result<()> {
             .get_attribute_interface::<dyn PositionIncrementAttribute>()
             .unwrap();
         (
-            term.buffer()[..term.length()].iter().collect(),
+            term.term_string(),
             offset.start_offset(),
             offset.end_offset(),
             pos_inc.get_position_increment(),

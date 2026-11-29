@@ -21,6 +21,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use crate::jdk::character::char_count;
 use rucene::analysis::character_utils::{self, CharacterBuffer};
 use rucene::analysis::{
     default_token_attribute_factory, CharReader, CharTermAttribute, OffsetAttribute,
@@ -28,8 +29,6 @@ use rucene::analysis::{
 };
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::{AttributeFactory, AttributeSource};
-
-use crate::jdk::character::{char_count, to_term_char};
 
 /// Equivalent to `NGramTokenizer.DEFAULT_MIN_NGRAM_SIZE`.
 pub const DEFAULT_MIN_NGRAM_SIZE: i32 = 1;
@@ -217,15 +216,22 @@ impl TokenizerLogic for NGramTokenizerLogic {
                 continue;
             }
 
-            // `CharacterUtils.toChars(buffer, bufferStart, gramSize, termAtt.buffer(), 0)`
-            let gram = &self.buffer
-                [self.buffer_start as usize..(self.buffer_start + self.gram_size) as usize];
-            let length: i32 = gram.iter().map(|&cp| char_count(cp) as i32).sum();
-            let chars: Vec<char> = gram.iter().map(|&cp| to_term_char(cp)).collect();
-            source
-                .get_attribute_interface_mut::<dyn CharTermAttribute>()
-                .expect("INVARIANT: the constructor added the CharTermAttribute")
-                .copy_buffer(&chars, 0, chars.len());
+            // `final int length = CharacterUtils.toChars(buffer, bufferStart,
+            // gramSize, termAtt.buffer(), 0); termAtt.setLength(length);`
+            let length = {
+                let mut term_att = source
+                    .get_attribute_interface_mut::<dyn CharTermAttribute>()
+                    .expect("INVARIANT: the constructor added the CharTermAttribute");
+                let length = character_utils::to_chars(
+                    &self.buffer,
+                    self.buffer_start as usize,
+                    self.gram_size as usize,
+                    term_att.buffer_mut(),
+                    0,
+                )?;
+                term_att.set_length(length);
+                length as i32
+            };
             source
                 .get_attribute_interface_mut::<dyn PositionIncrementAttribute>()
                 .expect("INVARIANT: the constructor added the PositionIncrementAttribute")

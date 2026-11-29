@@ -28,7 +28,7 @@ use rucene::util::attribute::{AttributeSource, CapturedState};
 #[derive(Debug, Default)]
 pub struct HyphenatedWordsFilterLogic {
     /// Java's `StringBuilder hyphenated`.
-    hyphenated: Vec<char>,
+    hyphenated: Vec<u16>,
     saved_state: Option<CapturedState>,
     exhausted: bool,
     last_end_offset: i32,
@@ -66,7 +66,7 @@ impl TokenFilterLogic for HyphenatedWordsFilterLogic {
         input: &mut dyn TokenStream,
     ) -> Result<bool> {
         while !self.exhausted && input.increment_token()? {
-            let term: Vec<char> = {
+            let term: Vec<u16> = {
                 let term_attribute = source
                     .get_attribute_interface::<dyn CharTermAttribute>()
                     .expect("INVARIANT: the constructor added the CharTermAttribute");
@@ -78,7 +78,7 @@ impl TokenFilterLogic for HyphenatedWordsFilterLogic {
                 .expect("INVARIANT: the constructor added the OffsetAttribute")
                 .end_offset();
 
-            if term_length > 0 && term[term_length - 1] == '-' {
+            if term_length > 0 && term[term_length - 1] == u16::from(b'-') {
                 // a hyphenated word
                 // capture the state of the first token only
                 if self.saved_state.is_none() {
@@ -101,7 +101,7 @@ impl TokenFilterLogic for HyphenatedWordsFilterLogic {
         if self.saved_state.is_some() {
             // the final term ends with a hyphen
             // add back the hyphen, for backwards compatibility.
-            self.hyphenated.push('-');
+            self.hyphenated.push(u16::from(b'-'));
             self.unhyphenate(source)?;
             return Ok(true);
         }

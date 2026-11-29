@@ -31,7 +31,6 @@ use rucene::util::CharsRef;
 
 use super::dictionary::Dictionary;
 use super::stemmer::Stemmer;
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
 
 /// The body of [`HunspellStemFilter`]: what Lucene's `HunspellStemFilter`
 /// adds to `TokenFilter`.
@@ -46,11 +45,11 @@ pub struct HunspellStemFilterLogic {
 
 /// `termAtt.setEmpty().append(stem)`.
 fn set_term(source: &mut AttributeSource, stem: &CharsRef) {
-    let chars = utf16_to_term_chars(stem.chars());
+    let chars: &[u16] = stem.chars();
     source
         .get_attribute_interface_mut::<dyn CharTermAttribute>()
         .expect("INVARIANT: the constructor added the CharTermAttribute")
-        .copy_buffer(&chars, 0, chars.len());
+        .copy_buffer(chars, 0, chars.len());
 }
 
 impl TokenFilterLogic for HunspellStemFilterLogic {
@@ -92,7 +91,7 @@ impl TokenFilterLogic for HunspellStemFilterLogic {
             let term_att = source
                 .get_attribute_interface::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            chars_to_utf16(&term_att.buffer()[..term_att.length()])
+            term_att.buffer()[..term_att.length()].to_vec()
         };
         let mut buffer: Vec<CharsRef> = if self.dedup {
             self.stemmer.unique_stems(&term, term.len())?

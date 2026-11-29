@@ -24,21 +24,19 @@ use rucene::analysis::{
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::{AttributeSource, CapturedState};
 
+use crate::jdk::character::{code_point_count, offset_by_code_points};
+
 /// Equivalent to `EdgeNGramTokenFilter.DEFAULT_PRESERVE_ORIGINAL`.
 pub const DEFAULT_PRESERVE_ORIGINAL: bool = false;
 
 /// The body of [`EdgeNGramTokenFilter`]: what Lucene's
 /// `EdgeNGramTokenFilter` adds to `TokenFilter`.
-///
-/// `rucene`'s term buffer holds one `char` per code point, so Java's
-/// `Character.codePointCount` over the term is its length here, and
-/// `Character.offsetByCodePoints` an index into it.
 #[derive(Debug)]
 pub struct EdgeNGramTokenFilterLogic {
     min_gram: i32,
     max_gram: i32,
     preserve_original: bool,
-    cur_term_buffer: Option<Vec<char>>,
+    cur_term_buffer: Option<Vec<u16>>,
     cur_term_length: i32,
     cur_term_code_point_count: i32,
     cur_gram_size: i32,
@@ -81,7 +79,8 @@ impl TokenFilterLogic for EdgeNGramTokenFilterLogic {
                     term_att.buffer()[..term_att.length()].to_vec()
                 };
                 self.cur_term_length = term.len() as i32;
-                self.cur_term_code_point_count = term.len() as i32;
+                // `Character.codePointCount(termAtt, 0, curTermLength)`
+                self.cur_term_code_point_count = code_point_count(&term) as i32;
                 self.cur_pos_incr += source
                     .get_attribute_interface::<dyn PositionIncrementAttribute>()
                     .expect("INVARIANT: the constructor added the PositionIncrementAttribute")
@@ -106,8 +105,16 @@ impl TokenFilterLogic for EdgeNGramTokenFilterLogic {
                     set_position_increment(source, self.cur_pos_incr);
                     self.cur_pos_incr = 0;
 
-                    let char_length = self.cur_gram_size as usize;
                     let buffer = self.cur_term_buffer.as_ref().expect("INVARIANT: set above");
+                    // `Character.offsetByCodePoints(curTermBuffer, 0,
+                    // curTermLength, 0, curGramSize)`
+                    let char_length = offset_by_code_points(
+                        buffer,
+                        0,
+                        self.cur_term_length as usize,
+                        0,
+                        self.cur_gram_size,
+                    )?;
                     source
                         .get_attribute_interface_mut::<dyn CharTermAttribute>()
                         .expect("INVARIANT: the constructor added the CharTermAttribute")

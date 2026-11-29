@@ -315,12 +315,10 @@ impl TokenizerLogic for SimpleCjkTokenizerLogic {
             return Ok(false);
         }
         source.clear_attributes();
-        // `termAtt.setEmpty().append((char) ch)`: the port's term attribute
-        // holds `char`s; no test input carries a lone surrogate.
-        let c = char::from_u32(u32::from(buf[0])).unwrap_or('\u{FFFD}');
+        // `termAtt.setEmpty().append((char) ch)`
         let mut t = self.term_att.char_term_mut();
         t.set_empty();
-        t.append_char(c);
+        t.append_char(buf[0]);
         Ok(true)
     }
 }

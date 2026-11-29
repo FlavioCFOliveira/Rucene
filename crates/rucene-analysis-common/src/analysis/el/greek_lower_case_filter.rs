@@ -23,7 +23,7 @@ use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 use rucene::util::automaton::case_folding;
 
-use crate::jdk::character::{chars_to_utf16, code_point_at, utf16_to_term_chars};
+use crate::jdk::character::code_point_at;
 
 /// `Character.toChars(int, char[], int)`: writes the UTF-16 units of
 /// `code_point` at `index` of `dst` and returns their count.
@@ -113,15 +113,15 @@ impl TokenFilterLogic for GreekLowerCaseFilterLogic {
             let mut term_att = source
                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            let mut ch_array = chars_to_utf16(&term_att.buffer()[..term_att.length()]);
+            let mut ch_array = term_att.buffer()[..term_att.length()].to_vec();
             let ch_len = ch_array.len();
             let mut i = 0;
             while i < ch_len {
                 let lower = self.lower_case(code_point_at(&ch_array, i, ch_len));
                 i += to_chars(lower, &mut ch_array, i);
             }
-            let chars = utf16_to_term_chars(&ch_array[..ch_len]);
-            term_att.copy_buffer(&chars, 0, chars.len());
+            let chars: &[u16] = &ch_array[..ch_len];
+            term_att.copy_buffer(chars, 0, chars.len());
             Ok(true)
         } else {
             Ok(false)

@@ -246,7 +246,7 @@ pub(crate) fn read_string(scratch: &[u8], offset: usize) -> String {
 /// Returns `ArrayUtil.parseInt`'s `NumberFormatException` as
 /// [`LuceneErrorKind::IllegalArgument`].
 pub(crate) fn parse_int_at(scratch: &[u8], offset: usize) -> Result<i32> {
-    let chars: Vec<char> = read_string(scratch, offset).chars().collect();
+    let chars: Vec<u16> = read_string(scratch, offset).encode_utf16().collect();
     ArrayUtil::parse_int(&chars, 0, chars.len())
 }
 

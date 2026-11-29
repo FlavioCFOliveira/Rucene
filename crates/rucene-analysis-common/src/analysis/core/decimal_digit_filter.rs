@@ -22,7 +22,8 @@ use rucene::analysis::{CharTermAttribute, TokenFilter, TokenFilterLogic, TokenSt
 use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 
-use crate::jdk::character::{get_numeric_value, is_digit};
+use crate::analysis::util::stemmer_util::StemmerUtil;
+use crate::jdk::character::{code_point_at, get_numeric_value, is_digit};
 
 /// The body of [`DecimalDigitFilter`]: what Lucene's `DecimalDigitFilter`
 /// adds to `TokenFilter`.
@@ -30,17 +31,8 @@ use crate::jdk::character::{get_numeric_value, is_digit};
 pub struct DecimalDigitFilterLogic;
 
 impl TokenFilterLogic for DecimalDigitFilterLogic {
-    /// Equivalent to `DecimalDigitFilter.incrementToken()`.
-    ///
-    /// Java walks the term's UTF-16 units, reading the code point at each
-    /// (`Character.codePointAt(buffer, i, length)`); a digit outside Basic
-    /// Latin is replaced by its Basic Latin digit, and a supplementary one
-    /// also loses its low surrogate (`StemmerUtil.delete`), its two units
-    /// becoming one. `rucene`'s term holds one `char` per code point (see
-    /// `CharTermAttribute`), so each digit is replaced in its own slot and
-    /// the term keeps its `char` length: the same term. Java's walk also
-    /// visits the low surrogate of a supplementary non-digit, as a code point
-    /// of its own, which is never a digit.
+    /// Equivalent to `DecimalDigitFilter.incrementToken()`
+    /// (`DecimalDigitFilter.java:38-60`).
     fn increment_token(
         &mut self,
         source: &mut AttributeSource,
@@ -50,16 +42,23 @@ impl TokenFilterLogic for DecimalDigitFilterLogic {
             let mut term_att = source
                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            let length = term_att.length();
-            let buffer = term_att.buffer_mut();
+            let mut length = term_att.length();
 
-            for slot in &mut buffer[..length] {
-                let ch = *slot as i32;
+            let mut i = 0;
+            while i < length {
+                let buffer = term_att.buffer_mut();
+                let ch = code_point_at(buffer, i, length);
                 // look for digits outside of basic latin
                 if ch > 0x7F && is_digit(ch) {
                     // replace with equivalent basic latin digit
-                    *slot = char::from(b'0' + get_numeric_value(ch) as u8);
+                    buffer[i] = (i32::from(b'0') + get_numeric_value(ch)) as u16;
+                    // if the original was supplementary, shrink the string
+                    if ch > 0xFFFF {
+                        length = StemmerUtil::delete(buffer, i + 1, length);
+                        term_att.set_length(length);
+                    }
                 }
+                i += 1;
             }
 
             Ok(true)

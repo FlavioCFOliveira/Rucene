@@ -1,9 +1,7 @@
 //! Port of `org.apache.lucene.analysis.tokenattributes.TestCharTermAttributeImpl`.
 //!
-//! Rucene's `CharTermAttribute` holds `char`s (Unicode scalar values) where
-//! Java's holds UTF-16 code units, and takes `usize` indices where Java takes
-//! `int`s (the divergence `rucene::analysis::tokenattributes` declares). Every
-//! term here is ASCII, so the two count alike; a negative Java index is
+//! Rucene's `CharTermAttribute` holds UTF-16 code units, as Java's does, and
+//! takes `usize` indices where Java takes `int`s; a negative Java index is
 //! passed as its two's-complement `usize`, which the bounds checks reject as
 //! Java's do. Java's `CharSequence` arguments (`String`, `StringBuilder`,
 //! `StringBuffer`, `CharBuffer`, a custom `CharSequence`) are the Rust strings
@@ -34,8 +32,8 @@ const IOOBE: &str = "java.lang.IndexOutOfBoundsException";
 const MINUS_ONE: usize = -1i64 as usize;
 
 /// `s.toCharArray()`.
-fn chars(s: &str) -> Vec<char> {
-    s.chars().collect()
+fn chars(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
 }
 
 /// `CharBuffer.wrap(array, offset, length)` as the `CharSequence` it is:
@@ -123,7 +121,7 @@ fn test_grow() -> Result<()> {
 }
 
 fn test_to_string() -> Result<()> {
-    let b = ['a', 'l', 'o', 'h', 'a'];
+    let b = chars("aloha");
     let mut t = CharTermAttributeImpl::new();
     t.copy_buffer(&b, 0, 5);
     Assert::assert_equals_str(None, Some("aloha"), Some(&t.to_string()));
@@ -205,7 +203,7 @@ fn test_char_sequence_interface() -> Result<()> {
     let mut t = CharTermAttributeImpl::new();
     t.append_string(Some(s));
 
-    Assert::assert_equals(s.chars().count(), t.length());
+    Assert::assert_equals(s.encode_utf16().count(), t.length());
     Assert::assert_equals_str(None, Some("12"), Some(&t.sub_sequence(1, 3)));
     Assert::assert_equals_str(None, Some(s), Some(&t.sub_sequence(0, s.len())));
 
@@ -214,7 +212,7 @@ fn test_char_sequence_interface() -> Result<()> {
 
     Assert::assert_equals_str(None, Some(&s[3..7]), Some(&t.sub_sequence(3, 7)));
 
-    for (i, c) in s.chars().enumerate() {
+    for (i, c) in s.encode_utf16().enumerate() {
         Assert::assert_true(t.char_at(i) == c);
     }
     Ok(())
@@ -233,7 +231,7 @@ fn test_appendable_interface() -> Result<()> {
     Assert::assert_equals_str(None, Some("1234"), Some(&t.to_string()));
     formatter_format(&mut t, "%d", &[Value::Int(5678)]);
     Assert::assert_equals_str(None, Some("12345678"), Some(&t.to_string()));
-    t.append_char('9');
+    t.append_char(u16::from(b'9'));
     Assert::assert_equals_str(None, Some("123456789"), Some(&t.to_string()));
     t.append_string(Some("0"));
     Assert::assert_equals_str(None, Some("1234567890"), Some(&t.to_string()));

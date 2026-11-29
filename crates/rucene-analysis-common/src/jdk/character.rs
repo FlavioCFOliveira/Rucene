@@ -271,21 +271,6 @@ pub fn char_count(code_point: i32) -> usize {
     }
 }
 
-/// The `char` a term buffer holds for `code_point`, which Java writes with
-/// `Character.toChars(int, char[], int)`.
-///
-/// **Divergence.** `rucene`'s `CharTermAttribute` holds Unicode scalar
-/// values where Java's holds UTF-16 units (see that trait's documentation): a
-/// lone surrogate, which Java stores as it is, cannot be a `char`, and is
-/// stored as U+FFFD, the replacement `rucene` applies wherever a lone
-/// surrogate meets a `char`.
-pub fn to_term_char(code_point: i32) -> char {
-    u32::try_from(code_point)
-        .ok()
-        .and_then(char::from_u32)
-        .unwrap_or(char::REPLACEMENT_CHARACTER)
-}
-
 /// `Character.UPPERCASE_LETTER`, general category `Lu`.
 pub const UPPERCASE_LETTER: u8 = 1;
 /// `Character.LOWERCASE_LETTER`, general category `Ll`.
@@ -402,50 +387,45 @@ pub fn is_upper_case_latin1(code_point: i32) -> bool {
     LATIN1_UPPER_CASE.contains(&(code_point as u8))
 }
 
-/// The UTF-16 units of `chars`, a term buffer of `char`s, as Java's `char[]`
-/// term buffer holds them.
-pub fn chars_to_utf16(chars: &[char]) -> Vec<u16> {
-    let mut units = Vec::with_capacity(chars.len());
-    let mut buf = [0u16; 2];
-    for c in chars {
-        units.extend_from_slice(c.encode_utf16(&mut buf));
-    }
-    units
-}
-
-/// [`chars_to_utf16`] written into `units`, whose buffer is reused.
-pub(crate) fn chars_to_utf16_into(chars: &[char], units: &mut Vec<u16>) {
-    units.clear();
-    units.reserve(chars.len());
-    let mut buf = [0u16; 2];
-    for c in chars {
-        units.extend_from_slice(c.encode_utf16(&mut buf));
-    }
-}
-
-/// [`utf16_to_term_chars`] written into `chars`, whose buffer is reused.
-pub(crate) fn utf16_to_term_chars_into(units: &[u16], chars: &mut Vec<char>) {
-    chars.clear();
-    chars.extend(
-        char::decode_utf16(units.iter().copied()).map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)),
-    );
-}
-
-/// The number of UTF-16 units of `chars`: Java's `CharTermAttribute.length()`
-/// for the same term.
-pub fn utf16_length(chars: &[char]) -> usize {
-    chars.iter().map(|c| c.len_utf16()).sum()
-}
-
-/// The `char`s a term buffer holds for the UTF-16 units `units`.
+/// `Character.toChars(int codePoint, char[] dst, int dstIndex)`: writes the
+/// UTF-16 units of `code_point` at `dst[index..]` and returns their number.
 ///
-/// **Divergence.** A lone surrogate, which Java's `char[]` holds as it is,
-/// cannot be a `char` and becomes U+FFFD, the replacement `rucene` applies
-/// wherever a lone surrogate meets a `char` (see [`to_term_char`]).
-pub fn utf16_to_term_chars(units: &[u16]) -> Vec<char> {
-    char::decode_utf16(units.iter().copied())
-        .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
-        .collect()
+/// # Panics
+///
+/// Where Java throws: a value that is not a code point
+/// (`IllegalArgumentException`), or no room in `dst`
+/// (`ArrayIndexOutOfBoundsException`).
+#[inline]
+pub fn to_chars_into(code_point: i32, dst: &mut [u16], index: usize) -> usize {
+    assert!(
+        (0..=0x10FFFF).contains(&code_point),
+        "Not a valid Unicode code point: 0x{code_point:X}"
+    );
+    if code_point < 0x1_0000 {
+        dst[index] = code_point as u16;
+        1
+    } else {
+        let offset = (code_point - 0x1_0000) as u32;
+        dst[index] = 0xD800 | (offset >> 10) as u16;
+        dst[index + 1] = 0xDC00 | (offset & 0x3FF) as u16;
+        2
+    }
+}
+
+/// `Character.codePointCount(CharSequence seq, int beginIndex, int
+/// endIndex)` over the UTF-16 units `units`: a surrogate pair counts as one
+/// code point, any other unit (a lone surrogate included) as one.
+pub fn code_point_count(units: &[u16]) -> usize {
+    let mut n = units.len();
+    let mut i = 0;
+    while i + 1 < units.len() {
+        if is_high_surrogate(units[i]) && is_low_surrogate(units[i + 1]) {
+            n -= 1;
+            i += 1;
+        }
+        i += 1;
+    }
+    n
 }
 
 /// `Character.toLowerCase(char)`: the simple lowercase mapping of the UTF-16

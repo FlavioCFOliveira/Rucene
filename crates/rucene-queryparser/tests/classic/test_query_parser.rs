@@ -1378,10 +1378,10 @@ impl TokenFilterLogic for FoldingFilterLogic {
             let mut t = self.term_att.char_term_mut();
             for c in t.buffer_mut().iter_mut() {
                 match *c {
-                    'ü' => *c = 'u',
-                    'ö' => *c = 'o',
-                    'é' => *c = 'e',
-                    'ï' => *c = 'i',
+                    0x00FC => *c = b'u' as u16,
+                    0x00F6 => *c = b'o' as u16,
+                    0x00E9 => *c = b'e' as u16,
+                    0x00EF => *c = b'i' as u16,
                     _ => {}
                 }
             }

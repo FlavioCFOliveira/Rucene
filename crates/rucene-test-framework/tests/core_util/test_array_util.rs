@@ -163,10 +163,10 @@ fn test_invalid_element_sizes() -> Result<()> {
 
 /// `parseInt(s)`.
 fn parse_int(s: &str) -> Result<i32> {
-    let s_chars: Vec<char> = s.chars().collect();
+    let s_chars: Vec<u16> = s.encode_utf16().collect();
     let start = random().next_int_bound(5) as usize;
-    let mut chars: Vec<char> =
-        vec!['\0'; s_chars.len() + start + random().next_int_bound(4) as usize];
+    let mut chars: Vec<u16> =
+        vec![0u16; s_chars.len() + start + random().next_int_bound(4) as usize];
     chars[start..start + s_chars.len()].copy_from_slice(&s_chars);
     ArrayUtil::parse_int(&chars, start, s_chars.len())
 }
@@ -185,7 +185,7 @@ fn test_parse_int() -> Result<()> {
     assert_equal_to(parse_int("1923")?, 1923);
     assert_equal_to(parse_int("-1")?, -1);
     #[allow(clippy::disallowed_names)] // the Java test's variable name
-    let foo: Vec<char> = "foo 1923 bar".chars().collect();
+    let foo: Vec<u16> = "foo 1923 bar".encode_utf16().collect();
     assert_equal_to(ArrayUtil::parse_int(&foo, 4, 4)?, 1923);
     Ok(())
 }

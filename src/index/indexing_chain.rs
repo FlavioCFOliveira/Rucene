@@ -805,7 +805,7 @@ impl PerField {
     /// type it was validated with keeps its schema and only moves to the new
     /// document; any other type drops the validation shortcut and starts the
     /// schema afresh.
-    fn reset(&mut self, doc_id: i32, field_type: &dyn IndexableFieldType) {
+    fn reset(&mut self, doc_id: i32, field_type: FieldTypeRef<'_>) {
         self.first = true;
         let identity = field_type.frozen_field_type_identity();
         self.candidate_field_type = identity;
@@ -823,7 +823,7 @@ impl PerField {
     ///
     /// Equivalent to `PerField.multiValueForcesDeoptimize(IndexableFieldType)`
     /// (`IndexingChain.java:1815-1817`).
-    fn multi_value_forces_deoptimize(&self, field_type: &dyn IndexableFieldType) -> bool {
+    fn multi_value_forces_deoptimize(&self, field_type: FieldTypeRef<'_>) -> bool {
         self.validated_frozen_field_type.is_some()
             && field_type.frozen_field_type_identity() != self.validated_frozen_field_type
     }
@@ -851,6 +851,86 @@ impl PerField {
     /// it, as Java's `initAndValidateFields` does.
     fn field_info(&self) -> &FieldInfo {
         initialized(&self.field_info)
+    }
+}
+
+/// A field's type as `processDocument` reads it: the concrete
+/// [`FieldType`](crate::document::FieldType) when the field holds one (its
+/// getters are static calls), the trait object otherwise.
+///
+/// PERF: internal deviation P2 (see
+/// [`IndexableField::concrete_field_type`]); the values read are those of
+/// `field.fieldType()`, as in `IndexingChain.processDocument`.
+#[derive(Clone, Copy)]
+enum FieldTypeRef<'a> {
+    Concrete(&'a crate::document::FieldType),
+    Dyn(&'a dyn IndexableFieldType),
+}
+
+impl<'a> FieldTypeRef<'a> {
+    /// `field.fieldType()`.
+    #[inline]
+    fn of(field: &'a dyn IndexableField) -> Self {
+        match field.concrete_field_type() {
+            Some(field_type) => Self::Concrete(field_type),
+            None => Self::Dyn(field.field_type()),
+        }
+    }
+
+    #[inline]
+    fn as_dyn(self) -> &'a dyn IndexableFieldType {
+        match self {
+            Self::Concrete(field_type) => field_type,
+            Self::Dyn(field_type) => field_type,
+        }
+    }
+
+    #[inline]
+    fn index_options(self) -> IndexOptions {
+        match self {
+            Self::Concrete(field_type) => field_type.index_options(),
+            Self::Dyn(field_type) => field_type.index_options(),
+        }
+    }
+
+    #[inline]
+    fn stored(self) -> bool {
+        match self {
+            Self::Concrete(field_type) => field_type.stored(),
+            Self::Dyn(field_type) => field_type.stored(),
+        }
+    }
+
+    #[inline]
+    fn doc_values_type(self) -> DocValuesType {
+        match self {
+            Self::Concrete(field_type) => field_type.doc_values_type(),
+            Self::Dyn(field_type) => field_type.doc_values_type(),
+        }
+    }
+
+    #[inline]
+    fn point_dimension_count(self) -> i32 {
+        match self {
+            Self::Concrete(field_type) => field_type.point_dimension_count(),
+            Self::Dyn(field_type) => field_type.point_dimension_count(),
+        }
+    }
+
+    #[inline]
+    fn vector_dimension(self) -> i32 {
+        match self {
+            Self::Concrete(field_type) => field_type.vector_dimension(),
+            Self::Dyn(field_type) => field_type.vector_dimension(),
+        }
+    }
+
+    #[inline]
+    fn frozen_field_type_identity(self) -> Option<u64> {
+        match self {
+            Self::Concrete(field_type) => field_type.frozen_field_type_identity(),
+            Self::Dyn(field_type) => field_type.frozen_field_type_identity(),
+        }
     }
 }
 
@@ -4584,7 +4664,7 @@ impl DefaultIndexingChain {
                 }
             };
             let field_name = field.name();
-            let field_type = field.field_type();
+            let field_type = FieldTypeRef::of(field);
             if let Err(error) = self.reject_reserved_parent_field(field_name) {
                 outcome = Err(error);
                 break 'first_pass;
@@ -4626,9 +4706,11 @@ impl DefaultIndexingChain {
             }
             doc_fields.push(pf);
             if per_field.validated_frozen_field_type.is_none() {
-                if let Err(error) =
-                    Self::update_doc_field_schema(field_name, &mut per_field.schema, field_type)
-                {
+                if let Err(error) = Self::update_doc_field_schema(
+                    field_name,
+                    &mut per_field.schema,
+                    field_type.as_dyn(),
+                ) {
                     outcome = Err(error);
                     break 'first_pass;
                 }
@@ -4693,7 +4775,7 @@ impl DefaultIndexingChain {
             // `IndexingChain.invertAndStore` inverts first and stores second,
             // for every field instance, in document order, reading
             // `field.fieldType()` once for both (`IndexingChain.java:1408`).
-            let field_type = field.field_type();
+            let field_type = FieldTypeRef::of(field);
             if field_type.index_options() != IndexOptions::NONE {
                 let first = self.per_fields[index].first;
                 let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -4753,7 +4835,7 @@ impl DefaultIndexingChain {
             // `processField` reads `field.fieldType()` once more, after the
             // invert-and-store half, for the doc values, the points and the
             // vectors (`IndexingChain.java:1388`).
-            let field_type = field.field_type();
+            let field_type = FieldTypeRef::of(field);
             // `processField` runs `indexDocValue` for every instance of a
             // field that declares doc values, after the invert-and-store half
             // (`IndexingChain.java:1386-1391`); a validation failure is a
@@ -7353,7 +7435,7 @@ mod tests {
                 let term = source
                     .get_attribute_interface::<dyn CharTermAttribute>()
                     .expect("term attribute");
-                let text: String = term.buffer()[..term.length()].iter().collect();
+                let text: String = term.term_string();
                 drop(term);
                 let offset = source
                     .get_attribute_interface::<dyn OffsetAttribute>()
@@ -7502,7 +7584,7 @@ mod tests {
                 let term = source
                     .get_attribute_interface::<dyn CharTermAttribute>()
                     .expect("term attribute");
-                let text: String = term.buffer()[..term.length()].iter().collect();
+                let text: String = term.term_string();
                 drop(term);
                 let offset = source
                     .get_attribute_interface::<dyn OffsetAttribute>()

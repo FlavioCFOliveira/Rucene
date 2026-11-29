@@ -20,35 +20,15 @@
 //!
 //! Java's methods take a `char[]` term buffer, UTF-16 units; these take the
 //! same units as a `[u16]` buffer, and compare against a string's UTF-16
-//! units, as `String.charAt` reads them. Inside this crate, the body of
-//! [`StemmerUtil::ends_with`] (`ends_with_units`) also takes the `char` term
-//! buffer of `rucene`'s `CharTermAttribute` when every character in it is
-//! one UTF-16 unit (`TermUnit`), so that a stemmer can edit the term in
-//! place as Java's does. [`StemmerUtil::delete`] and
+//! units, as `String.charAt` reads them. [`StemmerUtil::delete`] and
 //! [`StemmerUtil::delete_n`] only move elements, so they take a buffer of
-//! any element type: the UTF-16 units of a stemmer, or the `char` term
-//! buffer of the filters that edit `rucene`'s `CharTermAttribute` in place
-//! (`CJKWidthFilter`, `ScandinavianNormalizer`,
-//! `ScandinavianFoldingFilter`).
+//! any element type.
 
 /// An element of a term buffer that a stemmer reads and writes as Java's
-/// `char`, a UTF-16 code unit.
+/// `char`, a UTF-16 code unit: `u16`, the only implementation.
 ///
-/// Java has one such type; the port has two, because `rucene`'s
-/// `CharTermAttribute` holds `char`s where Java's holds UTF-16 units (the
-/// divergence declared on that trait):
-///
-/// * `u16`, the unit itself;
-/// * `char`, the element of the term buffer, which is the same unit for
-///   every character of the Basic Multilingual Plane. A caller passes a
-///   `char` buffer only when every character in it is in that plane, so
-///   that indices and lengths count the same units as Java's; a character
-///   beyond it has a [`code`](Self::code) above `0xFFFF`, which equals no
-///   unit, so a comparison with a unit is false.
-///
-/// No Lucene counterpart: it lets one stemmer body serve both buffers, and
-/// is private to this crate, so the public `StemmerUtil` keeps Lucene's
-/// signatures.
+/// No Lucene counterpart; private to this crate, so the public `StemmerUtil`
+/// keeps Lucene's signatures.
 pub(crate) trait TermUnit: Copy {
     /// The element's value: the unit (or the code point of a `char`).
     fn code(self) -> u32;
@@ -68,19 +48,6 @@ impl TermUnit for u16 {
     fn from_bmp(c: char) -> Self {
         debug_assert!((c as u32) < 0x1_0000, "{c:?} is not in the BMP");
         c as u16
-    }
-}
-
-impl TermUnit for char {
-    #[inline]
-    fn code(self) -> u32 {
-        self as u32
-    }
-
-    #[inline]
-    fn from_bmp(c: char) -> Self {
-        debug_assert!((c as u32) < 0x1_0000, "{c:?} is not in the BMP");
-        c
     }
 }
 
@@ -316,42 +283,5 @@ mod tests {
             }
         }
         assert!(matched > 20, "only {matched} non-empty prefixes matched");
-    }
-
-    /// Over a `char` buffer whose characters are each one UTF-16 unit,
-    /// `ends_with` answers as over the units of the same term, for every
-    /// length and every suffix (supplementary suffixes included, which
-    /// match neither).
-    #[test]
-    fn ends_with_over_chars_answers_as_over_units() {
-        let words = [
-            "",
-            "s",
-            "papéis",
-            "ações",
-            "pães",
-            "anzóis",
-            "rapidamente",
-            "éis",
-            "mente",
-            "ÿĀ",
-        ];
-        let suffixes = [
-            "", "s", "es", "is", "éis", "óis", "ões", "ães", "mente", "😀", "x😀", "ĀÿĀ", "Ā",
-        ];
-        for word in words {
-            let units: Vec<u16> = word.encode_utf16().collect();
-            let chars: Vec<char> = word.chars().collect();
-            assert_eq!(units.len(), chars.len(), "{word:?} is in the BMP");
-            for len in 0..=units.len() {
-                for suffix in suffixes {
-                    assert_eq!(
-                        StemmerUtil::ends_with_units(&chars, len, suffix),
-                        StemmerUtil::ends_with(&units, len, suffix),
-                        "{word:?}[..{len}] ends with {suffix:?}"
-                    );
-                }
-            }
-        }
     }
 }

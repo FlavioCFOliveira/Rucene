@@ -42,7 +42,7 @@ impl KeywordMarkerFilterLogic for PatternKeywordMarkerFilterLogic {
             let term_att = source
                 .get_attribute_interface::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            term_att.buffer()[..term_att.length()].iter().collect()
+            term_att.term_string()
         };
         Ok(self.matcher.matches(&term))
     }

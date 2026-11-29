@@ -762,7 +762,7 @@ impl MoreLikeThis {
                         .attribute_source()
                         .get_attribute_interface::<dyn CharTermAttribute>()
                         .expect("INVARIANT: CharTermAttribute was added above");
-                    term_att.buffer()[..term_att.length()].iter().collect()
+                    term_att.term_string()
                 };
                 token_count = token_count.wrapping_add(1);
                 if token_count > self.max_num_tokens_parsed {

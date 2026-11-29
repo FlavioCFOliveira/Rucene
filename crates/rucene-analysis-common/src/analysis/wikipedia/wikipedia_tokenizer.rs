@@ -259,9 +259,10 @@ impl WikipediaTokenizerLogic {
         let s_length = s.len() as i32;
         {
             let mut term_att = interface_mut::<dyn CharTermAttribute>(source);
+            // `termAtt.setEmpty().append(s)`
             term_att.set_empty();
-            for c in char::decode_utf16(s.iter().copied()) {
-                term_att.append_char(c.unwrap_or(char::REPLACEMENT_CHARACTER));
+            for &unit in s {
+                term_att.append_char(unit);
             }
         }
         let input: &dyn CharReader = reader;
@@ -334,9 +335,10 @@ impl WikipediaTokenizerLogic {
         let s_length = s.len() as i32;
         {
             let mut term_att = interface_mut::<dyn CharTermAttribute>(source);
+            // `termAtt.setEmpty().append(s)`
             term_att.set_empty();
-            for c in char::decode_utf16(s.iter().copied()) {
-                term_att.append_char(c.unwrap_or(char::REPLACEMENT_CHARACTER));
+            for &unit in s {
+                term_att.append_char(unit);
             }
         }
         let input: &dyn CharReader = reader;

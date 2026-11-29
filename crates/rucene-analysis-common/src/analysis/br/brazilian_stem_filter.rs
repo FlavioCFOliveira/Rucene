@@ -27,7 +27,6 @@ use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 
 use super::brazilian_stemmer::BrazilianStemmer;
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
 
 /// The body of [`BrazilianStemFilter`]: what Lucene's
 /// `BrazilianStemFilter` adds to `TokenFilter`.
@@ -52,7 +51,7 @@ impl TokenFilterLogic for BrazilianStemFilterLogic {
             let term_att = source
                 .get_attribute_interface::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            let term = chars_to_utf16(&term_att.buffer()[..term_att.length()]);
+            let term = term_att.buffer()[..term_att.length()].to_vec();
             drop(term_att);
             let is_keyword = source
                 .get_attribute_interface::<dyn KeywordAttribute>()
@@ -72,8 +71,8 @@ impl TokenFilterLogic for BrazilianStemFilterLogic {
                         let mut term_att = source
                             .get_attribute_interface_mut::<dyn CharTermAttribute>()
                             .expect("INVARIANT: the constructor added the CharTermAttribute");
-                        let chars = utf16_to_term_chars(&s);
-                        term_att.copy_buffer(&chars, 0, chars.len());
+                        let chars: &[u16] = &s;
+                        term_att.copy_buffer(chars, 0, chars.len());
                     }
                 }
             }

@@ -60,9 +60,8 @@
 //! `ConcatenateGraphFilter.BytesRefBuilderTermAttribute` is registered by
 //! default); an unregistered one prints `?` and so never matches Java.
 //!
-//! The corpus ([`corpus`]) holds valid Unicode only: Rucene's
-//! `CharTermAttribute` holds `char`s and cannot carry a lone surrogate (the
-//! divergence declared on `rucene::analysis::CharTermAttribute`).
+//! The corpus ([`corpus`]) holds valid Unicode only: its inputs are Rust
+//! strings, which cannot carry a lone surrogate.
 
 #![allow(dead_code)]
 
@@ -730,7 +729,7 @@ impl Oracle {
     fn attributes(&self, src: &AttributeSource) -> String {
         let mut b = String::new();
         if let Some(term) = src.get_attribute_interface::<dyn CharTermAttribute>() {
-            let text: String = term.buffer()[..term.length()].iter().collect();
+            let text: String = term.term_string();
             write!(b, " term={}", escape_str(&text)).unwrap();
         }
         if let Some(bytes) = src.get_attribute_interface::<dyn TermToBytesRefAttribute>() {

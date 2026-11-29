@@ -1932,6 +1932,10 @@ impl IndexableField for Field {
         &*self.field_type
     }
 
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&*self.field_type)
+    }
+
     fn token_stream(
         &self,
         analyzer: Option<&dyn Analyzer>,
@@ -2614,6 +2618,10 @@ impl IndexableField for StringField {
         &*self.field_type
     }
 
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&*self.field_type)
+    }
+
     fn token_stream(
         &self,
         _analyzer: Option<&dyn Analyzer>,
@@ -2809,6 +2817,10 @@ impl IndexableField for TextField {
 
     fn field_type(&self) -> &dyn IndexableFieldType {
         &*self.field_type
+    }
+
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&*self.field_type)
     }
 
     fn token_stream(
@@ -3094,6 +3106,10 @@ impl IndexableField for StoredField {
 
     fn field_type(&self) -> &dyn IndexableFieldType {
         self.0.field_type()
+    }
+
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        self.0.concrete_field_type()
     }
 
     fn token_stream(
@@ -3501,6 +3517,10 @@ impl IndexableField for KeywordField {
 
     fn field_type(&self) -> &dyn IndexableFieldType {
         &*self.field_type
+    }
+
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&*self.field_type)
     }
 
     fn token_stream(
@@ -3915,6 +3935,10 @@ impl IndexableField for IntPoint {
         &self.field_type
     }
 
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&self.field_type)
+    }
+
     fn token_stream(
         &self,
         _analyzer: Option<&dyn Analyzer>,
@@ -4203,6 +4227,10 @@ impl IndexableField for LongPoint {
 
     fn field_type(&self) -> &dyn IndexableFieldType {
         &self.field_type
+    }
+
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&self.field_type)
     }
 
     fn token_stream(
@@ -4540,6 +4568,10 @@ impl IndexableField for FloatPoint {
         &self.field_type
     }
 
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&self.field_type)
+    }
+
     fn token_stream(
         &self,
         _analyzer: Option<&dyn Analyzer>,
@@ -4841,6 +4873,10 @@ impl IndexableField for DoublePoint {
         &self.field_type
     }
 
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&self.field_type)
+    }
+
     fn token_stream(
         &self,
         _analyzer: Option<&dyn Analyzer>,
@@ -5092,6 +5128,10 @@ impl IndexableField for BinaryPoint {
 
     fn field_type(&self) -> &dyn IndexableFieldType {
         &self.field_type
+    }
+
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&self.field_type)
     }
 
     fn token_stream(
@@ -5371,6 +5411,10 @@ impl IndexableField for NumericDocValuesField {
         &*self.field_type
     }
 
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&*self.field_type)
+    }
+
     fn token_stream(
         &self,
         _analyzer: Option<&dyn Analyzer>,
@@ -5467,6 +5511,10 @@ impl IndexableField for FloatDocValuesField {
         self.inner.field_type()
     }
 
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        self.inner.concrete_field_type()
+    }
+
     fn token_stream(
         &self,
         analyzer: Option<&dyn Analyzer>,
@@ -5537,6 +5585,10 @@ impl IndexableField for DoubleDocValuesField {
 
     fn field_type(&self) -> &dyn IndexableFieldType {
         self.inner.field_type()
+    }
+
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        self.inner.concrete_field_type()
     }
 
     fn token_stream(
@@ -5697,6 +5749,10 @@ impl IndexableField for SortedDocValuesField {
         &*self.field_type
     }
 
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&*self.field_type)
+    }
+
     fn token_stream(
         &self,
         _analyzer: Option<&dyn Analyzer>,
@@ -5848,6 +5904,10 @@ impl IndexableField for SortedSetDocValuesField {
         &*self.field_type
     }
 
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&*self.field_type)
+    }
+
     fn token_stream(
         &self,
         _analyzer: Option<&dyn Analyzer>,
@@ -5975,6 +6035,10 @@ impl IndexableField for SortedNumericDocValuesField {
         &*self.field_type
     }
 
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&*self.field_type)
+    }
+
     fn token_stream(
         &self,
         _analyzer: Option<&dyn Analyzer>,
@@ -6089,6 +6153,10 @@ impl IndexableField for BinaryDocValuesField {
 
     fn field_type(&self) -> &dyn IndexableFieldType {
         &*self.field_type
+    }
+
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&*self.field_type)
     }
 
     fn token_stream(
@@ -6395,6 +6463,10 @@ impl IndexableField for IntField {
         &*self.field_type
     }
 
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&*self.field_type)
+    }
+
     fn token_stream(
         &self,
         _analyzer: Option<&dyn Analyzer>,
@@ -6639,6 +6711,10 @@ impl IndexableField for LongField {
         &*self.field_type
     }
 
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&*self.field_type)
+    }
+
     fn token_stream(
         &self,
         _analyzer: Option<&dyn Analyzer>,
@@ -6855,6 +6931,10 @@ impl IndexableField for FloatField {
         &*self.field_type
     }
 
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&*self.field_type)
+    }
+
     fn token_stream(
         &self,
         _analyzer: Option<&dyn Analyzer>,
@@ -7068,6 +7148,10 @@ impl IndexableField for DoubleField {
 
     fn field_type(&self) -> &dyn IndexableFieldType {
         &*self.field_type
+    }
+
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&*self.field_type)
     }
 
     fn token_stream(
@@ -7850,6 +7934,10 @@ impl IndexableField for KnnFloatVectorField {
         &self.field_type
     }
 
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&self.field_type)
+    }
+
     fn token_stream(
         &self,
         _analyzer: Option<&dyn Analyzer>,
@@ -8074,6 +8162,10 @@ impl IndexableField for KnnByteVectorField {
 
     fn field_type(&self) -> &dyn IndexableFieldType {
         &self.field_type
+    }
+
+    fn concrete_field_type(&self) -> Option<&FieldType> {
+        Some(&self.field_type)
     }
 
     fn token_stream(
@@ -10077,7 +10169,7 @@ mod tests {
                     .attribute_source()
                     .get_attribute_interface::<dyn crate::analysis::CharTermAttribute>()
                     .unwrap();
-                terms.push(term.buffer()[..term.length()].iter().collect());
+                terms.push(term.term_string());
             }
             stream.end()?;
             stream.close()?;

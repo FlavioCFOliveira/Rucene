@@ -417,10 +417,9 @@ impl TokenizerLogic for SingleCharTokenizer {
         source.clear_attributes();
         self.done = true;
         if count == 1 {
-            // The port's `CharTermAttribute` holds `char`s: a lone surrogate
-            // unit, which no test value carries, has no `char`.
-            let c = char::from_u32(u32::from(self.buffer[0])).unwrap_or('\u{FFFD}');
-            self.term_att.char_term_mut().copy_buffer(&[c], 0, 1);
+            self.term_att
+                .char_term_mut()
+                .copy_buffer(&self.buffer, 0, 1);
         }
         Ok(true)
     }

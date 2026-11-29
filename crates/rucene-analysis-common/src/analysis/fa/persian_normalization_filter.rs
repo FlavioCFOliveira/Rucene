@@ -26,7 +26,6 @@ use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 
 use super::persian_normalizer::PersianNormalizer;
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
 
 /// The body of [`PersianNormalizationFilter`]: what Lucene's
 /// `PersianNormalizationFilter` adds to `TokenFilter`.
@@ -49,11 +48,9 @@ impl TokenFilterLogic for PersianNormalizationFilterLogic {
             let mut term_att = source
                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            let mut buffer = chars_to_utf16(&term_att.buffer()[..term_att.length()]);
-            let length = buffer.len();
-            let newlen = self.normalizer.normalize(&mut buffer, length);
-            let chars = utf16_to_term_chars(&buffer[..newlen]);
-            term_att.copy_buffer(&chars, 0, chars.len());
+            let length = term_att.length();
+            let newlen = self.normalizer.normalize(term_att.buffer_mut(), length);
+            term_att.set_length(newlen);
             Ok(true)
         } else {
             Ok(false)

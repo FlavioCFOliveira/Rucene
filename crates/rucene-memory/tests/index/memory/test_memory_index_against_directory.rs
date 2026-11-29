@@ -409,7 +409,7 @@ impl TokenFilterLogic for CrazyTokenFilterLogic {
     ) -> Result<bool> {
         if input.increment_token()? {
             let mut term = self.term_att.char_term_mut();
-            if term.length() > 0 && term.buffer()[0] == 't' {
+            if term.length() > 0 && term.buffer()[0] == b't' as u16 {
                 term.set_length(0);
             }
             Ok(true)

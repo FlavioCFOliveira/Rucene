@@ -25,7 +25,6 @@ use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 
 use super::english_minimal_stemmer::EnglishMinimalStemmer;
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
 
 /// The body of [`EnglishMinimalStemFilter`]: what Lucene's
 /// `EnglishMinimalStemFilter` adds to `TokenFilter`.
@@ -52,12 +51,12 @@ impl TokenFilterLogic for EnglishMinimalStemFilterLogic {
                 let mut term_att = source
                     .get_attribute_interface_mut::<dyn CharTermAttribute>()
                     .expect("INVARIANT: the constructor added the CharTermAttribute");
-                let mut units = chars_to_utf16(&term_att.buffer()[..term_att.length()]);
+                let mut units = term_att.buffer()[..term_att.length()].to_vec();
                 let len = units.len();
                 let newlen = self.stemmer.stem(&mut units, len);
                 if newlen != len {
-                    let chars = utf16_to_term_chars(&units[..newlen]);
-                    term_att.copy_buffer(&chars, 0, chars.len());
+                    let chars: &[u16] = &units[..newlen];
+                    term_att.copy_buffer(chars, 0, chars.len());
                 }
             }
             Ok(true)

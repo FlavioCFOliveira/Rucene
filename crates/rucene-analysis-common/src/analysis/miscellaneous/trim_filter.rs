@@ -29,10 +29,7 @@ use crate::jdk::character::is_whitespace;
 pub struct TrimFilterLogic;
 
 impl TokenFilterLogic for TrimFilterLogic {
-    /// Equivalent to `TrimFilter.incrementToken()`. Java's
-    /// `Character.isWhitespace(char)` tests UTF-16 units; no supplementary
-    /// character nor surrogate is whitespace, so testing the term's `char`s
-    /// trims the same characters.
+    /// Equivalent to `TrimFilter.incrementToken()`.
     fn increment_token(
         &mut self,
         source: &mut AttributeSource,
@@ -67,7 +64,7 @@ impl TokenFilterLogic for TrimFilterLogic {
 
         if start > 0 || end < len {
             if start < end {
-                let trimmed: Vec<char> = term_buffer[start..end].to_vec();
+                let trimmed: Vec<u16> = term_buffer[start..end].to_vec();
                 term_att.copy_buffer(&trimmed, 0, trimmed.len());
             } else {
                 term_att.set_empty();

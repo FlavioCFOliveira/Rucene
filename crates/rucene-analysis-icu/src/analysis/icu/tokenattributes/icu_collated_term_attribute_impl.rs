@@ -25,7 +25,6 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use icu4j::text::collator::Collator;
 use icu4j::text::raw_collation_key::RawCollationKey;
-use rucene::analysis::character_utils::term_to_utf16;
 use rucene::analysis::tokenattributes::{
     CharTermAttribute, CharTermAttributeImpl, TermToBytesRefAttribute,
 };
@@ -117,23 +116,23 @@ impl ICUCollatedTermAttributeImpl {
 
     /// The inherited `CharTermAttributeImpl.toString()`: the term.
     fn term(&self) -> String {
-        self.inner.buffer()[..self.inner.length()].iter().collect()
+        self.inner.term_string()
     }
 }
 
 impl Attribute for ICUCollatedTermAttributeImpl {}
 
 impl CharTermAttribute for ICUCollatedTermAttributeImpl {
-    fn copy_buffer(&mut self, buffer: &[char], offset: usize, length: usize) {
+    fn copy_buffer(&mut self, buffer: &[u16], offset: usize, length: usize) {
         self.inner.copy_buffer(buffer, offset, length)
     }
-    fn buffer(&self) -> &[char] {
+    fn buffer(&self) -> &[u16] {
         self.inner.buffer()
     }
-    fn buffer_mut(&mut self) -> &mut [char] {
+    fn buffer_mut(&mut self) -> &mut [u16] {
         self.inner.buffer_mut()
     }
-    fn resize_buffer(&mut self, new_size: usize) -> &mut [char] {
+    fn resize_buffer(&mut self, new_size: usize) -> &mut [u16] {
         self.inner.resize_buffer(new_size)
     }
     fn set_length(&mut self, length: usize) {
@@ -145,7 +144,7 @@ impl CharTermAttribute for ICUCollatedTermAttributeImpl {
     fn length(&self) -> usize {
         self.inner.length()
     }
-    fn char_at(&self, index: usize) -> char {
+    fn char_at(&self, index: usize) -> u16 {
         self.inner.char_at(index)
     }
     fn sub_sequence(&self, start: usize, end: usize) -> String {
@@ -157,7 +156,7 @@ impl CharTermAttribute for ICUCollatedTermAttributeImpl {
     fn append_string_range(&mut self, s: Option<&str>, start: usize, end: usize) {
         self.inner.append_string_range(s, start, end)
     }
-    fn append_char(&mut self, c: char) {
+    fn append_char(&mut self, c: u16) {
         self.inner.append_char(c)
     }
     fn append_char_term_attribute(&mut self, term_att: Option<&dyn CharTermAttribute>) {
@@ -170,12 +169,11 @@ impl TermToBytesRefAttribute for ICUCollatedTermAttributeImpl {
     /// `collator.getRawCollationKey(toString(), key)`, then the key's bytes,
     /// offset 0, length `key.size`.
     fn get_bytes_ref(&self) -> BytesRef {
-        let mut units = Vec::new();
-        term_to_utf16(&self.inner.buffer()[..self.inner.length()], &mut units);
+        let units = &self.inner.buffer()[..self.inner.length()];
         let mut key = self.key.lock().unwrap_or_else(PoisonError::into_inner);
         let filled = self
             .collator
-            .get_raw_collation_key(Some(&units), Some(std::mem::take(&mut *key)))
+            .get_raw_collation_key(Some(units), Some(std::mem::take(&mut *key)))
             .expect("INVARIANT: a non-null source yields the key");
         let size = filled.size.max(0) as usize;
         let bytes: Vec<u8> = filled

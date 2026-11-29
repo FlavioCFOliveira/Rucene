@@ -27,8 +27,6 @@ use rucene::analysis::{
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::{AttributeFactory, AttributeSource};
 
-use crate::jdk::character::utf16_to_term_chars;
-
 /// Equivalent to the private `PathHierarchyTokenizer.DEFAULT_BUFFER_SIZE`.
 const DEFAULT_BUFFER_SIZE: i32 = 1024;
 
@@ -52,12 +50,10 @@ pub(crate) fn read_unit(input: &mut dyn CharReader) -> Result<i32> {
 /// `PathHierarchyTokenizer` adds to `Tokenizer`.
 ///
 /// **Divergence from Lucene 10.5.0.** Java appends the units it reads to the
-/// term's `char[]` and keeps the previous token in a `StringBuilder`;
-/// `rucene`'s term buffer holds `char`s, so the token is built as UTF-16
-/// units here (`term`, `result_token`) and decoded into the term when it is
-/// emitted, an unpaired surrogate becoming U+FFFD
-/// (`jdk::character::utf16_to_term_chars`). Lengths and offsets count UTF-16
-/// units, as Java's do.
+/// term's `char[]` and keeps the previous token in a `StringBuilder`; the
+/// token is built here in this logic's own buffers (`term`, `result_token`)
+/// and copied into the term when it is emitted. Lengths and offsets count
+/// UTF-16 units, as Java's do.
 #[derive(Debug)]
 pub struct PathHierarchyTokenizerLogic {
     delimiter: u16,
@@ -76,11 +72,11 @@ impl PathHierarchyTokenizerLogic {
     /// Sets the term and offsets of the token, `term[..length]`, at
     /// `start_position`.
     fn emit(&self, source: &AttributeSource, input: &dyn CharReader, length: i32) {
-        let chars = utf16_to_term_chars(&self.term[..length as usize]);
+        let chars: &[u16] = &self.term[..length as usize];
         source
             .get_attribute_interface_mut::<dyn CharTermAttribute>()
             .expect("INVARIANT: the constructor added the CharTermAttribute")
-            .copy_buffer(&chars, 0, chars.len());
+            .copy_buffer(chars, 0, chars.len());
         let start = Tokenizer::<Self>::correct_offset_of(Some(input), self.start_position);
         let end = Tokenizer::<Self>::correct_offset_of(Some(input), self.start_position + length);
         source

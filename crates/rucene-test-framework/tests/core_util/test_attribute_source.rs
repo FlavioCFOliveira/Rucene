@@ -50,7 +50,7 @@ fn term(src: &AttributeSource) -> String {
     let term_att = src
         .get_attribute_interface::<dyn CharTermAttribute>()
         .expect("CharTermAttribute");
-    term_att.buffer()[..term_att.length()].iter().collect()
+    term_att.term_string()
 }
 
 /// `typeAtt.type()` of the source's `TypeAttribute`.

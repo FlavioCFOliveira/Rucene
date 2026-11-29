@@ -50,7 +50,7 @@ impl FilteringTokenFilterLogic for DateRecognizerFilterLogic {
             let term_att = source
                 .get_attribute_interface::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            term_att.buffer()[..term_att.length()].iter().collect()
+            term_att.term_string()
         };
         // This term is not a date when it does not parse.
         Ok(self.date_format.parse(&term)?.is_ok())

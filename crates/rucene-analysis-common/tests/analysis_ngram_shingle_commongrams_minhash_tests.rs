@@ -33,10 +33,10 @@
 //!
 //! **Declared divergence met (`TestMinHashFilter.testTokenStream1`).** The
 //! second expected min-hash term holds the unit `0xDE0B`, an unpaired low
-//! surrogate. Rucene's `CharTermAttribute` holds `char`s, so the port's
-//! `MinHashFilterLogic` emits U+FFFD for it (the divergence declared on
-//! `MinHashFilterLogic`, rmp #459); the assertion compares against that
-//! replacement and is marked at the point.
+//! surrogate. The term buffer keeps it, and the term's Rust `String` (the
+//! form the assertions compare) renders it as U+FFFD (the `String`
+//! divergence declared on `rucene::analysis::CharTermAttribute`); the
+//! assertion compares against that replacement and is marked at the point.
 
 mod support;
 
@@ -4587,8 +4587,8 @@ fn mh_test_token_stream_single_input() -> Result<()> {
 fn mh_test_token_stream1() -> Result<()> {
     // Java's second hash is `new String(new char[] {36347, 63457, 43013,
     // 56843, 52284, 34231, 57934, 42302})`: 56843 (0xDE0B) is an unpaired low
-    // surrogate, which Rucene's `char` term buffer holds as U+FFFD (the
-    // divergence declared on `MinHashFilterLogic`, rmp #459).
+    // surrogate, which the term's Rust `String` renders as U+FFFD (the
+    // `String` divergence declared on `CharTermAttribute`).
     let second: String = [36347u16, 63457, 43013]
         .iter()
         .map(|&u| char::from_u32(u32::from(u)).expect("BMP"))

@@ -639,5 +639,5 @@ pub fn term(ts: &dyn TokenStream) -> String {
         .attribute_source()
         .get_attribute_interface::<dyn CharTermAttribute>()
         .expect("getAttribute(CharTermAttribute.class)");
-    a.buffer()[..a.length()].iter().collect()
+    a.term_string()
 }

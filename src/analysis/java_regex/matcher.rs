@@ -19,19 +19,13 @@ use crate::error::{LuceneError, Result};
 
 use super::{JavaPattern, Precheck};
 
-/// Whether the characters of `needle` occur, contiguous, in `haystack`.
-fn contains_chars(haystack: &[char], needle: &str) -> bool {
-    let mut chars = needle.chars();
-    let Some(first) = chars.next() else {
-        return true;
-    };
-    let rest = chars.as_str();
-    haystack.iter().enumerate().any(|(i, &c)| {
-        c == first && {
-            let mut tail = haystack[i + 1..].iter();
-            rest.chars().all(|n| tail.next() == Some(&n))
-        }
-    })
+/// Whether the UTF-16 units of `needle` occur in `haystack`.
+fn contains_units(haystack: &[u16], needle: &str) -> bool {
+    let needle: Vec<u16> = needle.encode_utf16().collect();
+    needle.is_empty()
+        || haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 /// The class of the exceptions `start`, `end` and `group` throw for a group
@@ -159,38 +153,6 @@ impl JavaMatcher {
         self.byte_of_unit.push(self.haystack.len());
     }
 
-    /// Installs the UTF-16 encoding of `input` as the text, with its engine
-    /// view: the state [`set_text`](Self::set_text) builds from those units,
-    /// built in one pass over the characters. A character sequence holds no
-    /// unpaired surrogate, so each character is its own engine character.
-    fn set_text_chars(&mut self, input: &[char]) {
-        self.text.clear();
-        self.haystack.clear();
-        self.byte_of_unit.clear();
-        self.ascii = input.iter().all(char::is_ascii);
-        if self.ascii {
-            self.text.extend(input.iter().map(|&c| c as u16));
-            self.haystack.extend(input);
-            return;
-        }
-        for &c in input {
-            let byte = self.haystack.len();
-            self.haystack.push(c);
-            let code_point = c as u32;
-            if code_point < 0x1_0000 {
-                self.text.push(code_point as u16);
-                self.byte_of_unit.push(byte);
-            } else {
-                let offset = code_point - 0x1_0000;
-                self.text.push(0xD800 | (offset >> 10) as u16);
-                self.text.push(0xDC00 | (offset & 0x3FF) as u16);
-                self.byte_of_unit.push(byte);
-                self.byte_of_unit.push(byte + 1);
-            }
-        }
-        self.byte_of_unit.push(self.haystack.len());
-    }
-
     /// The UTF-16 index whose character starts at byte `byte` of the
     /// haystack (a match bound is always one).
     fn unit_of_byte(&self, byte: usize) -> i32 {
@@ -242,27 +204,10 @@ impl JavaMatcher {
         self.reset()
     }
 
-    /// Resets this matcher with a new input sequence of characters.
-    ///
-    /// Equivalent to `Matcher.reset(CharSequence)` for a sequence held as
-    /// Rust `char`s, such as the buffer of `rucene`'s `CharTermAttribute`
-    /// (in Java a `CharSequence` of UTF-16 units): the text is the UTF-16
-    /// encoding of `input`, and the matcher's state is the one
-    /// [`reset_input`](Self::reset_input) of those units leaves.
-    pub fn reset_input_chars(&mut self, input: &[char]) -> &mut Self {
-        // PERF: the text and the engine's haystack are built in one pass
-        // over the characters, where encoding them to UTF-16 first (in the
-        // caller), copying the units into the text and rebuilding the
-        // haystack from them cost three passes and a buffer per caller, on
-        // every token of every `PatternReplaceFilter` (task #546, round 4).
-        self.set_text_chars(input);
-        self.reset()
-    }
-
     /// Whether [`find`](Self::find) can succeed right after
-    /// [`reset_input_chars`](Self::reset_input_chars)`(input)`: false only
-    /// when it cannot, decided on the characters themselves, before any of
-    /// the matcher's input is built. The matcher's state is not changed.
+    /// [`reset_input`](Self::reset_input)`(input)`: false only when it
+    /// cannot, decided on the UTF-16 units themselves, before any of the
+    /// matcher's input is built. The matcher's state is not changed.
     ///
     /// The answer is the pattern's literal pre-check (see
     /// `JavaPattern::may_match_from`): when every match must contain one
@@ -272,11 +217,10 @@ impl JavaMatcher {
     /// No JDK counterpart: Java's `Matcher` reads its `CharSequence` in
     /// place, so a failing `reset` and `find` build nothing; this lets a
     /// caller skip the port's input build in the same case.
-    pub fn may_find_in_chars(&self, input: &[char]) -> bool {
+    pub fn may_find_in_chars(&self, input: &[u16]) -> bool {
         match self.pattern.precheck() {
-            // The literal's UTF-8 bytes occur in the haystack (the UTF-8 of
-            // `input`) exactly where its characters occur in `input`.
-            Some(Precheck::Literal(literal)) => contains_chars(input, literal),
+            // A match of the literal is a run of its UTF-16 units in `input`.
+            Some(Precheck::Literal(literal)) => contains_units(input, literal),
             _ => true,
         }
     }
@@ -708,91 +652,6 @@ mod tests {
         )
     }
 
-    /// `reset_input_chars` of a character sequence leaves the state
-    /// `reset_input` of its UTF-16 units leaves (text, engine view, offset
-    /// table, groups), on a matcher reused across inputs of every kind, and
-    /// `find`, `replaceAll` and `replaceFirst` then answer the same.
-    #[test]
-    fn reset_input_chars_equals_reset_input_of_the_units() {
-        let samples = [
-            "",
-            "a",
-            "acoes",
-            "accoes",
-            "oes",
-            "paes",
-            "anzois",
-            "ações",
-            "x😀oes",
-            "😀",
-            "a😀b😀",
-            "oesoes",
-            "ÿĀoes",
-            "\u{10FFFF}oes\u{FFFF}",
-            "\r\n",
-            "oes\n",
-            "pães",
-            "aes",
-            "ois",
-        ];
-        for (regex, replacement) in [
-            ("oes$", "ões"),
-            ("aes$", "ães"),
-            ("ois$", "óis"),
-            ("(o)(e)?s", "$2$1"),
-            (".", "-"),
-            ("", "_"),
-        ] {
-            let pattern = JavaPattern::compile(regex, 0).expect("valid pattern");
-            let mut by_chars = pattern.matcher(&[]);
-            let mut by_units = pattern.matcher(&[]);
-            for sample in samples {
-                let chars: Vec<char> = sample.chars().collect();
-                let units: Vec<u16> = sample.encode_utf16().collect();
-                by_chars.reset_input_chars(&chars);
-                by_units.reset_input(&units);
-                assert_eq!(
-                    state(&by_chars),
-                    state(&by_units),
-                    "{regex:?} over {sample:?}"
-                );
-                assert_eq!(
-                    by_chars.find(),
-                    by_units.find(),
-                    "{regex:?} over {sample:?}"
-                );
-                assert_eq!(
-                    state(&by_chars),
-                    state(&by_units),
-                    "{regex:?} over {sample:?}"
-                );
-                assert_eq!(
-                    by_chars
-                        .replace_all(replacement)
-                        .expect("valid replacement"),
-                    by_units
-                        .replace_all(replacement)
-                        .expect("valid replacement"),
-                    "{regex:?} over {sample:?}"
-                );
-                assert_eq!(
-                    by_chars
-                        .replace_first(replacement)
-                        .expect("valid replacement"),
-                    by_units
-                        .replace_first(replacement)
-                        .expect("valid replacement"),
-                    "{regex:?} over {sample:?}"
-                );
-                assert_eq!(
-                    state(&by_chars),
-                    state(&by_units),
-                    "{regex:?} over {sample:?}"
-                );
-            }
-        }
-    }
-
     /// `may_find_in_chars` answers as the pattern's pre-check over the
     /// haystack from the start, and when it answers false, `find` after
     /// `reset_input_chars` fails; it leaves the matcher's state unchanged.
@@ -835,7 +694,7 @@ mod tests {
             literals += usize::from(literal);
             let mut m = pattern.matcher(&[]);
             for sample in samples {
-                let chars: Vec<char> = sample.chars().collect();
+                let chars: Vec<u16> = sample.encode_utf16().collect();
                 let before = state(&m);
                 let may = m.may_find_in_chars(&chars);
                 assert_eq!(state(&m), before, "{regex:?} over {sample:?}");
@@ -851,7 +710,7 @@ mod tests {
                     // Undecided without a haystack: may match.
                     assert!(may, "{regex:?} over {sample:?}");
                 }
-                m.reset_input_chars(&chars);
+                m.reset_input(&chars);
                 let found = m.find();
                 if !may {
                     assert!(!found, "{regex:?} over {sample:?}");

@@ -311,10 +311,10 @@ impl TokenFilterLogic for SynonymFilter {
         }
         let c = self.term_att.char_term().buffer()[0];
         // `Character.isDigit(c)`: the tokens of this test are ASCII.
-        if c.is_ascii_digit() {
+        if (u16::from(b'0')..=u16::from(b'9')).contains(&c) {
             self.pos_incr_att
                 .pos_inc_mut()
-                .set_position_increment(c as i32 - '0' as i32);
+                .set_position_increment(i32::from(c) - i32::from(b'0'));
         }
         if self.first {
             // set payload on first position only

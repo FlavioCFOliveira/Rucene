@@ -69,16 +69,16 @@ impl Foldings {
 pub static ALL_FOLDINGS: LazyLock<BTreeSet<Foldings>> =
     LazyLock::new(|| Foldings::values().into_iter().collect());
 
-const AA: char = '\u{00C5}'; // Å
-const AA_LOWER: char = '\u{00E5}'; // å
-const AE: char = '\u{00C6}'; // Æ
-const AE_LOWER: char = '\u{00E6}'; // æ
-const AE_SE: char = '\u{00C4}'; // Ä
-const AE_SE_LOWER: char = '\u{00E4}'; // ä
-const OE: char = '\u{00D8}'; // Ø
-const OE_LOWER: char = '\u{00F8}'; // ø
-const OE_SE: char = '\u{00D6}'; // Ö
-const OE_SE_LOWER: char = '\u{00F6}'; // ö
+const AA: u16 = 0x00C5; // Å
+const AA_LOWER: u16 = 0x00E5; // å
+const AE: u16 = 0x00C6; // Æ
+const AE_LOWER: u16 = 0x00E6; // æ
+const AE_SE: u16 = 0x00C4; // Ä
+const AE_SE_LOWER: u16 = 0x00E4; // ä
+const OE: u16 = 0x00D8; // Ø
+const OE_LOWER: u16 = 0x00F8; // ø
+const OE_SE: u16 = 0x00D6; // Ö
+const OE_SE_LOWER: u16 = 0x00F6; // ö
 
 impl ScandinavianNormalizer {
     /// Create the instance, while choosing which foldings to apply. This may
@@ -92,10 +92,9 @@ impl ScandinavianNormalizer {
     /// Takes the original buffer and length as input. Modifies the buffer in
     /// place and returns new length.
     ///
-    /// Equivalent to `ScandinavianNormalizer.processToken(char[], int)`; the
-    /// buffer holds `char`s (every character compared is in the BMP, so the
-    /// result is Java's).
-    pub fn process_token(&self, buffer: &mut [char], length: usize) -> usize {
+    /// Equivalent to `ScandinavianNormalizer.processToken(char[], int)`, over
+    /// UTF-16 units.
+    pub fn process_token(&self, buffer: &mut [u16], length: usize) -> usize {
         let mut length = length;
         let has = |folding: Foldings| self.foldings.contains(&folding);
         let mut i = 0;
@@ -110,33 +109,39 @@ impl ScandinavianNormalizer {
                 buffer[i] = OE;
             } else if length - 1 > i {
                 let next = buffer[i + 1];
-                if buffer[i] == 'a'
-                    && (has(Foldings::AA) && (next == 'a' || next == 'A')
-                        || has(Foldings::AO) && (next == 'o' || next == 'O'))
+                if buffer[i] == b'a' as u16
+                    && (has(Foldings::AA) && (next == b'a' as u16 || next == b'A' as u16)
+                        || has(Foldings::AO) && (next == b'o' as u16 || next == b'O' as u16))
                 {
                     length = StemmerUtil::delete(buffer, i + 1, length);
                     buffer[i] = AA_LOWER;
-                } else if buffer[i] == 'A'
-                    && (has(Foldings::AA) && (next == 'a' || next == 'A')
-                        || has(Foldings::AO) && (next == 'o' || next == 'O'))
+                } else if buffer[i] == b'A' as u16
+                    && (has(Foldings::AA) && (next == b'a' as u16 || next == b'A' as u16)
+                        || has(Foldings::AO) && (next == b'o' as u16 || next == b'O' as u16))
                 {
                     length = StemmerUtil::delete(buffer, i + 1, length);
                     buffer[i] = AA;
-                } else if buffer[i] == 'a' && has(Foldings::AE) && (next == 'e' || next == 'E') {
+                } else if buffer[i] == b'a' as u16
+                    && has(Foldings::AE)
+                    && (next == b'e' as u16 || next == b'E' as u16)
+                {
                     length = StemmerUtil::delete(buffer, i + 1, length);
                     buffer[i] = AE_LOWER;
-                } else if buffer[i] == 'A' && has(Foldings::AE) && (next == 'e' || next == 'E') {
+                } else if buffer[i] == b'A' as u16
+                    && has(Foldings::AE)
+                    && (next == b'e' as u16 || next == b'E' as u16)
+                {
                     length = StemmerUtil::delete(buffer, i + 1, length);
                     buffer[i] = AE;
-                } else if buffer[i] == 'o'
-                    && (has(Foldings::OE) && (next == 'e' || next == 'E')
-                        || has(Foldings::OO) && (next == 'o' || next == 'O'))
+                } else if buffer[i] == b'o' as u16
+                    && (has(Foldings::OE) && (next == b'e' as u16 || next == b'E' as u16)
+                        || has(Foldings::OO) && (next == b'o' as u16 || next == b'O' as u16))
                 {
                     length = StemmerUtil::delete(buffer, i + 1, length);
                     buffer[i] = OE_LOWER;
-                } else if buffer[i] == 'O'
-                    && (has(Foldings::OE) && (next == 'e' || next == 'E')
-                        || has(Foldings::OO) && (next == 'o' || next == 'O'))
+                } else if buffer[i] == b'O' as u16
+                    && (has(Foldings::OE) && (next == b'e' as u16 || next == b'E' as u16)
+                        || has(Foldings::OO) && (next == b'o' as u16 || next == b'O' as u16))
                 {
                     length = StemmerUtil::delete(buffer, i + 1, length);
                     buffer[i] = OE;

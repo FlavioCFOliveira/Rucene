@@ -560,7 +560,7 @@ mod tests {
             .attribute_source()
             .get_attribute_interface::<dyn CharTermAttribute>()
             .expect("added at construction");
-        term_att.buffer()[..term_att.length()].iter().collect()
+        term_att.term_string()
     }
 
     /// #594: `Token.toString()` is `attSource.toString()`

@@ -244,7 +244,7 @@ fn consume(ts: &mut dyn TokenStream, out: &mut String) -> Result<()> {
             let term = src
                 .get_attribute_interface::<dyn CharTermAttribute>()
                 .expect("added above");
-            term.buffer()[..term.length()].iter().collect()
+            term.term_string()
         };
         let token_type = src
             .get_attribute_interface::<dyn TypeAttribute>()

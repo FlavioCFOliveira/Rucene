@@ -1425,7 +1425,7 @@ fn walk(g: &mut rucene::analysis::graph_token_filter::GraphTokenFilter) -> Resul
             .attribute_source()
             .get_attribute_interface::<dyn rucene::analysis::CharTermAttribute>()
             .unwrap();
-        units(&t.buffer()[..t.length()].iter().collect::<String>())
+        units(&t.term_string())
     };
     let mut sb = String::new();
     g.reset()?;

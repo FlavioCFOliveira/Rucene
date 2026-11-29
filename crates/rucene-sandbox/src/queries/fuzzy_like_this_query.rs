@@ -239,7 +239,7 @@ impl FuzzyLikeThisQuery {
                         .attribute_source()
                         .get_attribute_interface::<dyn CharTermAttribute>()
                         .expect("INVARIANT: CharTermAttribute was added above");
-                    term_att.buffer()[..term_att.length()].iter().collect()
+                    term_att.term_string()
                 };
                 if !processed_terms.contains(&term) {
                     processed_terms.insert(term.clone());

@@ -306,6 +306,58 @@ pub trait LeafCollector {
         stream.for_each(&mut consumer)
     }
 
+    /// Internal hook: the per-document loop of
+    /// `BooleanScorer.scoreWindowSingleScorer` (`BooleanScorer.java:284-289`),
+    /// run by the collector itself. Not part of Lucene's API; not meant to be
+    /// overridden.
+    ///
+    /// ```java
+    /// for (; doc < end; doc = it.nextDoc()) {
+    ///   if (acceptDocs == null || acceptDocs.get(doc)) {
+    ///     collector.collect(doc);
+    ///   }
+    /// }
+    /// ```
+    ///
+    /// Starting on `doc`, it calls [`collect`](Self::collect) for every
+    /// document of `scorer`'s iterator below `end` that `accept_docs`
+    /// accepts, and returns the first document at or past `end`. The calls
+    /// are exactly Java's: one `collect(doc)` per accepted document, in
+    /// order, with the scorer positioned on it.
+    ///
+    /// **Internal deviation from Lucene 10.5.0 (user decision P1, sprint 21).**
+    /// Java's loop sits in `BooleanScorer`; its call to `collect` is
+    /// monomorphic and the JIT inlines it. In Rust that call is a dynamic
+    /// call per document. This default method is compiled once per collector
+    /// type, so inside it `collect` is a static, inlinable call: the window
+    /// pays one dynamic call instead of one per document. Behaviour, call
+    /// order and arguments are unchanged.
+    ///
+    /// # Errors
+    ///
+    /// As [`collect`](Self::collect), and any I/O error raised while
+    /// advancing the iterator.
+    #[doc(hidden)]
+    fn collect_single_scorer_window(
+        &mut self,
+        scorer: &mut dyn crate::search::scorer::Scorer,
+        accept_docs: Option<&dyn crate::util::Bits>,
+        mut doc: i32,
+        end: i32,
+    ) -> CollectionResult<i32> {
+        // PERF: `self.collect` is statically dispatched here (see the doc).
+        while doc < end {
+            if accept_docs.is_none_or(|bits| bits.get(doc as usize)) {
+                self.collect(
+                    doc,
+                    &mut crate::search::scorer::ScorerAsScorable::new(&mut *scorer),
+                )?;
+            }
+            doc = scorer.iterator().next_doc()?;
+        }
+        Ok(doc)
+    }
+
     /// Optionally returns an iterator over competitive documents.
     ///
     /// Equivalent to `LeafCollector.competitiveIterator()`, which returns

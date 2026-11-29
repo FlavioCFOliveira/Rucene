@@ -18,7 +18,6 @@
 //! A filter that replaces regular expression matches in each token, ported
 //! from `org.apache.lucene.analysis.pattern.PatternReplaceFilter`.
 
-use rucene::analysis::character_utils::set_term_utf16;
 use rucene::analysis::java_regex::{JavaMatcher, JavaPattern};
 use rucene::analysis::{
     AttributeHandle, CharTermAttribute, TokenFilter, TokenFilterLogic, TokenStream,
@@ -70,7 +69,7 @@ impl TokenFilterLogic for PatternReplaceFilterLogic {
             if !self.m.may_find_in_chars(chars) {
                 return Ok(true);
             }
-            self.m.reset_input_chars(chars);
+            self.m.reset_input(chars);
         }
         if self.m.find() {
             // replaceAll/replaceFirst will reset() this previous find.
@@ -80,7 +79,8 @@ impl TokenFilterLogic for PatternReplaceFilterLogic {
                 self.m.replace_first(&self.replacement)?
             };
             // `termAtt.setEmpty().append(transformed)` (`PatternReplaceFilter.java:67`).
-            set_term_utf16(&mut *self.term_att.borrow_mut(), &transformed);
+            let mut term_att = self.term_att.borrow_mut();
+            term_att.copy_buffer(&transformed, 0, transformed.len());
         }
 
         Ok(true)

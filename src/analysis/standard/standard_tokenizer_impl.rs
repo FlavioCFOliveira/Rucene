@@ -213,20 +213,13 @@ impl StandardTokenizerImpl {
     /// (rmp #679, devirtualisation fast path).
     #[inline]
     pub(crate) fn get_text_into<T: CharTermAttribute + ?Sized>(&self, t: &mut T) {
-        // Java copies `zzBuffer` straight into the term
-        // (`StandardTokenizerImpl.java:723-725`: `t.copyBuffer(zzBuffer,
-        // zzStartRead, zzMarkedPos-zzStartRead)`). The port's term holds
-        // `char`s, so the code units are decoded straight into the term's
-        // buffer, sized for the units as Java's `copyBuffer` sizes it.
-        // PERF: one pass and no intermediate buffer, as Java's one copy.
-        let units = &self.zz_buffer[self.zz_start_read..self.zz_marked_pos];
-        let buffer = t.resize_buffer(units.len());
-        let mut length = 0;
-        for c in char::decode_utf16(units.iter().copied()) {
-            buffer[length] = c.unwrap_or(char::REPLACEMENT_CHARACTER);
-            length += 1;
-        }
-        t.set_length(length);
+        // `t.copyBuffer(zzBuffer, zzStartRead, zzMarkedPos-zzStartRead)`
+        // (`StandardTokenizerImpl.java:723-725`).
+        t.copy_buffer(
+            &self.zz_buffer,
+            self.zz_start_read,
+            self.zz_marked_pos - self.zz_start_read,
+        );
     }
 
     /// Sets the scanner buffer size in chars.

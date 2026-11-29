@@ -468,7 +468,7 @@ impl TokenFilterLogic for WordTokenFilterLogic {
                 let t = source
                     .get_attribute_interface::<dyn CharTermAttribute>()
                     .expect("termAtt");
-                let term: String = t.buffer()[..t.length()].iter().collect();
+                let term: String = t.term_string();
                 (term, t.buffer()[0])
             };
             let mut ty = source
@@ -480,7 +480,9 @@ impl TokenFilterLogic for WordTokenFilterLogic {
                 }
             } else {
                 // `String.valueOf(Character.toUpperCase(termAtt.buffer()[0]))`
-                ty.set_type(first.to_uppercase().collect());
+                // `Character.toUpperCase(char)`, the simple mapping.
+                let upper = rucene_analysis_common::jdk::character::to_upper_case_unit(first);
+                ty.set_type(String::from_utf16_lossy(&[upper]));
             }
             Ok(true)
         } else {

@@ -28,8 +28,6 @@ use rucene::analysis::{
 use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 
-use crate::jdk::character::chars_to_utf16;
-
 /// The body of [`PatternTypingFilter`]: what Lucene's `PatternTypingFilter`
 /// adds to `TokenFilter`.
 #[derive(Debug)]
@@ -57,7 +55,9 @@ impl TokenFilterLogic for PatternTypingFilterLogic {
                 let term = source
                     .get_attribute_interface::<dyn CharTermAttribute>()
                     .expect("INVARIANT: the constructor added the CharTermAttribute");
-                chars_to_utf16(&term.buffer()[..term.length()])
+                // `matcher.reset(termAtt)`, over a copy of the term's units
+                // (the type attribute is set while the matcher reads them).
+                term.buffer()[..term.length()].to_vec()
             };
             for rule in &self.replacement_and_flag_by_pattern {
                 let mut matcher = rule.pattern().matcher(&units);

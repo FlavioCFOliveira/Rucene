@@ -237,7 +237,22 @@ fn region_matches_ci(text: &[u16], toffset: usize, other: &[u16]) -> bool {
     if toffset + len > text.len() {
         return false;
     }
-    let text_latin1 = is_latin1(text);
+    region_matches_ci_coded(text, is_latin1(text), toffset, other)
+}
+
+/// [`region_matches_ci`] for a `text` whose coder is known: `text_latin1`
+/// is `is_latin1(text)`, Java's `String.coder`, which a `String` holds and
+/// never recomputes.
+///
+/// PERF: a date parse compares its one text with every month and weekday
+/// name; the text's coder is computed once per parse
+/// (`CalendarBuilder::text_latin1`), not once per name.
+fn region_matches_ci_coded(text: &[u16], text_latin1: bool, toffset: usize, other: &[u16]) -> bool {
+    let len = other.len();
+    if toffset + len > text.len() {
+        return false;
+    }
+    debug_assert_eq!(text_latin1, is_latin1(text));
     let other_latin1 = is_latin1(other);
     if text_latin1 && other_latin1 {
         return (0..len).all(|i| latin1_equals_ignore_case(text[toffset + i], other[i]));
@@ -310,6 +325,9 @@ struct CalendarBuilder {
     field: [i32; 2 * (FIELD_COUNT + 1)],
     next_stamp: i32,
     max_field_index: i32,
+    /// Whether the parsed text is `LATIN1`-coded (Java's `String.coder` of
+    /// the text, computed once per parse; see `region_matches_ci_coded`).
+    text_latin1: bool,
 }
 
 /// `CalendarBuilder.MAX_FIELD`.
@@ -318,11 +336,12 @@ const UNSET: i32 = 0;
 const MINIMUM_USER_STAMP: i32 = 2;
 
 impl CalendarBuilder {
-    fn new() -> Self {
+    fn new(text_latin1: bool) -> Self {
         Self {
             field: [0; 2 * MAX_FIELD],
             next_stamp: MINIMUM_USER_STAMP,
             max_field_index: -1,
+            text_latin1,
         }
     }
 
@@ -1119,7 +1138,7 @@ impl SimpleDateFormat {
         let old_start = start;
         let text_length = text.len();
         let mut ambiguous_year = false;
-        let mut calb = CalendarBuilder::new();
+        let mut calb = CalendarBuilder::new(is_latin1(text));
         let lenient = calendar.is_lenient();
         for (i, element) in self.compiled.iter().enumerate() {
             match element {
@@ -1267,7 +1286,9 @@ impl SimpleDateFormat {
         let mut best_match: Option<usize> = None;
         for (i, name) in data.iter().enumerate().skip(first) {
             let length = name.len();
-            if length > best_match_length && region_matches_ci(text, start, name) {
+            if length > best_match_length
+                && region_matches_ci_coded(text, calb.text_latin1, start, name)
+            {
                 best_match = Some(i);
                 best_match_length = length;
             }
@@ -1294,7 +1315,7 @@ impl SimpleDateFormat {
         };
         if data.sorted {
             for (name, value) in &data.entries {
-                if region_matches_ci(text, start, name) {
+                if region_matches_ci_coded(text, calb.text_latin1, start, name) {
                     calb.set(field, *value);
                     return (start + name.len()) as i64;
                 }
@@ -1304,7 +1325,9 @@ impl SimpleDateFormat {
         let mut best: Option<&(Vec<u16>, i32)> = None;
         for entry in &data.entries {
             let length = entry.0.len();
-            if best.is_none_or(|b| length > b.0.len()) && region_matches_ci(text, start, &entry.0) {
+            if best.is_none_or(|b| length > b.0.len())
+                && region_matches_ci_coded(text, calb.text_latin1, start, &entry.0)
+            {
                 best = Some(entry);
             }
         }

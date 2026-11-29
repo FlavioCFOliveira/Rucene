@@ -28,8 +28,6 @@ use rucene::analysis::{
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::{AttributeSource, CapturedState};
 
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
-
 /// The default for minimal word length that gets decomposed
 ///
 /// Equivalent to `CompoundWordTokenFilterBase.DEFAULT_MIN_WORD_SIZE`.
@@ -75,7 +73,7 @@ impl CompoundTermView {
         let term = source
             .get_attribute_interface::<dyn CharTermAttribute>()
             .expect("INVARIANT: the constructor added the CharTermAttribute");
-        let buffer = chars_to_utf16(&term.buffer()[..term.length()]);
+        let buffer = term.buffer()[..term.length()].to_vec();
         drop(term);
         let offset = source
             .get_attribute_interface::<dyn OffsetAttribute>()
@@ -256,8 +254,8 @@ impl<S: CompoundWordTokenFilterBaseSubclass> TokenFilterLogic for CompoundWordTo
                     .get_attribute_interface_mut::<dyn CharTermAttribute>()
                     .expect("INVARIANT: the constructor added the CharTermAttribute");
                 term.set_empty();
-                let chars = utf16_to_term_chars(&token.txt);
-                term.copy_buffer(&chars, 0, chars.len());
+                let chars: &[u16] = &token.txt;
+                term.copy_buffer(chars, 0, chars.len());
             }
             source
                 .get_attribute_interface_mut::<dyn OffsetAttribute>()

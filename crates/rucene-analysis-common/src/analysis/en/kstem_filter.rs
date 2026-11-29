@@ -25,7 +25,6 @@ use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 
 use super::kstemmer::{KStemmer, StemResult};
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
 
 /// The body of [`KStemFilter`]: what Lucene's `KStemFilter` adds to
 /// `TokenFilter`.
@@ -57,15 +56,15 @@ impl TokenFilterLogic for KStemFilterLogic {
             let mut term_attribute = source
                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            let term = chars_to_utf16(&term_attribute.buffer()[..term_attribute.length()]);
+            let term = term_attribute.buffer()[..term_attribute.length()].to_vec();
             let len = term.len();
             if self.stemmer.stem(&term, len) {
                 term_attribute.set_empty();
                 match self.stemmer.as_char_sequence() {
                     StemResult::Root(root) => term_attribute.append_string(Some(root)),
                     StemResult::Word(word) => {
-                        let chars = utf16_to_term_chars(word);
-                        term_attribute.copy_buffer(&chars, 0, chars.len());
+                        let chars: &[u16] = word;
+                        term_attribute.copy_buffer(chars, 0, chars.len());
                     }
                 }
             }
