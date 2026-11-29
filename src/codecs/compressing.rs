@@ -796,6 +796,32 @@ impl Lz4WithPresetDictDecompressor {
 /// logical position. The arena is checked open when the bytes are taken
 /// (`segmentSliceOrNull`); the mapping itself is reference-counted, so a read
 /// can never touch unmapped memory.
+/// `LZ4.decompress(input, len, dest, 0)` over an [`IndexInput`]: the
+/// memory-mapped bytes from the input's file pointer are read directly through
+/// a [`MappedDataInput`] when the input lends them, otherwise every read goes
+/// through the input. The decompressed bytes, the returned offset, the input's
+/// final file pointer and every error are those of
+/// [`Lz4::decompress`] over the input itself.
+pub(crate) fn lz4_decompress_index_input(
+    input: &mut dyn IndexInput,
+    len: usize,
+    dest: &mut [u8],
+) -> Result<usize> {
+    let Some((segment, base)) = MappedDataInput::segment_of(input) else {
+        return Lz4::decompress(input, len, dest, 0);
+    };
+    let mut mapped = MappedDataInput::new(segment.bytes(), base, input);
+    let outcome = Lz4::decompress_with(
+        &mut mapped,
+        len,
+        dest,
+        0,
+        <MappedDataInput<'_> as Lz4Window>::lz4_window,
+    );
+    let finished = mapped.finish();
+    outcome.and_then(|end| finished.map(|()| end))
+}
+
 /// An input [`Lz4::decompress_with`] can ask for its unread bytes, so that
 /// short literal runs are copied in one fixed 16-byte move.
 trait Lz4Window: DataInput {

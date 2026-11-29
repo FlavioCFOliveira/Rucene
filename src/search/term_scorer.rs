@@ -167,6 +167,7 @@ impl Iteration {
         }
     }
 
+    #[inline]
     fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
         match self {
             // PERF: `iterator = this.postingsEnum` (`TermScorer.java:48`): the
@@ -308,10 +309,21 @@ impl Scorer for TermScorer {
         Some(self)
     }
 
+    /// The mutable counterpart of [`as_any`](Self::as_any): the
+    /// single-scorer window loop of `BooleanScorer` iterates a `TermScorer`
+    /// through its concrete type (see
+    /// `LeafCollector::collect_single_scorer_window`).
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
     fn doc_id(&self) -> i32 {
         self.iteration.doc_id()
     }
 
+    // PERF: inlined into the window loop that hoists the iterator
+    // (`BooleanScorer.java:281`).
+    #[inline]
     fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
         self.iteration.iterator()
     }

@@ -97,6 +97,13 @@ pub trait Cell: Send + Sync + fmt::Display + fmt::Debug + Any {
     /// This cell as `Any`, for the casts Java writes (`(LegacyCell) c`).
     fn as_any(&self) -> &dyn Any;
 
+    /// `this` as a mutable [`Any`], for the trees' `readCell` into a cell
+    /// they hold exclusively; `None` for a cell type that is never read into.
+    #[doc(hidden)]
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        None
+    }
+
     /// `this instanceof CellCanPrune ? (CellCanPrune) this : null`.
     fn as_cell_can_prune(&self) -> Option<&dyn CellCanPrune> {
         None

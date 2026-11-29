@@ -1497,6 +1497,39 @@ pub struct DefaultIndexingChain {
     ///
     /// Equivalent to `IndexingChain.parentPf`.
     parent_pf: Option<usize>,
+    /// The analyzer, info stream and similarity every document uses, read
+    /// from the configuration once, when the chain is built.
+    ///
+    /// Equivalent to `IndexingChain.infoStream` (`IndexingChain.java:132`)
+    /// and to the `similarity`, `infoStream` and `analyzer` each `PerField`
+    /// takes from the configuration when it is created
+    /// (`IndexingChain.java:1460-1465`); the configuration's values are fixed
+    /// for the life of the chain, so one read serves every field. Taken out
+    /// of the chain for the duration of a document (`None` meanwhile).
+    doc_services: Option<DocServices>,
+}
+
+/// See [`DefaultIndexingChain::doc_services`].
+struct DocServices {
+    analyzer: Option<Arc<dyn Analyzer>>,
+    info_stream: Arc<dyn InfoStream>,
+    similarity: Arc<dyn Similarity>,
+}
+
+impl std::fmt::Debug for DocServices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DocServices")
+    }
+}
+
+impl DocServices {
+    fn of(config: &LiveIndexWriterConfig) -> Self {
+        Self {
+            analyzer: config.analyzer_arc(),
+            info_stream: config.info_stream(),
+            similarity: config.similarity(),
+        }
+    }
 }
 
 impl DefaultIndexingChain {
@@ -1510,7 +1543,9 @@ impl DefaultIndexingChain {
             .parent_field()
             .map(|name| NumericDocValuesField::new(&name, -1));
         let owned_standard = OwnedChainSlot::default();
+        let doc_services = Some(DocServices::of(&config));
         Self {
+            doc_services,
             owned_standard,
             scratch: SharedIndexingScratch::new(Arc::clone(&bytes_used)),
             terms_writer: FreqProxTermsWriter::new(Arc::clone(&bytes_used)),
@@ -4590,9 +4625,13 @@ impl DefaultIndexingChain {
         panicked: &mut Option<Box<dyn std::any::Any + Send>>,
         fields: &mut Vec<usize>,
         doc_fields: &mut Vec<usize>,
+        services: &DocServices,
     ) -> Result<()> {
-        let analyzer = self.config.analyzer_arc();
-        let info_stream = self.config.info_stream();
+        // PERF: the chain's cached services (see `doc_services`), where every
+        // document read three `RwLock`-guarded settings and cloned three
+        // shared `Arc`s.
+        let analyzer = &services.analyzer;
+        let info_stream = &services.info_stream;
         let field_gen = self.next_field_gen;
         self.next_field_gen += 1;
         // `fields` first holds the unique fields of the document whose
@@ -4913,7 +4952,7 @@ impl DefaultIndexingChain {
             // records that the field stores payloads, which the field infos
             // must carry into the segment, and
             // `TermVectorsConsumerPerField.finish` queues the field's vector.
-            let similarity = self.config.similarity();
+            let similarity = &services.similarity;
             for &index in fields.iter() {
                 // `PerField.finish(docID)` computes the norm *before*
                 // `termsHashPerField.finish()` (`IndexingChain.java:1853-1870`).
@@ -5252,6 +5291,10 @@ impl IndexingChain for DefaultIndexingChain {
         let mut doc_fields = std::mem::take(&mut self.doc_fields);
         fields.clear();
         doc_fields.clear();
+        let services = self
+            .doc_services
+            .take()
+            .unwrap_or_else(|| DocServices::of(&self.config));
         let outcome = self.process_document_body(
             doc_id,
             doc,
@@ -5260,7 +5303,9 @@ impl IndexingChain for DefaultIndexingChain {
             &mut panicked,
             &mut fields,
             &mut doc_fields,
+            &services,
         );
+        self.doc_services = Some(services);
         self.fields = fields;
         self.doc_fields = doc_fields;
         if let Some(payload) = panicked {

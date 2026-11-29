@@ -20,7 +20,7 @@
 
 use std::any::Any;
 use std::fmt;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, LazyLock, Weak};
 
 use rucene::error::{LuceneError, Result};
 use rucene::util::java_fmt::DecimalFormat;
@@ -465,7 +465,7 @@ impl LegacyPrefixTree for QuadPrefixTree {
 #[derive(Debug)]
 pub struct QuadCell {
     tree: Arc<QuadPrefixTree>,
-    state: Mutex<LegacyCellState>,
+    state: LegacyCellState,
 }
 
 impl QuadCell {
@@ -484,7 +484,7 @@ impl QuadCell {
         legacy_cell::read_leaf_adjust_state(&mut state, tree.base.max_levels);
         Arc::new(QuadCell {
             tree: Arc::clone(tree),
-            state: Mutex::new(state),
+            state,
         })
     }
 
@@ -499,27 +499,15 @@ impl QuadCell {
         cell
     }
 
-    /// `concat(BytesRef source, byte b)`.
-    pub(crate) fn concat(source: &BytesRef, b: u8) -> BytesRef {
-        // +2 for new char + potential leaf
-        let mut buffer = vec![0u8; source.length + 2];
-        buffer[..source.length]
-            .copy_from_slice(&source.bytes[source.offset..source.offset + source.length]);
-        let mut target = BytesRef::new(buffer);
-        target.length = source.length;
-        target.bytes[target.length] = b;
-        target.length += 1;
-        target
-    }
-
     /// `makeShape()`.
     fn make_shape(&self) -> Arc<dyn Rectangle> {
-        let token = self.get_token_bytes_no_leaf(None);
+        // PERF: `getTokenBytesNoLeaf(null)` is a view of the cell's bytes in
+        // Java; the bytes are read in place instead of copied.
+        let token = self.state.token();
         let t = &self.tree;
         let mut xmin = t.xmin;
         let mut ymin = t.ymin;
-        for i in 0..token.length {
-            let c = token.bytes[token.offset + i];
+        for (i, &c) in token.iter().enumerate() {
             match c {
                 b'A' => ymin += t.level_h[i],
                 b'B' => {
@@ -531,7 +519,7 @@ impl QuadCell {
                 _ => panic!("java.lang.RuntimeException: unexpected char: {}", c as i8),
             }
         }
-        let len = token.length;
+        let len = token.len();
         let (width, height) = if len > 0 {
             (t.level_w[len - 1], t.level_h[len - 1])
         } else {
@@ -552,15 +540,19 @@ impl fmt::Display for QuadCell {
 }
 
 impl LegacyCell for QuadCell {
-    fn state(&self) -> MutexGuard<'_, LegacyCellState> {
-        legacy_cell::lock(&self.state)
+    fn state(&self) -> &LegacyCellState {
+        &self.state
+    }
+
+    fn state_mut(&mut self) -> &mut LegacyCellState {
+        &mut self.state
     }
 
     fn get_max_levels(&self) -> i32 {
         self.tree.base.max_levels
     }
 
-    fn read_cell_shared(&self, shared: &Arc<[u8]>, off: usize, len: usize) {
+    fn read_cell_shared(&mut self, shared: &Arc<[u8]>, off: usize, len: usize) {
         // `readCell` and `readLeafAdjust` are `LegacyCell`'s.
         legacy_cell::legacy_read_cell_shared_default(self, shared, off, len);
     }
@@ -570,12 +562,21 @@ impl LegacyCell for QuadCell {
     }
 
     fn get_sub_cells(&self) -> Vec<CellRef> {
-        let source = self.get_token_bytes_no_leaf(None);
+        // `new QuadCell(concat(source, b), null)` for each of `A`..`D`:
+        // `concat` allocates `source.length + 2` bytes holding the source
+        // bytes and `b`. PERF: each array is built straight into the shared
+        // array the cell keeps (one allocation instead of a scratch array
+        // copied into it); its bytes, offset and length are `concat`'s.
+        let source = self.state.token();
+        let sub_cell = |b: u8| -> CellRef {
+            let bytes: Arc<[u8]> = source.iter().copied().chain([b, 0]).collect();
+            QuadCell::new(&self.tree, bytes, 0, source.len() + 1)
+        };
         vec![
-            QuadCell::from_bytes_ref(&self.tree, &QuadCell::concat(&source, b'A'), None),
-            QuadCell::from_bytes_ref(&self.tree, &QuadCell::concat(&source, b'B'), None),
-            QuadCell::from_bytes_ref(&self.tree, &QuadCell::concat(&source, b'C'), None),
-            QuadCell::from_bytes_ref(&self.tree, &QuadCell::concat(&source, b'D'), None),
+            sub_cell(b'A'),
+            sub_cell(b'B'),
+            sub_cell(b'C'),
+            sub_cell(b'D'),
         ]
     }
 }
@@ -598,16 +599,11 @@ impl Cell for QuadCell {
     }
 
     fn get_level(&self) -> i32 {
-        self.state().b_len as i32
+        self.state.b_len as i32
     }
 
     fn get_shape(&self) -> Arc<dyn Shape> {
-        if let Some(shape) = &self.state().shape {
-            return Arc::clone(shape);
-        }
-        let shape: Arc<dyn Shape> = self.make_shape();
-        self.state().shape = Some(Arc::clone(&shape));
-        shape
+        self.state.shape_or_init(|| self.make_shape())
     }
 
     fn is_prefix_of(&self, c: &dyn Cell) -> bool {

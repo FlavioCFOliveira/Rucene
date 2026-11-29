@@ -262,7 +262,7 @@ impl IntersectTermsEnumFrame {
             Err(e) => return Err(corrupt_from_by_code(e, &*terms_in)),
         };
         let n = java_read_len(num_suffix_bytes, self.suffix_bytes.len())?;
-        compression_alg.read(terms_in, &mut self.suffix_bytes, n)?;
+        compression_alg.read_index_input(terms_in, &mut self.suffix_bytes, n)?;
         self.suffixes_pos = 0;
         self.suffixes_limit = n;
 

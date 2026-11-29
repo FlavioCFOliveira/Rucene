@@ -29,7 +29,9 @@ use spatial4j::shape::shape::Shape;
 use crate::prefix::tree::cell::CellRef;
 use crate::prefix::tree::cell_iterator::{CellIterator, ListCellIterator};
 use crate::prefix::tree::filter_cell_iterator::FilterCellIterator;
-use crate::prefix::tree::legacy_cell::{as_legacy_cell, legacy_token_bytes_shared};
+use crate::prefix::tree::legacy_cell::{
+    as_legacy_cell, as_legacy_cell_mut, legacy_token_bytes_shared,
+};
 use crate::prefix::tree::spatial_prefix_tree::{default_get_tree_cell_iterator, SpatialPrefixTree};
 
 /// Equivalent to `org.apache.lucene.spatial.prefix.tree.LegacyPrefixTree`
@@ -69,13 +71,26 @@ pub(crate) fn legacy_get_distance_for_level<T: LegacyPrefixTree + ?Sized>(
 }
 
 /// The body of `LegacyPrefixTree.readCell(BytesRef term, Cell scratch)`.
+///
+/// **Divergence from Lucene 10.5.0.** Java reads into `scratch` in place
+/// even when other references to it exist. `readCell` takes the cell
+/// exclusively here (see [`LegacyCell::read_cell`]); the callers' scratch
+/// cells are unshared, and a scratch that is still referenced elsewhere is
+/// left as it is and a new world cell is read instead, so those references
+/// keep the cell they hold.
+///
+/// [`LegacyCell::read_cell`]: crate::prefix::tree::legacy_cell::LegacyCell::read_cell
 pub(crate) fn legacy_read_cell<T: LegacyPrefixTree + ?Sized>(
     tree: &T,
     term: &BytesRef,
     scratch: Option<CellRef>,
 ) -> CellRef {
-    let cell = scratch.unwrap_or_else(|| tree.get_world_cell());
-    as_legacy_cell(&*cell).read_cell(term);
+    let mut cell = scratch
+        .filter(|c| Arc::strong_count(c) == 1 && Arc::weak_count(c) == 0)
+        .unwrap_or_else(|| tree.get_world_cell());
+    let exclusive =
+        Arc::get_mut(&mut cell).expect("INVARIANT: a new or unshared cell is held exclusively");
+    as_legacy_cell_mut(exclusive).read_cell(term);
     cell
 }
 
@@ -106,8 +121,10 @@ pub(crate) fn legacy_get_tree_cell_iterator<T: LegacyPrefixTree + ?Sized>(
     for i in 1..detail_level {
         // `fullBytes.length = i; readCell(fullBytes, null)`, as
         // `legacy_read_cell` (a new world cell, read from `fullBytes`).
-        let parent_cell = tree.get_world_cell();
-        as_legacy_cell(&*parent_cell).read_cell_shared(&full_bytes, offset, i as usize);
+        let mut parent_cell = tree.get_world_cell();
+        let exclusive =
+            Arc::get_mut(&mut parent_cell).expect("INVARIANT: a new world cell is unshared");
+        as_legacy_cell_mut(exclusive).read_cell_shared(&full_bytes, offset, i as usize);
         cells.push(parent_cell);
     }
     cells.push(cell);

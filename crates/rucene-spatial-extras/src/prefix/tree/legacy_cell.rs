@@ -18,7 +18,8 @@
 //! The types declared in `LegacyCell.java`, of the Java package
 //! `org.apache.lucene.spatial.prefix.tree`.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use rucene::util::BytesRef;
 use spatial4j::shape::point::Point;
@@ -40,7 +41,16 @@ pub(crate) const LEAF_BYTE: u8 = b'+';
 /// The fields of `LegacyCell`. A `LegacyCell` doesn't share state for
 /// `getNextLevelCells()`, and the legacy trees assume this in their
 /// simplify-tree logic.
-#[derive(Debug, Clone, Default)]
+///
+/// Java's fields are plain fields of a plain object, read and written
+/// without synchronisation. A cell is shared by reference here as in Java
+/// (an iterator keeps the cell it returns), so the fields Java writes on a
+/// shared cell — `isLeaf` (`setLeaf`), `shapeRel` (`setShapeRel`) and the
+/// cached `shape` — are single-word cells read and written with relaxed
+/// ordering, Java's plain-field semantics, and need no lock. The bytes are
+/// rewritten only by `readCell`, which takes the cell exclusively
+/// ([`LegacyCell::read_cell`]).
+#[derive(Debug, Default)]
 pub struct LegacyCellState {
     /// `bytes`: generally bigger to potentially hold a leaf. Shared, as
     /// Java's cells share the array they are read from (`readCell`,
@@ -51,11 +61,11 @@ pub struct LegacyCellState {
     /// `b_len`: doesn't reflect leaf; same as `getLevel()`.
     pub b_len: usize,
     /// `isLeaf`.
-    pub is_leaf: bool,
-    /// `shapeRel`.
-    pub shape_rel: Option<SpatialRelation>,
+    is_leaf: AtomicBool,
+    /// `shapeRel`: `0` for `null`, else `1 +` the relation's ordinal.
+    shape_rel: AtomicU8,
     /// `shape`: cached.
-    pub shape: Option<Arc<dyn Shape>>,
+    shape: OnceLock<Arc<dyn Shape>>,
 }
 
 impl LegacyCellState {
@@ -65,19 +75,67 @@ impl LegacyCellState {
             bytes: bytes.into(),
             b_off: off,
             b_len: len,
-            is_leaf: false,
-            shape_rel: None,
-            shape: None,
+            is_leaf: AtomicBool::new(false),
+            shape_rel: AtomicU8::new(0),
+            shape: OnceLock::new(),
         }
     }
-}
 
-/// The lock of a cell's mutable state.
-pub(crate) type StateCell = Mutex<LegacyCellState>;
+    /// `isLeaf`.
+    #[inline]
+    pub fn is_leaf(&self) -> bool {
+        self.is_leaf.load(Ordering::Relaxed)
+    }
 
-/// Locks a cell state; a poisoned lock is recovered (its data stays valid).
-pub(crate) fn lock(state: &StateCell) -> MutexGuard<'_, LegacyCellState> {
-    state.lock().unwrap_or_else(|e| e.into_inner())
+    /// `isLeaf = leaf`.
+    #[inline]
+    pub fn set_is_leaf(&self, leaf: bool) {
+        self.is_leaf.store(leaf, Ordering::Relaxed);
+    }
+
+    /// `shapeRel`.
+    #[inline]
+    pub fn shape_rel(&self) -> Option<SpatialRelation> {
+        match self.shape_rel.load(Ordering::Relaxed) {
+            0 => None,
+            1 => Some(SpatialRelation::Within),
+            2 => Some(SpatialRelation::Contains),
+            3 => Some(SpatialRelation::Disjoint),
+            _ => Some(SpatialRelation::Intersects),
+        }
+    }
+
+    /// `shapeRel = rel`.
+    #[inline]
+    pub fn set_shape_rel(&self, rel: Option<SpatialRelation>) {
+        let code = match rel {
+            None => 0,
+            Some(SpatialRelation::Within) => 1,
+            Some(SpatialRelation::Contains) => 2,
+            Some(SpatialRelation::Disjoint) => 3,
+            Some(SpatialRelation::Intersects) => 4,
+        };
+        self.shape_rel.store(code, Ordering::Relaxed);
+    }
+
+    /// `if (shape == null) shape = make(); return shape;`: the cached shape,
+    /// made on first use.
+    #[inline]
+    pub fn shape_or_init(&self, make: impl FnOnce() -> Arc<dyn Shape>) -> Arc<dyn Shape> {
+        Arc::clone(self.shape.get_or_init(make))
+    }
+
+    /// `shape = null`, for `readCell`.
+    #[inline]
+    pub(crate) fn clear_shape(&mut self) {
+        self.shape = OnceLock::new();
+    }
+
+    /// The cell's bytes, `bytes[b_off..b_off + b_len]`.
+    #[inline]
+    pub fn token(&self) -> &[u8] {
+        &self.bytes[self.b_off..self.b_off + self.b_len]
+    }
 }
 
 /// Equivalent to `org.apache.lucene.spatial.prefix.tree.LegacyCell`
@@ -91,7 +149,10 @@ pub(crate) fn lock(state: &StateCell) -> MutexGuard<'_, LegacyCellState> {
 /// which the subclasses' [`Cell`] implementations call.
 pub trait LegacyCell: CellCanPrune {
     /// The `LegacyCell` fields.
-    fn state(&self) -> MutexGuard<'_, LegacyCellState>;
+    fn state(&self) -> &LegacyCellState;
+
+    /// The `LegacyCell` fields, for `readCell`.
+    fn state_mut(&mut self) -> &mut LegacyCellState;
 
     /// `getMaxLevels()`.
     fn get_max_levels(&self) -> i32;
@@ -102,7 +163,13 @@ pub trait LegacyCell: CellCanPrune {
     }
 
     /// `readCell(BytesRef bytes)`.
-    fn read_cell(&self, bytes: &BytesRef) {
+    ///
+    /// **Divergence from Lucene 10.5.0.** Java rewrites the fields of a cell
+    /// that may be referenced elsewhere; here `readCell` takes the cell
+    /// exclusively, which every caller has: the trees read into a cell they
+    /// just made or into the caller's unshared scratch cell (see
+    /// `legacy_prefix_tree::legacy_read_cell`).
+    fn read_cell(&mut self, bytes: &BytesRef) {
         legacy_read_cell(self, bytes);
     }
 
@@ -112,7 +179,7 @@ pub trait LegacyCell: CellCanPrune {
     /// [`read_cell`](Self::read_cell), so that a subclass's override runs;
     /// a cell whose `readCell` is `LegacyCell`'s keeps the shared array.
     #[doc(hidden)]
-    fn read_cell_shared(&self, shared: &Arc<[u8]>, off: usize, len: usize) {
+    fn read_cell_shared(&mut self, shared: &Arc<[u8]>, off: usize, len: usize) {
         let mut bytes = BytesRef::new(shared.to_vec());
         bytes.offset = off;
         bytes.length = len;
@@ -120,7 +187,7 @@ pub trait LegacyCell: CellCanPrune {
     }
 
     /// `readLeafAdjust()`.
-    fn read_leaf_adjust(&self) {
+    fn read_leaf_adjust(&mut self) {
         legacy_read_leaf_adjust(self);
     }
 
@@ -152,60 +219,84 @@ pub(crate) fn as_legacy_cell(c: &dyn Cell) -> &dyn LegacyCell {
     panic!("java.lang.ClassCastException: {c:?} cannot be cast to class org.apache.lucene.spatial.prefix.tree.LegacyCell")
 }
 
-/// The body of `LegacyCell.readCell(BytesRef bytes)`.
-pub fn legacy_read_cell<C: LegacyCell + ?Sized>(cell: &C, bytes: &BytesRef) {
-    {
-        let mut s = cell.state();
-        set_read_cell_fields(
-            &mut s,
-            Arc::from(bytes.bytes.as_slice()),
-            bytes.offset,
-            bytes.length,
-        );
+/// `(LegacyCell) c` for a cell held exclusively, for `readCell`.
+///
+/// # Panics
+///
+/// `java.lang.ClassCastException` for another cell type.
+pub(crate) fn as_legacy_cell_mut(c: &mut dyn Cell) -> &mut dyn LegacyCell {
+    let any = c.as_any();
+    let (quad, packed, gh) = (
+        any.is::<QuadCell>(),
+        any.is::<PackedQuadCell>(),
+        any.is::<GhCell>(),
+    );
+    if !(quad || packed || gh) {
+        panic!("java.lang.ClassCastException: {c:?} cannot be cast to class org.apache.lucene.spatial.prefix.tree.LegacyCell")
     }
+    let any = c
+        .as_any_mut()
+        .expect("INVARIANT: the legacy cells answer as_any_mut");
+    if quad {
+        any.downcast_mut::<QuadCell>().expect("checked")
+    } else if packed {
+        any.downcast_mut::<PackedQuadCell>().expect("checked")
+    } else {
+        any.downcast_mut::<GhCell>().expect("checked")
+    }
+}
+
+/// The body of `LegacyCell.readCell(BytesRef bytes)`.
+pub fn legacy_read_cell<C: LegacyCell + ?Sized>(cell: &mut C, bytes: &BytesRef) {
+    set_read_cell_fields(
+        cell.state_mut(),
+        Arc::from(bytes.bytes.as_slice()),
+        bytes.offset,
+        bytes.length,
+    );
     cell.read_leaf_adjust();
 }
 
 /// The body of `LegacyCell.readCell(BytesRef bytes)` for a cell whose
-/// `readLeafAdjust()` is `LegacyCell`'s, keeping the `shared` array: the
-/// fields and the leaf adjustment are set under one lock of the state.
+/// `readLeafAdjust()` is `LegacyCell`'s, keeping the `shared` array.
 pub(crate) fn legacy_read_cell_shared_default<C: LegacyCell + ?Sized>(
-    cell: &C,
+    cell: &mut C,
     shared: &Arc<[u8]>,
     off: usize,
     len: usize,
 ) {
     let max_levels = cell.get_max_levels();
-    let mut s = cell.state();
-    set_read_cell_fields(&mut s, Arc::clone(shared), off, len);
-    read_leaf_adjust_state(&mut s, max_levels);
+    let s = cell.state_mut();
+    set_read_cell_fields(s, Arc::clone(shared), off, len);
+    read_leaf_adjust_state(s, max_levels);
 }
 
 /// The field assignments of `LegacyCell.readCell(BytesRef bytes)`.
 fn set_read_cell_fields(s: &mut LegacyCellState, bytes: Arc<[u8]>, off: usize, len: usize) {
-    s.shape_rel = None;
-    s.shape = None;
+    s.set_shape_rel(None);
+    s.clear_shape();
     s.bytes = bytes;
     s.b_off = off;
     s.b_len = len as i16 as u16 as usize; // (short) bytes.length
 }
 
 /// The body of `LegacyCell.readLeafAdjust()`.
-pub fn legacy_read_leaf_adjust<C: LegacyCell + ?Sized>(cell: &C) {
+pub fn legacy_read_leaf_adjust<C: LegacyCell + ?Sized>(cell: &mut C) {
     let max_levels = cell.get_max_levels();
-    read_leaf_adjust_state(&mut cell.state(), max_levels);
+    read_leaf_adjust_state(cell.state_mut(), max_levels);
 }
 
-/// The body of `LegacyCell.readLeafAdjust()` over the cell's locked state,
-/// for the grid's `max_levels`.
+/// The body of `LegacyCell.readLeafAdjust()` over the cell's fields, for
+/// the grid's `max_levels`.
 pub(crate) fn read_leaf_adjust_state(s: &mut LegacyCellState, max_levels: i32) {
-    s.is_leaf = s.b_len > 0 && s.bytes[s.b_off + s.b_len - 1] == LEAF_BYTE;
-    if s.is_leaf {
+    let mut is_leaf = s.b_len > 0 && s.bytes[s.b_off + s.b_len - 1] == LEAF_BYTE;
+    if is_leaf {
         s.b_len -= 1;
     }
     if s.b_len as i32 == max_levels {
-        s.is_leaf = true;
+        is_leaf = true;
     }
+    s.set_is_leaf(is_leaf);
 }
 
 /// `getTokenBytesNoLeaf(null)` as Java returns it, `new BytesRef(bytes,
@@ -221,13 +312,9 @@ pub fn legacy_get_token_bytes_with_leaf<C: LegacyCell + ?Sized>(
     result: Option<BytesRef>,
 ) -> BytesRef {
     let max_levels = cell.get_max_levels();
-    // `getTokenBytesNoLeaf(result)`, `isLeaf` and `getLevel()` under one
-    // lock of the state.
-    let (mut result, is_leaf, level) = {
-        let s = cell.state();
-        let result = token_bytes_no_leaf_state(&s, result);
-        (result, s.is_leaf, s.b_len as i32)
-    };
+    let s = cell.state();
+    let mut result = token_bytes_no_leaf_state(s, result);
+    let (is_leaf, level) = (s.is_leaf(), s.b_len as i32);
     if !is_leaf || level == max_levels {
         return result;
     }
@@ -247,11 +334,11 @@ pub fn legacy_get_token_bytes_no_leaf<C: LegacyCell + ?Sized>(
     cell: &C,
     result: Option<BytesRef>,
 ) -> BytesRef {
-    token_bytes_no_leaf_state(&cell.state(), result)
+    token_bytes_no_leaf_state(cell.state(), result)
 }
 
 /// The body of `LegacyCell.getTokenBytesNoLeaf(BytesRef result)` over the
-/// cell's locked state.
+/// cell's fields.
 fn token_bytes_no_leaf_state(s: &LegacyCellState, result: Option<BytesRef>) -> BytesRef {
     let mut result = result.unwrap_or_else(|| BytesRef::new(Vec::new()));
     result.bytes.clear();
@@ -283,10 +370,9 @@ pub fn legacy_get_next_level_cells<C: LegacyCell + ?Sized>(
 /// The body of `LegacyCell.isPrefixOf(Cell c)`. Note: this only works when
 /// each level uses a whole number of bytes.
 pub fn legacy_is_prefix_of<C: LegacyCell + ?Sized>(this: &C, c: &dyn Cell) -> bool {
-    let cell = as_legacy_cell(c);
-    let (o_bytes, o_off, o_len) = legacy_token_bytes_shared(cell);
+    let o = as_legacy_cell(c).state();
     let s = this.state();
-    slice_equals(&o_bytes, o_off, o_len, &s.bytes, s.b_off, s.b_len)
+    slice_equals(&o.bytes, o.b_off, o.b_len, &s.bytes, s.b_off, s.b_len)
 }
 
 fn slice_equals(
@@ -315,10 +401,9 @@ fn slice_equals(
 
 /// The body of `LegacyCell.compareToNoLeaf(Cell fromCell)`.
 pub fn legacy_compare_to_no_leaf<C: LegacyCell + ?Sized>(this: &C, from_cell: &dyn Cell) -> i32 {
-    let b = as_legacy_cell(from_cell);
-    let (b_bytes, b_off, b_len) = legacy_token_bytes_shared(b);
+    let b = as_legacy_cell(from_cell).state();
     let s = this.state();
-    compare(&s.bytes, s.b_off, s.b_len, &b_bytes, b_off, b_len)
+    compare(&s.bytes, s.b_off, s.b_len, &b.bytes, b.b_off, b.b_len)
 }
 
 /// `LegacyCell.compare(byte[] aBytes, int aUpto, int a_length, byte[] bBytes,
@@ -374,19 +459,19 @@ pub fn legacy_to_string<C: LegacyCell + ?Sized>(this: &C) -> String {
 macro_rules! legacy_cell_common {
     () => {
         fn get_shape_rel(&self) -> Option<spatial4j::shape::spatial_relation::SpatialRelation> {
-            $crate::prefix::tree::legacy_cell::LegacyCell::state(self).shape_rel
+            $crate::prefix::tree::legacy_cell::LegacyCell::state(self).shape_rel()
         }
 
         fn set_shape_rel(&self, rel: Option<spatial4j::shape::spatial_relation::SpatialRelation>) {
-            $crate::prefix::tree::legacy_cell::LegacyCell::state(self).shape_rel = rel;
+            $crate::prefix::tree::legacy_cell::LegacyCell::state(self).set_shape_rel(rel);
         }
 
         fn is_leaf(&self) -> bool {
-            $crate::prefix::tree::legacy_cell::LegacyCell::state(self).is_leaf
+            $crate::prefix::tree::legacy_cell::LegacyCell::state(self).is_leaf()
         }
 
         fn set_leaf(&self) {
-            $crate::prefix::tree::legacy_cell::LegacyCell::state(self).is_leaf = true;
+            $crate::prefix::tree::legacy_cell::LegacyCell::state(self).set_is_leaf(true);
         }
 
         fn get_next_level_cells(
@@ -406,6 +491,10 @@ macro_rules! legacy_cell_common {
 
         fn as_any(&self) -> &dyn std::any::Any {
             self
+        }
+
+        fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+            Some(self)
         }
 
         fn as_cell_can_prune(

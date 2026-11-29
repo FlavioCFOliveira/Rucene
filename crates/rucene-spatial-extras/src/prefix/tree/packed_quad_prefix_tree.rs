@@ -21,7 +21,7 @@
 use std::any::Any;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Weak};
 
 use rucene::error::{LuceneError, Result};
 use rucene::util::BytesRef;
@@ -35,7 +35,7 @@ use spatial4j::shape::spatial_relation::SpatialRelation;
 use crate::prefix::tree::cell::{Cell, CellRef};
 use crate::prefix::tree::cell_can_prune::CellCanPrune;
 use crate::prefix::tree::cell_iterator::{CellIterator, CellIteratorBase};
-use crate::prefix::tree::legacy_cell::{self, LegacyCell, LegacyCellState};
+use crate::prefix::tree::legacy_cell::{LegacyCell, LegacyCellState};
 use crate::prefix::tree::legacy_prefix_tree::{self, LegacyPrefixTree};
 use crate::prefix::tree::quad_prefix_tree::QuadPrefixTree;
 use crate::prefix::tree::spatial_prefix_tree::{SpatialPrefixTree, SpatialPrefixTreeBase};
@@ -345,14 +345,24 @@ impl SpatialPrefixTree for PackedQuadPrefixTree {
         PackedQuadCell::new_arc(&self.me(), 0x0)
     }
 
+    /// `readCell(BytesRef term, Cell scratch)`.
+    ///
+    /// **Divergence from Lucene 10.5.0.** As
+    /// `legacy_prefix_tree::legacy_read_cell`: a scratch cell still
+    /// referenced elsewhere is left as it is and a new world cell is read.
     fn read_cell(&self, term: &BytesRef, scratch: Option<CellRef>) -> CellRef {
-        let cell = scratch.unwrap_or_else(|| self.get_world_cell());
-        let packed = cell
-            .as_any()
-            .downcast_ref::<PackedQuadCell>()
-            .unwrap_or_else(|| {
-                panic!("java.lang.ClassCastException: {cell:?} cannot be cast to PackedQuadCell")
-            });
+        let mut cell = scratch
+            .filter(|c| Arc::strong_count(c) == 1 && Arc::weak_count(c) == 0)
+            .unwrap_or_else(|| self.get_world_cell());
+        let exclusive =
+            Arc::get_mut(&mut cell).expect("INVARIANT: a new or unshared cell is held exclusively");
+        if !exclusive.as_any().is::<PackedQuadCell>() {
+            panic!("java.lang.ClassCastException: {exclusive:?} cannot be cast to PackedQuadCell");
+        }
+        let packed = exclusive
+            .as_any_mut()
+            .and_then(|any| any.downcast_mut::<PackedQuadCell>())
+            .expect("checked");
         packed.read_cell(term);
         cell
     }
@@ -393,7 +403,7 @@ impl LegacyPrefixTree for PackedQuadPrefixTree {
 #[derive(Debug)]
 pub struct PackedQuadCell {
     tree: Arc<PackedQuadPrefixTree>,
-    state: Mutex<LegacyCellState>,
+    state: LegacyCellState,
     /// `term`.
     term: AtomicI64,
 }
@@ -421,9 +431,9 @@ impl PackedQuadCell {
     fn build(tree: &Arc<PackedQuadPrefixTree>, term: i64) -> PackedQuadCell {
         let mut bytes = vec![0u8; 8];
         long_to_byte_array(term, &mut bytes);
-        let cell = PackedQuadCell {
+        let mut cell = PackedQuadCell {
             tree: Arc::clone(tree),
-            state: Mutex::new(LegacyCellState::new(bytes, 0, 8)),
+            state: LegacyCellState::new(bytes, 0, 8),
             term: AtomicI64::new(term),
         };
         cell.read_leaf_adjust();
@@ -442,7 +452,7 @@ impl PackedQuadCell {
         shape_rel: Option<SpatialRelation>,
     ) -> CellRef {
         let cell = Self::build(tree, term);
-        cell.state().shape_rel = shape_rel;
+        cell.state.set_shape_rel(shape_rel);
         Arc::new(cell)
     }
 
@@ -577,39 +587,41 @@ impl fmt::Display for PackedQuadCell {
 }
 
 impl LegacyCell for PackedQuadCell {
-    fn state(&self) -> MutexGuard<'_, LegacyCellState> {
-        legacy_cell::lock(&self.state)
+    fn state(&self) -> &LegacyCellState {
+        &self.state
+    }
+
+    fn state_mut(&mut self) -> &mut LegacyCellState {
+        &mut self.state
     }
 
     fn get_max_levels(&self) -> i32 {
         self.tree.max_levels()
     }
 
-    fn read_cell(&self, bytes: &BytesRef) {
-        {
-            let mut s = self.state();
-            s.shape_rel = None;
-            s.shape = None;
-            s.bytes = Arc::from(bytes.bytes.as_slice());
-            s.b_off = bytes.offset;
-            s.b_len = bytes.length as i16 as u16 as usize; // (short) bytes.length
-            self.term.store(
-                long_from_byte_array(&s.bytes, bytes.offset),
-                Ordering::Relaxed,
-            );
-        }
+    fn read_cell(&mut self, bytes: &BytesRef) {
+        let s = &mut self.state;
+        s.set_shape_rel(None);
+        s.clear_shape();
+        s.bytes = Arc::from(bytes.bytes.as_slice());
+        s.b_off = bytes.offset;
+        s.b_len = bytes.length as i16 as u16 as usize; // (short) bytes.length
+        self.term.store(
+            long_from_byte_array(&s.bytes, bytes.offset),
+            Ordering::Relaxed,
+        );
         self.read_leaf_adjust();
     }
 
-    fn read_leaf_adjust(&self) {
+    fn read_leaf_adjust(&mut self) {
         let level = self.get_level();
         let max_levels = self.get_max_levels();
         let term = self.term();
-        let mut s = self.state();
-        s.is_leaf = (0x1 & term) == 0x1;
+        let mut is_leaf = (0x1 & term) == 0x1;
         if level == max_levels {
-            s.is_leaf = true;
+            is_leaf = true;
         }
+        self.state.set_is_leaf(is_leaf);
     }
 
     fn get_sub_cell(&self, p: &dyn Point) -> CellRef {
@@ -671,12 +683,7 @@ impl Cell for PackedQuadCell {
 
     /// Inherited from `QuadCell.getShape()`, over this class's `makeShape()`.
     fn get_shape(&self) -> Arc<dyn Shape> {
-        if let Some(shape) = &self.state().shape {
-            return Arc::clone(shape);
-        }
-        let shape: Arc<dyn Shape> = self.make_shape();
-        self.state().shape = Some(Arc::clone(&shape));
-        shape
+        self.state.shape_or_init(|| self.make_shape())
     }
 
     fn is_prefix_of(&self, c: &dyn Cell) -> bool {

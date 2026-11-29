@@ -333,6 +333,12 @@ pub trait LeafCollector {
     /// pays one dynamic call instead of one per document. Behaviour, call
     /// order and arguments are unchanged.
     ///
+    /// When the scorer is a [`TermScorer`](crate::search::TermScorer), the
+    /// loop also hoists the iterator as Java's `it = w.iterator`
+    /// (`BooleanScorer.java:281`): `TermScorer::iterator` is then a static,
+    /// inlined call, leaving one dynamic `nextDoc` per document. The scorer
+    /// handed to `collect` is the same `TermScorer` either way.
+    ///
     /// # Errors
     ///
     /// As [`collect`](Self::collect), and any I/O error raised while
@@ -346,6 +352,23 @@ pub trait LeafCollector {
         end: i32,
     ) -> CollectionResult<i32> {
         // PERF: `self.collect` is statically dispatched here (see the doc).
+        // A `TermScorer` (found once per window) is iterated through its
+        // concrete type, so the per-document `iterator()` call is static.
+        if let Some(term) = scorer
+            .as_any_mut()
+            .and_then(|any| any.downcast_mut::<crate::search::TermScorer>())
+        {
+            while doc < end {
+                if accept_docs.is_none_or(|bits| bits.get(doc as usize)) {
+                    self.collect(
+                        doc,
+                        &mut crate::search::scorer::ScorerAsScorable::new(&mut *term),
+                    )?;
+                }
+                doc = crate::search::scorer::Scorer::iterator(term).next_doc()?;
+            }
+            return Ok(doc);
+        }
         while doc < end {
             if accept_docs.is_none_or(|bits| bits.get(doc as usize)) {
                 self.collect(
