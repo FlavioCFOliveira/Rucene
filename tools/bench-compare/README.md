@@ -15,6 +15,10 @@ Lucene's `getReuters` task does.
 tools/bench-compare/run.sh            # all: fetch (if missing), lucene, rucene, compare
 tools/bench-compare/run.sh fetch      # download + extract the dataset
 tools/bench-compare/run.sh addindexes-input   # build the input index of addIndexes.alg (Lucene)
+tools/bench-compare/run.sh enwiki-bz2         # make the real .bz2 of the enwiki dump (once)
+tools/bench-compare/run.sh reuters-lines      # build work/reuters.lines.txt (Lucene, once)
+tools/bench-compare/run.sh input-index ALG    # build the input index of highlighters-*, basicNRT (Lucene, once)
+tools/bench-compare/run.sh layout             # link the datasets where the .alg files read them
 tools/bench-compare/run.sh lucene     # run Lucene 10.5.0
 tools/bench-compare/run.sh rucene     # build (release) and run Rucene
 tools/bench-compare/run.sh compare    # print the table of the last two runs
@@ -38,8 +42,80 @@ Other environment variables:
 | `OUT_DIR` | `$BENCH_HOME/runs/latest` | where `lucene.out`, `rucene.out` and `compare.txt` go |
 | `RUCENE_BUILD` | `1` | `0` skips the release build and runs the existing binary |
 | `KILL_CAP` | `900` | wall-clock kill cap per engine run, in seconds |
+| `INPUT_CAP` | `3600` | kill cap of the one-off `input-index` build, in seconds |
+| `DATASETS` | `$BENCH_HOME/datasets` | where the external datasets were downloaded |
+| `KEEP_INDEX` | `0` | `1` keeps the index after a run (it is removed by default) |
 
 Each engine run also writes its process wall-clock seconds to `<engine>.out.wall`.
+For an algorithm that writes a line file (`line.file.out`), `<engine>.out.lineout`
+holds its size in bytes, line count and SHA-256; the file is then removed, as
+is the index (both are re-created by every run).
+
+## Dataset layout
+
+Lucene's `gradle run` uses `lucene/benchmark` as its working directory, and its
+download tasks (`gradle/datasets/external-datasets.gradle`) store every
+dataset under `work/`. Several `.alg` files still name the older ant layout
+(`temp/`, `work/geonames/`, `work/top100k-out/`). Both engines run with the
+working directory `$BENCH_HOME`; `layout` (also run before every engine run)
+links the files of `$DATASETS` at the paths the `.alg` files read:
+
+| Path under `$BENCH_HOME` | Source (`$DATASETS/...`) | Algorithms |
+|---|---|---|
+| `conf/` | `$LUCENE_SRC/lucene/benchmark/conf` | `highlighters-*` (`conf/query-terms.txt`), `basicNRT` |
+| `temp/enwiki-20070527-pages-articles.xml` | `enwiki-20070527-pages-articles.xml` (`getEnWiki`) | `wikipedia`, `wikipediaOneRound`, `wikipedia-flush-by-RAM`, `extractWikipedia`, `createLineFile` |
+| `temp/enwiki-20070527-pages-articles.xml.bz2` | `enwiki-20070527-pages-articles.xml.bz2` (`enwiki-bz2`) | `readContentSource`, `highlighters-*` |
+| `work/enwiki.random.lines.txt` | `enwiki.random.lines.txt` (`getEnWikiRandomLines`) | `basicNRT` |
+| `work/geonames/allCountries.txt` | `geonames_20130921_randomOrder_allCountries.txt` (`getGeoNames`) | `spatial` |
+| `work/top100k-out/top.{de,en,fr,uk}.wikipedia.words.txt` | `top100k/...` (`getTop100kWikiWordFiles`) | `collation` |
+| `work/reuters.lines.txt` | built by `reuters-lines` | `indexLineFile` |
+
+Links are file symlinks; a directory that `ContentSource.collectFiles` walks
+must not be a symlink (see below).
+
+* **enwiki-bz2** — `getEnWiki` downloads the `.zst` file under the name
+  `<name>.bz2` and decompresses it. `StreamUtils.inputStream` chooses the
+  BZip2 decoder by file extension, so Lucene fails on that file ("Stream is
+  not in the BZip2 format"). This command writes a real bzip2 file of the
+  decompressed XML (`bzip2 -9`, one stream: commons-compress'
+  `CompressorStreamFactory` does not decompress concatenated streams by
+  default), so both engines decompress the same bytes.
+* **reuters-lines** — `indexLineFile.alg` reads `work/reuters.lines.txt`,
+  which `createLineFile.alg` once produced from Reuters (in 10.5.0 that
+  `.alg` reads an enwiki dump at `/x/...`). The file is written once by
+  Lucene 10.5.0's `WriteLineDoc` over the 21578 Reuters documents
+  (`{ WriteLineDoc } : 21578`: `ReutersContentSource` ignores
+  `content.source.forever` and never ends).
+* **input-index ALG** — `highlighters-postings` and `highlighters-tv` run
+  their `"Populate"` block 0 times and search `<work.dir>/index`;
+  `basicNRT` opens an existing index (`OpenIndex` ... `RollbackIndex`).
+  The index is built once by Lucene 10.5.0 with the algorithm's own
+  properties: for `highlighters-*`, their `"Populate"` block (4 parallel
+  threads x 50000 documents of the `.bz2` dump); for `basicNRT`, every
+  document of its `docs.file`. It is never wiped by `lucene`/`rucene`.
+
+### Run-time property overrides
+
+Two `.alg` files name paths of their author's machine. The `.alg` is not
+edited: the engines run a derived copy, `$OUT_DIR/<alg>`, that holds the
+override lines right after the last property line (byTask's `Config` reads
+every line up to the last one holding `=` as properties, and a later
+assignment wins), so only the overridden keys change:
+
+| Algorithm | Override | Replaces |
+|---|---|---|
+| `createLineFile` | `docs.file=temp/enwiki-20070527-pages-articles.xml` | `/x/lucene/data/enwiki/enwiki-20110115-pages-articles.xml` (not published) |
+| `createLineFile` | `line.file.out=work/enwiki.out.txt` | `/x/tmp/enwiki.out.txt` |
+| `basicNRT` | `work.dir=work/wiki.lines` | `/x/lucene/wiki.5M` (index built by `input-index`) |
+| `basicNRT` | `docs.file=work/enwiki.random.lines.txt` | `/x/lucene/enwiki-20090306-lines-1k-fixed.txt` (not published) |
+| `basicNRT` | `file.query.maker.file=conf/query-terms.txt` | `queries.txt` (not shipped by Lucene; an empty query list fails `AbstractQueryMaker.nextQnum`) |
+
+### Algorithms that never end
+
+`facets.alg` and `tokenize.alg` exhaust (`: *`) a `ReutersContentSource`,
+which in Lucene 10.5.0 never throws `NoMoreDataException` and ignores
+`content.source.forever` (`ReutersContentSource.getNextDocData`). Both
+engines run them until `KILL_CAP`; compare their progress lines.
 
 ### compare.py
 
