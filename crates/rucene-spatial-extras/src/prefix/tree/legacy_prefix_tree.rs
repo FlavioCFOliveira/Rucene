@@ -29,7 +29,7 @@ use spatial4j::shape::shape::Shape;
 use crate::prefix::tree::cell::CellRef;
 use crate::prefix::tree::cell_iterator::{CellIterator, ListCellIterator};
 use crate::prefix::tree::filter_cell_iterator::FilterCellIterator;
-use crate::prefix::tree::legacy_cell::as_legacy_cell;
+use crate::prefix::tree::legacy_cell::{as_legacy_cell, legacy_token_bytes_shared};
 use crate::prefix::tree::spatial_prefix_tree::{default_get_tree_cell_iterator, SpatialPrefixTree};
 
 /// Equivalent to `org.apache.lucene.spatial.prefix.tree.LegacyPrefixTree`
@@ -98,12 +98,16 @@ pub(crate) fn legacy_get_tree_cell_iterator<T: LegacyPrefixTree + ?Sized>(
     // detailLevel, and create subcells from the bytesRef in a loop. This avoids an O(N^2) encode,
     // and we have O(N) instead.
     let cell = tree.get_cell(point, detail_level);
-    let mut full_bytes = cell.get_token_bytes_no_leaf(None);
+    // `cell.getTokenBytesNoLeaf(null)`: Java's BytesRef shares the cell's
+    // array, and so do the parent cells read from it.
+    let (full_bytes, offset, _) = legacy_token_bytes_shared(as_legacy_cell(&*cell));
     // fill in reverse order to be sorted
     let mut cells: Vec<CellRef> = Vec::with_capacity(detail_level.max(0) as usize);
     for i in 1..detail_level {
-        full_bytes.length = i as usize;
-        let parent_cell = tree.read_cell(&full_bytes, None);
+        // `fullBytes.length = i; readCell(fullBytes, null)`, as
+        // `legacy_read_cell` (a new world cell, read from `fullBytes`).
+        let parent_cell = tree.get_world_cell();
+        as_legacy_cell(&*parent_cell).read_cell_shared(&full_bytes, offset, i as usize);
         cells.push(parent_cell);
     }
     cells.push(cell);
@@ -111,4 +115,56 @@ pub(crate) fn legacy_get_tree_cell_iterator<T: LegacyPrefixTree + ?Sized>(
         Box::new(ListCellIterator::new(cells)),
         None,
     ))) // null filter
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rucene::util::BytesRef;
+    use spatial4j::context::spatial_context::SpatialContext;
+    use spatial4j::shape::shape::Shape;
+
+    use super::LegacyPrefixTree;
+    use crate::prefix::tree::quad_prefix_tree::QuadPrefixTree;
+    use crate::prefix::tree::spatial_prefix_tree::SpatialPrefixTree;
+
+    /// The parent cells `getTreeCellIterator` reads from the point cell's
+    /// shared array are the cells `readCell` reads from each prefix of its
+    /// bytes, as Java's loop reads them (`LegacyPrefixTree.java`
+    /// `getTreeCellIterator`), the point cell last.
+    #[test]
+    fn point_tree_cells_equal_cells_read_from_prefixes() {
+        let ctx = SpatialContext::geo();
+        let tree = QuadPrefixTree::new(Arc::clone(&ctx), 12);
+        let point = ctx.get_shape_factory().point_xy(-73.25, 41.5).unwrap();
+        for detail_level in [1, 2, 7, 12] {
+            let mut cells = tree
+                .get_tree_cell_iterator(Arc::clone(&point) as Arc<dyn Shape>, detail_level)
+                .unwrap();
+            let p = &*point;
+            let full = tree.get_cell(p, detail_level).get_token_bytes_no_leaf(None);
+            let mut level = 0;
+            while cells.has_next() {
+                let cell = cells.next();
+                level += 1;
+                let expected = if level == detail_level as usize {
+                    tree.get_cell(p, detail_level)
+                } else {
+                    let mut prefix = BytesRef::new(full.bytes.clone());
+                    prefix.length = level;
+                    tree.read_cell(&prefix, None)
+                };
+                assert_eq!(cell.get_level(), expected.get_level());
+                assert_eq!(cell.is_leaf(), expected.is_leaf());
+                assert_eq!(cell.get_shape_rel(), expected.get_shape_rel());
+                assert!(cell
+                    .get_token_bytes_with_leaf(None)
+                    .bytes_equals(&expected.get_token_bytes_with_leaf(None)));
+                assert!(cell.is_prefix_of(&*expected) && expected.is_prefix_of(&*cell));
+                assert_eq!(cell.compare_to_no_leaf(&*expected), 0);
+            }
+            assert_eq!(level, detail_level as usize);
+        }
+    }
 }

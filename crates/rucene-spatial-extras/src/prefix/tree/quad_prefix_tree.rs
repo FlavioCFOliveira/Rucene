@@ -20,7 +20,7 @@
 
 use std::any::Any;
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 
 use rucene::error::{LuceneError, Result};
 use rucene::util::java_fmt::DecimalFormat;
@@ -430,7 +430,9 @@ impl SpatialPrefixTree for QuadPrefixTree {
     }
 
     fn get_world_cell(&self) -> CellRef {
-        QuadCell::new(&self.me(), Vec::new(), 0, 0)
+        // `new QuadCell(BytesRef.EMPTY_BYTES, 0, 0)`: the shared empty array.
+        static EMPTY_BYTES: LazyLock<Arc<[u8]>> = LazyLock::new(|| Arc::from(Vec::new()));
+        QuadCell::new(&self.me(), Arc::clone(&EMPTY_BYTES), 0, 0)
     }
 
     fn read_cell(&self, term: &BytesRef, scratch: Option<CellRef>) -> CellRef {
@@ -472,16 +474,18 @@ impl QuadCell {
     #[allow(clippy::new_ret_no_self)]
     pub(crate) fn new(
         tree: &Arc<QuadPrefixTree>,
-        bytes: Vec<u8>,
+        bytes: impl Into<Arc<[u8]>>,
         off: usize,
         len: usize,
     ) -> CellRef {
-        let cell = QuadCell {
+        let mut state = LegacyCellState::new(bytes, off, len);
+        // `readLeafAdjust()` (`LegacyCell`'s; `QuadCell` does not override
+        // it), on the state before it is shared.
+        legacy_cell::read_leaf_adjust_state(&mut state, tree.base.max_levels);
+        Arc::new(QuadCell {
             tree: Arc::clone(tree),
-            state: Mutex::new(LegacyCellState::new(bytes, off, len)),
-        };
-        cell.read_leaf_adjust();
-        Arc::new(cell)
+            state: Mutex::new(state),
+        })
     }
 
     /// `QuadCell(BytesRef str, SpatialRelation shapeRel)`.
@@ -490,7 +494,7 @@ impl QuadCell {
         str: &BytesRef,
         shape_rel: Option<SpatialRelation>,
     ) -> CellRef {
-        let cell = QuadCell::new(tree, str.bytes.clone(), str.offset, str.length);
+        let cell = QuadCell::new(tree, str.bytes.as_slice(), str.offset, str.length);
         cell.set_shape_rel(shape_rel);
         cell
     }
@@ -554,6 +558,11 @@ impl LegacyCell for QuadCell {
 
     fn get_max_levels(&self) -> i32 {
         self.tree.base.max_levels
+    }
+
+    fn read_cell_shared(&self, shared: &Arc<[u8]>, off: usize, len: usize) {
+        // `readCell` and `readLeafAdjust` are `LegacyCell`'s.
+        legacy_cell::legacy_read_cell_shared_default(self, shared, off, len);
     }
 
     fn get_sub_cell(&self, p: &dyn Point) -> CellRef {

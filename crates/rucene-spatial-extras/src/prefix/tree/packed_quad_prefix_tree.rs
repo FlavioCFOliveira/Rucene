@@ -590,7 +590,7 @@ impl LegacyCell for PackedQuadCell {
             let mut s = self.state();
             s.shape_rel = None;
             s.shape = None;
-            s.bytes = bytes.bytes.clone();
+            s.bytes = Arc::from(bytes.bytes.as_slice());
             s.b_off = bytes.offset;
             s.b_len = bytes.length as i16 as u16 as usize; // (short) bytes.length
             self.term.store(

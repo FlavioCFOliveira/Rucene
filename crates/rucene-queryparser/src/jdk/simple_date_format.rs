@@ -248,12 +248,31 @@ fn region_matches_ci(text: &[u16], toffset: usize, other: &[u16]) -> bool {
 /// name; the text's coder is computed once per parse
 /// (`CalendarBuilder::text_latin1`), not once per name.
 fn region_matches_ci_coded(text: &[u16], text_latin1: bool, toffset: usize, other: &[u16]) -> bool {
+    if toffset + other.len() > text.len() {
+        return false;
+    }
+    region_matches_ci_coders(text, text_latin1, toffset, other, is_latin1(other))
+}
+
+/// [`region_matches_ci_coded`] for an `other` whose coder is known too:
+/// `other_latin1` is `is_latin1(other)`.
+///
+/// PERF: the date format symbols are fixed strings; their coders are
+/// computed once, with their UTF-16 units (`SimpleDateFormat::symbols_utf16`),
+/// as Java's `String.coder` is a field.
+fn region_matches_ci_coders(
+    text: &[u16],
+    text_latin1: bool,
+    toffset: usize,
+    other: &[u16],
+    other_latin1: bool,
+) -> bool {
     let len = other.len();
     if toffset + len > text.len() {
         return false;
     }
     debug_assert_eq!(text_latin1, is_latin1(text));
-    let other_latin1 = is_latin1(other);
+    debug_assert_eq!(other_latin1, is_latin1(other));
     if text_latin1 && other_latin1 {
         return (0..len).all(|i| latin1_equals_ignore_case(text[toffset + i], other[i]));
     }
@@ -538,8 +557,9 @@ pub struct SimpleDateFormat {
     /// short weekdays, AM/PM strings.
     symbols: [Vec<Option<String>>; 6],
     /// `symbols` as the UTF-16 strings `matchString` compares (`None` as the
-    /// empty string), encoded once here rather than per parse.
-    symbols_utf16: [Vec<Vec<u16>>; 6],
+    /// empty string), encoded once here rather than per parse, each with
+    /// its coder (`is_latin1`).
+    symbols_utf16: [Vec<(Vec<u16>, bool)>; 6],
     /// The display-names maps per `LocaleData::combos` entry (`None` for
     /// `null`), as `Calendar.getDisplayNames` answers them.
     names: Vec<Option<NamesMap>>,
@@ -742,7 +762,12 @@ impl SimpleDateFormat {
             symbols_utf16: std::array::from_fn(|i| {
                 symbols[i]
                     .iter()
-                    .map(|name| name.as_deref().unwrap_or("").encode_utf16().collect())
+                    .map(|name| {
+                        let units: Vec<u16> =
+                            name.as_deref().unwrap_or("").encode_utf16().collect();
+                        let latin1 = is_latin1(&units);
+                        (units, latin1)
+                    })
                     .collect()
             }),
             symbols,
@@ -1284,10 +1309,10 @@ impl SimpleDateFormat {
         let first = if field == DAY_OF_WEEK { 1 } else { 0 };
         let mut best_match_length = 0;
         let mut best_match: Option<usize> = None;
-        for (i, name) in data.iter().enumerate().skip(first) {
+        for (i, (name, name_latin1)) in data.iter().enumerate().skip(first) {
             let length = name.len();
             if length > best_match_length
-                && region_matches_ci_coded(text, calb.text_latin1, start, name)
+                && region_matches_ci_coders(text, calb.text_latin1, start, name, *name_latin1)
             {
                 best_match = Some(i);
                 best_match_length = length;

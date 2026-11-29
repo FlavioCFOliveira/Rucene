@@ -289,19 +289,58 @@ pub fn object_to_string<T: ?Sized>(binary_name: &str, identity: &T) -> String {
 }
 
 /// A `java.lang.ThreadLocal`: one value per thread, per instance.
+///
+/// PERF: Java's `ThreadLocalMap` finds the value by the `ThreadLocal`'s
+/// identity hash in the current thread's own map; here the map is keyed by
+/// the thread's id, read from a native thread-local (not a clone of the
+/// `Thread` handle) and hashed by [`ThreadIdHasher`] (not SipHash).
 #[derive(Debug)]
 pub struct ThreadLocal<T> {
     values: std::sync::Mutex<
-        std::collections::HashMap<std::thread::ThreadId, std::sync::Arc<std::sync::Mutex<T>>>,
+        std::collections::HashMap<
+            std::thread::ThreadId,
+            std::sync::Arc<std::sync::Mutex<T>>,
+            std::hash::BuildHasherDefault<ThreadIdHasher>,
+        >,
     >,
 }
 
 impl<T> Default for ThreadLocal<T> {
     fn default() -> Self {
         ThreadLocal {
-            values: std::sync::Mutex::new(std::collections::HashMap::new()),
+            values: std::sync::Mutex::new(std::collections::HashMap::default()),
         }
     }
+}
+
+/// The hasher of [`ThreadLocal`]'s map: a thread id is a unique `u64`,
+/// spread by a Fibonacci multiplication; other input is folded byte-wise.
+#[derive(Debug, Default)]
+pub struct ThreadIdHasher(u64);
+
+impl std::hash::Hasher for ThreadIdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(8) ^ u64::from(b)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0 ^ n).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+/// `Thread.currentThread()`'s id, from a native thread-local.
+fn current_thread_id() -> std::thread::ThreadId {
+    thread_local! {
+        static ID: std::thread::ThreadId = std::thread::current().id();
+    }
+    ID.try_with(|id| *id)
+        .unwrap_or_else(|_| std::thread::current().id())
 }
 
 impl<T> ThreadLocal<T> {
@@ -313,13 +352,13 @@ impl<T> ThreadLocal<T> {
     /// `get()`: the current thread's value, `None` for `null`.
     pub fn get(&self) -> Option<std::sync::Arc<std::sync::Mutex<T>>> {
         let values = self.values.lock().unwrap_or_else(|e| e.into_inner());
-        values.get(&std::thread::current().id()).cloned()
+        values.get(&current_thread_id()).cloned()
     }
 
     /// `set(value)`; `None` is `set(null)`.
     pub fn set(&self, value: Option<T>) -> Option<std::sync::Arc<std::sync::Mutex<T>>> {
         let mut values = self.values.lock().unwrap_or_else(|e| e.into_inner());
-        let id = std::thread::current().id();
+        let id = current_thread_id();
         match value {
             Some(value) => {
                 let cell = std::sync::Arc::new(std::sync::Mutex::new(value));
@@ -633,6 +672,31 @@ pub mod system {
 
 #[cfg(test)]
 mod tests {
+
+    /// Each thread sees its own value of a `ThreadLocal`, `set(null)`
+    /// removes only the current thread's value.
+    #[test]
+    fn thread_local_values_are_per_thread() {
+        use super::ThreadLocal;
+        use std::sync::Arc;
+        let tl = Arc::new(ThreadLocal::<i32>::new());
+        assert!(tl.get().is_none());
+        tl.set(Some(1));
+        let other = Arc::clone(&tl);
+        std::thread::spawn(move || {
+            assert!(other.get().is_none());
+            other.set(Some(2));
+            assert_eq!(*super::lock(&other.get().unwrap()), 2);
+            other.set(None);
+            assert!(other.get().is_none());
+        })
+        .join()
+        .unwrap();
+        assert_eq!(*super::lock(&tl.get().unwrap()), 1);
+        assert_eq!(*super::lock(&tl.get_or_init(|| 3)), 1);
+        tl.set(None);
+        assert_eq!(*super::lock(&tl.get_or_init(|| 3)), 3);
+    }
 
     /// The ASCII fast path of `utf16_to_string` gives the general encoder's
     /// text, and a non-ASCII text (an unpaired surrogate included) still

@@ -42,8 +42,10 @@ pub(crate) const LEAF_BYTE: u8 = b'+';
 /// simplify-tree logic.
 #[derive(Debug, Clone, Default)]
 pub struct LegacyCellState {
-    /// `bytes`: generally bigger to potentially hold a leaf.
-    pub bytes: Vec<u8>,
+    /// `bytes`: generally bigger to potentially hold a leaf. Shared, as
+    /// Java's cells share the array they are read from (`readCell`,
+    /// `getTokenBytesNoLeaf`); the port never writes into it.
+    pub bytes: Arc<[u8]>,
     /// `b_off`.
     pub b_off: usize,
     /// `b_len`: doesn't reflect leaf; same as `getLevel()`.
@@ -58,9 +60,9 @@ pub struct LegacyCellState {
 
 impl LegacyCellState {
     /// `LegacyCell(byte[] bytes, int off, int len)` before `readLeafAdjust()`.
-    pub fn new(bytes: Vec<u8>, off: usize, len: usize) -> Self {
+    pub fn new(bytes: impl Into<Arc<[u8]>>, off: usize, len: usize) -> Self {
         Self {
-            bytes,
+            bytes: bytes.into(),
             b_off: off,
             b_len: len,
             is_leaf: false,
@@ -104,6 +106,19 @@ pub trait LegacyCell: CellCanPrune {
         legacy_read_cell(self, bytes);
     }
 
+    /// `readCell(BytesRef bytes)` for a `bytes` whose array is `shared`
+    /// (`bytes.bytes`), `off` and `len`: Java's cell keeps a reference to
+    /// that array. By default the bytes are copied into a [`BytesRef`] for
+    /// [`read_cell`](Self::read_cell), so that a subclass's override runs;
+    /// a cell whose `readCell` is `LegacyCell`'s keeps the shared array.
+    #[doc(hidden)]
+    fn read_cell_shared(&self, shared: &Arc<[u8]>, off: usize, len: usize) {
+        let mut bytes = BytesRef::new(shared.to_vec());
+        bytes.offset = off;
+        bytes.length = len;
+        self.read_cell(&bytes);
+    }
+
     /// `readLeafAdjust()`.
     fn read_leaf_adjust(&self) {
         legacy_read_leaf_adjust(self);
@@ -141,19 +156,49 @@ pub(crate) fn as_legacy_cell(c: &dyn Cell) -> &dyn LegacyCell {
 pub fn legacy_read_cell<C: LegacyCell + ?Sized>(cell: &C, bytes: &BytesRef) {
     {
         let mut s = cell.state();
-        s.shape_rel = None;
-        s.shape = None;
-        s.bytes = bytes.bytes.clone();
-        s.b_off = bytes.offset;
-        s.b_len = bytes.length as i16 as u16 as usize; // (short) bytes.length
+        set_read_cell_fields(
+            &mut s,
+            Arc::from(bytes.bytes.as_slice()),
+            bytes.offset,
+            bytes.length,
+        );
     }
     cell.read_leaf_adjust();
+}
+
+/// The body of `LegacyCell.readCell(BytesRef bytes)` for a cell whose
+/// `readLeafAdjust()` is `LegacyCell`'s, keeping the `shared` array: the
+/// fields and the leaf adjustment are set under one lock of the state.
+pub(crate) fn legacy_read_cell_shared_default<C: LegacyCell + ?Sized>(
+    cell: &C,
+    shared: &Arc<[u8]>,
+    off: usize,
+    len: usize,
+) {
+    let max_levels = cell.get_max_levels();
+    let mut s = cell.state();
+    set_read_cell_fields(&mut s, Arc::clone(shared), off, len);
+    read_leaf_adjust_state(&mut s, max_levels);
+}
+
+/// The field assignments of `LegacyCell.readCell(BytesRef bytes)`.
+fn set_read_cell_fields(s: &mut LegacyCellState, bytes: Arc<[u8]>, off: usize, len: usize) {
+    s.shape_rel = None;
+    s.shape = None;
+    s.bytes = bytes;
+    s.b_off = off;
+    s.b_len = len as i16 as u16 as usize; // (short) bytes.length
 }
 
 /// The body of `LegacyCell.readLeafAdjust()`.
 pub fn legacy_read_leaf_adjust<C: LegacyCell + ?Sized>(cell: &C) {
     let max_levels = cell.get_max_levels();
-    let mut s = cell.state();
+    read_leaf_adjust_state(&mut cell.state(), max_levels);
+}
+
+/// The body of `LegacyCell.readLeafAdjust()` over the cell's locked state,
+/// for the grid's `max_levels`.
+pub(crate) fn read_leaf_adjust_state(s: &mut LegacyCellState, max_levels: i32) {
     s.is_leaf = s.b_len > 0 && s.bytes[s.b_off + s.b_len - 1] == LEAF_BYTE;
     if s.is_leaf {
         s.b_len -= 1;
@@ -163,17 +208,27 @@ pub fn legacy_read_leaf_adjust<C: LegacyCell + ?Sized>(cell: &C) {
     }
 }
 
+/// `getTokenBytesNoLeaf(null)` as Java returns it, `new BytesRef(bytes,
+/// b_off, b_len)`: the cell's own (shared) array, offset and length.
+pub(crate) fn legacy_token_bytes_shared(cell: &dyn LegacyCell) -> (Arc<[u8]>, usize, usize) {
+    let s = cell.state();
+    (Arc::clone(&s.bytes), s.b_off, s.b_len)
+}
+
 /// The body of `LegacyCell.getTokenBytesWithLeaf(BytesRef result)`.
 pub fn legacy_get_token_bytes_with_leaf<C: LegacyCell + ?Sized>(
     cell: &C,
     result: Option<BytesRef>,
 ) -> BytesRef {
-    let mut result = legacy_get_token_bytes_no_leaf(cell, result);
-    let (is_leaf, level) = {
+    let max_levels = cell.get_max_levels();
+    // `getTokenBytesNoLeaf(result)`, `isLeaf` and `getLevel()` under one
+    // lock of the state.
+    let (mut result, is_leaf, level) = {
         let s = cell.state();
-        (s.is_leaf, s.b_len as i32)
+        let result = token_bytes_no_leaf_state(&s, result);
+        (result, s.is_leaf, s.b_len as i32)
     };
-    if !is_leaf || level == cell.get_max_levels() {
+    if !is_leaf || level == max_levels {
         return result;
     }
     // Java writes LEAF_BYTE into the cell's own array, just past its bytes
@@ -192,7 +247,12 @@ pub fn legacy_get_token_bytes_no_leaf<C: LegacyCell + ?Sized>(
     cell: &C,
     result: Option<BytesRef>,
 ) -> BytesRef {
-    let s = cell.state();
+    token_bytes_no_leaf_state(&cell.state(), result)
+}
+
+/// The body of `LegacyCell.getTokenBytesNoLeaf(BytesRef result)` over the
+/// cell's locked state.
+fn token_bytes_no_leaf_state(s: &LegacyCellState, result: Option<BytesRef>) -> BytesRef {
     let mut result = result.unwrap_or_else(|| BytesRef::new(Vec::new()));
     result.bytes.clear();
     result.bytes.extend_from_slice(&s.bytes);
@@ -224,10 +284,7 @@ pub fn legacy_get_next_level_cells<C: LegacyCell + ?Sized>(
 /// each level uses a whole number of bytes.
 pub fn legacy_is_prefix_of<C: LegacyCell + ?Sized>(this: &C, c: &dyn Cell) -> bool {
     let cell = as_legacy_cell(c);
-    let (o_bytes, o_off, o_len) = {
-        let s = cell.state();
-        (s.bytes.clone(), s.b_off, s.b_len)
-    };
+    let (o_bytes, o_off, o_len) = legacy_token_bytes_shared(cell);
     let s = this.state();
     slice_equals(&o_bytes, o_off, o_len, &s.bytes, s.b_off, s.b_len)
 }
@@ -259,10 +316,7 @@ fn slice_equals(
 /// The body of `LegacyCell.compareToNoLeaf(Cell fromCell)`.
 pub fn legacy_compare_to_no_leaf<C: LegacyCell + ?Sized>(this: &C, from_cell: &dyn Cell) -> i32 {
     let b = as_legacy_cell(from_cell);
-    let (b_bytes, b_off, b_len) = {
-        let s = b.state();
-        (s.bytes.clone(), s.b_off, s.b_len)
-    };
+    let (b_bytes, b_off, b_len) = legacy_token_bytes_shared(b);
     let s = this.state();
     compare(&s.bytes, s.b_off, s.b_len, &b_bytes, b_off, b_len)
 }
