@@ -433,10 +433,21 @@ impl TermToBytesRefAttribute for CharTermAttributeImpl {
         if text.iter().all(char::is_ascii) {
             out.extend(text.iter().map(|&c| c as u8));
         } else {
-            out.reserve(text.len());
-            let mut utf8 = [0u8; 4];
+            // PERF: an ASCII char is pushed as its byte, and every other char
+            // is encoded in place into reserved room, so no per-char
+            // `memcpy` of a 1-4 byte slice is called (a term with one
+            // non-ASCII char, such as the U+2212 sign of a spelled-out
+            // negative number, used to pay it for every char). Same bytes as
+            // `UnicodeUtil.UTF16toUTF8`.
+            out.reserve(4 * text.len());
             for &c in text {
-                out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+                if c.is_ascii() {
+                    out.push(c as u8);
+                } else {
+                    let len = out.len();
+                    out.resize(len + c.len_utf8(), 0);
+                    c.encode_utf8(&mut out[len..]);
+                }
             }
         }
         bytes.offset = 0;
@@ -2605,6 +2616,29 @@ mod tests {
         assert!(std::panic::catch_unwind(|| t.char_at(4)).is_err());
         assert!(std::panic::catch_unwind(|| t.sub_sequence(0, 5)).is_err());
         assert!(std::panic::catch_unwind(|| t.sub_sequence(5, 0)).is_err());
+    }
+
+    /// `copy_bytes_ref_to` writes the bytes `get_bytes_ref` answers
+    /// (`UnicodeUtil.UTF16toUTF8` of the term) for ASCII, mixed, BMP and
+    /// supplementary terms, into a reused buffer that held a longer term.
+    #[test]
+    fn char_term_copy_bytes_ref_to_matches_get_bytes_ref() {
+        let mut bytes = BytesRef::new(b"a previous and much longer term".to_vec());
+        for text in [
+            "lucene",
+            "\u{2212}9,223,372,036,854,775,807",
+            "caf\u{e9} na\u{ef}ve \u{2014} \u{4e2d}\u{6587}",
+            "a\u{1f600}b\u{10ffff}",
+            "",
+        ] {
+            let mut t = CharTermAttributeImpl::new();
+            t.append_string(Some(text));
+            t.copy_bytes_ref_to(&mut bytes);
+            assert_eq!(bytes.slice(), t.get_bytes_ref().slice(), "{text:?}");
+            assert_eq!(bytes.slice(), text.as_bytes(), "{text:?}");
+            assert_eq!(bytes.offset, 0);
+            assert_eq!(bytes.length, text.len());
+        }
     }
 
     #[test]

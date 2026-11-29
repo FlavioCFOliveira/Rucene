@@ -1362,6 +1362,20 @@ pub struct DefaultIndexingChain {
     /// is read off the length, and Java's `totalFieldCount` is
     /// `per_fields.len()`.
     field_hash: Vec<Option<usize>>,
+    /// For each position of a document's field list, the per-field index the
+    /// field at that position resolved to in the previous document.
+    ///
+    /// PERF: Java's `getOrAddPerField` costs a cached `String.hashCode` and an
+    /// identity `equals` (the benchmark's field names are the same `String`
+    /// constants every document); the port re-hashed the name per field per
+    /// document. A document usually repeats the previous one's field order,
+    /// so the first pass first compares the name with the per-field at the
+    /// hinted index and uses it on equality; names are unique among
+    /// `per_fields`, so that is the entry the hash lookup would find. A miss,
+    /// or an out-of-range hint after `per_fields` is cleared, takes the
+    /// hash path. Lookup only: the table, its order and every per-field are
+    /// unchanged.
+    field_position_hints: Vec<usize>,
     next_field_gen: i64,
     /// `IndexingChain.fields` (`IndexingChain.java:108`): the indices into
     /// [`per_fields`](Self::per_fields) of a document's unique fields whose
@@ -1426,6 +1440,7 @@ impl DefaultIndexingChain {
             per_fields: Vec::new(),
             // `fieldHash = new PerField[2]`.
             field_hash: vec![None; 2],
+            field_position_hints: Vec::new(),
             next_field_gen: 0,
             fields: Vec::new(),
             doc_fields: Vec::new(),
@@ -4574,7 +4589,26 @@ impl DefaultIndexingChain {
                 outcome = Err(error);
                 break 'first_pass;
             }
-            let pf = self.get_or_add_per_field(field_name);
+            let position = doc_fields.len();
+            let pf = match self.field_position_hints.get(position) {
+                Some(&hint)
+                    if self
+                        .per_fields
+                        .get(hint)
+                        .is_some_and(|per_field| per_field.field_name == field_name) =>
+                {
+                    hint
+                }
+                _ => {
+                    let pf = self.get_or_add_per_field(field_name);
+                    if position < self.field_position_hints.len() {
+                        self.field_position_hints[position] = pf;
+                    } else {
+                        self.field_position_hints.push(pf);
+                    }
+                    pf
+                }
+            };
             let per_field = &mut self.per_fields[pf];
             if per_field.field_gen != field_gen {
                 // first time we see this field in this document
@@ -5870,6 +5904,53 @@ mod tests {
 
     /// Resetting the doc-values pool gives back the same block bytes whether
     /// or not a producer still holds the old pool (`ByteBlockPool.reset`).
+    /// The per-position field hint (`field_position_hints`) only short-cuts
+    /// `getOrAddPerField`: whatever order the fields of successive documents
+    /// come in, each field resolves to the per-field of its own name, and a
+    /// name gets exactly one per-field (`IndexingChain.java:592-644`).
+    #[test]
+    fn field_position_hints_resolve_every_order_to_the_named_per_field() {
+        let mut chain = DefaultIndexingChain::new(config());
+        let mut field_infos = builder();
+        let orders: [&[&str]; 6] = [
+            &["a", "b"],
+            &["b", "a"],
+            &["a", "c", "b"],
+            &["c"],
+            &["a", "b", "c", "d"],
+            &["d", "c", "b", "a"],
+        ];
+        for (doc_id, names) in orders.iter().enumerate() {
+            let mut document = Document::new();
+            for name in names.iter() {
+                document.add(
+                    StringField::new(name, format!("{name}-{doc_id}"), Store::NO)
+                        .expect("string field"),
+                );
+            }
+            chain
+                .process_document(doc_id as i32, Some(&document), true, &mut field_infos)
+                .expect("process document");
+            let resolved: Vec<&str> = chain
+                .doc_fields
+                .iter()
+                .map(|&index| chain.per_fields[index].field_name.as_str())
+                .collect();
+            assert_eq!(&resolved, names, "document {doc_id}");
+            for name in names.iter() {
+                let index = chain.get_per_field(name).expect("hashed per-field");
+                assert_eq!(chain.per_fields[index].field_name, *name);
+            }
+        }
+        let mut names: Vec<&str> = chain
+            .per_fields
+            .iter()
+            .map(|pf| pf.field_name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["a", "b", "c", "d"], "one per-field per name");
+    }
+
     #[test]
     fn resetting_a_shared_doc_values_pool_refunds_its_blocks_exactly() {
         use crate::document::SortedDocValuesField;
