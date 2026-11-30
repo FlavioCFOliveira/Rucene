@@ -70,27 +70,16 @@ pub(crate) fn legacy_get_distance_for_level<T: LegacyPrefixTree + ?Sized>(
     Ok(java_math::sqrt(width * width + height * height))
 }
 
-/// The body of `LegacyPrefixTree.readCell(BytesRef term, Cell scratch)`.
-///
-/// **Divergence from Lucene 10.5.0.** Java reads into `scratch` in place
-/// even when other references to it exist. `readCell` takes the cell
-/// exclusively here (see [`LegacyCell::read_cell`]); the callers' scratch
-/// cells are unshared, and a scratch that is still referenced elsewhere is
-/// left as it is and a new world cell is read instead, so those references
-/// keep the cell they hold.
-///
-/// [`LegacyCell::read_cell`]: crate::prefix::tree::legacy_cell::LegacyCell::read_cell
+/// The body of `LegacyPrefixTree.readCell(BytesRef term, Cell scratch)`:
+/// reads into the owned `scratch` in place, as Java does, else into a new
+/// world cell.
 pub(crate) fn legacy_read_cell<T: LegacyPrefixTree + ?Sized>(
     tree: &T,
     term: &BytesRef,
     scratch: Option<CellRef>,
 ) -> CellRef {
-    let mut cell = scratch
-        .filter(|c| Arc::strong_count(c) == 1 && Arc::weak_count(c) == 0)
-        .unwrap_or_else(|| tree.get_world_cell());
-    let exclusive =
-        Arc::get_mut(&mut cell).expect("INVARIANT: a new or unshared cell is held exclusively");
-    as_legacy_cell_mut(exclusive).read_cell(term);
+    let mut cell = scratch.unwrap_or_else(|| tree.get_world_cell());
+    as_legacy_cell_mut(&mut *cell).read_cell(term);
     cell
 }
 
@@ -122,9 +111,7 @@ pub(crate) fn legacy_get_tree_cell_iterator<T: LegacyPrefixTree + ?Sized>(
         // `fullBytes.length = i; readCell(fullBytes, null)`, as
         // `legacy_read_cell` (a new world cell, read from `fullBytes`).
         let mut parent_cell = tree.get_world_cell();
-        let exclusive =
-            Arc::get_mut(&mut parent_cell).expect("INVARIANT: a new world cell is unshared");
-        as_legacy_cell_mut(exclusive).read_cell_shared(&full_bytes, offset, i as usize);
+        as_legacy_cell_mut(&mut *parent_cell).read_cell_shared(&full_bytes, offset, i as usize);
         cells.push(parent_cell);
     }
     cells.push(cell);
@@ -178,7 +165,7 @@ mod tests {
                 assert!(cell
                     .get_token_bytes_with_leaf(None)
                     .bytes_equals(&expected.get_token_bytes_with_leaf(None)));
-                assert!(cell.is_prefix_of(&*expected) && expected.is_prefix_of(&*cell));
+                assert!(cell.is_prefix_of(&*expected) && expected.is_prefix_of(cell));
                 assert_eq!(cell.compare_to_no_leaf(&*expected), 0);
             }
             assert_eq!(level, detail_level as usize);

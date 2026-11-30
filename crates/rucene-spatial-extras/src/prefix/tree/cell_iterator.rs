@@ -24,10 +24,12 @@ use crate::prefix::tree::cell::{Cell, CellRef};
 /// (`public abstract class CellIterator implements Iterator<Cell>`): an
 /// iterator of cells with the extra method [`this_cell`](Self::this_cell).
 ///
-/// Java's protected fields `nextCell` and `thisCell` are the
-/// [`CellIteratorBase`] an implementation embeds; Java's `next()` is shared
-/// by every subclass that does not override it, which here is
-/// `CellIteratorBase::next` called by the implementation.
+/// Java's `next()` returns a reference to a cell the iterator also keeps
+/// (its protected `thisCell` field) and may re-use. Here the iterator owns
+/// that cell and lends it: [`next`](Self::next) and
+/// [`this_cell`](Self::this_cell) return the same cell, valid until the
+/// iterator is advanced, as Java's re-used instances are. Java's protected
+/// fields `nextCell` and `thisCell` are each implementation's own state.
 ///
 /// **Divergence.** `next()` past the end throws
 /// `java.util.NoSuchElementException` in Java (`CellIterator.java:66-71`);
@@ -38,12 +40,12 @@ pub trait CellIterator: Send + Sync {
     /// `hasNext()`.
     fn has_next(&mut self) -> bool;
 
-    /// `next()`.
+    /// `next()`: the next cell, lent until the iterator is advanced.
     ///
     /// # Panics
     ///
     /// `java.util.NoSuchElementException` when there is no next cell.
-    fn next(&mut self) -> CellRef;
+    fn next(&mut self) -> &dyn Cell;
 
     /// `thisCell()`: the cell last returned by [`next`](Self::next). Only
     /// call it after `next()`, not after `hasNext()`.
@@ -52,19 +54,19 @@ pub trait CellIterator: Send + Sync {
     ///
     /// When there is no current cell (Java's `assert`, followed by the `null`
     /// it returns).
-    fn this_cell(&self) -> CellRef;
+    fn this_cell(&self) -> &dyn Cell;
 
     /// `nextFrom(Cell fromCell)`: advances to the first cell at or after
     /// `from_cell` (disregarding leaf status); `None` (Java `null`) when there
     /// is none.
-    fn next_from(&mut self, from_cell: &dyn Cell) -> Option<CellRef> {
+    fn next_from(&mut self, from_cell: &dyn Cell) -> Option<&dyn Cell> {
         loop {
             if !self.has_next() {
                 return None;
             }
-            let c = self.next(); // will update thisCell
-            if c.compare_to_no_leaf(from_cell) >= 0 {
-                return Some(c);
+            // will update thisCell
+            if self.next().compare_to_no_leaf(from_cell) >= 0 {
+                return Some(self.this_cell());
             }
         }
     }
@@ -74,93 +76,71 @@ pub trait CellIterator: Send + Sync {
     fn remove(&mut self) {}
 }
 
-/// The protected fields of `CellIterator`, and its `next()` and
-/// `thisCell()` bodies.
-#[derive(Default)]
-pub struct CellIteratorBase {
-    /// `nextCell`: to be returned by `next()`, and cleared after.
-    pub next_cell: Option<CellRef>,
-    /// `thisCell`: see `next()` and `thisCell()`; cleared in `hasNext()`.
-    pub this_cell: Option<CellRef>,
+/// A holder of one cell an iterator lends: a cell type held by value, or
+/// an owned [`CellRef`].
+pub trait AsCell: Send + Sync {
+    /// The cell, lent.
+    fn as_cell(&self) -> &dyn Cell;
 }
 
-impl CellIteratorBase {
-    /// The body of `CellIterator.next()` after `hasNext()` was checked by
-    /// the caller: moves `nextCell` to `thisCell` and returns it.
-    ///
-    /// # Panics
-    ///
-    /// `java.util.NoSuchElementException` when `has_next` is `false`.
-    pub fn next_after(&mut self, has_next: bool) -> CellRef {
-        if self.next_cell.is_none() && !has_next {
-            panic!("java.util.NoSuchElementException");
-        }
-        self.this_cell = self.next_cell.take();
-        self.this_cell.clone().expect("hasNext() set nextCell")
-    }
-
-    /// The body of `CellIterator.thisCell()`.
-    ///
-    /// # Panics
-    ///
-    /// When `thisCell` is `null`: "Only call thisCell() after next(), not
-    /// hasNext()".
-    pub fn this_cell(&self) -> CellRef {
-        self.this_cell
-            .clone()
-            .expect("Only call thisCell() after next(), not hasNext()")
+impl<C: Cell> AsCell for C {
+    #[inline]
+    fn as_cell(&self) -> &dyn Cell {
+        self
     }
 }
 
-/// `next()` of a `CellIterator` subclass that does not override it: calls
-/// `hasNext()` only when `nextCell` is `null`.
-#[macro_export]
-#[doc(hidden)]
-macro_rules! cell_iterator_next {
-    ($self:ident, $base:ident) => {{
-        let has_next = $self.$base.next_cell.is_some() || $self.has_next();
-        $self.$base.next_after(has_next)
-    }};
+impl AsCell for CellRef {
+    #[inline]
+    fn as_cell(&self) -> &dyn Cell {
+        &**self
+    }
 }
+
+/// The message of Java's `thisCell()` assertion.
+pub(crate) const THIS_CELL_AFTER_NEXT: &str = "Only call thisCell() after next(), not hasNext()";
 
 /// An iterator over a list of cells: Java's `List<Cell>.iterator()`, which
 /// `SpatialPrefixTree` implementations wrap or return where Java uses a
-/// plain `Iterator<Cell>`.
-pub(crate) struct ListCellIterator {
-    cells: std::vec::IntoIter<CellRef>,
-    peeked: Option<CellRef>,
-    base: CellIteratorBase,
+/// plain `Iterator<Cell>`. The list owns its cells (Java's list holds
+/// references to them) and lends each one; PERF (rmp #689): a list of cells
+/// held by value is one allocation for all of them.
+pub(crate) struct ListCellIterator<C: AsCell = CellRef> {
+    cells: Vec<C>,
+    next: usize,              // index of the next cell
+    this_cell: Option<usize>, // index of the cell last returned
 }
 
-impl ListCellIterator {
+impl<C: AsCell> ListCellIterator<C> {
     /// `cells.iterator()`.
-    pub(crate) fn new(cells: Vec<CellRef>) -> Self {
+    pub(crate) fn new(cells: Vec<C>) -> Self {
         Self {
-            cells: cells.into_iter(),
-            peeked: None,
-            base: CellIteratorBase::default(),
+            cells,
+            next: 0,
+            this_cell: None,
         }
     }
 }
 
-impl CellIterator for ListCellIterator {
+impl<C: AsCell> CellIterator for ListCellIterator<C> {
+    #[inline]
     fn has_next(&mut self) -> bool {
-        if self.peeked.is_none() {
-            self.peeked = self.cells.next();
-        }
-        self.peeked.is_some()
+        self.next < self.cells.len()
     }
 
-    fn next(&mut self) -> CellRef {
-        if !self.has_next() {
+    #[inline]
+    fn next(&mut self) -> &dyn Cell {
+        let Some(cell) = self.cells.get(self.next) else {
             panic!("java.util.NoSuchElementException");
-        }
-        self.base.next_cell = self.peeked.take();
-        self.base.next_after(true)
+        };
+        self.this_cell = Some(self.next);
+        self.next += 1;
+        cell.as_cell()
     }
 
-    fn this_cell(&self) -> CellRef {
-        self.base.this_cell()
+    #[inline]
+    fn this_cell(&self) -> &dyn Cell {
+        self.cells[self.this_cell.expect(THIS_CELL_AFTER_NEXT)].as_cell()
     }
 }
 
@@ -170,15 +150,15 @@ impl CellIterator for Box<dyn CellIterator> {
         (**self).has_next()
     }
 
-    fn next(&mut self) -> CellRef {
+    fn next(&mut self) -> &dyn Cell {
         (**self).next()
     }
 
-    fn this_cell(&self) -> CellRef {
+    fn this_cell(&self) -> &dyn Cell {
         (**self).this_cell()
     }
 
-    fn next_from(&mut self, from_cell: &dyn Cell) -> Option<CellRef> {
+    fn next_from(&mut self, from_cell: &dyn Cell) -> Option<&dyn Cell> {
         (**self).next_from(from_cell)
     }
 

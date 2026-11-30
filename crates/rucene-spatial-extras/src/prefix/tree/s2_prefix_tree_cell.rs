@@ -68,7 +68,7 @@ fn pixels(b: u8) -> i32 {
 }
 
 /// The mutable fields of an [`S2PrefixTreeCell`].
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct S2State {
     cell_id: Option<S2CellId>,
     level: i32, // cache level
@@ -285,9 +285,9 @@ impl Cell for S2PrefixTreeCell {
                 children
             }
         };
-        let cells: Vec<CellRef> = children
+        let cells: Vec<S2PrefixTreeCell> = children
             .into_iter()
-            .map(|pixel| Arc::new(S2PrefixTreeCell::new(&tree, Some(pixel))) as CellRef)
+            .map(|pixel| S2PrefixTreeCell::new(&tree, Some(pixel)))
             .collect();
         Box::new(FilterCellIterator::new(
             ListCellIterator::new(cells),
@@ -354,6 +354,12 @@ impl Cell for S2PrefixTreeCell {
 
     fn as_cell_can_prune(&self) -> Option<&dyn CellCanPrune> {
         Some(self)
+    }
+
+    fn clone_cell(&self) -> CellRef {
+        Box::new(S2PrefixTreeCell {
+            state: Mutex::new(self.lock().clone()),
+        })
     }
 }
 

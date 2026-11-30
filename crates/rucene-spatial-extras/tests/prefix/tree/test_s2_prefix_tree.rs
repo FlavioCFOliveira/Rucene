@@ -155,7 +155,7 @@ fn test_precision() -> Result<()> {
     let mut iterator = tree.get_tree_cell_iterator(point, level)?;
     let mut cell = None;
     while iterator.has_next() {
-        cell = Some(iterator.next());
+        cell = Some(iterator.next().clone_cell());
     }
     let cell = cell.expect("java.lang.NullPointerException: cell");
     let s2_cell = cell

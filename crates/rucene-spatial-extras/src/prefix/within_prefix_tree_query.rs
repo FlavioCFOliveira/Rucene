@@ -37,7 +37,7 @@ use crate::prefix::abstract_prefix_tree_query::{
 use crate::prefix::abstract_visiting_prefix_tree_query::{
     AbstractVisitingPrefixTreeQuery, VisitorHooks, VisitorTemplate,
 };
-use crate::prefix::tree::cell::CellRef;
+use crate::prefix::tree::cell::Cell;
 use crate::prefix::tree::cell_iterator::CellIterator;
 use crate::prefix::tree::spatial_prefix_tree::SpatialPrefixTree;
 
@@ -169,7 +169,7 @@ impl WithinVisitor<'_> {
     /// `allCellsIntersectQuery(Cell cell)`: returns true if the provided
     /// cell, and all its sub-cells down to detailLevel all intersect the
     /// queryShape.
-    fn all_cells_intersect_query(q: &AbstractVisitingPrefixTreeQuery, cell: &CellRef) -> bool {
+    fn all_cells_intersect_query(q: &AbstractVisitingPrefixTreeQuery, cell: &dyn Cell) -> bool {
         let relate = cell.get_shape().relate(&*q.base.query_shape);
         if cell.get_level() == q.base.detail_level {
             return relate.intersects();
@@ -185,7 +185,7 @@ impl WithinVisitor<'_> {
         let mut sub_cells = cell.get_next_level_cells(None);
         while sub_cells.has_next() {
             let sub_cell = sub_cells.next();
-            if !Self::all_cells_intersect_query(q, &sub_cell) {
+            if !Self::all_cells_intersect_query(q, sub_cell) {
                 // recursion
                 return false;
             }
@@ -213,7 +213,7 @@ impl VisitorHooks for WithinVisitor<'_> {
     fn find_sub_cells_to_visit(
         &mut self,
         _q: &AbstractVisitingPrefixTreeQuery,
-        cell: &CellRef,
+        cell: &dyn Cell,
     ) -> Box<dyn CellIterator> {
         // use buffered query shape instead of orig.  Works with null too.
         cell.get_next_level_cells(self.buffered_query_shape.clone())
@@ -223,7 +223,7 @@ impl VisitorHooks for WithinVisitor<'_> {
         &mut self,
         t: &mut BaseTermsEnumTraverser,
         q: &AbstractVisitingPrefixTreeQuery,
-        cell: &CellRef,
+        cell: &dyn Cell,
     ) -> Result<bool> {
         // cell.relate is based on the bufferedQueryShape; we need to examine what
         // the relation is against the queryShape
@@ -250,7 +250,7 @@ impl VisitorHooks for WithinVisitor<'_> {
         &mut self,
         t: &mut BaseTermsEnumTraverser,
         q: &AbstractVisitingPrefixTreeQuery,
-        cell: &CellRef,
+        cell: &dyn Cell,
     ) -> Result<()> {
         if Self::all_cells_intersect_query(q, cell) {
             t.collect_docs_bit_set(self.inside.as_mut().expect("set by start()"))
@@ -263,7 +263,7 @@ impl VisitorHooks for WithinVisitor<'_> {
         &mut self,
         t: &mut BaseTermsEnumTraverser,
         q: &AbstractVisitingPrefixTreeQuery,
-        cell: &CellRef,
+        cell: &dyn Cell,
     ) -> Result<()> {
         self.visit_leaf(t, q, cell)
         // collects as we want, even if not a leaf

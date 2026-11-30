@@ -38,7 +38,7 @@ use crate::prefix::abstract_prefix_tree_query::{BaseTermsEnumTraverser, TreeDocI
 use crate::prefix::abstract_visiting_prefix_tree_query::{
     AbstractVisitingPrefixTreeQuery, VisitorHooks, VisitorTemplate,
 };
-use crate::prefix::tree::cell::CellRef;
+use crate::prefix::tree::cell::Cell;
 use crate::prefix::tree::spatial_prefix_tree::SpatialPrefixTree;
 use crate::util::shape_values_predicate::{PredicateMatcher, ShapeValuesPredicate};
 
@@ -355,7 +355,7 @@ impl VisitorHooks for IntersectsDifferentiatingVisitor {
         &mut self,
         t: &mut BaseTermsEnumTraverser,
         q: &AbstractVisitingPrefixTreeQuery,
-        cell: &CellRef,
+        cell: &dyn Cell,
     ) -> Result<bool> {
         if cell.get_shape_rel() == Some(SpatialRelation::Within) {
             self.exact_is_empty = false;
@@ -373,7 +373,7 @@ impl VisitorHooks for IntersectsDifferentiatingVisitor {
         &mut self,
         t: &mut BaseTermsEnumTraverser,
         _q: &AbstractVisitingPrefixTreeQuery,
-        cell: &CellRef,
+        cell: &dyn Cell,
     ) -> Result<()> {
         if cell.get_shape_rel() == Some(SpatialRelation::Within) {
             self.exact_is_empty = false;

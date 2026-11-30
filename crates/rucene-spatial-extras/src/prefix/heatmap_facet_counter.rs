@@ -33,7 +33,7 @@ use spatial4j::shape::spatial_relation::SpatialRelation;
 use crate::jdk::java_round;
 use crate::prefix::prefix_tree_facet_counter::{self, FacetVisitor};
 use crate::prefix::prefix_tree_strategy::PrefixTreeStrategy;
-use crate::prefix::tree::cell::CellRef;
+use crate::prefix::tree::cell::{Cell, CellRef};
 
 /// `MAX_ROWS_OR_COLUMNS`: maximum number of supported rows (or columns).
 pub const MAX_ROWS_OR_COLUMNS: i32 = 46340; // (int) Math.sqrt(ArrayUtil.MAX_ARRAY_LENGTH)
@@ -148,7 +148,8 @@ pub fn calc_facets(
     let mut cell_iterator = grid.get_tree_cell_iterator(corner_pt, facet_level)?;
     let mut corner_cell: Option<CellRef> = None;
     while cell_iterator.has_next() {
-        corner_cell = Some(cell_iterator.next());
+        // Java keeps the reference past the iterator's end; a copy here.
+        corner_cell = Some(cell_iterator.next().clone_cell());
     }
     let corner_cell = corner_cell
         .unwrap_or_else(|| panic!("java.lang.NullPointerException: Cell not at target level"));
@@ -389,7 +390,7 @@ struct HeatmapVisitor<'a> {
 }
 
 impl FacetVisitor for HeatmapVisitor<'_> {
-    fn visit(&mut self, cell: &CellRef, count: i32) {
+    fn visit(&mut self, cell: &dyn Cell, count: i32) {
         let heat_min_x = self.heatmap.region.get_min_x();
         let shape = cell.get_shape();
         let rect = shape.as_rectangle().unwrap_or_else(|| {

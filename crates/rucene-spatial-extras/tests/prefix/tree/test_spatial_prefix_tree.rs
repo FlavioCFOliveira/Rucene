@@ -109,11 +109,9 @@ impl TestSpatialPrefixTree {
             let mut sub_cells: Vec<CellRef> = Vec::new();
             let mut sub_cells_iter = prev_c.get_next_level_cells(None);
             while sub_cells_iter.has_next() {
-                sub_cells.push(sub_cells_iter.next());
+                sub_cells.push(sub_cells_iter.next().clone_cell());
             }
-            c = Arc::clone(
-                &sub_cells[random().next_int_bound(sub_cells.len() as i32 - 1) as usize],
-            );
+            c = sub_cells.swap_remove(random().next_int_bound(sub_cells.len() as i32 - 1) as usize);
 
             Assert::assert_equals(prev_c.get_level() + 1, c.get_level());
             let prev_n_shape_shape = prev_c.get_shape();

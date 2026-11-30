@@ -26,7 +26,7 @@ use spatial4j::shape::point::Point;
 use spatial4j::shape::shape::Shape;
 use spatial4j::shape::spatial_relation::SpatialRelation;
 
-use crate::prefix::tree::cell::{Cell, CellRef};
+use crate::prefix::tree::cell::Cell;
 use crate::prefix::tree::cell_can_prune::CellCanPrune;
 use crate::prefix::tree::cell_iterator::{CellIterator, ListCellIterator};
 use crate::prefix::tree::filter_cell_iterator::FilterCellIterator;
@@ -116,13 +116,16 @@ impl std::fmt::Debug for CellBytes {
 /// simplify-tree logic.
 ///
 /// Java's fields are plain fields of a plain object, read and written
-/// without synchronisation. A cell is shared by reference here as in Java
-/// (an iterator keeps the cell it returns), so the fields Java writes on a
-/// shared cell — `isLeaf` (`setLeaf`), `shapeRel` (`setShapeRel`) and the
+/// without synchronisation. A cell has several holders here as in Java (an
+/// iterator keeps the cell it returns and lends it), so the fields Java
+/// writes on a shared cell — `isLeaf` (`setLeaf`), `shapeRel` (`setShapeRel`) and the
 /// cached `shape` — are single-word cells read and written with relaxed
 /// ordering, Java's plain-field semantics, and need no lock. The bytes are
 /// rewritten only by `readCell`, which takes the cell exclusively
 /// ([`LegacyCell::read_cell`]).
+///
+/// A clone is a copy with the same field values (see
+/// [`Cell::clone_cell`](crate::prefix::tree::cell::Cell::clone_cell)).
 #[derive(Debug, Default)]
 pub struct LegacyCellState {
     /// `bytes`: generally bigger to potentially hold a leaf. A copy of the
@@ -139,6 +142,19 @@ pub struct LegacyCellState {
     shape_rel: AtomicU8,
     /// `shape`: cached.
     shape: OnceLock<Arc<dyn Shape>>,
+}
+
+impl Clone for LegacyCellState {
+    fn clone(&self) -> Self {
+        Self {
+            bytes: self.bytes.clone(),
+            b_off: self.b_off,
+            b_len: self.b_len,
+            is_leaf: AtomicBool::new(self.is_leaf()),
+            shape_rel: AtomicU8::new(self.shape_rel.load(Ordering::Relaxed)),
+            shape: self.shape.clone(),
+        }
+    }
 }
 
 impl LegacyCellState {
@@ -248,11 +264,10 @@ pub trait LegacyCell: CellCanPrune {
 
     /// `readCell(BytesRef bytes)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java rewrites the fields of a cell
-    /// that may be referenced elsewhere; here `readCell` takes the cell
-    /// exclusively, which every caller has: the trees read into a cell they
-    /// just made or into the caller's unshared scratch cell (see
-    /// `legacy_prefix_tree::legacy_read_cell`).
+    /// It takes the cell exclusively (`&mut`): the trees read into a cell
+    /// they just made or into the caller's owned scratch cell (see
+    /// `legacy_prefix_tree::legacy_read_cell`), as Java reads into
+    /// `scratch` in place.
     fn read_cell(&mut self, bytes: &BytesRef) {
         legacy_read_cell(self, bytes);
     }
@@ -277,11 +292,17 @@ pub trait LegacyCell: CellCanPrune {
 
     /// `getSubCell(Point p)`: performant implementations are expected to
     /// implement this efficiently by considering the current cell's
-    /// boundary.
-    fn get_sub_cell(&self, p: &dyn Point) -> CellRef;
+    /// boundary. The cell is returned by value (Java returns a new cell).
+    fn get_sub_cell(&self, p: &dyn Point) -> Self
+    where
+        Self: Sized;
 
-    /// `getSubCells()`: the sub-cells of this cell, sorted.
-    fn get_sub_cells(&self) -> Vec<CellRef>;
+    /// `getSubCells()`: the sub-cells of this cell, sorted. PERF (rmp
+    /// #689): returned by value in one list (Java returns a list of new
+    /// cells), which the iterator of `getNextLevelCells` owns and lends.
+    fn get_sub_cells(&self) -> Vec<Self>
+    where
+        Self: Sized;
 }
 
 /// `(LegacyCell) c`: the legacy cell types of this crate.
@@ -435,7 +456,7 @@ fn token_bytes_no_leaf_state(s: &LegacyCellState, result: Option<BytesRef>) -> B
 }
 
 /// The body of `LegacyCell.getNextLevelCells(Shape shapeFilter)`.
-pub fn legacy_get_next_level_cells<C: LegacyCell + ?Sized>(
+pub fn legacy_get_next_level_cells<C: LegacyCell + Cell>(
     cell: &C,
     shape_filter: Option<Arc<dyn Shape>>,
 ) -> Box<dyn CellIterator> {
@@ -587,6 +608,9 @@ macro_rules! legacy_cell_common {
             &self,
         ) -> Option<&dyn $crate::prefix::tree::cell_can_prune::CellCanPrune> {
             Some(self)
+        }
+        fn clone_cell(&self) -> $crate::prefix::tree::cell::CellRef {
+            Box::new(self.clone())
         }
     };
 }

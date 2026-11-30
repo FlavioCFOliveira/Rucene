@@ -34,7 +34,7 @@ use crate::prefix::abstract_prefix_tree_query::{
 use crate::prefix::abstract_visiting_prefix_tree_query::{
     AbstractVisitingPrefixTreeQuery, VisitorHooks, VisitorTemplate,
 };
-use crate::prefix::tree::cell::CellRef;
+use crate::prefix::tree::cell::Cell;
 use crate::prefix::tree::spatial_prefix_tree::SpatialPrefixTree;
 
 /// Equivalent to `org.apache.lucene.spatial.prefix.IntersectsPrefixTreeQuery`
@@ -93,7 +93,7 @@ impl VisitorHooks for IntersectsVisitor {
         &mut self,
         t: &mut BaseTermsEnumTraverser,
         q: &AbstractVisitingPrefixTreeQuery,
-        cell: &CellRef,
+        cell: &dyn Cell,
     ) -> Result<bool> {
         if cell.get_shape_rel() == Some(SpatialRelation::Within)
             || cell.get_level() == q.base.detail_level
@@ -108,7 +108,7 @@ impl VisitorHooks for IntersectsVisitor {
         &mut self,
         t: &mut BaseTermsEnumTraverser,
         _q: &AbstractVisitingPrefixTreeQuery,
-        _cell: &CellRef,
+        _cell: &dyn Cell,
     ) -> Result<()> {
         t.collect_docs_builder(self.results.as_mut().expect("set by start()"))
     }

@@ -34,7 +34,7 @@ use spatial4j::shape::spatial_relation::SpatialRelation;
 
 use crate::prefix::tree::cell::{Cell, CellRef};
 use crate::prefix::tree::cell_can_prune::CellCanPrune;
-use crate::prefix::tree::cell_iterator::{CellIterator, CellIteratorBase};
+use crate::prefix::tree::cell_iterator::{CellIterator, THIS_CELL_AFTER_NEXT};
 use crate::prefix::tree::legacy_cell::{LegacyCell, LegacyCellState};
 use crate::prefix::tree::legacy_prefix_tree::{self, LegacyPrefixTree};
 use crate::prefix::tree::quad_prefix_tree::QuadPrefixTree;
@@ -289,11 +289,11 @@ impl PackedQuadPrefixTree {
         // increment level
         term = ((((term as u64) >> 1) as i64).wrapping_add(1)).wrapping_shl(1);
         if SpatialRelation::Contains == v || (level >= max_level) {
-            matches.push(PackedQuadCell::with_rel(
+            matches.push(Box::new(PackedQuadCell::with_rel(
                 &self.me(),
                 term,
                 Some(v.transpose()),
-            ));
+            )));
         } else {
             // SpatialRelation.WITHIN, SpatialRelation.INTERSECTS
             self.build_not_robustly(cx, cy, level, matches, term, shape, max_level)?;
@@ -342,7 +342,7 @@ impl SpatialPrefixTree for PackedQuadPrefixTree {
     }
 
     fn get_world_cell(&self) -> CellRef {
-        PackedQuadCell::new_arc(&self.me(), 0x0)
+        Box::new(PackedQuadCell::build(&self.me(), 0x0))
     }
 
     /// `readCell(BytesRef term, Cell scratch)`.
@@ -351,11 +351,8 @@ impl SpatialPrefixTree for PackedQuadPrefixTree {
     /// `legacy_prefix_tree::legacy_read_cell`: a scratch cell still
     /// referenced elsewhere is left as it is and a new world cell is read.
     fn read_cell(&self, term: &BytesRef, scratch: Option<CellRef>) -> CellRef {
-        let mut cell = scratch
-            .filter(|c| Arc::strong_count(c) == 1 && Arc::weak_count(c) == 0)
-            .unwrap_or_else(|| self.get_world_cell());
-        let exclusive =
-            Arc::get_mut(&mut cell).expect("INVARIANT: a new or unshared cell is held exclusively");
+        let mut cell = scratch.unwrap_or_else(|| self.get_world_cell());
+        let exclusive = &mut *cell;
         if !exclusive.as_any().is::<PackedQuadCell>() {
             panic!("java.lang.ClassCastException: {exclusive:?} cannot be cast to PackedQuadCell");
         }
@@ -390,10 +387,17 @@ impl SpatialPrefixTree for PackedQuadPrefixTree {
     }
 }
 
-impl LegacyPrefixTree for PackedQuadPrefixTree {
-    fn get_cell(&self, p: &dyn Point, level: i32) -> CellRef {
+impl PackedQuadPrefixTree {
+    /// `getCell(Point p, int level)`, by value.
+    fn packed_cell(&self, p: &dyn Point, level: i32) -> PackedQuadCell {
         let term = self.cell_term(p, level);
         PackedQuadCell::with_rel(&self.me(), term, Some(SpatialRelation::Contains))
+    }
+}
+
+impl LegacyPrefixTree for PackedQuadPrefixTree {
+    fn get_cell(&self, p: &dyn Point, level: i32) -> CellRef {
+        Box::new(self.packed_cell(p, level))
     }
 }
 
@@ -427,6 +431,16 @@ fn long_from_byte_array(bytes: &[u8], ofs: usize) -> i64 {
     v
 }
 
+impl Clone for PackedQuadCell {
+    fn clone(&self) -> Self {
+        PackedQuadCell {
+            tree: Arc::clone(&self.tree),
+            state: self.state.clone(),
+            term: AtomicI64::new(self.term()),
+        }
+    }
+}
+
 impl PackedQuadCell {
     fn build(tree: &Arc<PackedQuadPrefixTree>, term: i64) -> PackedQuadCell {
         let mut bytes = vec![0u8; 8];
@@ -440,20 +454,15 @@ impl PackedQuadCell {
         cell
     }
 
-    /// `PackedQuadCell(long term)`.
-    fn new_arc(tree: &Arc<PackedQuadPrefixTree>, term: i64) -> CellRef {
-        Arc::new(Self::build(tree, term))
-    }
-
     /// `PackedQuadCell(long term, SpatialRelation shapeRel)`.
     fn with_rel(
         tree: &Arc<PackedQuadPrefixTree>,
         term: i64,
         shape_rel: Option<SpatialRelation>,
-    ) -> CellRef {
+    ) -> PackedQuadCell {
         let cell = Self::build(tree, term);
         cell.state.set_shape_rel(shape_rel);
-        Arc::new(cell)
+        cell
     }
 
     fn term(&self) -> i64 {
@@ -624,24 +633,24 @@ impl LegacyCell for PackedQuadCell {
         self.state.set_is_leaf(is_leaf);
     }
 
-    fn get_sub_cell(&self, p: &dyn Point) -> CellRef {
-        self.tree.get_cell(p, self.get_level() + 1) // not performant!
+    fn get_sub_cell(&self, p: &dyn Point) -> PackedQuadCell {
+        self.tree.packed_cell(p, self.get_level() + 1) // not performant!
     }
 
-    fn get_sub_cells(&self) -> Vec<CellRef> {
+    fn get_sub_cells(&self) -> Vec<PackedQuadCell> {
         let term = self.term();
         let start = PackedQuadCell::build(
             &self.tree,
             if (term & 0x1) == 0x1 { term - 1 } else { term },
         );
-        let mut cells: Vec<CellRef> = Vec::with_capacity(4);
+        let mut cells: Vec<PackedQuadCell> = Vec::with_capacity(4);
         let mut pqc = start.next_cell(true).expect("a sub-cell");
         for _ in 0..3 {
             let next = pqc.next_cell(false).expect("a sibling sub-cell");
-            cells.push(Arc::new(pqc));
+            cells.push(pqc);
             pqc = next;
         }
-        cells.push(Arc::new(pqc));
+        cells.push(pqc);
         cells
     }
 }
@@ -732,10 +741,11 @@ impl Cell for PackedQuadCell {
 /// superclass's field, which this class never sets, so
 /// [`this_cell`](CellIterator::this_cell) fails as Java's does.
 pub struct PrefixTreeIterator {
-    super_base: CellIteratorBase,
     shape: Arc<dyn Shape>,
-    this_cell: Option<Arc<PackedQuadCell>>,
-    next_cell: Option<Arc<PackedQuadCell>>,
+    this_cell: Option<PackedQuadCell>,
+    next_cell: Option<PackedQuadCell>,
+    // the cell `next()` returned (Java's caller keeps the reference)
+    returned: Option<PackedQuadCell>,
     level: i16,
     detail_level: i16,
     prune_iter: Option<Box<dyn CellIterator>>,
@@ -747,10 +757,10 @@ impl PrefixTreeIterator {
     fn new(tree: &PackedQuadPrefixTree, shape: Arc<dyn Shape>, detail_level: i16) -> Self {
         let world = PackedQuadCell::build(&tree.me(), 0x0);
         Self {
-            super_base: CellIteratorBase::default(),
             shape,
-            this_cell: world.next_cell(true).map(Arc::new),
+            this_cell: world.next_cell(true),
             next_cell: None,
+            returned: None,
             level: 0,
             detail_level,
             prune_iter: None,
@@ -758,6 +768,7 @@ impl PrefixTreeIterator {
         }
     }
 
+    /// `pruned(SpatialRelation rel)`.
     fn pruned(&mut self, rel: SpatialRelation) -> bool {
         if rel == SpatialRelation::Intersects
             && self.leafy_prune
@@ -783,48 +794,54 @@ impl CellIterator for PrefixTreeIterator {
             return true;
         }
         // loop until we're at the end of the quad tree or we hit a relation
-        while let Some(this_cell) = self.this_cell.clone() {
-            let rel = this_cell.get_shape().relate(&*self.shape);
+        while let Some(this_cell) = &self.this_cell {
+            let rel = this_cell.relate_shape(&*self.shape);
             if rel == SpatialRelation::Disjoint {
-                self.this_cell = this_cell.next_cell(false).map(Arc::new);
-            } else {
-                // within || intersects || contains
-                this_cell.set_shape_rel(Some(rel));
-                self.next_cell = Some(Arc::clone(&this_cell));
-                if rel == SpatialRelation::Within {
-                    this_cell.set_leaf();
-                    self.this_cell = this_cell.next_cell(false).map(Arc::new);
-                } else {
-                    // intersects || contains
-                    self.level = this_cell.get_level() as i16;
-                    if self.level == self.detail_level || self.pruned(rel) {
-                        this_cell.set_leaf();
-                        if self.shape.as_point().is_some() {
-                            this_cell.set_shape_rel(Some(SpatialRelation::Within));
-                            self.this_cell = None;
-                        } else {
-                            self.this_cell = this_cell.next_cell(false).map(Arc::new);
-                        }
-                        break;
-                    }
-                    self.this_cell = this_cell.next_cell(true).map(Arc::new);
-                }
-                break;
+                self.this_cell = this_cell.next_cell(false);
+                continue;
             }
+            // within || intersects || contains
+            this_cell.set_shape_rel(Some(rel));
+            // `nextCell = thisCell`: the cell moves to `next_cell` once
+            // `thisCell` is reassigned below, which every branch does.
+            let successor = if rel == SpatialRelation::Within {
+                this_cell.set_leaf();
+                this_cell.next_cell(false)
+            } else {
+                // intersects || contains
+                self.level = this_cell.get_level() as i16;
+                if self.level == self.detail_level || self.pruned(rel) {
+                    let this_cell = self.this_cell.as_ref().expect("thisCell is set");
+                    this_cell.set_leaf();
+                    if self.shape.as_point().is_some() {
+                        this_cell.set_shape_rel(Some(SpatialRelation::Within));
+                        None
+                    } else {
+                        this_cell.next_cell(false)
+                    }
+                } else {
+                    let this_cell = self.this_cell.as_ref().expect("thisCell is set");
+                    this_cell.next_cell(true)
+                }
+            };
+            self.next_cell = std::mem::replace(&mut self.this_cell, successor);
+            break;
         }
         self.next_cell.is_some()
     }
 
-    fn next(&mut self) -> CellRef {
+    fn next(&mut self) -> &dyn Cell {
         if self.next_cell.is_none() && !self.has_next() {
             panic!("java.util.NoSuchElementException");
         }
         // overriding since this implementation sets thisCell in hasNext
-        self.next_cell.take().expect("hasNext() set nextCell")
+        self.returned = self.next_cell.take();
+        self.returned.as_ref().expect("hasNext() set nextCell")
     }
 
-    fn this_cell(&self) -> CellRef {
-        self.super_base.this_cell()
+    fn this_cell(&self) -> &dyn Cell {
+        // `CellIterator.thisCell()`: the superclass field, never set here.
+        panic!("{THIS_CELL_AFTER_NEXT}")
     }
 
     fn remove(&mut self) {

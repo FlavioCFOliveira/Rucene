@@ -72,7 +72,8 @@ impl BytesRefIterator for CellToBytesRefIterator50 {
         let reuse = std::mem::replace(&mut self.bytes_ref, BytesRef::new(Vec::new()));
         self.bytes_ref = cell.get_token_bytes_no_leaf(Some(reuse));
         if cell.is_leaf() {
-            self.repeat_cell = Some(cell);
+            // Java keeps the reference; a copy here.
+            self.repeat_cell = Some(cell.clone_cell());
         }
         Ok(Some(self.bytes_ref.clone()))
     }

@@ -194,7 +194,7 @@ impl SpatialPrefixTree for S2PrefixTree {
     }
 
     fn get_world_cell(&self) -> CellRef {
-        Arc::new(S2PrefixTreeCell::new(&self.me(), None))
+        Box::new(S2PrefixTreeCell::new(&self.me(), None))
     }
 
     fn read_cell(&self, term: &BytesRef, scratch: Option<CellRef>) -> CellRef {
@@ -220,14 +220,14 @@ impl SpatialPrefixTree for S2PrefixTree {
         let id = S2CellId::from_lat_lng(&S2LatLng::from_degrees(p.get_y(), p.get_x()))
             .parent_at(self.arity * (detail_level - 1));
         let me = self.me();
-        let mut cells: Vec<CellRef> = Vec::with_capacity(detail_level.max(0) as usize);
+        let mut cells: Vec<S2PrefixTreeCell> = Vec::with_capacity(detail_level.max(0) as usize);
         for i in 0..(detail_level - 1).max(0) {
-            cells.push(Arc::new(S2PrefixTreeCell::new(
+            cells.push(S2PrefixTreeCell::new(
                 &me,
                 Some(id.parent_at(i * self.arity)),
-            )));
+            ));
         }
-        cells.push(Arc::new(S2PrefixTreeCell::new(&me, Some(id))));
+        cells.push(S2PrefixTreeCell::new(&me, Some(id)));
         Ok(Box::new(FilterCellIterator::new(
             ListCellIterator::new(cells),
             None,

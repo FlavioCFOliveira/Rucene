@@ -39,7 +39,7 @@ use crate::prefix::recursive_prefix_tree_strategy::{
     rpt_create_cell_iterator_to_index, rpt_make_query, rpt_to_string,
     RecursivePrefixTreeStrategyBase, RecursivePrefixTreeStrategyOps,
 };
-use crate::prefix::tree::cell::CellRef;
+use crate::prefix::tree::cell::Cell;
 use crate::prefix::tree::cell_iterator::CellIterator;
 use crate::prefix::tree::number_range_prefix_tree::{
     as_unit_nr_shape, NumberRangePrefixTreeImpl, UnitNRShape,
@@ -189,7 +189,7 @@ impl NrFacetVisitor<'_> {
 }
 
 /// `(UnitNRShape) cell.getShape()`.
-fn unit_shape_of(cell: &CellRef) -> Arc<dyn UnitNRShape> {
+fn unit_shape_of(cell: &dyn Cell) -> Arc<dyn UnitNRShape> {
     let shape = cell.get_shape();
     as_unit_nr_shape(&*shape).unwrap_or_else(|| {
         panic!("java.lang.ClassCastException: {shape} cannot be cast to UnitNRShape")
@@ -197,7 +197,7 @@ fn unit_shape_of(cell: &CellRef) -> Arc<dyn UnitNRShape> {
 }
 
 impl FacetVisitor for NrFacetVisitor<'_> {
-    fn visit(&mut self, cell: &CellRef, count: i32) {
+    fn visit(&mut self, cell: &dyn Cell, count: i32) {
         if cell.get_level() < self.level - 1 {
             // some ancestor of parent facet level, direct or distant
             self.parent_facet = None; // reset
