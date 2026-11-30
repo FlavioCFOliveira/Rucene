@@ -455,8 +455,9 @@ fn add_heap_bytes(delta: isize) {
     }
 }
 
-/// A global allocator that forwards to [`System`](std::alloc::System) and
-/// keeps the number of live heap bytes for [`Runtime::total_memory`].
+/// A global allocator that forwards to an inner allocator `A` (by default
+/// [`System`](std::alloc::System)) and keeps the number of live heap bytes
+/// for [`Runtime::total_memory`].
 ///
 /// PERF: `TaskStats` reads `totalMemory()` twice per task run, i.e. twice per
 /// `AddDoc`; reading `/proc` for the process RSS was a syscall per read
@@ -466,16 +467,19 @@ fn add_heap_bytes(delta: isize) {
 /// indexed document, rmp #689 round 5), where Java's `totalMemory()` costs
 /// the allocations nothing; the counters are per thread instead (see
 /// [`HEAP_SLOTS_BYTES`]), so an allocation pays a plain add.
+///
+/// The `benchmark` executable counts over `mimalloc` (see
+/// `src/bin/benchmark.rs`); the lib's test binary counts over `System`.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct CountingAllocator;
+pub struct CountingAllocator<A = std::alloc::System>(pub A);
 
-// SAFETY: every method forwards to `System` with the caller's arguments
-// unchanged, so `System`'s guarantees hold; the counter updates only read
-// `layout.size()` / `new_size` and never touch the memory.
-unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
+// SAFETY: every method forwards to the inner allocator `A` with the caller's
+// arguments unchanged, so `A`'s `GlobalAlloc` guarantees hold; the counter
+// updates only read `layout.size()` / `new_size` and never touch the memory.
+unsafe impl<A: std::alloc::GlobalAlloc> std::alloc::GlobalAlloc for CountingAllocator<A> {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
         // SAFETY: forwarded unchanged; the caller upholds `alloc`'s contract.
-        let ptr = unsafe { std::alloc::System.alloc(layout) };
+        let ptr = unsafe { self.0.alloc(layout) };
         if !ptr.is_null() {
             add_heap_bytes(layout.size() as isize);
         }
@@ -484,7 +488,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
 
     unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
         // SAFETY: forwarded unchanged; the caller upholds `alloc_zeroed`'s contract.
-        let ptr = unsafe { std::alloc::System.alloc_zeroed(layout) };
+        let ptr = unsafe { self.0.alloc_zeroed(layout) };
         if !ptr.is_null() {
             add_heap_bytes(layout.size() as isize);
         }
@@ -493,14 +497,14 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
         // SAFETY: forwarded unchanged; `ptr` was allocated by this allocator,
-        // i.e. by `System`, with `layout`.
-        unsafe { std::alloc::System.dealloc(ptr, layout) };
+        // i.e. by `A`, with `layout`.
+        unsafe { self.0.dealloc(ptr, layout) };
         add_heap_bytes(-(layout.size() as isize));
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
         // SAFETY: forwarded unchanged; the caller upholds `realloc`'s contract.
-        let new_ptr = unsafe { std::alloc::System.realloc(ptr, layout, new_size) };
+        let new_ptr = unsafe { self.0.realloc(ptr, layout, new_size) };
         if !new_ptr.is_null() {
             // On failure the old block stays allocated with its old size.
             add_heap_bytes((new_size as isize).wrapping_sub(layout.size() as isize));

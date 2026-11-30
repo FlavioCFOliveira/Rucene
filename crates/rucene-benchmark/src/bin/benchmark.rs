@@ -27,13 +27,19 @@
 
 use std::process::ExitCode;
 
+use mimalloc::MiMalloc;
 use rucene_benchmark::by_task::benchmark::Benchmark;
 use rucene_benchmark::jdk::{run_main, CountingAllocator};
 
 /// The heap counter behind `Runtime.totalMemory()` (see
-/// [`rucene_benchmark::jdk::Runtime`]).
+/// [`rucene_benchmark::jdk::Runtime`]), over mimalloc.
+///
+/// The JVM that runs Lucene's benchmark allocates most objects by a bump in
+/// the thread's allocation buffer (TLAB); the application-level counterpart
+/// here is mimalloc's thread-local free lists, installed for this executable
+/// only (rmp #689). The library crates keep the process's allocator.
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
+static ALLOCATOR: CountingAllocator<MiMalloc> = CountingAllocator(MiMalloc);
 
 fn main() -> ExitCode {
     run_main(|args| {

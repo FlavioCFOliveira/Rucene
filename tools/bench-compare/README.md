@@ -158,7 +158,13 @@ run); such rows are marked `(!)`.
 * **lucene** — `java -Xmx1g -cp <jars> org.apache.lucene.benchmark.byTask.Benchmark <alg>`
   (`gradle run` uses `maxHeapSize` 1G and no other JVM flags).
 * **rucene** — `rucene-cargo build --release -j 6 -p rucene-benchmark --bin benchmark`,
-  then runs the binary on the same `.alg`.
+  then runs the binary on the same `.alg`. The `benchmark` executable runs on
+  [mimalloc](https://github.com/microsoft/mimalloc) (MIT; crate `mimalloc`,
+  MIT), wrapped by the heap counter behind `Runtime.totalMemory()`: the JVM
+  allocates most of Lucene's objects by a bump in each thread's allocation
+  buffer (TLAB), and mimalloc's thread-local free lists are the
+  application-level counterpart. Only this executable installs it; the
+  `rucene` library and the other crates do not depend on it (rmp #689).
 * Both engines run with the working directory `$BENCH_HOME`, so `work.dir`
   (default `work`), `docs.dir` and the index resolve to the same paths. The
   index and taxonomy directories (`<work.dir>/index`, `<work.dir>/taxo`) are

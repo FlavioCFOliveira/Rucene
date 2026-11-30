@@ -66,6 +66,12 @@ spatial4j = { path = "../spatial4j" }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 bzip2 = "0.6.1"
 quick-xml = "0.42.0"
+# The global allocator of the `benchmark` executable only (rmp #689, user
+# decision 2026-11-30): mimalloc (MIT, Microsoft Corporation / Daan Leijen; the
+# Rust bindings MIT, Octavian Oncescu) as the application-level counterpart
+# of the JVM's thread-local allocation buffers that Lucene's benchmark runs
+# on. The `rucene` library and the other crates do not depend on it.
+mimalloc = { version = "0.1.52", default-features = false }
 
 [dev-dependencies]
 # The ported Lucene tests run on lucene/test-framework (and its randomized

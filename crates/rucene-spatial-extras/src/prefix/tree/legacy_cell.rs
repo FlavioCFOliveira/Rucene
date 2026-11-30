@@ -23,7 +23,9 @@ use std::sync::{Arc, OnceLock};
 
 use rucene::util::BytesRef;
 use spatial4j::shape::point::Point;
+use spatial4j::shape::r#impl::rectangle_impl::RectangleImpl;
 use spatial4j::shape::shape::Shape;
+use spatial4j::shape::shape_factory::FactoryRect;
 use spatial4j::shape::spatial_relation::SpatialRelation;
 
 use crate::prefix::tree::cell::Cell;
@@ -140,8 +142,71 @@ pub struct LegacyCellState {
     is_leaf: AtomicBool,
     /// `shapeRel`: `0` for `null`, else `1 +` the relation's ordinal.
     shape_rel: AtomicU8,
-    /// `shape`: cached.
-    shape: OnceLock<Arc<dyn Shape>>,
+    /// `shape`: cached ([`CellShape`]).
+    shape: OnceLock<CellShape>,
+    /// The cached shape once `getShape()` has handed it out as an [`Arc`]
+    /// (see [`CellShape`]); from then on it is the cell's shape.
+    shared: OnceLock<Arc<dyn Shape>>,
+}
+
+/// A legacy cell's cached `shape`.
+///
+/// Internal deviation (rmp #689): Java caches the object `makeShape()`
+/// returns (a `RectangleImpl` from the shape factory, or Lucene's own
+/// `new RectangleImpl` in `PackedQuadCell`), allocated by the JVM with a
+/// thread-local bump. Here a rectangle of the default shape factory is held
+/// by value in the cell ([`Rect`](CellShape::Rect); see
+/// [`rect_by_value`](spatial4j::shape::shape_factory::rect_by_value)), and the
+/// relate path ([`Cell::relate_shape`]) lends it, with no allocation per cell.
+/// `getShape()` must return a shared [`Arc`]: the first call moves an equal
+/// copy into [`LegacyCellState::shared`], which is the cell's shape from then
+/// on, so every `getShape()` returns the same object, as Java's cache does.
+/// A clone of the cell copies a by-value rectangle (Java has no cell copies;
+/// see [`Cell::clone_cell`]). Any other shape (another factory's) is
+/// [`Shared`](CellShape::Shared), as before.
+#[derive(Debug)]
+pub enum CellShape {
+    /// A rectangle held by value.
+    Rect(RectangleImpl),
+    /// A shared shape.
+    Shared(Arc<dyn Shape>),
+}
+
+impl CellShape {
+    /// The shape, lent.
+    #[inline]
+    fn as_shape(&self) -> &dyn Shape {
+        match self {
+            CellShape::Rect(rect) => rect,
+            CellShape::Shared(shape) => &**shape,
+        }
+    }
+}
+
+impl Clone for CellShape {
+    fn clone(&self) -> Self {
+        match self {
+            CellShape::Rect(rect) => CellShape::Rect(rect.copy_value()),
+            CellShape::Shared(shape) => CellShape::Shared(Arc::clone(shape)),
+        }
+    }
+}
+
+impl From<FactoryRect> for CellShape {
+    #[inline]
+    fn from(rect: FactoryRect) -> Self {
+        match rect {
+            FactoryRect::Value(rect) => CellShape::Rect(rect),
+            FactoryRect::Shared(rect) => CellShape::Shared(rect),
+        }
+    }
+}
+
+impl From<Arc<dyn Shape>> for CellShape {
+    #[inline]
+    fn from(shape: Arc<dyn Shape>) -> Self {
+        CellShape::Shared(shape)
+    }
 }
 
 impl Clone for LegacyCellState {
@@ -153,6 +218,7 @@ impl Clone for LegacyCellState {
             is_leaf: AtomicBool::new(self.is_leaf()),
             shape_rel: AtomicU8::new(self.shape_rel.load(Ordering::Relaxed)),
             shape: self.shape.clone(),
+            shared: self.shared.clone(),
         }
     }
 }
@@ -172,6 +238,7 @@ impl LegacyCellState {
             is_leaf: AtomicBool::new(false),
             shape_rel: AtomicU8::new(0),
             shape: OnceLock::new(),
+            shared: OnceLock::new(),
         }
     }
 
@@ -213,22 +280,34 @@ impl LegacyCellState {
     }
 
     /// `if (shape == null) shape = make(); return shape;`: the cached shape,
-    /// made on first use.
+    /// made on first use, shared (see [`CellShape`]).
     #[inline]
-    pub fn shape_or_init(&self, make: impl FnOnce() -> Arc<dyn Shape>) -> Arc<dyn Shape> {
-        Arc::clone(self.shape.get_or_init(make))
+    pub fn shape_or_init(&self, make: impl FnOnce() -> CellShape) -> Arc<dyn Shape> {
+        if let Some(shared) = self.shared.get() {
+            return Arc::clone(shared);
+        }
+        match self.shape.get_or_init(make) {
+            CellShape::Shared(shape) => Arc::clone(shape),
+            CellShape::Rect(rect) => {
+                Arc::clone(self.shared.get_or_init(|| rect.copy_value().into_shared()))
+            }
+        }
     }
 
     /// The cached shape, made by `make` on first use, lent.
     #[inline]
-    pub fn shape_ref_or_init(&self, make: impl FnOnce() -> Arc<dyn Shape>) -> &dyn Shape {
-        &**self.shape.get_or_init(make)
+    pub fn shape_ref_or_init(&self, make: impl FnOnce() -> CellShape) -> &dyn Shape {
+        if let Some(shared) = self.shared.get() {
+            return &**shared;
+        }
+        self.shape.get_or_init(make).as_shape()
     }
 
     /// `shape = null`, for `readCell`.
     #[inline]
     pub(crate) fn clear_shape(&mut self) {
         self.shape = OnceLock::new();
+        self.shared = OnceLock::new();
     }
 
     /// The cell's bytes, `bytes[b_off..b_off + b_len]`.

@@ -29,12 +29,13 @@ use spatial4j::context::spatial_context::SpatialContext;
 use spatial4j::shape::point::Point;
 use spatial4j::shape::rectangle::Rectangle;
 use spatial4j::shape::shape::Shape;
+use spatial4j::shape::shape_factory::rect_by_value;
 use spatial4j::shape::spatial_relation::SpatialRelation;
 
 use crate::prefix::tree::cell::{Cell, CellRef};
 use crate::prefix::tree::cell_can_prune::CellCanPrune;
 use crate::prefix::tree::cell_iterator::CellIterator;
-use crate::prefix::tree::legacy_cell::{self, CellBytes, LegacyCell, LegacyCellState};
+use crate::prefix::tree::legacy_cell::{self, CellBytes, CellShape, LegacyCell, LegacyCellState};
 use crate::prefix::tree::legacy_prefix_tree::{self, LegacyPrefixTree};
 use crate::prefix::tree::spatial_prefix_tree::{SpatialPrefixTree, SpatialPrefixTreeBase};
 use crate::prefix::tree::spatial_prefix_tree_factory::{
@@ -507,7 +508,13 @@ impl QuadCell {
     }
 
     /// `makeShape()`.
-    fn make_shape(&self) -> Arc<dyn Rectangle> {
+    ///
+    /// PERF (rmp #689, round 14): `ctx.getShapeFactory().rect(..)` is made by
+    /// value for the default factory and cached in the cell
+    /// ([`rect_by_value`], [`CellShape`]); Java allocates the rectangle in a
+    /// thread-local bump, the trait's `rect` in an `Arc` (one allocator round
+    /// trip per cell).
+    fn make_shape(&self) -> CellShape {
         // PERF: `getTokenBytesNoLeaf(null)` is a view of the cell's bytes in
         // Java; the bytes are read in place instead of copied.
         let token = self.state.token();
@@ -532,11 +539,15 @@ impl QuadCell {
         } else {
             (t.grid_w, t.grid_h)
         };
-        t.base
-            .ctx
-            .get_shape_factory()
-            .rect(xmin, xmin + width, ymin, ymin + height)
-            .unwrap_or_else(|e| panic!("{e}"))
+        rect_by_value(
+            &**t.base.ctx.get_shape_factory(),
+            xmin,
+            xmin + width,
+            ymin,
+            ymin + height,
+        )
+        .unwrap_or_else(|e| panic!("{e}"))
+        .into()
     }
 }
 

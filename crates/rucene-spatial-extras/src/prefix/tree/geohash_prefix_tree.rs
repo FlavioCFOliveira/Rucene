@@ -28,11 +28,12 @@ use spatial4j::context::spatial_context::SpatialContext;
 use spatial4j::io::geohash_utils::GeohashUtils;
 use spatial4j::shape::point::Point;
 use spatial4j::shape::shape::Shape;
+use spatial4j::shape::spatial_relation::SpatialRelation;
 
 use crate::prefix::tree::cell::{Cell, CellRef};
 use crate::prefix::tree::cell_can_prune::CellCanPrune;
 use crate::prefix::tree::cell_iterator::CellIterator;
-use crate::prefix::tree::legacy_cell::{self, LegacyCell, LegacyCellState};
+use crate::prefix::tree::legacy_cell::{self, CellShape, LegacyCell, LegacyCellState};
 use crate::prefix::tree::legacy_prefix_tree::{self, LegacyPrefixTree};
 use crate::prefix::tree::spatial_prefix_tree::{SpatialPrefixTree, SpatialPrefixTreeBase};
 use crate::prefix::tree::spatial_prefix_tree_factory::{
@@ -237,6 +238,17 @@ impl GhCell {
     }
 
     /// `getGeohash()`.
+    /// The body of `getShape()`'s `GeohashUtils.decodeBoundary(getGeohash(),
+    /// getGrid().getSpatialContext())`.
+    ///
+    /// PERF (rmp #689, round 14): the rectangle is made by value for the
+    /// default shape factory and cached in the cell ([`CellShape`]).
+    fn make_shape(&self) -> CellShape {
+        GeohashUtils::decode_boundary_by_value(&self.get_geohash(), &self.tree.base.ctx)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .into()
+    }
+
     fn get_geohash(&self) -> String {
         self.geohash
             .get_or_init(|| {
@@ -309,10 +321,13 @@ impl Cell for GhCell {
     }
 
     fn get_shape(&self) -> Arc<dyn Shape> {
-        self.state.shape_or_init(|| {
-            GeohashUtils::decode_boundary(&self.get_geohash(), &self.tree.base.ctx)
-                .unwrap_or_else(|e| panic!("{e}"))
-        })
+        self.state.shape_or_init(|| self.make_shape())
+    }
+
+    fn relate_shape(&self, other: &dyn Shape) -> SpatialRelation {
+        self.state
+            .shape_ref_or_init(|| self.make_shape())
+            .relate(other)
     }
 
     fn is_prefix_of(&self, c: &dyn Cell) -> bool {

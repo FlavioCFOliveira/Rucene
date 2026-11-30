@@ -28,14 +28,13 @@ use rucene::util::BytesRef;
 use spatial4j::context::spatial_context::{SpatialContext, SpatialContextRef};
 use spatial4j::shape::point::Point;
 use spatial4j::shape::r#impl::rectangle_impl::RectangleImpl;
-use spatial4j::shape::rectangle::Rectangle;
 use spatial4j::shape::shape::Shape;
 use spatial4j::shape::spatial_relation::SpatialRelation;
 
 use crate::prefix::tree::cell::{Cell, CellRef};
 use crate::prefix::tree::cell_can_prune::CellCanPrune;
 use crate::prefix::tree::cell_iterator::{CellIterator, THIS_CELL_AFTER_NEXT};
-use crate::prefix::tree::legacy_cell::{LegacyCell, LegacyCellState};
+use crate::prefix::tree::legacy_cell::{CellShape, LegacyCell, LegacyCellState};
 use crate::prefix::tree::legacy_prefix_tree::{self, LegacyPrefixTree};
 use crate::prefix::tree::quad_prefix_tree::QuadPrefixTree;
 use crate::prefix::tree::spatial_prefix_tree::{SpatialPrefixTree, SpatialPrefixTreeBase};
@@ -533,7 +532,10 @@ impl PackedQuadCell {
     }
 
     /// `makeShape()`.
-    fn make_shape(&self) -> Arc<dyn Rectangle> {
+    ///
+    /// PERF (rmp #689, round 14): Java's `new RectangleImpl(..)` is held by
+    /// value in the cell ([`CellShape::Rect`]) rather than in an `Arc`.
+    fn make_shape(&self) -> CellShape {
         let q = &self.tree.quad;
         let mut xmin = q.xmin;
         let mut ymin = q.ymin;
@@ -564,13 +566,13 @@ impl PackedQuadCell {
         } else {
             (q.grid_w, q.grid_h)
         };
-        RectangleImpl::new(
+        CellShape::Rect(RectangleImpl::new_value(
             xmin,
             xmin + width,
             ymin,
             ymin + height,
             Some(SpatialContextRef::Strong(Arc::clone(&q.base.ctx))),
-        )
+        ))
     }
 
     /// `toString()`: the 64-bit binary representation of the term, with its
@@ -693,6 +695,12 @@ impl Cell for PackedQuadCell {
     /// Inherited from `QuadCell.getShape()`, over this class's `makeShape()`.
     fn get_shape(&self) -> Arc<dyn Shape> {
         self.state.shape_or_init(|| self.make_shape())
+    }
+
+    fn relate_shape(&self, other: &dyn Shape) -> SpatialRelation {
+        self.state
+            .shape_ref_or_init(|| self.make_shape())
+            .relate(other)
     }
 
     fn is_prefix_of(&self, c: &dyn Cell) -> bool {

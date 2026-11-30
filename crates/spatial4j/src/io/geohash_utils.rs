@@ -25,6 +25,7 @@ use rucene::error::Result;
 use crate::context::spatial_context::SpatialContext;
 use crate::shape::point::Point;
 use crate::shape::rectangle::Rectangle;
+use crate::shape::shape_factory::{rect_by_value, FactoryRect};
 
 const BASE_32: [char; 32] = [
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'j', 'k',
@@ -135,6 +136,27 @@ impl GeohashUtils {
     ///
     /// The `InvalidShapeException` of `ctx.makeRectangle`.
     pub fn decode_boundary(geohash: &str, ctx: &SpatialContext) -> Result<Arc<dyn Rectangle>> {
+        let (min_x, max_x, min_y, max_y) = Self::decode_bounds(geohash);
+        ctx.make_rectangle(min_x, max_x, min_y, max_y)
+    }
+
+    /// [`decode_boundary`](Self::decode_boundary) with the rectangle made by
+    /// [`rect_by_value`]: by value for the default shape factory.
+    ///
+    /// Internal (rmp #689): see [`rect_by_value`].
+    ///
+    /// # Errors
+    ///
+    /// As [`decode_boundary`](Self::decode_boundary).
+    #[doc(hidden)]
+    pub fn decode_boundary_by_value(geohash: &str, ctx: &SpatialContext) -> Result<FactoryRect> {
+        let (min_x, max_x, min_y, max_y) = Self::decode_bounds(geohash);
+        rect_by_value(&**ctx.get_shape_factory(), min_x, max_x, min_y, max_y)
+    }
+
+    /// The body of `decodeBoundary` up to `ctx.makeRectangle`: `(minX, maxX,
+    /// minY, maxY)`.
+    fn decode_bounds(geohash: &str) -> (f64, f64, f64, f64) {
         let (mut min_y, mut max_y, mut min_x, mut max_x) = (-90.0, 90.0, -180.0, 180.0);
         let mut is_even = true;
         for unit in geohash.encode_utf16() {
@@ -162,7 +184,7 @@ impl GeohashUtils {
                 is_even = !is_even;
             }
         }
-        ctx.make_rectangle(min_x, max_x, min_y, max_y)
+        (min_x, max_x, min_y, max_y)
     }
 
     /// `getSubGeohashes(String baseGeohash)`: the 32 geohashes one level

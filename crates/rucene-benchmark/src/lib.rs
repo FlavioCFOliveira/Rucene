@@ -38,7 +38,7 @@
 /// installs, so that `jdk::Runtime::total_memory` is exercised as it runs.
 #[cfg(test)]
 #[global_allocator]
-static TEST_ALLOCATOR: jdk::CountingAllocator = jdk::CountingAllocator;
+static TEST_ALLOCATOR: jdk::CountingAllocator = jdk::CountingAllocator(std::alloc::System);
 
 pub mod by_task;
 pub mod constants;
