@@ -377,7 +377,7 @@ fn benchmark_report_oracle() {
         .get_points()
         .task_stats()
         .iter()
-        .map(|s| s.lock().unwrap().clone())
+        .map(|s| s.lock().clone())
         .collect();
     let rep = RepSumByNameTask::new(Arc::clone(b.get_run_data()))
         .unwrap()
@@ -480,7 +480,7 @@ fn benchmark_collation_icu_oracle() {
             .get_points()
             .task_stats()
             .iter()
-            .map(|s| s.lock().unwrap().clone())
+            .map(|s| s.lock().clone())
             .collect();
         let rep = RepSumByNameTask::new(Arc::clone(b.get_run_data()))
             .unwrap()

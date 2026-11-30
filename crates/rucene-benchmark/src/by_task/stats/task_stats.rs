@@ -18,7 +18,7 @@
 //! The types declared in `TaskStats.java`, of the Java package
 //! `org.apache.lucene.benchmark.byTask.stats`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rucene::error::{LuceneError, Result};
 
@@ -27,7 +27,50 @@ use crate::jdk::{self, Runtime};
 
 /// A `TaskStats` object as Java shares it: the one in `Points` and the
 /// reference the running task marks the end on.
-pub type TaskStatsRef = Arc<Mutex<TaskStats>>;
+#[derive(Clone)]
+pub struct TaskStatsRef {
+    pub(crate) chunk: Arc<StatsChunk>,
+    pub(crate) slot: usize,
+}
+
+impl TaskStatsRef {
+    /// Locks the record, as Java's `synchronized` accessors of `Points` and
+    /// direct field access on the shared `TaskStats` object do.
+    pub fn lock(&self) -> TaskStatsGuard<'_> {
+        TaskStatsGuard {
+            records: jdk::lock(&self.chunk.stats),
+            slot: self.slot,
+        }
+    }
+}
+
+/// The records of one block of [`Points`](crate::by_task::stats::points::Points),
+/// stored contiguously.
+pub(crate) struct StatsChunk {
+    pub(crate) stats: Mutex<Vec<TaskStats>>,
+}
+
+/// The number of records per [`StatsChunk`].
+pub(crate) const STATS_CHUNK: usize = 4096;
+
+/// A locked [`TaskStats`] record.
+pub struct TaskStatsGuard<'a> {
+    records: MutexGuard<'a, Vec<TaskStats>>,
+    slot: usize,
+}
+
+impl std::ops::Deref for TaskStatsGuard<'_> {
+    type Target = TaskStats;
+    fn deref(&self) -> &TaskStats {
+        &self.records[self.slot]
+    }
+}
+
+impl std::ops::DerefMut for TaskStatsGuard<'_> {
+    fn deref_mut(&mut self) -> &mut TaskStats {
+        &mut self.records[self.slot]
+    }
+}
 
 /// Equivalent to `org.apache.lucene.benchmark.byTask.stats.TaskStats`
 /// (`public class TaskStats implements Cloneable`): statistics for a task

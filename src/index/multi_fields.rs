@@ -921,6 +921,115 @@ pub struct MultiTermsEnum {
 }
 
 impl MultiTermsEnum {
+    /// [`TermsEnum::postings`] with `reuse` and the result by their concrete
+    /// type: `MultiTermsEnum.postings(PostingsEnum, int)`
+    /// (`MultiTermsEnum.java:315-350`) always returns a `MultiPostingsEnum`,
+    /// so a caller that holds one (`MappedMultiTermsEnum.postings`) passes
+    /// and receives it without a downcast.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any error raised by a sub-enum's `postings`.
+    pub(crate) fn postings_multi(
+        &mut self,
+        reuse: Option<Box<MultiPostingsEnum>>,
+        flags: i32,
+    ) -> Result<Box<MultiPostingsEnum>> {
+        // ... and was previously created w/ this MultiTermsEnum:
+        let mut multi: Box<MultiPostingsEnum> = match reuse {
+            Some(docs_enum) if docs_enum.can_reuse(self) => docs_enum,
+            _ => Box::new(MultiPostingsEnum::new(self, self.queue.subs().len())),
+        };
+        // Rust-only: the live sub-enums go back to `subPostingsEnums`, which
+        // in Java still holds them alongside the live slots
+        // (`MultiPostingsEnum::release_live_subs`). PERF: drained in place, so
+        // the live vectors keep their capacity from term to term, as Java's
+        // `subDocs` and `subs` arrays are allocated once
+        // (`MultiTermsEnum.java:69-72`, `MultiPostingsEnum.java:44-51`).
+        // PERF (rmp #679): returned in place; the live slots are then refilled
+        // in place below, as Java refills its `subDocs` array, instead of a
+        // drain and a push per sub per term.
+        {
+            let MultiPostingsEnum {
+                subs,
+                live_sub_indices,
+                sub_postings_enums,
+                ..
+            } = &mut *multi;
+            for (sub, sub_index) in subs.iter_mut().zip(live_sub_indices.iter()) {
+                if let (Some(postings_enum), Some(sub_index)) =
+                    (sub.postings_enum.take(), *sub_index)
+                {
+                    if let Some(slot) = sub_postings_enums.get_mut(sub_index) {
+                        *slot = Some(postings_enum);
+                    }
+                }
+            }
+        }
+        multi.current = None;
+
+        // `ArrayUtil.timSort(top, 0, numTop, (o1, o2) -> o1.subIndex - o2.subIndex)`
+        // is stable, as `sort_by_key` is.
+        let subs = self.queue.subs();
+        self.top.sort_by_key(|&sub| subs[sub].base.sub_index());
+
+        let num_subs = self.queue.subs().len();
+        for i in 0..self.top.len() {
+            let sub = self.top[i];
+            let entry = &mut self.queue.subs_mut()[sub];
+            let sub_index = entry.base.sub_index();
+            debug_assert!(
+                sub_index < multi.sub_postings_enums.len(),
+                "{sub_index} vs {}; {num_subs}",
+                multi.sub_postings_enums.len(),
+            );
+            let reuse_sub = multi
+                .sub_postings_enums
+                .get_mut(sub_index)
+                .and_then(Option::take);
+            if entry.base.terms_enum().is_none() {
+                return Err(null_sub_terms_enum(
+                    "postings(org.apache.lucene.index.PostingsEnum, int)",
+                    "entry.termsEnum",
+                ));
+            }
+            // PERF (rmp #679): static for a `SegmentTermsEnum` sub.
+            let sub_postings_enum = entry.base.postings(
+                reuse_sub,
+                flags,
+                "postings(org.apache.lucene.index.PostingsEnum, int)",
+            )?;
+            debug_assert!(sub_postings_enum.is_some());
+            let sub_postings_enum = sub_postings_enum.ok_or_else(LuceneError::null_pointer)?;
+            // Java stores the enum both in `subPostingsEnums[subIndex]` and in
+            // `subDocs[upto]`, which `reset` copies into `subs[upto]`; here it
+            // goes straight into the live slot, and back to
+            // `subPostingsEnums` on the next reuse. Rust-only: the slot's
+            // `live_sub_indices` entry records that `subPostingsEnums` index.
+            if let Some(live) = multi.subs.get_mut(i) {
+                live.postings_enum = Some(sub_postings_enum);
+                live.slice = entry.sub_slice;
+                multi.live_sub_indices[i] = Some(sub_index);
+            } else {
+                multi
+                    .subs
+                    .push(EnumWithSlice::new(sub_postings_enum, entry.sub_slice));
+                multi.live_sub_indices.push(Some(sub_index));
+            }
+        }
+        // `numSubs = upto`: the live slots beyond this term's are dropped
+        // (their enums are already back in `sub_postings_enums`).
+        multi.subs.truncate(self.top.len());
+        multi.live_sub_indices.truncate(self.top.len());
+
+        // The rest of `docsEnum.reset(subDocs, upto)`
+        // (`MultiPostingsEnum.java:59-69`): `numSubs` is the live slots'
+        // length.
+        multi.upto = -1;
+        multi.doc = -1;
+        multi.current = None;
+        Ok(multi)
+    }
     /// Creates an enum over the sub-readers described by `slices`, holding no
     /// sub-enum yet; [`reset`](Self::reset) supplies them.
     ///
@@ -1290,108 +1399,14 @@ impl TermsEnum for MultiTermsEnum {
         reuse: Option<Box<dyn PostingsEnum>>,
         flags: i32,
     ) -> Result<Option<Box<dyn PostingsEnum>>> {
-        // Can only reuse if incoming enum is also a MultiDocsEnum ... and was
-        // previously created w/ this MultiTermsEnum:
+        // Can only reuse if incoming enum is also a MultiDocsEnum ...
         // PERF: the reused enum is unboxed once, through the hidden
         // `into_any` hook, instead of being downcast twice (rmp #679); an enum
         // that cannot be reused is dropped, as Java drops its reference.
-        let mut multi: Box<MultiPostingsEnum> = match reuse
+        let reuse = reuse
             .and_then(|reuse| reuse.into_any())
-            .and_then(|any| any.downcast::<MultiPostingsEnum>().ok())
-        {
-            // ... and was previously created w/ this MultiTermsEnum:
-            Some(docs_enum) if docs_enum.can_reuse(self) => docs_enum,
-            _ => Box::new(MultiPostingsEnum::new(self, self.queue.subs().len())),
-        };
-        // Rust-only: the live sub-enums go back to `subPostingsEnums`, which
-        // in Java still holds them alongside the live slots
-        // (`MultiPostingsEnum::release_live_subs`). PERF: drained in place, so
-        // the live vectors keep their capacity from term to term, as Java's
-        // `subDocs` and `subs` arrays are allocated once
-        // (`MultiTermsEnum.java:69-72`, `MultiPostingsEnum.java:44-51`).
-        // PERF (rmp #679): returned in place; the live slots are then refilled
-        // in place below, as Java refills its `subDocs` array, instead of a
-        // drain and a push per sub per term.
-        {
-            let MultiPostingsEnum {
-                subs,
-                live_sub_indices,
-                sub_postings_enums,
-                ..
-            } = &mut *multi;
-            for (sub, sub_index) in subs.iter_mut().zip(live_sub_indices.iter()) {
-                if let (Some(postings_enum), Some(sub_index)) =
-                    (sub.postings_enum.take(), *sub_index)
-                {
-                    if let Some(slot) = sub_postings_enums.get_mut(sub_index) {
-                        *slot = Some(postings_enum);
-                    }
-                }
-            }
-        }
-        multi.current = None;
-
-        // `ArrayUtil.timSort(top, 0, numTop, (o1, o2) -> o1.subIndex - o2.subIndex)`
-        // is stable, as `sort_by_key` is.
-        let subs = self.queue.subs();
-        self.top.sort_by_key(|&sub| subs[sub].base.sub_index());
-
-        let num_subs = self.queue.subs().len();
-        for i in 0..self.top.len() {
-            let sub = self.top[i];
-            let entry = &mut self.queue.subs_mut()[sub];
-            let sub_index = entry.base.sub_index();
-            debug_assert!(
-                sub_index < multi.sub_postings_enums.len(),
-                "{sub_index} vs {}; {num_subs}",
-                multi.sub_postings_enums.len(),
-            );
-            let reuse_sub = multi
-                .sub_postings_enums
-                .get_mut(sub_index)
-                .and_then(Option::take);
-            if entry.base.terms_enum().is_none() {
-                return Err(null_sub_terms_enum(
-                    "postings(org.apache.lucene.index.PostingsEnum, int)",
-                    "entry.termsEnum",
-                ));
-            }
-            // PERF (rmp #679): static for a `SegmentTermsEnum` sub.
-            let sub_postings_enum = entry.base.postings(
-                reuse_sub,
-                flags,
-                "postings(org.apache.lucene.index.PostingsEnum, int)",
-            )?;
-            debug_assert!(sub_postings_enum.is_some());
-            let sub_postings_enum = sub_postings_enum.ok_or_else(LuceneError::null_pointer)?;
-            // Java stores the enum both in `subPostingsEnums[subIndex]` and in
-            // `subDocs[upto]`, which `reset` copies into `subs[upto]`; here it
-            // goes straight into the live slot, and back to
-            // `subPostingsEnums` on the next reuse. Rust-only: the slot's
-            // `live_sub_indices` entry records that `subPostingsEnums` index.
-            if let Some(live) = multi.subs.get_mut(i) {
-                live.postings_enum = Some(sub_postings_enum);
-                live.slice = entry.sub_slice;
-                multi.live_sub_indices[i] = Some(sub_index);
-            } else {
-                multi
-                    .subs
-                    .push(EnumWithSlice::new(sub_postings_enum, entry.sub_slice));
-                multi.live_sub_indices.push(Some(sub_index));
-            }
-        }
-        // `numSubs = upto`: the live slots beyond this term's are dropped
-        // (their enums are already back in `sub_postings_enums`).
-        multi.subs.truncate(self.top.len());
-        multi.live_sub_indices.truncate(self.top.len());
-
-        // The rest of `docsEnum.reset(subDocs, upto)`
-        // (`MultiPostingsEnum.java:59-69`): `numSubs` is the live slots'
-        // length.
-        multi.upto = -1;
-        multi.doc = -1;
-        multi.current = None;
-        Ok(Some(multi))
+            .and_then(|any| any.downcast::<MultiPostingsEnum>().ok());
+        Ok(Some(self.postings_multi(reuse, flags)?))
     }
 
     /// Equivalent to `MultiTermsEnum.impacts(int)`: implemented to not fail

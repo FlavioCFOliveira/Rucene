@@ -432,11 +432,23 @@ impl MappingMultiPostingsEnum {
     /// `MultiTermsEnum.postings` (`MappedMultiFields.java:129-131`). Java
     /// passes the field and later overwrites it; Rust moves the enum out, and
     /// the [`reset`](Self::reset) that follows puts the returned one in.
+    #[cfg(test)]
     pub(crate) fn take_multi_docs_and_positions_enum(&mut self) -> Option<Box<dyn PostingsEnum>> {
         self.return_sub_postings();
         self.multi_docs_and_positions_enum
             .take()
             .map(|multi| multi as Box<dyn PostingsEnum>)
+    }
+
+    /// The [`MultiPostingsEnum`] of the last [`reset`](Self::reset), with
+    /// every sub's postings back in it, by its concrete type
+    /// (`MappingMultiPostingsEnum.java` `multiDocsAndPositionsEnum`), for `MappedMultiTermsEnum.postings`, which hands
+    /// it to its `MultiTermsEnum` as such.
+    pub(crate) fn take_multi_docs_and_positions_enum_concrete(
+        &mut self,
+    ) -> Option<Box<MultiPostingsEnum>> {
+        self.return_sub_postings();
+        self.multi_docs_and_positions_enum.take()
     }
 
     /// Returns the [`MultiPostingsEnum`] of the last [`reset`](Self::reset),

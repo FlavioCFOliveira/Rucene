@@ -691,6 +691,22 @@ impl Lz4 {
         // otherwise.
         let fixed_copies = dest_end <= dest.len();
 
+        // PERF: when the input lends its unread bytes, whole sequences are
+        // decoded straight from them with a local cursor (`decode_sequences`);
+        // the input is then advanced once by the bytes consumed. The loop
+        // below resumes at the first sequence the fast path declines, from
+        // the same input position and `d_off`, so every error is Java's.
+        if fixed_copies {
+            if let Some(src) = window(input) {
+                let (end, consumed, finished) = decode_sequences(src, dest, d_off, dest_end);
+                input.skip_bytes(consumed as i64)?;
+                if finished {
+                    return Ok(end);
+                }
+                d_off = end;
+            }
+        }
+
         loop {
             // Literals.
             let token = input.read_byte()? as usize;
@@ -834,6 +850,175 @@ impl Lz4 {
 
         Ok(d_off)
     }
+}
+
+/// Decodes whole LZ4 sequences of `LZ4.decompress` (`LZ4.java:88-142`) from
+/// `src`, the input's unread bytes, into `dest` from `d_off`; `dest_end` lies
+/// inside `dest`.
+///
+/// Returns `(d_off, consumed, finished)`. `finished` is `true` when Java's
+/// loop ends (`dOff >= destEnd` after a sequence). Otherwise the fast path
+/// stopped at the start of a sequence it declines — one whose bytes run past
+/// `src`, a zero or out-of-range match offset, a copy past `dest` — and
+/// `(d_off, consumed)` is that sequence's start, from which Java's loop
+/// resumes with its own reads, copies and errors. Re-decoding the declined
+/// sequence rewrites the same bytes, so the restart is exact.
+///
+/// PERF: Java reads every token and length byte through `DataInput.readByte`
+/// and copies an overlapping match byte by byte (`LZ4.java:130-134`). Here the
+/// cursor stays in a register, and the copies are fixed-size register moves
+/// whenever their bytes stay below `dest_end`:
+/// * a literal run of at most 16 bytes: one 16-byte move;
+/// * a match at distance 16 or more: 16-byte steps, and at distance 8 to 15:
+///   8-byte steps; each step reads only bytes already final, as the byte
+///   copy does;
+/// * a match at distance 1 to 7 (overlapping): its output is periodic with
+///   period `distance`, `dest[dOff + j] == dest[dOff - distance + j %
+///   distance]`; the period is replicated into a 64-bit word and stored in
+///   steps of the largest multiple of the period not above 8, so every store
+///   holds the bytes the byte copy writes there.
+///
+/// Bytes stored past a run's end lie below `dest_end` and are overwritten by
+/// the sequences that follow before any match reads them (a match only reads
+/// below the current `dOff`), so `dest[..dOff]` ends byte-identical to
+/// Java's, and nothing is written at or past `dest_end` except the exact runs
+/// Java writes there.
+#[inline]
+fn decode_sequences(
+    src: &[u8],
+    dest: &mut [u8],
+    mut d_off: usize,
+    dest_end: usize,
+) -> (usize, usize, bool) {
+    debug_assert!(dest_end <= dest.len());
+    let mut sp = 0usize;
+    loop {
+        let (seq_d_off, seq_sp) = (d_off, sp);
+        macro_rules! decline {
+            () => {
+                return (seq_d_off, seq_sp, false)
+            };
+        }
+        macro_rules! next_byte {
+            () => {{
+                let Some(&b) = src.get(sp) else { decline!() };
+                sp += 1;
+                b as usize
+            }};
+        }
+
+        // Literals.
+        let token = next_byte!();
+        let mut literal_len = token >> 4;
+        if literal_len == 0x0F {
+            loop {
+                let len = next_byte!();
+                literal_len += len;
+                if len != 0xFF {
+                    break;
+                }
+            }
+        }
+        if literal_len != 0 {
+            if literal_len <= 16 && d_off + 16 <= dest_end && sp + 16 <= src.len() {
+                let chunk: [u8; 16] = copy16(&src[sp..]);
+                dest[d_off..d_off + 16].copy_from_slice(&chunk);
+            } else {
+                let (Some(from), Some(to)) = (
+                    src.get(sp..sp + literal_len),
+                    dest.get_mut(d_off..d_off + literal_len),
+                ) else {
+                    decline!()
+                };
+                to.copy_from_slice(from);
+            }
+            sp += literal_len;
+            d_off += literal_len;
+        }
+        if d_off >= dest_end {
+            return (d_off, sp, true);
+        }
+
+        // Match.
+        let Some(&offset) = src.get(sp..).and_then(|rest| rest.first_chunk::<2>()) else {
+            decline!()
+        };
+        sp += 2;
+        let match_dec = u16::from_le_bytes(offset) as usize;
+        if match_dec == 0 || match_dec > d_off {
+            decline!()
+        }
+        let mut match_len = token & 0x0F;
+        if match_len == 0x0F {
+            loop {
+                let len = next_byte!();
+                match_len += len;
+                if len != 0xFF {
+                    break;
+                }
+            }
+        }
+        match_len += LZ4_MIN_MATCH;
+        let match_end = d_off + match_len;
+        if match_end > dest.len() {
+            decline!()
+        }
+
+        let from = d_off - match_dec;
+        if match_dec >= 16 && d_off + ((match_len + 15) & !15) <= dest_end {
+            let (mut s, mut d) = (from, d_off);
+            while d < match_end {
+                let chunk: [u8; 16] = copy16(&dest[s..]);
+                dest[d..d + 16].copy_from_slice(&chunk);
+                s += 16;
+                d += 16;
+            }
+        } else if match_dec >= 8 && d_off + ((match_len + 7) & !7) <= dest_end {
+            let (mut s, mut d) = (from, d_off);
+            while d < match_end {
+                let chunk: [u8; 8] = copy8(&dest[s..]);
+                dest[d..d + 8].copy_from_slice(&chunk);
+                s += 8;
+                d += 8;
+            }
+        } else if match_dec < 8 && match_end + 7 <= dest_end {
+            // `from + 8 <= d_off + 8 <= dest_end`: the load is in bounds; its
+            // bytes at and past `d_off` are masked off.
+            let bits = match_dec * 8;
+            let mut pattern = u64::from_le_bytes(copy8(&dest[from..])) & ((1u64 << bits) - 1);
+            let mut width = bits;
+            while width < 64 {
+                pattern |= pattern << width;
+                width *= 2;
+            }
+            let pattern = pattern.to_le_bytes();
+            let step = 8 - 8 % match_dec;
+            let mut d = d_off;
+            while d < match_end {
+                dest[d..d + 8].copy_from_slice(&pattern);
+                d += step;
+            }
+        } else if match_dec >= match_len {
+            dest.copy_within(from..from + match_len, d_off);
+        } else {
+            // Overlap near `dest_end`: Java's byte copy, bounds checked above.
+            for d in d_off..match_end {
+                dest[d] = dest[d - match_dec];
+            }
+        }
+        d_off = match_end;
+        if d_off >= dest_end {
+            return (d_off, sp, true);
+        }
+    }
+}
+
+/// The first 8 bytes of `bytes`, which holds at least 8, by value.
+#[inline(always)]
+fn copy8(bytes: &[u8]) -> [u8; 8] {
+    let mut chunk = [0u8; 8];
+    chunk.copy_from_slice(&bytes[..8]);
+    chunk
 }
 
 /// The first 16 bytes of `bytes`, which holds at least 16, by value: a fixed
@@ -1039,6 +1224,9 @@ mod tests {
     struct WindowInput<'a> {
         bytes: &'a [u8],
         pos: usize,
+        /// The end of the bytes the input lends (the reads still see them
+        /// all), so that the fast path meets the end of its window.
+        window_end: usize,
     }
 
     impl DataInput for WindowInput<'_> {
@@ -1064,7 +1252,7 @@ mod tests {
     }
 
     fn window_of<'a>(input: &'a WindowInput<'_>) -> Option<&'a [u8]> {
-        input.bytes.get(input.pos..)
+        input.bytes.get(input.pos..input.window_end.max(input.pos))
     }
 
     /// The LZ4 block format decoded byte by byte: the reference the fast
@@ -1195,6 +1383,7 @@ mod tests {
                             let mut inp = WindowInput {
                                 bytes: &compressed,
                                 pos: 0,
+                                window_end: compressed.len(),
                             };
                             Lz4::decompress_with(&mut inp, input.len(), &mut dest, d_off, window_of)
                                 .unwrap()
@@ -1216,6 +1405,58 @@ mod tests {
                             dest[end..].iter().all(|&b| b == 0xA5),
                             "past dest_end, input {n}"
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `decompress_with` over a lending input, whose window may end before
+    /// the compressed bytes do, leaves the same destination bytes (all of
+    /// them), returns the same offset and consumes the same input bytes as
+    /// Java's byte-by-byte path over a non-lending input, for whole and
+    /// partial decompressed lengths and a tight or roomy destination.
+    #[test]
+    fn lz4_sequence_fast_path_matches_the_java_path() {
+        for (n, input) in lz4_inputs().iter().enumerate() {
+            let mut out = VecDataOutput::new();
+            Lz4::compress(
+                input,
+                0,
+                input.len(),
+                &mut out,
+                &mut HighCompressionHashTable::new(),
+            )
+            .unwrap();
+            let compressed = out.into_inner();
+            let len = input.len();
+            for want in [1, len / 3, len.saturating_sub(1), len] {
+                for d_off in [0usize, 5] {
+                    for slack in [0usize, 64] {
+                        let size = d_off + len + slack;
+                        let mut expected = vec![0x5Au8; size];
+                        let mut java = ByteArrayDataInput::new(&compressed);
+                        let java_end = Lz4::decompress(&mut java, want, &mut expected, d_off);
+                        let java_pos = java.position();
+                        for cut in [compressed.len(), compressed.len() / 2, 3, 0] {
+                            let mut dest = vec![0x5Au8; size];
+                            let mut inp = WindowInput {
+                                bytes: &compressed,
+                                pos: 0,
+                                window_end: cut,
+                            };
+                            let end =
+                                Lz4::decompress_with(&mut inp, want, &mut dest, d_off, window_of);
+                            let what = format!(
+                                "input {n} want {want} d_off {d_off} slack {slack} cut {cut}"
+                            );
+                            assert_eq!(end.is_ok(), java_end.is_ok(), "{what}");
+                            if let (Ok(end), Ok(java_end)) = (&end, &java_end) {
+                                assert_eq!(end, java_end, "{what}");
+                                assert_eq!(inp.pos, java_pos, "{what}");
+                                assert_eq!(dest, expected, "{what}");
+                            }
+                        }
                     }
                 }
             }
