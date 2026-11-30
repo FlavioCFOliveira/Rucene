@@ -176,16 +176,19 @@ impl SloppyPhraseMatcher {
     /// Equivalent to the private
     /// `SloppyPhraseMatcher.advancePP(PhrasePositions)`.
     // PERF: called per position step of `next_match`; inlined as the JIT
-    // inlines it, so the per-step call and `Result` return disappear.
-    #[inline]
+    // inlines it (`SloppyPhraseMatcher.java:189, 286`), so the per-step call
+    // and `Result` return disappear. `#[inline]` alone left it out of line
+    // (rmp #691, F22-1-2: 22.7 % of its self time on entry and exit), hence
+    // `always`; one bounds-checked reference serves the whole step.
+    #[inline(always)]
     fn advance_pp(&mut self, pp: usize) -> Result<bool> {
-        let postings = self.phrase_positions[pp].postings;
         let arena = self.impacts_approximation.inner().postings_mut();
-        if !self.phrase_positions[pp].next_position(&mut arena[postings])? {
+        let phrase_positions = &mut self.phrase_positions[pp];
+        if !phrase_positions.next_position(&mut arena[phrase_positions.postings])? {
             return Ok(false);
         }
-        if self.phrase_positions[pp].position > self.end {
-            self.end = self.phrase_positions[pp].position;
+        if phrase_positions.position > self.end {
+            self.end = phrase_positions.position;
         }
         Ok(true)
     }
@@ -836,7 +839,10 @@ impl PhraseMatcher for SloppyPhraseMatcher {
                 // Positions exhausted.
                 break;
             }
-            if self.phrase_positions[pp].position > next {
+            // PERF (rmp #691, F22-1-2): `pp.position` read once per step (after
+            // `advance_rpts`, which may move it), one bounds check instead of two.
+            let position = self.phrase_positions[pp].position;
+            if position > next {
                 // Done minimising the current match length.
                 self.pq.add(&self.phrase_positions, pp);
                 if self.match_length <= self.slop {
@@ -853,7 +859,7 @@ impl PhraseMatcher for SloppyPhraseMatcher {
                 .position;
                 self.match_length = self.end - self.phrase_positions[pp].position;
             } else {
-                let match_length2 = self.end - self.phrase_positions[pp].position;
+                let match_length2 = self.end - position;
                 if match_length2 < self.match_length {
                     self.match_length = match_length2;
                 }

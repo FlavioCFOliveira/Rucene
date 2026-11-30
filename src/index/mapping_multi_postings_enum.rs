@@ -37,6 +37,8 @@ use crate::search::{DocIdSetIterator, NO_MORE_DOCS};
 /// `this.current.postings` in the enum's own per-document methods
 /// (`MappingMultiPostingsEnum.java:81`, `:110`, `:142`). Measured against
 /// `lucene-core-10.5.0.jar` with a `current` sub whose `postings` is `null`.
+#[cold]
+#[inline(never)]
 fn null_sub_postings(method: &str, expression: &str) -> LuceneError {
     LuceneError::null_pointer_with_message(format!(
         "Cannot invoke \"org.apache.lucene.index.PostingsEnum.{method}\" because \"{expression}\" is null"
@@ -180,6 +182,9 @@ struct MappingPostingsSub {
 }
 
 impl DocIDMergerSub for MappingPostingsSub {
+    // PERF (rmp #691, F22-1-4): inlined into the merge's postings walk, as
+    // the JIT inlines `MappingPostingsSub.nextDoc` (`DocIDMerger.java:122-132`).
+    #[inline]
     fn next_doc(&mut self) -> Result<i32> {
         // Java wraps the IOException in a RuntimeException here because
         // DocIDMerger.Sub.nextDoc() is declared without `throws`; Rucene's
@@ -572,6 +577,8 @@ impl MappingMultiPostingsEnum {
 
 /// The `NullPointerException` Java raises when a per-document method reads
 /// `current.postings` while `current` is `null`.
+#[cold]
+#[inline(never)]
 fn null_current() -> LuceneError {
     LuceneError::null_pointer_with_message(
         "Cannot read field \"postings\" because \"this.current\" is null".to_string(),
@@ -599,6 +606,10 @@ impl DocIdSetIterator for MappingMultiPostingsEnum {
     /// Propagates whatever the merger raises — including, as in Java, the
     /// `NullPointerException` of a call after the merge answered
     /// `NO_MORE_DOCS`, which steps the exhausted merger again.
+    // PERF (rmp #691, F22-1-4): inlined into the monomorphised walk of
+    // `PushPostingsWriterBase::write_term`; `#[inline]` alone left a direct
+    // call whose entry and exit were the cost, hence `always`.
+    #[inline(always)]
     fn next_doc(&mut self) -> Result<i32> {
         match self.doc_id_merger.next_sub()? {
             Some(sub) => {
@@ -648,6 +659,10 @@ impl std::fmt::Display for MappingMultiPostingsEnum {
 }
 
 impl PostingsEnum for MappingMultiPostingsEnum {
+    // PERF (rmp #691, F22-1-4): `freq` and `next_position` are inlined into
+    // the monomorphised walk of `PushPostingsWriterBase::write_term`
+    // (`always`: see `next_doc`).
+    #[inline(always)]
     fn freq(&self) -> Result<i32> {
         self.current()?
             .postings
@@ -660,6 +675,7 @@ impl PostingsEnum for MappingMultiPostingsEnum {
     /// (`MappingMultiPostingsEnum.java:108-128`), whose two
     /// `CorruptIndexException`s carry Java's messages — the first one's
     /// unbalanced quote included — and the sub's postings as the resource.
+    #[inline(always)]
     fn next_position(&mut self) -> Result<i32> {
         // PERF: `field` and the merger are disjoint fields, so the name is
         // borrowed alongside the current sub, as Java reads its `final String

@@ -29,6 +29,7 @@ use crate::codecs::state::{SegmentReadState, SegmentWriteState};
 use crate::codecs::stub::FieldInfo;
 use crate::error::{LuceneError, Result};
 use crate::index::freq_prox_terms_writer::{FreqProxDocsEnum, FreqProxPostingsEnum};
+use crate::index::mapping_multi_postings_enum::MappingMultiPostingsEnum;
 use crate::index::{IndexOptions, NumericDocValues};
 use crate::search::NO_MORE_DOCS;
 use crate::store::{DataInput, DataOutput, IndexInput, IndexOutput};
@@ -903,8 +904,13 @@ pub trait PushPostingsWriterBase {
         // PERF: at flush the enum is always one of the indexing chain's two
         // in-memory enums, so the walk is monomorphised for them and every
         // per-document and per-position call is static, as the JIT inlines
-        // the monomorphic `FreqProxFields` enums; merges and any other enum
-        // keep the `dyn` walk. Same calls, same order, same results.
+        // the monomorphic `FreqProxFields` enums. A merge hands out a
+        // `MappingMultiPostingsEnum` (`MappedMultiFields.java:113-132`), whose
+        // walk is monomorphised too (rmp #691, F22-1-4), as the JIT inlines
+        // `MappingMultiPostingsEnum.nextDoc/nextPosition` and `DocIDMerger`
+        // (`MappingMultiPostingsEnum.java:99-128`, `DocIDMerger.java:122-132`).
+        // Any other enum keeps the `dyn` walk. Same calls, same order, same
+        // results.
         let walked = if postings_enum
             .as_any_mut()
             .is_some_and(|any| any.is::<FreqProxPostingsEnum>())
@@ -922,6 +928,15 @@ pub trait PushPostingsWriterBase {
                 .as_any_mut()
                 .and_then(|any| any.downcast_mut::<FreqProxDocsEnum>())
                 .expect("INVARIANT: the enum was just checked to be a FreqProxDocsEnum");
+            push_postings(self, postings, docs_seen, flags)
+        } else if postings_enum
+            .as_any_mut()
+            .is_some_and(|any| any.is::<MappingMultiPostingsEnum>())
+        {
+            let postings = postings_enum
+                .as_any_mut()
+                .and_then(|any| any.downcast_mut::<MappingMultiPostingsEnum>())
+                .expect("INVARIANT: the enum was just checked to be a MappingMultiPostingsEnum");
             push_postings(self, postings, docs_seen, flags)
         } else {
             push_postings(self, postings_enum.as_mut(), docs_seen, flags)
