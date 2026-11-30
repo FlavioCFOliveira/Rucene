@@ -98,6 +98,10 @@ pub struct DisjunctionScorer {
     verified_matches: Vec<usize>,
     /// Approximations on the current doc that have not been verified yet.
     unverified_matches: IndexPriorityQueue<DisiWrapper, ByMatchCost>,
+    /// The list [`score`](Self::score) hands to the formula, reused across
+    /// documents. PERF (rmp #689, F10-2): Java threads the list through
+    /// `DisiWrapper.next` and allocates nothing per scored document.
+    sub_matches_scratch: Vec<usize>,
 }
 
 impl std::fmt::Debug for DisjunctionScorer {
@@ -160,6 +164,7 @@ impl DisjunctionScorer {
             match_cost,
             verified_matches: Vec::with_capacity(num_clauses),
             unverified_matches: IndexPriorityQueue::new(num_clauses),
+            sub_matches_scratch: Vec::with_capacity(num_clauses),
         })
     }
 
@@ -217,8 +222,28 @@ impl DisjunctionScorer {
     /// Propagates any I/O error raised while confirming matches or scoring
     /// them.
     pub fn score<S: DisjunctionScorerImpl + ?Sized>(scorer: &mut S) -> Result<f32> {
-        let top_list = scorer.disjunction_scorer().sub_matches()?;
-        scorer.score_top_list(&top_list)
+        // PERF (rmp #689, F10-2): the list goes into the reused buffer, taken
+        // out for the formula because it borrows the scorer mutably.
+        let mut top_list = std::mem::take(&mut scorer.disjunction_scorer().sub_matches_scratch);
+        let result = scorer
+            .disjunction_scorer()
+            .sub_matches_into(&mut top_list)
+            .and_then(|()| scorer.score_top_list(&top_list));
+        scorer.disjunction_scorer().sub_matches_scratch = top_list;
+        result
+    }
+
+    /// [`sub_matches`](Self::sub_matches) written into `out`, which is
+    /// cleared first.
+    fn sub_matches_into(&mut self, out: &mut Vec<usize>) -> Result<()> {
+        if !self.has_two_phase {
+            self.approximation.top_list_into(out);
+        } else {
+            let matches = self.two_phase_sub_matches()?;
+            out.clear();
+            out.extend_from_slice(&matches);
+        }
+        Ok(())
     }
 
     /// Returns the positions of the clauses that match the current doc, in the

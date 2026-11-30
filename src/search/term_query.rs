@@ -295,12 +295,17 @@ impl TermWeight {
                 if score_mode.needs_scores() {
                     let collection_stats =
                         collection_stats.ok_or_else(LuceneError::null_pointer)?;
-                    Some(Arc::new(SimScorerSource::new(
-                        Arc::clone(&similarity),
-                        boost,
-                        collection_stats,
-                        vec![term_stats],
-                    )))
+                    // PERF (rmp #689, F10-3): the similarity's scorer itself,
+                    // as Java's `TermWeight` stores it.
+                    Some(
+                        SimScorerSource::new(
+                            Arc::clone(&similarity),
+                            boost,
+                            collection_stats,
+                            vec![term_stats],
+                        )
+                        .into_shared(),
+                    )
                 } else {
                     // Assigning a dummy scorer as this is not expected to be
                     // called since scores are not needed.

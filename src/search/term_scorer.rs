@@ -144,12 +144,16 @@ enum Iteration {
 }
 
 impl Iteration {
+    /// PERF (rmp #689, F10-1): the `Impacts` arms hand out the codec enum
+    /// the [`BoxedImpactsEnum`] holds, not the newtype, as Java's
+    /// `postingsEnum` is the enum itself (`TermScorer.java:66`); through the
+    /// newtype every call took a second dynamic dispatch.
     fn postings(&mut self) -> &mut dyn PostingsEnum {
         match self {
             Self::Slow(e, _) => e.delegate_mut(),
             Self::SlowBlock(e, _) => e.delegate_mut(),
-            Self::Impacts(e, _) => e,
-            Self::ImpactsDisi(d) => d.inner(),
+            Self::Impacts(e, _) => &mut *e.0,
+            Self::ImpactsDisi(d) => &mut *d.inner().0,
         }
     }
 
@@ -157,7 +161,7 @@ impl Iteration {
         match self {
             Self::Slow(e, _) => e.delegate_ref().doc_id(),
             Self::SlowBlock(e, _) => e.delegate_ref().doc_id(),
-            Self::Impacts(e, _) => e.doc_id(),
+            Self::Impacts(e, _) => e.0.doc_id(),
             Self::ImpactsDisi(d) => d.doc_id(),
         }
     }
@@ -185,7 +189,9 @@ impl Iteration {
             // the `SlowImpactsEnum` forwarder does not carry.
             Self::Slow(e, _) => e.delegate_mut(),
             Self::SlowBlock(e, _) => e.delegate_mut(),
-            Self::Impacts(e, _) => e,
+            // PERF (rmp #689, F10-1): `iterator = impactsEnum`
+            // (`TermScorer.java:73`), the enum the newtype holds.
+            Self::Impacts(e, _) => &mut *e.0,
             Self::ImpactsDisi(d) => &mut **d,
         }
     }

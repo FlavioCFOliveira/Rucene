@@ -869,6 +869,8 @@ impl Lz4 {
 /// cursor stays in a register, and the copies are fixed-size register moves
 /// whenever their bytes stay below `dest_end`:
 /// * a literal run of at most 16 bytes: one 16-byte move;
+/// * a match of at most 16 bytes that does not overlap its source (Java's
+///   `System.arraycopy` branch): one 8- or 16-byte move;
 /// * a match at distance 16 or more: 16-byte steps, and at distance 8 to 15:
 ///   8-byte steps; each step reads only bytes already final, as the byte
 ///   copy does;
@@ -965,7 +967,23 @@ fn decode_sequences(
         }
 
         let from = d_off - match_dec;
-        if (8..32).contains(&match_dec) && match_end + 32 <= dest_end {
+        if match_len <= match_dec && match_len <= 16 && d_off + 16 <= dest_end {
+            // No overlap: Java's `System.arraycopy` branch (`LZ4.java`,
+            // `decompress`). PERF (rmp #689, F10-5): one load of the match
+            // source no wider than needed, so it rarely spans the stores that
+            // just wrote the bytes before `d_off` (a load over several
+            // pending stores cannot be forwarded and stalls). The source
+            // `[from, from + match_len)` lies below `d_off` and is final; the
+            // bytes stored past `match_end` lie below `dest_end` and are
+            // overwritten by the sequences that follow, as above.
+            if match_len <= 8 {
+                let chunk: [u8; 8] = copy8(&dest[from..]);
+                dest[d_off..d_off + 8].copy_from_slice(&chunk);
+            } else {
+                let chunk: [u8; 16] = copy16(&dest[from..]);
+                dest[d_off..d_off + 16].copy_from_slice(&chunk);
+            }
+        } else if (8..32).contains(&match_dec) && match_end + 32 <= dest_end {
             // PERF (rmp #689): one 32-byte load of the match source, stored
             // every `match_dec` bytes. A chained 8- or 16-byte copy at a
             // distance below 32 loads bytes its previous step has just

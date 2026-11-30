@@ -88,6 +88,18 @@ impl SimScorerSource {
     pub fn with<R>(&self, f: impl FnOnce(&dyn SimScorer) -> R) -> R {
         f(&*self.scorer)
     }
+
+    /// Consumes this source and returns the scorer it built, shared.
+    ///
+    /// Java's `TermWeight` hands its `Similarity.SimScorer` — the
+    /// similarity's scorer itself — to every `TermScorer`
+    /// (`TermQuery.java:82, 161, 164`). PERF (rmp #689, F10-3): a weight that
+    /// needs nothing else from the source passes this scorer, so each scored
+    /// document makes one dynamic call instead of two (the source forwarding
+    /// to the scorer).
+    pub fn into_shared(self) -> SharedSimScorer {
+        Arc::from(self.scorer)
+    }
 }
 
 impl SimScorer for SimScorerSource {
