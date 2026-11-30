@@ -1030,6 +1030,104 @@ impl MultiTermsEnum {
         multi.current = None;
         Ok(multi)
     }
+    /// `MultiTermsEnum.postings(reuse, flags)` (`MultiTermsEnum.java:315-350`)
+    /// for a merge, whose sub postings have one owner: the
+    /// [`MappingMultiPostingsEnum`](crate::index::mapping_multi_postings_enum::MappingMultiPostingsEnum)
+    /// sub of each source segment, which Java's
+    /// `MappingMultiPostingsEnum.reset` aliases to the same objects as
+    /// `subPostingsEnums` and `subDocs`.
+    ///
+    /// `multi` is Java's `reuse`, the mapping enum's
+    /// `multiDocsAndPositionsEnum`: reused when this enum built it, replaced
+    /// by a new one otherwise (returning `true`, the caller then drops the
+    /// sub postings Java's new `subPostingsEnums` no longer offers). Its live
+    /// slots get this term's slices in ascending sub order and no postings
+    /// (their owner holds them). For each slot, in that order, `visit` gets
+    /// the slice and the sub's terms enum, whose `postings` the caller calls
+    /// with the owned enum as `reuse`.
+    ///
+    /// PERF (rmp #689): each sub's postings are reset where they live
+    /// instead of moving, per term, between `subPostingsEnums`, the live
+    /// slot and the mapping sub (five moves and two `dyn` downcasts per sub
+    /// and term on ~4 M single-document terms of a force merge).
+    ///
+    /// # Errors
+    ///
+    /// Java's `NullPointerException` for a sub without terms enum, and
+    /// whatever `visit` raises.
+    pub(crate) fn postings_for_merge(
+        &mut self,
+        multi: &mut Option<Box<MultiPostingsEnum>>,
+        mut visit: impl FnMut(ReaderSlice, &mut TermsEnumIndex<'static>) -> Result<()>,
+    ) -> Result<bool> {
+        // `reuse != null && reuse instanceof MultiPostingsEnum`, `canReuse(this)`.
+        let replaced = match multi {
+            Some(docs_enum) if docs_enum.can_reuse(self) => false,
+            _ => {
+                *multi = Some(Box::new(MultiPostingsEnum::new(
+                    self,
+                    self.queue.subs().len(),
+                )));
+                true
+            }
+        };
+        let docs_enum = multi.as_mut().expect("INVARIANT: set just above");
+        // The shell's live slots hold no postings: release any an earlier
+        // `postings` left in them, as `postings_multi` does.
+        {
+            let MultiPostingsEnum {
+                subs,
+                live_sub_indices,
+                sub_postings_enums,
+                ..
+            } = &mut **docs_enum;
+            for (sub, sub_index) in subs.iter_mut().zip(live_sub_indices.iter()) {
+                if let (Some(postings_enum), Some(sub_index)) =
+                    (sub.postings_enum.take(), *sub_index)
+                {
+                    if let Some(slot) = sub_postings_enums.get_mut(sub_index) {
+                        *slot = Some(postings_enum);
+                    }
+                }
+            }
+        }
+
+        // `ArrayUtil.timSort(top, 0, numTop, (o1, o2) -> o1.subIndex - o2.subIndex)`.
+        let subs = self.queue.subs();
+        self.top.sort_by_key(|&sub| subs[sub].base.sub_index());
+
+        let count = self.top.len();
+        for i in 0..count {
+            let sub = self.top[i];
+            let entry = &mut self.queue.subs_mut()[sub];
+            if entry.base.terms_enum().is_none() {
+                return Err(null_sub_terms_enum(
+                    "postings(org.apache.lucene.index.PostingsEnum, int)",
+                    "entry.termsEnum",
+                ));
+            }
+            let slice = entry.sub_slice;
+            if let Some(live) = docs_enum.subs.get_mut(i) {
+                live.postings_enum = None;
+                live.slice = slice;
+                docs_enum.live_sub_indices[i] = None;
+            } else {
+                docs_enum.subs.push(EnumWithSlice {
+                    postings_enum: None,
+                    slice,
+                });
+                docs_enum.live_sub_indices.push(None);
+            }
+            visit(slice, &mut entry.base)?;
+        }
+        docs_enum.subs.truncate(count);
+        docs_enum.live_sub_indices.truncate(count);
+        docs_enum.upto = -1;
+        docs_enum.doc = -1;
+        docs_enum.current = None;
+        Ok(replaced)
+    }
+
     /// Creates an enum over the sub-readers described by `slices`, holding no
     /// sub-enum yet; [`reset`](Self::reset) supplies them.
     ///

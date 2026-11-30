@@ -965,7 +965,24 @@ fn decode_sequences(
         }
 
         let from = d_off - match_dec;
-        if match_dec >= 16 && d_off + ((match_len + 15) & !15) <= dest_end {
+        if (8..32).contains(&match_dec) && match_end + 32 <= dest_end {
+            // PERF (rmp #689): one 32-byte load of the match source, stored
+            // every `match_dec` bytes. A chained 8- or 16-byte copy at a
+            // distance below 32 loads bytes its previous step has just
+            // stored, at an offset the store cannot forward from, and stalls
+            // on every step. Here the output's period (`match_dec` bytes,
+            // final: `[from, d_off)`) leads every store, so each byte of
+            // `[d_off, match_end)` is written from the period at its offset
+            // modulo `match_dec`, as the byte copy writes it; the bytes after
+            // a store's period are overwritten by the next store or, past
+            // `match_end`, by the sequences that follow.
+            let chunk: [u8; 32] = copy32(&dest[from..]);
+            let mut d = d_off;
+            while d < match_end {
+                dest[d..d + 32].copy_from_slice(&chunk);
+                d += match_dec;
+            }
+        } else if match_dec >= 16 && d_off + ((match_len + 15) & !15) <= dest_end {
             let (mut s, mut d) = (from, d_off);
             while d < match_end {
                 let chunk: [u8; 16] = copy16(&dest[s..]);
@@ -1027,6 +1044,14 @@ fn copy8(bytes: &[u8]) -> [u8; 8] {
 fn copy16(bytes: &[u8]) -> [u8; 16] {
     let mut chunk = [0u8; 16];
     chunk.copy_from_slice(&bytes[..16]);
+    chunk
+}
+
+/// The first 32 bytes of `bytes`, which holds at least 32, by value.
+#[inline(always)]
+fn copy32(bytes: &[u8]) -> [u8; 32] {
+    let mut chunk = [0u8; 32];
+    chunk.copy_from_slice(&bytes[..32]);
     chunk
 }
 

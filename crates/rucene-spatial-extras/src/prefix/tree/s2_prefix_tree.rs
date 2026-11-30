@@ -119,7 +119,7 @@ impl S2PrefixTree {
         arity: i32,
     ) -> Result<Arc<S2PrefixTree>> {
         let base = SpatialPrefixTreeBase::new(Arc::clone(&ctx), max_levels);
-        let Some(shape_factory) = as_s2_shape_factory(&ctx.get_shape_factory()) else {
+        let Some(shape_factory) = as_s2_shape_factory(ctx.get_shape_factory()) else {
             return Err(LuceneError::illegal_argument(
                 "Spatial context does not support S2 spatial index.",
             ));

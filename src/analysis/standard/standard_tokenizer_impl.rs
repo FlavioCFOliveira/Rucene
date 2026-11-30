@@ -532,12 +532,16 @@ impl StandardTokenizerImpl {
             self.zz_current_pos = zz_marked_pos_l;
             self.zz_start_read = zz_marked_pos_l;
 
-            self.zz_state = ZZ_LEXSTATE[self.zz_lexical_state as usize];
+            // PERF (rmp #689): Java's `zzState` field lives in a register
+            // across the JIT-compiled loop; here it is the local `zz_state`,
+            // stored to the field once per match instead of per character
+            // (a store and a dependent reload in every DFA step).
+            let mut zz_state = ZZ_LEXSTATE[self.zz_lexical_state as usize];
 
             // set up zzAction for empty match case:
-            let mut zz_attributes = ZZ_ATTRIBUTE[self.zz_state as usize];
+            let mut zz_attributes = ZZ_ATTRIBUTE[zz_state as usize];
             if (zz_attributes & 1) == 1 {
-                zz_action = self.zz_state;
+                zz_action = zz_state;
             }
 
             // zzForAction:
@@ -565,16 +569,16 @@ impl StandardTokenizerImpl {
                         zz_current_pos_l += char_count(zz_input);
                     }
                 }
-                let zz_next = ZZ_TRANS
-                    [(ZZ_ROWMAP[self.zz_state as usize] + Self::zz_cmap(zz_input)) as usize];
+                let zz_next =
+                    ZZ_TRANS[(ZZ_ROWMAP[zz_state as usize] + Self::zz_cmap(zz_input)) as usize];
                 if zz_next == -1 {
                     break;
                 }
-                self.zz_state = zz_next;
+                zz_state = zz_next;
 
-                zz_attributes = ZZ_ATTRIBUTE[self.zz_state as usize];
+                zz_attributes = ZZ_ATTRIBUTE[zz_state as usize];
                 if (zz_attributes & 1) == 1 {
-                    zz_action = self.zz_state;
+                    zz_action = zz_state;
                     zz_marked_pos_l = zz_current_pos_l;
                     if (zz_attributes & 8) == 8 {
                         break;
@@ -584,6 +588,7 @@ impl StandardTokenizerImpl {
 
             // store back cached position
             self.zz_marked_pos = zz_marked_pos_l;
+            self.zz_state = zz_state;
 
             if zz_input == YYEOF && self.zz_start_read == self.zz_current_pos {
                 self.zz_at_eof = true;

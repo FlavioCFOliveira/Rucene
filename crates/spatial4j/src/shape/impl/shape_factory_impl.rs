@@ -62,8 +62,34 @@ impl ShapeFactoryImpl {
             .expect("the SpatialContext of a ShapeFactoryImpl is alive")
     }
 
-    fn ctx_ref(&self) -> Option<SpatialContextRef> {
-        Some(SpatialContextRef::from(&self.ctx()))
+    /// `verifyX(x)` against `ctx`'s world bounds (`ShapeFactoryImpl.java`
+    /// `verifyX`), for callers that already hold the context.
+    fn verify_x_in(ctx: &SpatialContext, x: f64) -> Result<()> {
+        let bounds = ctx.world_bounds_impl();
+        if x < bounds.get_min_x() || x > bounds.get_max_x() {
+            //NaN will pass
+            return Err(InvalidShapeException::error(format!(
+                "Bad X value {} is not in boundary {}",
+                double_to_string(x),
+                bounds
+            )));
+        }
+        Ok(())
+    }
+
+    /// `verifyY(y)` against `ctx`'s world bounds (`ShapeFactoryImpl.java`
+    /// `verifyY`), for callers that already hold the context.
+    fn verify_y_in(ctx: &SpatialContext, y: f64) -> Result<()> {
+        let bounds = ctx.world_bounds_impl();
+        if y < bounds.get_min_y() || y > bounds.get_max_y() {
+            //NaN will pass
+            return Err(InvalidShapeException::error(format!(
+                "Bad Y value {} is not in boundary {}",
+                double_to_string(y),
+                bounds
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -97,29 +123,11 @@ impl ShapeFactory for ShapeFactoryImpl {
     }
 
     fn verify_x(&self, x: f64) -> Result<()> {
-        let bounds = self.ctx().get_world_bounds();
-        if x < bounds.get_min_x() || x > bounds.get_max_x() {
-            //NaN will pass
-            return Err(InvalidShapeException::error(format!(
-                "Bad X value {} is not in boundary {}",
-                double_to_string(x),
-                bounds
-            )));
-        }
-        Ok(())
+        Self::verify_x_in(&self.ctx(), x)
     }
 
     fn verify_y(&self, y: f64) -> Result<()> {
-        let bounds = self.ctx().get_world_bounds();
-        if y < bounds.get_min_y() || y > bounds.get_max_y() {
-            //NaN will pass
-            return Err(InvalidShapeException::error(format!(
-                "Bad Y value {} is not in boundary {}",
-                double_to_string(y),
-                bounds
-            )));
-        }
-        Ok(())
+        Self::verify_y_in(&self.ctx(), y)
     }
 
     fn verify_z(&self, _z: f64) -> Result<()> {
@@ -128,9 +136,13 @@ impl ShapeFactory for ShapeFactoryImpl {
     }
 
     fn point_xy(&self, x: f64, y: f64) -> Result<Arc<dyn Point>> {
-        self.verify_x(x)?;
-        self.verify_y(y)?;
-        Ok(PointImpl::new(x, y, self.ctx_ref()))
+        // PERF (rmp #689): the context is upgraded once per shape and moved
+        // into it, where `verifyX`, `verifyY` and the constructor each read
+        // Java's `ctx` field.
+        let ctx = self.ctx();
+        Self::verify_x_in(&ctx, x)?;
+        Self::verify_y_in(&ctx, y)?;
+        Ok(PointImpl::new(x, y, Some(SpatialContextRef::Strong(ctx))))
     }
 
     fn point_xyz(&self, x: f64, y: f64, _z: f64) -> Result<Arc<dyn Point>> {
@@ -157,8 +169,13 @@ impl ShapeFactory for ShapeFactoryImpl {
         min_y: f64,
         max_y: f64,
     ) -> Result<Arc<dyn Rectangle>> {
+        // PERF (rmp #689): the context is upgraded once and moved into the
+        // rectangle, and its world bounds are lent; Java reads its `ctx` field
+        // and `getWorldBounds()` returns a reference. Each read here was a
+        // reference-count round trip, ~20 atomic read-modify-writes per
+        // rectangle.
         let ctx = self.ctx();
-        let bounds = ctx.get_world_bounds();
+        let bounds = ctx.world_bounds_impl();
         // Y
         if min_y < bounds.get_min_y() || max_y > bounds.get_max_y() {
             //NaN will pass
@@ -178,8 +195,8 @@ impl ShapeFactory for ShapeFactoryImpl {
         }
         // X
         if ctx.is_geo() {
-            self.verify_x(min_x)?;
-            self.verify_x(max_x)?;
+            Self::verify_x_in(&ctx, min_x)?;
+            Self::verify_x_in(&ctx, max_x)?;
             //TODO consider removing this logic so that there is no normalization here
             //if (minX != maxX) {   USUALLY TRUE, inline check below
             //If an edge coincides with the dateline then don't make this rect cross it
@@ -211,7 +228,7 @@ impl ShapeFactory for ShapeFactoryImpl {
             max_x,
             min_y,
             max_y,
-            self.ctx_ref(),
+            Some(SpatialContextRef::Strong(ctx)),
         ))
     }
 
@@ -362,7 +379,7 @@ impl GeneralShapeMultiShapeBuilder {
     }
 
     fn factory(&self) -> Arc<dyn ShapeFactory> {
-        self.ctx.get_shape_factory()
+        Arc::clone(self.ctx.get_shape_factory())
     }
 
     fn build_collection(&mut self) -> Result<Arc<dyn Shape>> {

@@ -309,15 +309,14 @@ impl TermsEnum for MappedMultiTermsEnum {
             )?),
         };
 
-        // `(MultiPostingsEnum) in.postings(mappingDocsAndPositionsEnum.multiDocsAndPositionsEnum, flags)`:
-        // PERF: `in` is this field's `MultiTermsEnum`, whose `postings` always
-        // returns a `MultiPostingsEnum`; it is passed and received by its
-        // concrete type, so the cast cannot fail and no downcast is paid per
-        // term.
-        let multi = self
-            .inner
-            .postings_multi(mapping.take_multi_docs_and_positions_enum_concrete(), flags)?;
-        mapping.reset_multi(multi)?;
+        // `(MultiPostingsEnum) in.postings(mappingDocsAndPositionsEnum.multiDocsAndPositionsEnum, flags)`
+        // then `mappingDocsAndPositionsEnum.reset(docsAndPositionsEnum)`:
+        // `in` is this field's `MultiTermsEnum`, whose `postings` always
+        // returns a `MultiPostingsEnum`, so the cast cannot fail. PERF (rmp
+        // #679, #689): both run as one pass over the subs, each sub's postings
+        // reset in place by their one owner
+        // (`MappingMultiPostingsEnum::reset_for_merge`).
+        mapping.reset_for_merge(&mut self.inner, flags)?;
         Ok(Some(mapping))
     }
 

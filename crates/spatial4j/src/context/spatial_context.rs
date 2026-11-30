@@ -221,12 +221,14 @@ impl SpatialContext {
     }
 
     /// `getShapeFactory()`.
-    pub fn get_shape_factory(&self) -> Arc<dyn ShapeFactory> {
-        Arc::clone(
-            self.shape_factory
-                .get()
-                .expect("the shape factory is made in the constructor"),
-        )
+    ///
+    /// PERF (rmp #689): lends the factory, as Java returns its field's
+    /// reference; a caller that keeps it clones the `Arc`. A per-call clone
+    /// was two atomic read-modify-writes per prefix-tree cell shape.
+    pub fn get_shape_factory(&self) -> &Arc<dyn ShapeFactory> {
+        self.shape_factory
+            .get()
+            .expect("the shape factory is made in the constructor")
     }
 
     /// `getFormats()`.
@@ -253,6 +255,14 @@ impl SpatialContext {
     /// `calcDistance(Point p, Point p2)`.
     pub fn calc_distance(&self, p: &dyn Point, p2: &dyn Point) -> f64 {
         self.get_dist_calc().distance(p, p2)
+    }
+
+    /// `getWorldBounds()` lent by its concrete type, for the shape
+    /// factory's bound checks, which read it per shape made.
+    pub(crate) fn world_bounds_impl(&self) -> &RectangleImpl {
+        self.world_bounds
+            .get()
+            .expect("the world bounds are set in the constructor")
     }
 
     /// `getWorldBounds()`.

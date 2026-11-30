@@ -24,7 +24,7 @@ use std::sync::Arc;
 use crate::codecs::lucene104::postings_reader::BlockPostingsEnum;
 use crate::error::{LuceneError, Result};
 use crate::index::merge::{DocIDMerger, DocIDMergerSub, DocMap, MergeState};
-use crate::index::multi_fields::MultiPostingsEnum;
+use crate::index::multi_fields::{MultiPostingsEnum, MultiTermsEnum};
 use crate::index::postings_enum::PostingsEnum;
 use crate::index::MAX_POSITION;
 use crate::search::{DocIdSetIterator, NO_MORE_DOCS};
@@ -248,6 +248,10 @@ pub struct MappingMultiPostingsEnum {
     /// Java's `final MappingPostingsSub[] allSubs`, one per source segment; a
     /// slot is `None` while its sub is in the merger's list.
     all_subs: Vec<Option<Box<MappingPostingsSub>>>,
+    /// Whether the subs own their postings ([`reset_for_merge`](Self::reset_for_merge))
+    /// rather than holding them for the slots of `multi_docs_and_positions_enum`
+    /// ([`reset`](Self::reset)).
+    owns_sub_postings: bool,
 }
 
 impl std::fmt::Debug for MappingMultiPostingsEnum {
@@ -302,6 +306,7 @@ impl MappingMultiPostingsEnum {
             positioned: false,
             doc: -1,
             all_subs,
+            owns_sub_postings: false,
         })
     }
 
@@ -350,16 +355,16 @@ impl MappingMultiPostingsEnum {
     }
 
     /// [`reset`](Self::reset) over the [`MultiPostingsEnum`] by its concrete
-    /// type, for the merge's own caller (`MappedMultiTermsEnum.postings`),
-    /// which already holds it so.
+    /// type, once the cast has succeeded.
     ///
     /// # Errors
     ///
     /// As [`reset`](Self::reset), less the cast.
-    pub(crate) fn reset_multi(&mut self, multi: Box<MultiPostingsEnum>) -> Result<&mut Self> {
+    fn reset_multi(&mut self, multi: Box<MultiPostingsEnum>) -> Result<&mut Self> {
         // Rust-only: hand the previous term's postings back to the
         // MultiPostingsEnum they came from, where Java's aliases keep them.
         self.return_sub_postings();
+        self.owns_sub_postings = false;
         self.multi_docs_and_positions_enum = Some(multi);
 
         // subs.clear(); PERF: drained in place, so the list keeps its
@@ -407,6 +412,99 @@ impl MappingMultiPostingsEnum {
         Ok(self)
     }
 
+    /// `in.postings(multiDocsAndPositionsEnum, flags)` followed by
+    /// [`reset`](Self::reset) (`MappedMultiFields.java:129-132`), for the
+    /// merge's own caller, `MappedMultiTermsEnum.postings`, whose `in` is
+    /// `terms`.
+    ///
+    /// Java's three holders of a sub's postings (`subPostingsEnums`,
+    /// `subDocs` and this enum's `MappingPostingsSub`) alias one object. Here
+    /// it has one owner, the sub of its source segment: `terms` resets it in
+    /// place as the `reuse` Java passes from `subPostingsEnums[subIndex]`,
+    /// and the [`MultiPostingsEnum`] keeps this term's slices only. Within a
+    /// field a segment's sub index and reader index name each other, so the
+    /// enum reused is the one Java reuses; when `terms` builds a new
+    /// [`MultiPostingsEnum`] (Java's `canReuse` failing), whose
+    /// `subPostingsEnums` start `null`, the owned postings are dropped first.
+    ///
+    /// PERF (rmp #689): no per-term move of the postings or of the
+    /// [`MultiPostingsEnum`]; see [`MultiTermsEnum::postings_for_merge`].
+    ///
+    /// # Errors
+    ///
+    /// As [`reset`](Self::reset) less the cast, and whatever a sub's
+    /// `postings` raises.
+    pub(crate) fn reset_for_merge(
+        &mut self,
+        terms: &mut MultiTermsEnum,
+        flags: i32,
+    ) -> Result<&mut Self> {
+        // The subs of the previous term go back to their slots with the
+        // postings they own; postings an earlier `reset` aliased from its
+        // `MultiPostingsEnum` go back there first.
+        if !self.owns_sub_postings {
+            self.return_sub_postings();
+            self.owns_sub_postings = true;
+        }
+        for sub in self.doc_id_merger.subs_mut().drain(..) {
+            let reader_index = sub.reader_index;
+            self.all_subs[reader_index] = Some(sub);
+        }
+        if !self
+            .multi_docs_and_positions_enum
+            .as_ref()
+            .is_some_and(|multi| multi.can_reuse(terms))
+        {
+            // `new MultiPostingsEnum(this, subs.length)`: its
+            // `subPostingsEnums` offer no enum to reuse.
+            for sub in self.all_subs.iter_mut().flatten() {
+                sub.postings = None;
+            }
+        }
+        let Self {
+            multi_docs_and_positions_enum,
+            field,
+            doc_id_merger,
+            all_subs,
+            ..
+        } = self;
+        let num_readers = all_subs.len();
+        let merger_subs = doc_id_merger.subs_mut();
+        terms.postings_for_merge(multi_docs_and_positions_enum, |slice, terms_enum| {
+            let reader_index = slice.reader_index;
+            let index = usize::try_from(reader_index)
+                .ok()
+                .filter(|&index| index < num_readers)
+                .ok_or_else(|| {
+                    LuceneError::unchecked(
+                        "java.lang.ArrayIndexOutOfBoundsException",
+                        format!("Index {reader_index} out of bounds for length {num_readers}"),
+                    )
+                })?;
+            let mut sub = all_subs[index].take().ok_or_else(|| {
+                LuceneError::illegal_state(format!(
+                    "field \"{field}\": reader index {reader_index} appears twice in one term's \
+                     postings"
+                ))
+            })?;
+            // `entry.termsEnum.postings(docsEnum.subPostingsEnums[entry.subIndex], flags)`.
+            let reuse = sub.postings.take().map(SubPostings::into_dyn);
+            let postings = terms_enum.postings(
+                reuse,
+                flags,
+                "postings(org.apache.lucene.index.PostingsEnum, int)",
+            )?;
+            debug_assert!(postings.is_some());
+            let postings = postings.ok_or_else(LuceneError::null_pointer)?;
+            let block = &mut sub.block;
+            sub.postings = Some(SubPostings::from_reader(postings, block));
+            merger_subs.push(sub);
+            Ok(())
+        })?;
+        self.doc_id_merger.reset()?;
+        Ok(self)
+    }
+
     /// Moves every sub's postings back into the slot of
     /// `multiDocsAndPositionsEnum` it was taken from by
     /// [`reset`](Self::reset): the sub at position `i` of the merger's list
@@ -438,17 +536,6 @@ impl MappingMultiPostingsEnum {
         self.multi_docs_and_positions_enum
             .take()
             .map(|multi| multi as Box<dyn PostingsEnum>)
-    }
-
-    /// The [`MultiPostingsEnum`] of the last [`reset`](Self::reset), with
-    /// every sub's postings back in it, by its concrete type
-    /// (`MappingMultiPostingsEnum.java` `multiDocsAndPositionsEnum`), for `MappedMultiTermsEnum.postings`, which hands
-    /// it to its `MultiTermsEnum` as such.
-    pub(crate) fn take_multi_docs_and_positions_enum_concrete(
-        &mut self,
-    ) -> Option<Box<MultiPostingsEnum>> {
-        self.return_sub_postings();
-        self.multi_docs_and_positions_enum.take()
     }
 
     /// Returns the [`MultiPostingsEnum`] of the last [`reset`](Self::reset),

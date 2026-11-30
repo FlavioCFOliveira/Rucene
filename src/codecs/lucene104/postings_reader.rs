@@ -171,6 +171,34 @@ fn next_set_bit(bits: &FixedBitSet, from_index: i32) -> Option<i32> {
     }
 }
 
+/// `FixedBitSet.nextSetBit(int)` as `nextDoc` calls it
+/// (`FixedBitSet.java:354-358, 413-434`): `nextSetBitInRange(index,
+/// numBits)`, which skips the bound check on the result since the ghost bits
+/// are clear. `from_index` is at least 0 (Java asserts it); a negative one
+/// reads past the words and answers `None`, where Java throws.
+///
+/// PERF (rmp #689): the per-document UNARY path without the result bound
+/// check and clamp of [`next_set_bit`], which Java's `nextSetBit` does not
+/// make either.
+#[inline(always)]
+fn next_set_bit_unbounded(bits: &FixedBitSet, from_index: i32) -> Option<i32> {
+    let words = bits.get_bits();
+    let start = from_index as u32 as usize;
+    let mut i = start >> 6;
+    // `long word = bits[i] >> start; if (word != 0) return start + numberOfTrailingZeros(word);`
+    let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed) >> (start & 0x3f);
+    if word != 0 {
+        return Some((start + word.trailing_zeros() as usize) as i32);
+    }
+    loop {
+        i += 1;
+        let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed);
+        if word != 0 {
+            return Some(((i << 6) + word.trailing_zeros() as usize) as i32);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Reader
 // ---------------------------------------------------------------------------
@@ -1727,7 +1755,8 @@ impl BlockPostingsEnum {
                 // Java only asserts that the bit set has a next document
                 // (`Lucene104PostingsReader.java:916`); without assertions it
                 // adds `NO_MORE_DOCS` to the base, as here.
-                let next = next_set_bit(&self.doc_bit_set, self.doc - self.doc_bit_set_base + 1);
+                let next =
+                    next_set_bit_unbounded(&self.doc_bit_set, self.doc - self.doc_bit_set_base + 1);
                 debug_assert!(next.is_some());
                 let next = next.unwrap_or(NO_MORE_DOCS);
                 self.doc = self.doc_bit_set_base.wrapping_add(next);
