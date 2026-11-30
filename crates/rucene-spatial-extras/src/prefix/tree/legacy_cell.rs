@@ -38,6 +38,79 @@ use crate::prefix::tree::singleton_cell_iterator::SingletonCellIterator;
 /// `LEAF_BYTE`: must sort before letters & numbers.
 pub(crate) const LEAF_BYTE: u8 = b'+';
 
+/// The `byte[] bytes` array of a [`LegacyCellState`], owned by its cell.
+///
+/// Java's cell keeps a reference to an array (its own, or the one it was
+/// read from). PERF (rmp #689): the port's cell owns a copy, held inline up
+/// to [`CellBytes::INLINE`] bytes (heap beyond, no length limit), so making
+/// or re-reading a cell allocates no array. The bytes and their offsets are
+/// Java's; only the storage differs.
+#[derive(Clone, Default)]
+pub struct CellBytes {
+    len: usize,
+    inline: [u8; CellBytes::INLINE],
+    heap: Vec<u8>,
+}
+
+impl CellBytes {
+    /// The longest array kept inline.
+    pub const INLINE: usize = 32;
+
+    /// A copy of `src`.
+    pub fn from_slice(src: &[u8]) -> Self {
+        let mut bytes = CellBytes::default();
+        bytes.assign(src);
+        bytes
+    }
+
+    /// `src` followed by `tail`, as one array.
+    pub fn concat(src: &[u8], tail: &[u8]) -> Self {
+        let len = src.len() + tail.len();
+        let mut bytes = CellBytes::default();
+        if len <= Self::INLINE {
+            bytes.inline[..src.len()].copy_from_slice(src);
+            bytes.inline[src.len()..len].copy_from_slice(tail);
+        } else {
+            bytes.heap.reserve_exact(len);
+            bytes.heap.extend_from_slice(src);
+            bytes.heap.extend_from_slice(tail);
+        }
+        bytes.len = len;
+        bytes
+    }
+
+    /// Replaces the array with a copy of `src`, reusing this storage.
+    #[inline]
+    pub fn assign(&mut self, src: &[u8]) {
+        if src.len() <= Self::INLINE {
+            self.inline[..src.len()].copy_from_slice(src);
+        } else {
+            self.heap.clear();
+            self.heap.extend_from_slice(src);
+        }
+        self.len = src.len();
+    }
+}
+
+impl std::ops::Deref for CellBytes {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        if self.len <= Self::INLINE {
+            &self.inline[..self.len]
+        } else {
+            &self.heap
+        }
+    }
+}
+
+impl std::fmt::Debug for CellBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, f)
+    }
+}
+
 /// The fields of `LegacyCell`. A `LegacyCell` doesn't share state for
 /// `getNextLevelCells()`, and the legacy trees assume this in their
 /// simplify-tree logic.
@@ -52,10 +125,10 @@ pub(crate) const LEAF_BYTE: u8 = b'+';
 /// ([`LegacyCell::read_cell`]).
 #[derive(Debug, Default)]
 pub struct LegacyCellState {
-    /// `bytes`: generally bigger to potentially hold a leaf. Shared, as
-    /// Java's cells share the array they are read from (`readCell`,
-    /// `getTokenBytesNoLeaf`); the port never writes into it.
-    pub bytes: Arc<[u8]>,
+    /// `bytes`: generally bigger to potentially hold a leaf. A copy of the
+    /// array Java's cell references ([`CellBytes`]); the port never writes
+    /// into it outside `readCell`.
+    pub bytes: CellBytes,
     /// `b_off`.
     pub b_off: usize,
     /// `b_len`: doesn't reflect leaf; same as `getLevel()`.
@@ -70,9 +143,14 @@ pub struct LegacyCellState {
 
 impl LegacyCellState {
     /// `LegacyCell(byte[] bytes, int off, int len)` before `readLeafAdjust()`.
-    pub fn new(bytes: impl Into<Arc<[u8]>>, off: usize, len: usize) -> Self {
+    pub fn new(bytes: impl AsRef<[u8]>, off: usize, len: usize) -> Self {
+        Self::with_bytes(CellBytes::from_slice(bytes.as_ref()), off, len)
+    }
+
+    /// [`new`](Self::new) over an array already copied into a [`CellBytes`].
+    pub fn with_bytes(bytes: CellBytes, off: usize, len: usize) -> Self {
         Self {
-            bytes: bytes.into(),
+            bytes,
             b_off: off,
             b_len: len,
             is_leaf: AtomicBool::new(false),
@@ -123,6 +201,12 @@ impl LegacyCellState {
     #[inline]
     pub fn shape_or_init(&self, make: impl FnOnce() -> Arc<dyn Shape>) -> Arc<dyn Shape> {
         Arc::clone(self.shape.get_or_init(make))
+    }
+
+    /// The cached shape, made by `make` on first use, lent.
+    #[inline]
+    pub fn shape_ref_or_init(&self, make: impl FnOnce() -> Arc<dyn Shape>) -> &dyn Shape {
+        &**self.shape.get_or_init(make)
     }
 
     /// `shape = null`, for `readCell`.
@@ -179,7 +263,7 @@ pub trait LegacyCell: CellCanPrune {
     /// [`read_cell`](Self::read_cell), so that a subclass's override runs;
     /// a cell whose `readCell` is `LegacyCell`'s keeps the shared array.
     #[doc(hidden)]
-    fn read_cell_shared(&mut self, shared: &Arc<[u8]>, off: usize, len: usize) {
+    fn read_cell_shared(&mut self, shared: &[u8], off: usize, len: usize) {
         let mut bytes = BytesRef::new(shared.to_vec());
         bytes.offset = off;
         bytes.length = len;
@@ -250,7 +334,7 @@ pub(crate) fn as_legacy_cell_mut(c: &mut dyn Cell) -> &mut dyn LegacyCell {
 pub fn legacy_read_cell<C: LegacyCell + ?Sized>(cell: &mut C, bytes: &BytesRef) {
     set_read_cell_fields(
         cell.state_mut(),
-        Arc::from(bytes.bytes.as_slice()),
+        bytes.bytes.as_slice(),
         bytes.offset,
         bytes.length,
     );
@@ -261,21 +345,23 @@ pub fn legacy_read_cell<C: LegacyCell + ?Sized>(cell: &mut C, bytes: &BytesRef) 
 /// `readLeafAdjust()` is `LegacyCell`'s, keeping the `shared` array.
 pub(crate) fn legacy_read_cell_shared_default<C: LegacyCell + ?Sized>(
     cell: &mut C,
-    shared: &Arc<[u8]>,
+    shared: &[u8],
     off: usize,
     len: usize,
 ) {
     let max_levels = cell.get_max_levels();
     let s = cell.state_mut();
-    set_read_cell_fields(s, Arc::clone(shared), off, len);
+    set_read_cell_fields(s, shared, off, len);
     read_leaf_adjust_state(s, max_levels);
 }
 
 /// The field assignments of `LegacyCell.readCell(BytesRef bytes)`.
-fn set_read_cell_fields(s: &mut LegacyCellState, bytes: Arc<[u8]>, off: usize, len: usize) {
+fn set_read_cell_fields(s: &mut LegacyCellState, bytes: &[u8], off: usize, len: usize) {
     s.set_shape_rel(None);
     s.clear_shape();
-    s.bytes = bytes;
+    // PERF (rmp #689): copied into the cell's own storage, reused across
+    // reads of a scratch cell (Java keeps a reference to `bytes.bytes`).
+    s.bytes.assign(bytes);
     s.b_off = off;
     s.b_len = len as i16 as u16 as usize; // (short) bytes.length
 }
@@ -300,10 +386,10 @@ pub(crate) fn read_leaf_adjust_state(s: &mut LegacyCellState, max_levels: i32) {
 }
 
 /// `getTokenBytesNoLeaf(null)` as Java returns it, `new BytesRef(bytes,
-/// b_off, b_len)`: the cell's own (shared) array, offset and length.
-pub(crate) fn legacy_token_bytes_shared(cell: &dyn LegacyCell) -> (Arc<[u8]>, usize, usize) {
+/// b_off, b_len)`: (a copy of) the cell's array, offset and length.
+pub(crate) fn legacy_token_bytes_shared(cell: &dyn LegacyCell) -> (Vec<u8>, usize, usize) {
     let s = cell.state();
-    (Arc::clone(&s.bytes), s.b_off, s.b_len)
+    (s.bytes.to_vec(), s.b_off, s.b_len)
 }
 
 /// The body of `LegacyCell.getTokenBytesWithLeaf(BytesRef result)`.
@@ -361,7 +447,7 @@ pub fn legacy_get_next_level_cells<C: LegacyCell + ?Sized>(
             Box::new(SingletonCellIterator::new(sub_cell))
         }
         _ => Box::new(FilterCellIterator::new(
-            Box::new(ListCellIterator::new(cell.get_sub_cells())),
+            ListCellIterator::new(cell.get_sub_cells()),
             shape_filter,
         )),
     }

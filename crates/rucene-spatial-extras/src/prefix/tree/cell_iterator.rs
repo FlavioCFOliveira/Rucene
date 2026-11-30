@@ -163,3 +163,26 @@ impl CellIterator for ListCellIterator {
         self.base.this_cell()
     }
 }
+
+/// A boxed iterator iterates as the iterator it holds.
+impl CellIterator for Box<dyn CellIterator> {
+    fn has_next(&mut self) -> bool {
+        (**self).has_next()
+    }
+
+    fn next(&mut self) -> CellRef {
+        (**self).next()
+    }
+
+    fn this_cell(&self) -> CellRef {
+        (**self).this_cell()
+    }
+
+    fn next_from(&mut self, from_cell: &dyn Cell) -> Option<CellRef> {
+        (**self).next_from(from_cell)
+    }
+
+    fn remove(&mut self) {
+        (**self).remove()
+    }
+}

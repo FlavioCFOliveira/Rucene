@@ -166,11 +166,11 @@ impl S2PrefixTreeCell {
             let this_level = (i - r.offset) as i32;
             let pos = i64::from(pixels(r.bytes[i]));
             // first child at level
-            id = id.wrapping_sub(id & id.wrapping_neg()).wrapping_add(
+            id = id.wrapping_sub(id.isolate_lowest_one()).wrapping_add(
                 1i64.wrapping_shl((2 * (S2CellId::MAX_LEVEL - this_level * arity)) as u32),
             );
             // next until pos
-            id = id.wrapping_add(pos.wrapping_mul((id & id.wrapping_neg()).wrapping_shl(1)));
+            id = id.wrapping_add(pos.wrapping_mul(id.isolate_lowest_one().wrapping_shl(1)));
         }
         Some(S2CellId::new(id))
     }
@@ -290,7 +290,7 @@ impl Cell for S2PrefixTreeCell {
             .map(|pixel| Arc::new(S2PrefixTreeCell::new(&tree, Some(pixel))) as CellRef)
             .collect();
         Box::new(FilterCellIterator::new(
-            Box::new(ListCellIterator::new(cells)),
+            ListCellIterator::new(cells),
             shape_filter,
         ))
     }

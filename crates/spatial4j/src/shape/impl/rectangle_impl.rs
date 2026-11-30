@@ -99,7 +99,7 @@ impl RectangleImpl {
         let min_x = self.min_x.get();
         let mut max_x = self.max_x.get();
         let mut p_x = point.get_x();
-        if self.ctx().is_geo() {
+        if self.base.is_geo() {
             let raw_width = max_x - min_x;
             if raw_width < 0.0 {
                 max_x = min_x + (raw_width + 360.0);
@@ -136,7 +136,7 @@ impl RectangleImpl {
             return x_intersect;
         }
         if (self.get_min_x() == rect.get_min_x() && self.get_max_x() == rect.get_max_x())
-            || (self.ctx().is_geo() && Self::vertical_at_dateline(self, rect))
+            || (self.base.is_geo() && Self::vertical_at_dateline(self, rect))
         {
             return y_intersect;
         }
@@ -274,7 +274,7 @@ impl Rectangle for RectangleImpl {
     fn relate_x_range(&self, mut ext_min_x: f64, mut ext_max_x: f64) -> SpatialRelation {
         let mut min_x = self.min_x.get();
         let mut max_x = self.max_x.get();
-        if self.ctx().is_geo() {
+        if self.base.is_geo() {
             let raw_width = max_x - min_x;
             if raw_width == 360.0 {
                 return SpatialRelation::Contains;

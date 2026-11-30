@@ -80,6 +80,16 @@ pub trait Cell: Send + Sync + fmt::Display + fmt::Debug + Any {
     /// `getShape()`: the shape of this cell.
     fn get_shape(&self) -> Arc<dyn Shape>;
 
+    /// `getShape().relate(other)`, with the shape lent rather than shared.
+    ///
+    /// PERF (rmp #689): Java reads the cached `shape` field; a cell that
+    /// caches its shape relates it in place, without a reference-count
+    /// round trip. Internal: the result is `getShape().relate(other)`.
+    #[doc(hidden)]
+    fn relate_shape(&self, other: &dyn Shape) -> SpatialRelation {
+        self.get_shape().relate(other)
+    }
+
     /// `isPrefixOf(Cell c)`: whether this cell is a prefix of (or equal to)
     /// `c`, disregarding leaf status.
     fn is_prefix_of(&self, c: &dyn Cell) -> bool;

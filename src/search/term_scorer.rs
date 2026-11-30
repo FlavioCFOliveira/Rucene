@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 
 use crate::codecs::lucene104::postings_reader::BlockPostingsEnum;
+use crate::codecs::lucene90::norms::TypedNorms;
 use crate::error::Result;
 use crate::index::{
     DocAndFloatFeatureBuffer, ImpactsEnum, ImpactsRef, ImpactsSource, NumericDocValues,
@@ -227,7 +228,9 @@ impl Iteration {
 pub struct TermScorer {
     iteration: Iteration,
     scorer: SharedSimScorer,
-    norms: Option<Box<dyn NumericDocValues>>,
+    /// `norms`, by concrete type when it is a core norms iterator
+    /// ([`TypedNorms`], rmp #689).
+    norms: Option<TypedNorms>,
     norm_values: Vec<i64>,
     /// `TermScorer.bulkScorer`, built once from the scorer
     /// (`TermScorer.java:40, 54, 77`); `None` for the default bulk scorer.
@@ -271,7 +274,7 @@ impl TermScorer {
             iteration,
             bulk_scorer: scorer.owned_bulk_sim_scorer(),
             scorer,
-            norms,
+            norms: norms.map(TypedNorms::new),
             norm_values: Vec::new(),
         }
     }
@@ -305,7 +308,7 @@ impl TermScorer {
                 iteration: Iteration::ImpactsBlock(block, max_score_cache),
                 bulk_scorer: scorer.owned_bulk_sim_scorer(),
                 scorer,
-                norms,
+                norms: norms.map(TypedNorms::new),
                 norm_values: Vec::new(),
             };
         }
@@ -321,7 +324,7 @@ impl TermScorer {
             iteration,
             bulk_scorer: scorer.owned_bulk_sim_scorer(),
             scorer,
-            norms,
+            norms: norms.map(TypedNorms::new),
             norm_values: Vec::new(),
         }
     }
@@ -398,13 +401,12 @@ impl TermScorer {
     ///
     /// Equivalent to the `norms != null && norms.advanceExact(doc)` guard Java
     /// writes in `score()` and `smoothingScore(int)`.
+    #[inline(always)]
     fn norm(&mut self, doc: i32) -> Result<i64> {
-        if let Some(norms) = self.norms.as_mut() {
-            if norms.advance_exact(doc)? {
-                return norms.long_value();
-            }
+        match self.norms.as_mut() {
+            Some(norms) => norms.value_or(doc, 1),
+            None => Ok(1),
         }
-        Ok(1)
     }
 }
 
@@ -505,7 +507,14 @@ impl Scorer for TermScorer {
             self.norm_values.resize(size, fill);
         }
         if let Some(norms) = self.norms.as_mut() {
-            norms.long_values(size as i32, &buffer.docs, 0, &mut self.norm_values, 0, 1)?;
+            norms.as_dyn_mut().long_values(
+                size as i32,
+                &buffer.docs,
+                0,
+                &mut self.norm_values,
+                0,
+                1,
+            )?;
         }
 
         // `bulkScorer.score(buffer.size, buffer.features, normValues,

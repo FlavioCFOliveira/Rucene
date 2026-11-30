@@ -129,7 +129,7 @@ pub(crate) fn legacy_get_tree_cell_iterator<T: LegacyPrefixTree + ?Sized>(
     }
     cells.push(cell);
     Ok(Box::new(FilterCellIterator::new(
-        Box::new(ListCellIterator::new(cells)),
+        ListCellIterator::new(cells),
         None,
     ))) // null filter
 }

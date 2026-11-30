@@ -229,7 +229,7 @@ impl SpatialPrefixTree for S2PrefixTree {
         }
         cells.push(Arc::new(S2PrefixTreeCell::new(&me, Some(id))));
         Ok(Box::new(FilterCellIterator::new(
-            Box::new(ListCellIterator::new(cells)),
+            ListCellIterator::new(cells),
             None,
         )))
     }

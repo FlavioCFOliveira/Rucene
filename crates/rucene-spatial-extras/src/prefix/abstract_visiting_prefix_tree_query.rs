@@ -129,7 +129,7 @@ pub trait VisitorHooks {
         q: &AbstractVisitingPrefixTreeQuery,
         cell: &CellRef,
     ) -> Result<()> {
-        let relate = cell.get_shape().relate(&*q.base.query_shape);
+        let relate = cell.relate_shape(&*q.base.query_shape);
         if relate.intersects() {
             cell.set_shape_rel(Some(relate)); // just being pedantic
             if cell.is_leaf() {
@@ -269,7 +269,10 @@ pub struct VisitorTemplate<'q, H: VisitorHooks> {
     nodes: Vec<VNode>,
     cur_v_node: Option<usize>, // current pointer, derived from query shape
     cur_v_node_term: BytesRef, // curVNode.cell's term, without leaf. in main loop only
-    this_term: Option<BytesRef>, // the result of termsEnum.term()
+    // the result of termsEnum.term(): PERF (rmp #689) only whether it is
+    // non-null is kept; the term is read into `indexed_cell` in place,
+    // without copying it.
+    this_term: bool,
     indexed_cell: Option<CellRef>, // Cell wrapper of thisTerm. Always updated when thisTerm is.
 }
 
@@ -291,7 +294,7 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
             nodes: Vec::new(),
             cur_v_node: None,
             cur_v_node_term: BytesRef::new(Vec::new()),
-            this_term: None,
+            this_term: false,
             indexed_cell: None,
         })
     }
@@ -340,7 +343,7 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
 
         self.add_intersecting_children()?;
 
-        'main: while self.this_term.is_some() {
+        'main: while self.this_term {
             // terminates for other reasons too!
 
             // Advance curVNode pointer
@@ -393,8 +396,13 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
                 if seek_status == SeekStatus::END {
                     break; // all done
                 }
-                let term = self.traverser.terms_enum().term()?.cloned();
-                self.read_this_term(term);
+                let term = self.traverser.terms_enum().term()?;
+                Self::read_this_term(
+                    self.query,
+                    &mut self.indexed_cell,
+                    &mut self.this_term,
+                    term,
+                );
                 if seek_status == SeekStatus::NOT_FOUND {
                     // Did we find a leaf of the cell we were looking for or something after?
                     if !self.indexed_cell().is_leaf()
@@ -449,7 +457,7 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
     /// `addIntersectingChildren()`: called initially, and whenever
     /// `visitPrefix` returns true.
     fn add_intersecting_children(&mut self) -> Result<()> {
-        debug_assert!(self.this_term.is_some());
+        debug_assert!(self.this_term);
         let cur = self.cur();
         let cell = Arc::clone(self.nodes[cur].cell());
         if cell.get_level() >= self.query.base.detail_level {
@@ -515,22 +523,29 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
     }
 
     /// `thisTerm = term; indexedCell = grid.readCell(thisTerm, indexedCell)`.
-    fn read_this_term(&mut self, term: Option<BytesRef>) {
-        if let Some(t) = &term {
-            let scratch = self.indexed_cell.take();
-            self.indexed_cell = Some(self.query.base.grid.read_cell(t, scratch));
+    fn read_this_term(
+        query: &AbstractVisitingPrefixTreeQuery,
+        indexed_cell: &mut Option<CellRef>,
+        this_term: &mut bool,
+        term: Option<&BytesRef>,
+    ) {
+        if let Some(t) = term {
+            let scratch = indexed_cell.take();
+            *indexed_cell = Some(query.base.grid.read_cell(t, scratch));
         }
-        self.this_term = term;
+        *this_term = term.is_some();
     }
 
     /// `nextTerm()`.
     fn next_term(&mut self) -> Result<bool> {
-        let term = self.traverser.terms_enum().next()?.cloned();
-        if term.is_none() {
-            self.this_term = None;
-            return Ok(false);
-        }
-        self.read_this_term(term);
-        Ok(true)
+        let term = self.traverser.terms_enum().next()?;
+        let found = term.is_some();
+        Self::read_this_term(
+            self.query,
+            &mut self.indexed_cell,
+            &mut self.this_term,
+            term,
+        );
+        Ok(found)
     }
 }

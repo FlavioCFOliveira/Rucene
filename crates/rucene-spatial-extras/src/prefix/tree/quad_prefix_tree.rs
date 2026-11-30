@@ -20,7 +20,7 @@
 
 use std::any::Any;
 use std::fmt;
-use std::sync::{Arc, LazyLock, Weak};
+use std::sync::{Arc, Weak};
 
 use rucene::error::{LuceneError, Result};
 use rucene::util::java_fmt::DecimalFormat;
@@ -34,7 +34,7 @@ use spatial4j::shape::spatial_relation::SpatialRelation;
 use crate::prefix::tree::cell::{Cell, CellRef};
 use crate::prefix::tree::cell_can_prune::CellCanPrune;
 use crate::prefix::tree::cell_iterator::CellIterator;
-use crate::prefix::tree::legacy_cell::{self, LegacyCell, LegacyCellState};
+use crate::prefix::tree::legacy_cell::{self, CellBytes, LegacyCell, LegacyCellState};
 use crate::prefix::tree::legacy_prefix_tree::{self, LegacyPrefixTree};
 use crate::prefix::tree::spatial_prefix_tree::{SpatialPrefixTree, SpatialPrefixTreeBase};
 use crate::prefix::tree::spatial_prefix_tree_factory::{
@@ -430,9 +430,8 @@ impl SpatialPrefixTree for QuadPrefixTree {
     }
 
     fn get_world_cell(&self) -> CellRef {
-        // `new QuadCell(BytesRef.EMPTY_BYTES, 0, 0)`: the shared empty array.
-        static EMPTY_BYTES: LazyLock<Arc<[u8]>> = LazyLock::new(|| Arc::from(Vec::new()));
-        QuadCell::new(&self.me(), Arc::clone(&EMPTY_BYTES), 0, 0)
+        // `new QuadCell(BytesRef.EMPTY_BYTES, 0, 0)`.
+        QuadCell::new(&self.me(), CellBytes::default(), 0, 0)
     }
 
     fn read_cell(&self, term: &BytesRef, scratch: Option<CellRef>) -> CellRef {
@@ -474,11 +473,11 @@ impl QuadCell {
     #[allow(clippy::new_ret_no_self)]
     pub(crate) fn new(
         tree: &Arc<QuadPrefixTree>,
-        bytes: impl Into<Arc<[u8]>>,
+        bytes: CellBytes,
         off: usize,
         len: usize,
     ) -> CellRef {
-        let mut state = LegacyCellState::new(bytes, off, len);
+        let mut state = LegacyCellState::with_bytes(bytes, off, len);
         // `readLeafAdjust()` (`LegacyCell`'s; `QuadCell` does not override
         // it), on the state before it is shared.
         legacy_cell::read_leaf_adjust_state(&mut state, tree.base.max_levels);
@@ -494,7 +493,12 @@ impl QuadCell {
         str: &BytesRef,
         shape_rel: Option<SpatialRelation>,
     ) -> CellRef {
-        let cell = QuadCell::new(tree, str.bytes.as_slice(), str.offset, str.length);
+        let cell = QuadCell::new(
+            tree,
+            CellBytes::from_slice(&str.bytes),
+            str.offset,
+            str.length,
+        );
         cell.set_shape_rel(shape_rel);
         cell
     }
@@ -552,7 +556,7 @@ impl LegacyCell for QuadCell {
         self.tree.base.max_levels
     }
 
-    fn read_cell_shared(&mut self, shared: &Arc<[u8]>, off: usize, len: usize) {
+    fn read_cell_shared(&mut self, shared: &[u8], off: usize, len: usize) {
         // `readCell` and `readLeafAdjust` are `LegacyCell`'s.
         legacy_cell::legacy_read_cell_shared_default(self, shared, off, len);
     }
@@ -564,13 +568,17 @@ impl LegacyCell for QuadCell {
     fn get_sub_cells(&self) -> Vec<CellRef> {
         // `new QuadCell(concat(source, b), null)` for each of `A`..`D`:
         // `concat` allocates `source.length + 2` bytes holding the source
-        // bytes and `b`. PERF: each array is built straight into the shared
-        // array the cell keeps (one allocation instead of a scratch array
-        // copied into it); its bytes, offset and length are `concat`'s.
+        // bytes and `b`. PERF (rmp #689): the array is built straight into
+        // the cell's own inline storage ([`CellBytes`]); its bytes, offset
+        // and length are `concat`'s.
         let source = self.state.token();
         let sub_cell = |b: u8| -> CellRef {
-            let bytes: Arc<[u8]> = source.iter().copied().chain([b, 0]).collect();
-            QuadCell::new(&self.tree, bytes, 0, source.len() + 1)
+            QuadCell::new(
+                &self.tree,
+                CellBytes::concat(source, &[b, 0]),
+                0,
+                source.len() + 1,
+            )
         };
         vec![
             sub_cell(b'A'),
@@ -604,6 +612,12 @@ impl Cell for QuadCell {
 
     fn get_shape(&self) -> Arc<dyn Shape> {
         self.state.shape_or_init(|| self.make_shape())
+    }
+
+    fn relate_shape(&self, other: &dyn Shape) -> SpatialRelation {
+        self.state
+            .shape_ref_or_init(|| self.make_shape())
+            .relate(other)
     }
 
     fn is_prefix_of(&self, c: &dyn Cell) -> bool {

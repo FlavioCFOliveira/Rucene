@@ -53,6 +53,20 @@ impl SpatialContextRef {
             SpatialContextRef::Weak(ctx) => ctx.upgrade().expect("the SpatialContext is alive"),
         }
     }
+
+    /// Runs `f` on the context, lent without a reference-count round trip
+    /// when the reference is strong (Java reads the `ctx` field).
+    ///
+    /// # Panics
+    ///
+    /// When a weak reference outlives its context.
+    #[inline]
+    pub fn with<R>(&self, f: impl FnOnce(&SpatialContext) -> R) -> R {
+        match self {
+            SpatialContextRef::Strong(ctx) => f(ctx),
+            SpatialContextRef::Weak(ctx) => f(&ctx.upgrade().expect("the SpatialContext is alive")),
+        }
+    }
 }
 
 impl From<&Arc<SpatialContext>> for SpatialContextRef {
@@ -245,6 +259,16 @@ impl SpatialContext {
                 .get()
                 .expect("the calculator is set in the constructor"),
         )
+    }
+
+    /// `getDistCalc()`, lent: the calculator without a reference-count
+    /// round trip (Java returns the field).
+    #[inline]
+    pub fn dist_calc(&self) -> &dyn DistanceCalculator {
+        &**self
+            .calculator
+            .get()
+            .expect("the calculator is set in the constructor")
     }
 
     /// `calcDistance(Point p, double x2, double y2)`.

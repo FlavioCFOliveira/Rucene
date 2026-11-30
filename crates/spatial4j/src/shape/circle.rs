@@ -16,7 +16,10 @@ use crate::shape::shape::Shape;
 pub trait Circle: Shape {
     /// `reset(double x, double y, double radiusDEG)`: changes this circle in
     /// place.
-    fn reset(&self, x: f64, y: f64, radius_deg: f64);
+    ///
+    /// The circle's fields are plain, as Java's: changing them takes the
+    /// circle exclusively (`&mut self`).
+    fn reset(&mut self, x: f64, y: f64, radius_deg: f64);
 
     /// `getRadius()`.
     fn get_radius(&self) -> f64;

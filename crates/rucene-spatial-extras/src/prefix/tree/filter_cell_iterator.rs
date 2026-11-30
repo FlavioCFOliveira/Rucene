@@ -31,18 +31,19 @@ use crate::prefix::tree::cell_iterator::{CellIterator, CellIteratorBase};
 /// filtering iterator of cells. Does not include cells that are disjoint
 /// from the shape filter, and sets the shape relation of the cells it
 /// returns (a `WITHIN` cell becomes a leaf).
-pub(crate) struct FilterCellIterator {
+///
+/// PERF (rmp #689): generic over the base iterator, so the list of sub-cells
+/// a legacy cell filters is held inline and called statically; Java's
+/// `baseIter` is an `Iterator<Cell>`.
+pub(crate) struct FilterCellIterator<I: CellIterator = Box<dyn CellIterator>> {
     base: CellIteratorBase,
-    base_iter: Box<dyn CellIterator>,
+    base_iter: I,
     shape_filter: Option<Arc<dyn Shape>>,
 }
 
-impl FilterCellIterator {
+impl<I: CellIterator> FilterCellIterator<I> {
     /// `FilterCellIterator(Iterator<Cell> baseIter, Shape shapeFilter)`.
-    pub(crate) fn new(
-        base_iter: Box<dyn CellIterator>,
-        shape_filter: Option<Arc<dyn Shape>>,
-    ) -> Self {
+    pub(crate) fn new(base_iter: I, shape_filter: Option<Arc<dyn Shape>>) -> Self {
         Self {
             base: CellIteratorBase::default(),
             base_iter,
@@ -51,7 +52,7 @@ impl FilterCellIterator {
     }
 }
 
-impl CellIterator for FilterCellIterator {
+impl<I: CellIterator> CellIterator for FilterCellIterator<I> {
     fn has_next(&mut self) -> bool {
         self.base.this_cell = None;
         if self.base.next_cell.is_some() {
@@ -64,7 +65,7 @@ impl CellIterator for FilterCellIterator {
             match &self.shape_filter {
                 None => return true,
                 Some(shape_filter) => {
-                    let rel = next_cell.get_shape().relate(&**shape_filter);
+                    let rel = next_cell.relate_shape(&**shape_filter);
                     if rel.intersects() {
                         next_cell.set_shape_rel(Some(rel));
                         if rel == SpatialRelation::Within {
