@@ -5,7 +5,7 @@
 
 use crate::error::Result;
 use crate::index::Term;
-use crate::search::phrase_matcher::SharedPostings;
+use crate::search::phrase_matcher::PhrasePostings;
 
 /// The position of a term in a document, taking the term's offset within the
 /// phrase into account.
@@ -24,8 +24,11 @@ pub struct PhrasePositions {
     pub offset: i32,
     /// Unique across all `PhrasePositions` instances of one matcher.
     pub ord: i32,
-    /// The stream of docs and positions.
-    pub postings: SharedPostings,
+    /// The stream of docs and positions: the index of this term's postings in
+    /// the [`PhraseConjunction`](crate::search::phrase_matcher::PhraseConjunction)
+    /// of its matcher, which owns them. Java's `postings` field references the
+    /// same enum the conjunction iterates (`PhrasePositions.java:29`).
+    pub postings: usize,
     /// Used to make lists.
     ///
     /// Java declares it and nothing in the search package reads it; it is kept
@@ -45,8 +48,9 @@ impl PhrasePositions {
     /// Creates a phrase position over a postings list.
     ///
     /// Equivalent to
-    /// `PhrasePositions(PostingsEnum, int, int, Term[])`.
-    pub fn new(postings: SharedPostings, o: i32, ord: i32, terms: Vec<Term>) -> Self {
+    /// `PhrasePositions(PostingsEnum, int, int, Term[])`; `postings` indexes
+    /// the matcher's owned postings.
+    pub fn new(postings: usize, o: i32, ord: i32, terms: Vec<Term>) -> Self {
         Self {
             position: 0,
             count: 0,
@@ -63,15 +67,17 @@ impl PhrasePositions {
 
     /// Moves to the first position of the current document.
     ///
-    /// Equivalent to the `final PhrasePositions.firstPosition()`.
+    /// Equivalent to the `final PhrasePositions.firstPosition()`; `postings`
+    /// is this term's entry of the matcher's owned postings.
     ///
     /// # Errors
     ///
     /// Propagates any I/O error raised while reading the position.
-    pub fn first_position(&mut self) -> Result<()> {
+    #[inline]
+    pub fn first_position(&mut self, postings: &mut PhrasePostings) -> Result<()> {
         // Use the cached frequency.
         self.count = self.freq;
-        self.next_position()?;
+        self.next_position(postings)?;
         Ok(())
     }
 
@@ -80,18 +86,19 @@ impl PhrasePositions {
     /// exact phrase is easily identified when all phrase positions have exactly
     /// the same position.
     ///
-    /// Equivalent to the `final PhrasePositions.nextPosition()`.
+    /// Equivalent to the `final PhrasePositions.nextPosition()`; `postings`
+    /// is this term's entry of the matcher's owned postings.
     ///
     /// # Errors
     ///
     /// Propagates any I/O error raised while reading the position.
     #[inline]
-    pub fn next_position(&mut self) -> Result<bool> {
+    pub fn next_position(&mut self, postings: &mut PhrasePostings) -> Result<bool> {
         let count = self.count;
         self.count -= 1;
         if count > 0 {
             // Read the subsequent positions.
-            self.position = self.postings.next_position()? - self.offset;
+            self.position = postings.next_position()? - self.offset;
             Ok(true)
         } else {
             Ok(false)

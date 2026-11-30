@@ -14,10 +14,10 @@
 //!
 //! [`SaxParser`] does the same over the `quick-xml` pull parser, the XML
 //! parser of the workspace (rmp task #461): a [`quick_xml::Reader`] over a
-//! [`BufRead`] that encodes the `Reader`'s UTF-16 units to UTF-8 one buffer
-//! at a time, applying the XML line-end normalization (XML 1.0 section
-//! 2.11), and the handler calls the JDK parser makes for the events it
-//! scans: `startElement("", "", qName, attributes)` and `endElement("", "",
+//! [`BufRead`] that validates the bytes as UTF-8 (as the decoding `Reader`
+//! does) one buffer at a time, applying the XML line-end normalization (XML
+//! 1.0 section 2.11), and the handler calls the JDK parser makes for the
+//! events it scans: `startElement("", "", qName, attributes)` and `endElement("", "",
 //! qName)` for every element (an empty element `<a/>` gives both),
 //! `characters` for the text and `CDATA` content of elements, with the
 //! predefined entities, character references and the general entities of
@@ -33,7 +33,10 @@
 //! external general entities and replacement text holding markup (fatal
 //! errors), unvalidated character ranges and names, and the messages of the
 //! well-formedness errors that are not listed at [`SaxParser::parse`]
-//! (`quick-xml`'s). The line and column of a [`SaxParseException`] are those
+//! (`quick-xml`'s). The input is decoded once, as Java decodes it once into
+//! the characters Xerces scans, but into UTF-8 rather than UTF-16: the
+//! handler's `characters` receives the text as a `str`, not as a `char[]`
+//! range. The line and column of a [`SaxParseException`] are those
 //! of the input the parser had consumed when it reported the error.
 
 use std::collections::HashMap;
@@ -43,8 +46,9 @@ use std::sync::Arc;
 use quick_xml::errors::{Error as XmlError, IllFormedError};
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
-use rucene::analysis::CharReader;
 use rucene::error::{JavaThrowable, LuceneError, LuceneErrorKind, Result};
+use rucene::store::java_nio_file::JavaIoException;
+use rucene_analysis_common::jdk::io::{CodingErrorAction, InputStreamReader};
 
 /// The attributes of a start tag, in document order.
 ///
@@ -115,13 +119,14 @@ pub trait DefaultHandler {
         Ok(())
     }
 
-    /// `characters(char[] ch, int start, int length)`: the UTF-16 units
-    /// `ch[start..start + length]`.
+    /// `characters(char[] ch, int start, int length)`: the characters
+    /// `ch[start..start + length]`, as the `str` they decode to (the input
+    /// is decoded once, see [`SaxParser::parse`]).
     ///
     /// # Errors
     ///
     /// What the handler throws; it ends the parse unchanged.
-    fn characters(&mut self, _ch: &[u16], _start: usize, _length: usize) -> Result<()> {
+    fn characters(&mut self, _text: &str) -> Result<()> {
         Ok(())
     }
 }
@@ -174,13 +179,22 @@ impl SaxParser {
         SaxParser
     }
 
-    /// `parse(new InputSource(reader), handler)`: parses the document the
-    /// character stream `reader` holds, reading it incrementally and calling
+    /// `parse(new InputSource(IOUtils.getDecodingReader(input,
+    /// StandardCharsets.UTF_8)), handler)`: parses the document the UTF-8
+    /// byte stream `input` holds, reading it incrementally and calling
     /// `handler` as each event is scanned.
+    ///
+    /// Java's decoding `Reader` decodes the bytes once into the characters
+    /// the parser scans and hands to `characters`; here the bytes are
+    /// validated once, as that `Reader` validates them, and the parser scans
+    /// and hands over the validated UTF-8 text itself, with no UTF-16
+    /// transcoding (the text and the events are the same).
     ///
     /// # Errors
     ///
-    /// What `reader` throws (an `IOException`), unchanged; what the handler
+    /// What `input` throws (an `IOException`), unchanged; the decoding
+    /// `Reader`'s `MalformedInputException("Input length = <n>")` for
+    /// malformed UTF-8; what the handler
     /// throws, unchanged; a [`SaxParseException`] for a fatal error, with
     /// the JDK's message for `Content is not allowed in prolog.`, `Content
     /// is not allowed in trailing section.`, `Premature end of file.`, `XML
@@ -190,14 +204,10 @@ impl SaxParser {
     /// matching end-tag "</a>".`, `Attribute "a" was already specified for
     /// element "e".`, `The entity "x" was referenced, but not declared.` and
     /// `Recursive entity reference "x". (Reference path: x -> y -> x)`.
-    pub fn parse(
-        &self,
-        reader: &mut dyn CharReader,
-        handler: &mut dyn DefaultHandler,
-    ) -> Result<()> {
+    pub fn parse(&self, input: &mut dyn Read, handler: &mut dyn DefaultHandler) -> Result<()> {
         let mut parse = Parse {
             handler,
-            reader: Reader::from_reader(Utf8Stream::new(reader)),
+            reader: Reader::from_reader(Utf8Stream::new(input)),
             entities: HashMap::new(),
             external_subset: false,
             standalone: false,
@@ -206,86 +216,152 @@ impl SaxParser {
     }
 }
 
-/// A [`BufRead`] over a character stream: its UTF-16 units encoded as
-/// UTF-8, with every `\r\n` and lone `\r` turned into `\n`, one buffer at a
-/// time. It counts the lines and columns of the bytes consumed, for the
-/// error locations.
+/// A [`BufRead`] over a UTF-8 byte stream: the bytes validated as UTF-8 as
+/// Java's decoding `Reader` decodes them, with every `\r\n` and lone `\r`
+/// turned into `\n`, one buffer at a time. It counts the lines and columns
+/// of the bytes consumed, for the error locations.
+///
+/// Java decodes the bytes once, into the UTF-16 units Xerces scans; the
+/// UTF-8 parser here scans the validated bytes themselves, so the input is
+/// decoded once as well, with no transcoding to and from UTF-16.
 struct Utf8Stream<'a> {
-    reader: &'a mut dyn CharReader,
-    units: Vec<u16>,
-    /// A high surrogate read at the end of the last units buffer.
-    pending_high: Option<u16>,
-    /// The last character was a `\r`: a `\n` right after it is dropped.
+    input: &'a mut dyn Read,
+    /// `buf[pos..len]`: the validated, normalized bytes not yet consumed.
+    buf: Vec<u8>,
+    pos: usize,
+    len: usize,
+    /// The bytes of a sequence split by the end of the last read.
+    carry: [u8; 3],
+    carry_len: usize,
+    /// The last byte was a `\r`: a `\n` right after it is dropped.
     after_cr: bool,
     eof: bool,
-    bytes: Vec<u8>,
-    pos: usize,
     line: i32,
     column: i32,
 }
 
+/// `sun.nio.cs.StreamDecoder.DEFAULT_BYTE_BUFFER_SIZE`.
+const BYTE_BUFFER_SIZE: usize = 8192;
+
 impl<'a> Utf8Stream<'a> {
-    fn new(reader: &'a mut dyn CharReader) -> Self {
+    fn new(input: &'a mut dyn Read) -> Self {
         Utf8Stream {
-            reader,
-            units: vec![0; 8192],
-            pending_high: None,
+            input,
+            buf: vec![0; BYTE_BUFFER_SIZE],
+            pos: 0,
+            len: 0,
+            carry: [0; 3],
+            carry_len: 0,
             after_cr: false,
             eof: false,
-            bytes: Vec::with_capacity(8192 * 3),
-            pos: 0,
             line: 1,
             column: 1,
         }
     }
 
-    fn push_char(&mut self, c: char) {
-        let c = match c {
-            '\r' => {
-                self.after_cr = true;
-                '\n'
+    /// The exception Java's UTF-8 decoding `Reader` (`CodingErrorAction
+    /// .REPORT`) throws for the malformed input that starts at `rest[0]`
+    /// and may continue in the stream: the JDK decoder emulation is run over
+    /// the same bytes, so the class and the `Input length = <n>` message are
+    /// the JDK's.
+    fn malformed(rest: &[u8], input: &mut dyn Read) -> LuceneError {
+        let mut reader =
+            InputStreamReader::with_action(rest.chain(input), CodingErrorAction::Report);
+        let mut units = [0u16; BYTE_BUFFER_SIZE];
+        loop {
+            match reader.read_units(&mut units) {
+                Err(e) => return e,
+                Ok(0) => break,
+                Ok(_) => {}
             }
-            '\n' if self.after_cr => {
-                self.after_cr = false;
-                return;
-            }
-            c => {
-                self.after_cr = false;
-                c
-            }
-        };
-        let mut utf8 = [0u8; 4];
-        self.bytes
-            .extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+        }
+        // Not reached: the JDK decoder and `str::from_utf8` accept the same
+        // sequences.
+        LuceneError::from(
+            JavaIoException::new(
+                "java.nio.charset.MalformedInputException",
+                Some("Input length = 1".to_string()),
+            )
+            .into_io_error(),
+        )
     }
 
-    /// Reads and encodes the next buffer of units; `false` at the end of the
-    /// stream.
+    /// Reads, validates and normalizes the next buffer of bytes; `false` at
+    /// the end of the stream.
     fn refill(&mut self) -> Result<bool> {
-        self.bytes.clear();
         self.pos = 0;
-        while self.bytes.is_empty() && !self.eof {
-            let n = self.reader.read(&mut self.units)?;
+        self.len = 0;
+        while self.len == 0 && !self.eof {
+            let carried = self.carry_len;
+            self.buf[..carried].copy_from_slice(&self.carry[..carried]);
+            self.carry_len = 0;
+            let n = self.input.read(&mut self.buf[carried..])?;
+            let total = carried + n;
             if n == 0 {
                 self.eof = true;
-                if self.pending_high.take().is_some() {
-                    // A lone high surrogate (character ranges are not
-                    // validated).
-                    self.push_char(char::REPLACEMENT_CHARACTER);
+                if carried > 0 {
+                    // A sequence cut by the end of the stream.
+                    return Err(Self::malformed(&self.buf[..carried], self.input));
                 }
                 break;
             }
-            let mut units: Vec<u16> = Vec::with_capacity(n + 1);
-            units.extend(self.pending_high.take());
-            units.extend_from_slice(&self.units[..n]);
-            if units.last().is_some_and(|u| (0xD800..0xDC00).contains(u)) {
-                self.pending_high = units.pop();
+            let valid = match std::str::from_utf8(&self.buf[..total]) {
+                Ok(_) => total,
+                Err(e) if e.error_len().is_none() => {
+                    // A sequence split by the end of this read.
+                    let valid = e.valid_up_to();
+                    self.carry_len = total - valid;
+                    self.carry[..self.carry_len].copy_from_slice(&self.buf[valid..total]);
+                    valid
+                }
+                Err(e) => {
+                    return Err(Self::malformed(
+                        &self.buf[e.valid_up_to()..total],
+                        self.input,
+                    ));
+                }
+            };
+            self.len = self.normalize_line_ends(valid);
+        }
+        Ok(self.len > 0)
+    }
+
+    /// Applies the XML line-end normalization (XML 1.0 section 2.11) to
+    /// `buf[..valid]` in place; the normalized length.
+    fn normalize_line_ends(&mut self, valid: usize) -> usize {
+        if valid == 0 {
+            return 0;
+        }
+        let bytes = &mut self.buf[..valid];
+        let skip_lf = self.after_cr && bytes[0] == b'\n';
+        self.after_cr = bytes[valid - 1] == b'\r';
+        let Some(first_cr) = bytes.iter().position(|&b| b == b'\r') else {
+            if skip_lf {
+                bytes.copy_within(1.., 0);
+                return valid - 1;
             }
-            for c in char::decode_utf16(units) {
-                self.push_char(c.unwrap_or(char::REPLACEMENT_CHARACTER));
+            return valid;
+        };
+        let (mut read, mut write) = if skip_lf {
+            (1, 0)
+        } else {
+            (first_cr, first_cr)
+        };
+        while read < valid {
+            let b = bytes[read];
+            read += 1;
+            if b == b'\r' {
+                bytes[write] = b'\n';
+                write += 1;
+                if read < valid && bytes[read] == b'\n' {
+                    read += 1;
+                }
+            } else {
+                bytes[write] = b;
+                write += 1;
             }
         }
-        Ok(!self.bytes.is_empty())
+        write
     }
 }
 
@@ -301,22 +377,24 @@ impl Read for Utf8Stream<'_> {
 
 impl BufRead for Utf8Stream<'_> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        if self.pos == self.bytes.len() {
+        if self.pos == self.len {
             // The reader's exception travels through `quick-xml` inside the
             // `io::Error`, and is taken back out by `Parse::xml_error`.
             self.refill().map_err(io::Error::other)?;
         }
-        Ok(&self.bytes[self.pos..])
+        Ok(&self.buf[self.pos..self.len])
     }
 
     fn consume(&mut self, amt: usize) {
-        for &b in &self.bytes[self.pos..self.pos + amt] {
-            if b == b'\n' {
-                self.line += 1;
-                self.column = 1;
-            } else if b & 0xC0 != 0x80 {
-                self.column += 1;
+        let consumed = &self.buf[self.pos..self.pos + amt];
+        // Columns count characters: every byte that is not a continuation.
+        let chars = |s: &[u8]| s.iter().filter(|&&b| b & 0xC0 != 0x80).count() as i32;
+        match consumed.iter().rposition(|&b| b == b'\n') {
+            Some(last) => {
+                self.line += consumed.iter().filter(|&&b| b == b'\n').count() as i32;
+                self.column = 1 + chars(&consumed[last + 1..]);
             }
+            None => self.column += chars(consumed),
         }
         self.pos += amt;
     }
@@ -362,8 +440,9 @@ impl Parse<'_, '_> {
         let mut open: Vec<String> = Vec::new();
         loop {
             buf.clear();
+            // The event borrows `buf`, not the reader: no copy of it.
             let event = match self.reader.read_event_into(&mut buf) {
-                Ok(event) => event.into_owned(),
+                Ok(event) => event,
                 Err(e) => return Err(self.xml_error(e, &open)),
             };
             match event {
@@ -455,13 +534,12 @@ impl Parse<'_, '_> {
         }
     }
 
-    /// Reports `text` through `characters`, as UTF-16 units.
+    /// Reports `text` through `characters`.
     fn characters(&mut self, text: &str) -> Result<()> {
         if text.is_empty() {
             return Ok(());
         }
-        let units: Vec<u16> = text.encode_utf16().collect();
-        self.handler.characters(&units, 0, units.len())
+        self.handler.characters(text)
     }
 
     /// A `quick-xml` error: the reader's own exception when it carries one,
@@ -695,4 +773,122 @@ fn quoted(s: &str) -> Option<(&str, &str)> {
     let body = &s[1..];
     let end = body.find(quote)?;
     Some((&body[..end], &body[end + 1..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, Read};
+
+    use rucene::error::Result;
+    use rucene_analysis_common::jdk::io::{CodingErrorAction, InputStreamReader};
+
+    use super::{Attributes, DefaultHandler, SaxParser, Utf8Stream};
+
+    /// A stream that returns at most `chunk` bytes per read.
+    struct Chunked<'a> {
+        data: &'a [u8],
+        chunk: usize,
+    }
+
+    impl Read for Chunked<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.chunk.min(buf.len()).min(self.data.len());
+            buf[..n].copy_from_slice(&self.data[..n]);
+            self.data = &self.data[n..];
+            Ok(n)
+        }
+    }
+
+    fn stream_bytes(data: &[u8], chunk: usize) -> std::io::Result<Vec<u8>> {
+        let mut input = Chunked { data, chunk };
+        let mut stream = Utf8Stream::new(&mut input);
+        let mut out = Vec::new();
+        loop {
+            let available = stream.fill_buf()?;
+            if available.is_empty() {
+                return Ok(out);
+            }
+            let n = available.len();
+            out.extend_from_slice(available);
+            stream.consume(n);
+        }
+    }
+
+    /// Valid UTF-8 comes out as the text with every `\r\n` and lone `\r`
+    /// turned into `\n` (XML 1.0 section 2.11), however the reads split the
+    /// sequences and the `\r\n` pairs.
+    #[test]
+    fn utf8_stream_normalizes_line_ends_across_reads() {
+        let text = "a\r\nb\rc\n\r\r\nd\u{e9}\u{1F600}\r";
+        let expected = text.replace("\r\n", "\n").replace('\r', "\n");
+        for chunk in [1, 2, 3, 5, 8192] {
+            let out = stream_bytes(text.as_bytes(), chunk).unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), expected, "chunk {chunk}");
+        }
+    }
+
+    /// Malformed UTF-8 throws the decoding `Reader`'s exception, with the
+    /// JDK decoder's `Input length = <n>`, wherever the reads split it.
+    #[test]
+    fn utf8_stream_reports_malformed_input_as_the_jdk_reader() {
+        let cases: [&[u8]; 4] = [
+            b"<a>\xC3</a>",
+            b"<a>x\xE2\x82",
+            b"<a>\xF0\x90\x80(</a>",
+            b"<a>\xED\xA0\x80</a>",
+        ];
+        for data in cases {
+            let mut jdk = InputStreamReader::with_action(data, CodingErrorAction::Report);
+            let mut units = [0u16; 64];
+            let expected = loop {
+                match jdk.read_units(&mut units) {
+                    Err(e) => break e.to_string(),
+                    Ok(0) => panic!("the JDK decoder accepted {data:?}"),
+                    Ok(_) => {}
+                }
+            };
+            for chunk in [1, 2, 8192] {
+                let err = stream_bytes(data, chunk).unwrap_err();
+                let inner = err.into_inner().unwrap();
+                assert_eq!(inner.to_string(), expected, "{data:?} / {chunk}");
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Recorder {
+        events: Vec<String>,
+    }
+
+    impl DefaultHandler for Recorder {
+        fn start_element(&mut self, _: &str, _: &str, qname: &str, _: &Attributes) -> Result<()> {
+            self.events.push(format!("<{qname}>"));
+            Ok(())
+        }
+
+        fn end_element(&mut self, _: &str, _: &str, qname: &str) -> Result<()> {
+            self.events.push(format!("</{qname}>"));
+            Ok(())
+        }
+
+        fn characters(&mut self, text: &str) -> Result<()> {
+            self.events.push(text.to_string());
+            Ok(())
+        }
+    }
+
+    /// The parser hands the decoded, normalized text of the byte stream to
+    /// `characters`, with references expanded.
+    #[test]
+    fn parse_reports_decoded_text() {
+        let doc = "<?xml version=\"1.0\"?>\r\n<page><title>Caf\u{e9} &amp; \u{1F600}</title>\r\n<text>a\r\nb</text></page>";
+        let mut input = doc.as_bytes();
+        let mut handler = Recorder::default();
+        SaxParser::new().parse(&mut input, &mut handler).unwrap();
+        let text: String = handler.events.concat();
+        assert_eq!(
+            text,
+            "<page><title>Caf\u{e9} & \u{1F600}</title>\n<text>a\nb</text></page>"
+        );
+    }
 }

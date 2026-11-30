@@ -234,33 +234,46 @@ impl DisjunctionDISIApproximation {
     ///
     /// Equivalent to `DisjunctionDISIApproximation.topList()`.
     pub fn top_list(&self) -> Vec<usize> {
+        let mut top_list = Vec::new();
+        self.top_list_into(&mut top_list);
+        top_list
+    }
+
+    /// [`top_list`](Self::top_list) written into `out`, which is cleared
+    /// first.
+    ///
+    /// PERF (rmp #689, F10-2): asked once per scored document, so the caller
+    /// reuses one buffer; Java threads the list through `DisiWrapper.next`
+    /// and allocates nothing.
+    pub(crate) fn top_list_into(&self, out: &mut Vec<usize>) {
         if self.wrappers[self.lead_top].doc < self.min_other_doc {
-            self.lead_iterators.top_list(&self.wrappers)
+            self.lead_iterators.top_list_into(&self.wrappers, out);
         } else {
-            self.compute_top_list()
+            self.compute_top_list_into(out);
         }
     }
 
     /// Equivalent to the private
-    /// `DisjunctionDISIApproximation.computeTopList()`.
-    fn compute_top_list(&self) -> Vec<usize> {
+    /// `DisjunctionDISIApproximation.computeTopList()`, written into `out`.
+    fn compute_top_list_into(&self, out: &mut Vec<usize>) {
         debug_assert!(self.wrappers[self.lead_top].doc >= self.min_other_doc);
-        let lead = if self.wrappers[self.lead_top].doc == self.min_other_doc {
-            self.lead_iterators.top_list(&self.wrappers)
+        // Java prepends every matching `other` onto the lead list, so the
+        // traversal starts at the last matching one and ends with the lead
+        // list. Built reversed (lead list reversed, then the others in
+        // order), then turned around.
+        if self.wrappers[self.lead_top].doc == self.min_other_doc {
+            self.lead_iterators.top_list_into(&self.wrappers, out);
+            out.reverse();
         } else {
-            Vec::new()
-        };
-        // Java prepends every matching `other` onto the list, so the traversal
-        // starts at the last matching one and ends with the lead list.
-        let mut top_list: Vec<usize> = self
-            .other_iterators
-            .iter()
-            .filter(|position| self.wrappers[**position].doc == self.min_other_doc)
-            .copied()
-            .collect();
-        top_list.reverse();
-        top_list.extend(lead);
-        top_list
+            out.clear();
+        }
+        out.extend(
+            self.other_iterators
+                .iter()
+                .filter(|position| self.wrappers[**position].doc == self.min_other_doc)
+                .copied(),
+        );
+        out.reverse();
     }
 }
 

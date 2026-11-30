@@ -115,7 +115,7 @@ impl SpatialCase for TestHeatmapFacetCounter {
         self.cells_validated = 0;
         self.cell_validated_non_zero = 0;
         self.fx.ctx = Some(SpatialContext::geo());
-        self.shape_factory = Some(self.fx.ctx().get_shape_factory());
+        self.shape_factory = Some(Arc::clone(self.fx.ctx().get_shape_factory()));
         self.grid = Some(QuadPrefixTree::new(
             self.fx.ctx(),
             RandomizedTest::random_int_between(1, 8),
@@ -196,7 +196,7 @@ impl TestHeatmapFacetCounter {
         spatial_context_factory.world_bounds =
             Some(RectangleImpl::new(-90.0, 90.0, -90.0, 90.0, None));
         self.fx.ctx = Some(spatial_context_factory.new_spatial_context()?);
-        self.shape_factory = Some(self.fx.ctx().get_shape_factory());
+        self.shape_factory = Some(Arc::clone(self.fx.ctx().get_shape_factory()));
         const LEVEL: i32 = 4;
         self.grid = Some(QuadPrefixTree::new(self.fx.ctx(), LEVEL));
         self.set_rpt()?;

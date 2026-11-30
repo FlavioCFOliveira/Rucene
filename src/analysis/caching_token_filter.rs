@@ -153,7 +153,7 @@ mod tests {
                 .attribute_source()
                 .get_attribute_interface::<dyn CharTermAttribute>()
                 .unwrap();
-            terms.push(term_att.buffer()[..term_att.length()].iter().collect());
+            terms.push(term_att.term_string());
         }
         stream.end().unwrap();
         terms

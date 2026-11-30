@@ -418,12 +418,16 @@ impl BooleanScorer {
             doc = self.wrappers[w].iterator().advance(window_min)?;
         }
         collector.set_scorer(&mut ScorerAsScorable::new(self.wrappers[w].scorer()))?;
-        while doc < end {
-            if accept_docs.is_none_or(|bits| bits.get(doc as usize)) {
-                collector.collect(doc, &mut ScorerAsScorable::new(self.wrappers[w].scorer()))?;
-            }
-            doc = self.wrappers[w].iterator().next_doc()?;
-        }
+        // `for (; doc < end; doc = it.nextDoc()) { ... collector.collect(doc); }`
+        // (`BooleanScorer.java:284-289`), run by the collector's internal hook
+        // so that `collect` is a static call (declared internal deviation, see
+        // `LeafCollector::collect_single_scorer_window`).
+        let doc = collector.collect_single_scorer_window(
+            self.wrappers[w].scorer(),
+            accept_docs,
+            doc,
+            end,
+        )?;
         self.wrappers[w].doc = doc;
 
         // reset the scorer that should be used for the general case

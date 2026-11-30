@@ -24,7 +24,7 @@ use rucene::analysis::{
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::AttributeSource;
 
-use crate::jdk::character::utf16_length;
+use crate::jdk::character::code_point_count;
 
 /// The `accept` of [`CodepointCountFilter`]: what Lucene's
 /// `CodepointCountFilter` adds to `FilteringTokenFilter`.
@@ -35,15 +35,12 @@ pub struct CodepointCountFilterLogic {
 }
 
 impl FilteringTokenFilterLogic for CodepointCountFilterLogic {
-    /// Equivalent to `CodepointCountFilter.accept()`. Java's `termAtt.length()`
-    /// counts UTF-16 units and `Character.codePointCount` the code points of
-    /// the term; both are computed here from the term's `char`s.
+    /// Equivalent to `CodepointCountFilter.accept()`.
     fn accept(&mut self, source: &AttributeSource) -> Result<bool> {
         let term_att = source
             .get_attribute_interface::<dyn CharTermAttribute>()
             .expect("INVARIANT: the constructor added the CharTermAttribute");
-        let term = &term_att.buffer()[..term_att.length()];
-        let max32 = utf16_length(term) as i32;
+        let max32 = term_att.length() as i32;
         let min32 = max32 >> 1;
         if min32 >= self.min && max32 <= self.max {
             // definitely within range
@@ -53,7 +50,8 @@ impl FilteringTokenFilterLogic for CodepointCountFilterLogic {
             Ok(false)
         } else {
             // we must count to be sure
-            let len = term.len() as i32;
+            // `Character.codePointCount(termAtt, 0, termAtt.length())`
+            let len = code_point_count(&term_att.buffer()[..term_att.length()]) as i32;
             Ok(len >= self.min && len <= self.max)
         }
     }

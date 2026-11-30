@@ -54,7 +54,7 @@ pub(crate) fn substring(units: &[u16], begin: i32, end: i32) -> Result<String> {
 
 /// `termAtt.toString()`: the term text of a `CharTermAttribute`.
 pub(crate) fn term_text(att: &dyn CharTermAttribute) -> String {
-    att.buffer()[..att.length()].iter().collect()
+    att.term_string()
 }
 
 /// `Character.digit(codePoint, radix)` for a radix between 2 and 36: the value

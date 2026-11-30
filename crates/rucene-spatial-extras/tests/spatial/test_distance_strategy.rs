@@ -150,7 +150,7 @@ impl TestDistanceStrategy {
 
     /// `testDistanceOrder()`.
     fn test_distance_order(&mut self) -> Result<()> {
-        let shape_factory = self.fx.ctx().get_shape_factory();
+        let shape_factory = Arc::clone(self.fx.ctx().get_shape_factory());
         self.adoc("100", Some(shape_factory.point_xy(2.0, 1.0)?))?;
         self.adoc("101", Some(shape_factory.point_xy(-1.0, 4.0)?))?;
         self.adoc("103", None)?; // test score for nothing

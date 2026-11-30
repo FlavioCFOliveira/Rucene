@@ -49,16 +49,60 @@ impl RectangleImpl {
         max_y: f64,
         ctx: Option<SpatialContextRef>,
     ) -> Arc<RectangleImpl> {
-        let rect = Arc::new_cyclic(|me| RectangleImpl {
-            me: me.clone(),
+        Self::new_value(min_x, max_x, min_y, max_y, ctx).into_shared()
+    }
+
+    /// `RectangleImpl(double minX, double maxX, double minY, double maxY,
+    /// SpatialContext ctx)`, returned by value rather than in an [`Arc`].
+    ///
+    /// Internal (rmp #689): a by-value rectangle is held in place by its
+    /// owner (a prefix-tree cell's cached shape) and lent as `&dyn Shape`;
+    /// [`into_shared`](Self::into_shared) moves it into an [`Arc`]. Its
+    /// [`get_bounding_box`](Shape::get_bounding_box) cannot return `this`
+    /// (there is no [`Arc`] to share), so it returns an equal rectangle in a
+    /// new [`Arc`].
+    #[doc(hidden)]
+    pub fn new_value(
+        min_x: f64,
+        max_x: f64,
+        min_y: f64,
+        max_y: f64,
+        ctx: Option<SpatialContextRef>,
+    ) -> RectangleImpl {
+        let rect = RectangleImpl {
+            me: Weak::new(),
             base: BaseShape::new(ctx),
             min_x: AtomicF64::new(0.0),
             max_x: AtomicF64::new(0.0),
             min_y: AtomicF64::new(0.0),
             max_y: AtomicF64::new(0.0),
-        });
+        };
         rect.reset(min_x, max_x, min_y, max_y);
         rect
+    }
+
+    /// Moves a by-value rectangle ([`new_value`](Self::new_value)) into an
+    /// [`Arc`], whose [`get_bounding_box`](Shape::get_bounding_box) returns
+    /// the rectangle itself, as Java's `this`.
+    #[doc(hidden)]
+    pub fn into_shared(self) -> Arc<RectangleImpl> {
+        Arc::new_cyclic(|me| RectangleImpl {
+            me: me.clone(),
+            ..self
+        })
+    }
+
+    /// A by-value copy with the same coordinates and context
+    /// ([`new_value`](Self::new_value)).
+    #[doc(hidden)]
+    pub fn copy_value(&self) -> RectangleImpl {
+        Self::new_value(
+            self.min_x.get(),
+            self.max_x.get(),
+            self.min_y.get(),
+            self.max_y.get(),
+            self.base.ctx.clone(),
+        )
     }
 
     /// `RectangleImpl(Point lowerLeft, Point upperRight, SpatialContext ctx)`.
@@ -99,7 +143,7 @@ impl RectangleImpl {
         let min_x = self.min_x.get();
         let mut max_x = self.max_x.get();
         let mut p_x = point.get_x();
-        if self.ctx().is_geo() {
+        if self.base.is_geo() {
             let raw_width = max_x - min_x;
             if raw_width < 0.0 {
                 max_x = min_x + (raw_width + 360.0);
@@ -136,7 +180,7 @@ impl RectangleImpl {
             return x_intersect;
         }
         if (self.get_min_x() == rect.get_min_x() && self.get_max_x() == rect.get_max_x())
-            || (self.ctx().is_geo() && Self::vertical_at_dateline(self, rect))
+            || (self.base.is_geo() && Self::vertical_at_dateline(self, rect))
         {
             return y_intersect;
         }
@@ -274,7 +318,7 @@ impl Rectangle for RectangleImpl {
     fn relate_x_range(&self, mut ext_min_x: f64, mut ext_max_x: f64) -> SpatialRelation {
         let mut min_x = self.min_x.get();
         let mut max_x = self.max_x.get();
-        if self.ctx().is_geo() {
+        if self.base.is_geo() {
             let raw_width = max_x - min_x;
             if raw_width == 360.0 {
                 return SpatialRelation::Contains;
@@ -317,7 +361,11 @@ impl Shape for RectangleImpl {
 
     /// `getBoundingBox()`: `this`.
     fn get_bounding_box(&self) -> Arc<dyn Rectangle> {
-        self.me.upgrade().expect("a RectangleImpl lives in an Arc")
+        match self.me.upgrade() {
+            Some(this) => this,
+            // A by-value rectangle (`new_value`): an equal one.
+            None => self.copy_value().into_shared(),
+        }
     }
 
     fn has_area(&self) -> bool {

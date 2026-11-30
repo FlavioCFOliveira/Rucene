@@ -32,7 +32,7 @@ use crate::analysis::util::segmenting_tokenizer_base::{
     SegmentingTokenizerBaseLogic,
 };
 use crate::jdk::break_iterator::{get_sentence_instance, get_word_instance, BreakIterator, DONE};
-use crate::jdk::character::{code_point_at, is_digit, is_letter, utf16_to_term_chars};
+use crate::jdk::character::{code_point_at, is_digit, is_letter};
 use crate::jdk::locale::Locale;
 
 /// The static state of `ThaiTokenizer`: `proto`, the Thai word instance,
@@ -126,11 +126,11 @@ impl SegmentingTokenizerBaseLogic for ThaiTokenizerLogic {
 
         source.clear_attributes();
         let from = (self.sentence_start + start) as usize;
-        let chars = utf16_to_term_chars(&buffer[from..from + (end - start) as usize]);
+        let chars: &[u16] = &buffer[from..from + (end - start) as usize];
         source
             .get_attribute_interface_mut::<dyn CharTermAttribute>()
             .expect("INVARIANT: the constructor added the CharTermAttribute")
-            .copy_buffer(&chars, 0, chars.len());
+            .copy_buffer(chars, 0, chars.len());
         let start_offset = Tokenizer::<SegmentingTokenizerBaseAdapter<Self>>::correct_offset_of(
             Some(input),
             offset + self.sentence_start + start,

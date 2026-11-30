@@ -111,7 +111,7 @@ impl TokenStream for MyTokenStream {
                 let mut term = self.term_att.char_term_mut();
                 term.set_length(1);
                 // `(char) index++`
-                term.buffer_mut()[0] = char::from_u32(self.index).unwrap_or('\0');
+                term.buffer_mut()[0] = self.index as u16;
             }
             self.index += 1;
             return Ok(true);

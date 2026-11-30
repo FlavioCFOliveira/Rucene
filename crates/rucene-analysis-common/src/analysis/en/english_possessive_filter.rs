@@ -71,10 +71,11 @@ impl TokenFilterLogic for EnglishPossessiveFilterLogic {
         let buffer = term_att.buffer();
 
         if buffer_length >= 2
-            && (buffer[buffer_length - 2] == '\''
-                || buffer[buffer_length - 2] == '\u{2019}'
-                || buffer[buffer_length - 2] == '\u{FF07}')
-            && (buffer[buffer_length - 1] == 's' || buffer[buffer_length - 1] == 'S')
+            && (buffer[buffer_length - 2] == 0x0027
+                || buffer[buffer_length - 2] == 0x2019
+                || buffer[buffer_length - 2] == 0xFF07)
+            && (buffer[buffer_length - 1] == b's' as u16
+                || buffer[buffer_length - 1] == b'S' as u16)
         {
             term_att.set_length(buffer_length - 2); // Strip last 2 characters off
         }
@@ -104,10 +105,11 @@ impl rucene::analysis::owned::OwnedTokenFilter for OwnedEnglishPossessiveFilter 
         let buffer_length = term_att.length();
         let buffer = term_att.buffer();
         if buffer_length >= 2
-            && (buffer[buffer_length - 2] == '\''
-                || buffer[buffer_length - 2] == '\u{2019}'
-                || buffer[buffer_length - 2] == '\u{FF07}')
-            && (buffer[buffer_length - 1] == 's' || buffer[buffer_length - 1] == 'S')
+            && (buffer[buffer_length - 2] == 0x0027
+                || buffer[buffer_length - 2] == 0x2019
+                || buffer[buffer_length - 2] == 0xFF07)
+            && (buffer[buffer_length - 1] == b's' as u16
+                || buffer[buffer_length - 1] == b'S' as u16)
         {
             term_att.set_length(buffer_length - 2); // Strip last 2 characters off
         }

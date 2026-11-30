@@ -29,18 +29,24 @@ use spatial4j::shape::spatial_relation::SpatialRelation;
 use crate::prefix::tree::cell_can_prune::CellCanPrune;
 use crate::prefix::tree::cell_iterator::CellIterator;
 
-/// A shared [`Cell`], as Java shares cell objects by reference.
-pub type CellRef = Arc<dyn Cell>;
+/// An owned [`Cell`]: a cell a tree makes on its own (`getWorldCell()`,
+/// `readCell`, `getCell(Point, int)`) or a copy a holder keeps.
+///
+/// The cells an iterator returns are lent (`&dyn Cell`), as Java's iterator
+/// and its caller hold the same object (see [`CellIterator`]).
+pub type CellRef = Box<dyn Cell>;
 
 /// Equivalent to `org.apache.lucene.spatial.prefix.tree.Cell` (`public
 /// interface`): represents a grid cell. Cell instances are generally very
 /// transient and may be re-used internally.
 ///
 /// Java's cells are mutable objects shared by reference (`setShapeRel`,
-/// `setLeaf`, `SpatialPrefixTree.readCell` into a scratch cell); here a cell
-/// is shared as [`CellRef`] and keeps its mutable state behind a lock, so the
-/// mutators take `&self` and every holder of the `Arc` sees the change, as in
-/// Java. Java's `equals(Object)`, `hashCode()` and `toString()` are
+/// `setLeaf`, `SpatialPrefixTree.readCell` into a scratch cell). Here a cell
+/// is owned by the tree code that made it ([`CellRef`], or a cell held by
+/// value in an iterator) and lent to its other holders (`&dyn Cell`); the
+/// fields Java writes on a shared cell are interior-mutable, so the
+/// mutators take `&self` and every holder of the loan sees the change, as in
+/// Java. `readCell` into a scratch cell takes the owned scratch. Java's `equals(Object)`, `hashCode()` and `toString()` are
 /// [`cell_equals`](Self::cell_equals), [`cell_hash_code`](Self::cell_hash_code)
 /// and the [`fmt::Display`] implementation.
 ///
@@ -80,6 +86,16 @@ pub trait Cell: Send + Sync + fmt::Display + fmt::Debug + Any {
     /// `getShape()`: the shape of this cell.
     fn get_shape(&self) -> Arc<dyn Shape>;
 
+    /// `getShape().relate(other)`, with the shape lent rather than shared.
+    ///
+    /// PERF (rmp #689): Java reads the cached `shape` field; a cell that
+    /// caches its shape relates it in place, without a reference-count
+    /// round trip. Internal: the result is `getShape().relate(other)`.
+    #[doc(hidden)]
+    fn relate_shape(&self, other: &dyn Shape) -> SpatialRelation {
+        self.get_shape().relate(other)
+    }
+
     /// `isPrefixOf(Cell c)`: whether this cell is a prefix of (or equal to)
     /// `c`, disregarding leaf status.
     fn is_prefix_of(&self, c: &dyn Cell) -> bool;
@@ -96,6 +112,19 @@ pub trait Cell: Send + Sync + fmt::Display + fmt::Debug + Any {
 
     /// This cell as `Any`, for the casts Java writes (`(LegacyCell) c`).
     fn as_any(&self) -> &dyn Any;
+
+    /// `this` as a mutable [`Any`], for the trees' `readCell` into a cell
+    /// they hold exclusively; `None` for a cell type that is never read into.
+    #[doc(hidden)]
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        None
+    }
+
+    /// A copy of this cell, owned: for a holder that keeps a cell lent by an
+    /// iterator after the iterator moves on (Java keeps the reference).
+    /// Internal: the copy has this cell's fields.
+    #[doc(hidden)]
+    fn clone_cell(&self) -> CellRef;
 
     /// `this instanceof CellCanPrune ? (CellCanPrune) this : null`.
     fn as_cell_can_prune(&self) -> Option<&dyn CellCanPrune> {

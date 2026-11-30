@@ -26,7 +26,7 @@ use rucene::analysis::{
 use rucene::error::Result;
 use rucene::util::attribute::{AttributeSource, CapturedState};
 
-use crate::jdk::character::{char_count, chars_to_utf16, code_point_at, to_term_char};
+use crate::jdk::character::{char_count, code_point_at, to_chars_into};
 
 /// bigram flag for Han Ideographs: `CJKBigramFilter.HAN`.
 pub const HAN: i32 = 1;
@@ -183,7 +183,7 @@ impl CJKBigramFilterLogic {
             let term_att = source
                 .get_attribute_interface::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            chars_to_utf16(&term_att.buffer()[..term_att.length()])
+            term_att.buffer()[..term_att.length()].to_vec()
         };
         let len = term_buffer.len();
         let (mut start, end) = {
@@ -241,11 +241,10 @@ impl CJKBigramFilterLogic {
                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
             // maximum bigram length in code units (2 supplementaries)
-            let chars = [
-                to_term_char(self.buffer[self.index]),
-                to_term_char(self.buffer[self.index + 1]),
-            ];
-            term_att.copy_buffer(&chars, 0, 2);
+            let term_buffer = term_att.resize_buffer(4);
+            let len1 = to_chars_into(self.buffer[self.index], term_buffer, 0);
+            let len2 = len1 + to_chars_into(self.buffer[self.index + 1], term_buffer, len1);
+            term_att.set_length(len2);
         }
         source
             .get_attribute_interface_mut::<dyn OffsetAttribute>()
@@ -286,8 +285,9 @@ impl CJKBigramFilterLogic {
                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
             // maximum unigram length (2 surrogates)
-            let chars = [to_term_char(self.buffer[self.index])];
-            term_att.copy_buffer(&chars, 0, 1);
+            let term_buffer = term_att.resize_buffer(2);
+            let len = to_chars_into(self.buffer[self.index], term_buffer, 0);
+            term_att.set_length(len);
         }
         source
             .get_attribute_interface_mut::<dyn OffsetAttribute>()

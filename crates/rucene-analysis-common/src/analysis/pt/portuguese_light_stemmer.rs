@@ -263,57 +263,6 @@ impl PortugueseLightStemmer {
 mod tests {
     use super::PortugueseLightStemmer;
 
-    /// Stemming the `char` term buffer in place gives the stem of its UTF-16
-    /// units, for words of the Basic Multilingual Plane that reach every
-    /// rule (every suffix of `removeSuffix` and `normFeminine`, every letter
-    /// the final loop folds, lengths around each rule's bound).
-    #[test]
-    fn stem_over_chars_equals_stem_over_units() {
-        let stems = [
-            "",
-            "a",
-            "ab",
-            "abc",
-            "c",
-            "can",
-            "casa",
-            "anel",
-            "papel",
-            "lanç",
-            "pão",
-            "ĀĀ",
-            "àáâäãòóôöõ",
-            "èéêëùúûüìíîïç",
-            "rapida",
-            "imens",
-            "portuguê",
-        ];
-        let suffixes = [
-            "", "a", "e", "o", "s", "x", "es", "res", "ses", "les", "zes", "ns", "eis", "éis",
-            "ais", "óis", "is", "ões", "ães", "mente", "inha", "iaca", "eira", "osa", "ica", "ida",
-            "ada", "iva", "ama", "ona", "ora", "esa", "na", "ã", "ç",
-        ];
-        let stemmer = PortugueseLightStemmer::new();
-        let mut changed = 0;
-        for stem in stems {
-            for suffix in suffixes {
-                let word = format!("{stem}{suffix}");
-                let mut units: Vec<u16> = word.encode_utf16().collect();
-                let mut chars: Vec<char> = word.chars().collect();
-                assert_eq!(units.len(), chars.len(), "{word:?} is in the BMP");
-                let (ulen, clen) = (units.len(), chars.len());
-                let unit_len = stemmer.stem(&mut units, ulen);
-                let char_len = stemmer.stem(&mut chars, clen);
-                assert_eq!(char_len, unit_len, "{word:?}");
-                let from_units = String::from_utf16(&units[..unit_len]).expect("BMP units");
-                let from_chars: String = chars[..char_len].iter().collect();
-                assert_eq!(from_chars, from_units, "{word:?}");
-                changed += usize::from(from_units != word);
-            }
-        }
-        assert!(changed > 300, "only {changed} words were stemmed");
-    }
-
     /// `PortugueseLightStemFilter` gives every term the stem of its UTF-16
     /// units, decoded (the conversion it made before stemming in place):
     /// terms of the Basic Multilingual Plane, stemmed in place, and terms
@@ -370,7 +319,7 @@ mod tests {
                 .attribute_source()
                 .get_attribute_interface::<dyn CharTermAttribute>()
                 .expect("term attribute");
-            terms.push(term.buffer()[..term.length()].iter().collect::<String>());
+            terms.push(term.term_string());
         }
         filter.end().expect("end");
         filter.close().expect("close");

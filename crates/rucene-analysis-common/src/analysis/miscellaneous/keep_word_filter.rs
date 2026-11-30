@@ -24,8 +24,6 @@ use rucene::analysis::{
 use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 
-use crate::jdk::character::chars_to_utf16;
-
 /// The `accept` of [`KeepWordFilter`]: what Lucene's `KeepWordFilter` adds to
 /// `FilteringTokenFilter`.
 #[derive(Debug)]
@@ -40,8 +38,9 @@ impl FilteringTokenFilterLogic for KeepWordFilterLogic {
         let term_att = source
             .get_attribute_interface::<dyn CharTermAttribute>()
             .expect("INVARIANT: the constructor added the CharTermAttribute");
-        let units = chars_to_utf16(&term_att.buffer()[..term_att.length()]);
-        Ok(self.words.contains_chars(Some(&units), 0, units.len()))
+        Ok(self
+            .words
+            .contains_chars(Some(term_att.buffer()), 0, term_att.length()))
     }
 }
 

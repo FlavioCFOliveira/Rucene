@@ -17,6 +17,7 @@ use rucene::error::Result;
 use crate::context::spatial_context::SpatialContext;
 use crate::shape::circle::Circle;
 use crate::shape::point::Point;
+use crate::shape::r#impl::rectangle_impl::RectangleImpl;
 use crate::shape::rectangle::Rectangle;
 use crate::shape::shape::Shape;
 use crate::shape::shape_collection::ShapeCollection;
@@ -225,4 +226,73 @@ pub trait MultiPolygonBuilder {
 
     /// `build()`.
     fn build(&mut self) -> Result<Arc<dyn Shape>>;
+}
+
+/// A rectangle made by a [`ShapeFactory`]: by value when the factory is the
+/// default [`ShapeFactoryImpl`](crate::shape::r#impl::shape_factory_impl::ShapeFactoryImpl),
+/// shared otherwise ([`rect_by_value`]).
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum FactoryRect {
+    /// `ShapeFactoryImpl.rect(..)`, held in place.
+    Value(RectangleImpl),
+    /// Another factory's `rect(..)`.
+    Shared(Arc<dyn Rectangle>),
+}
+
+impl FactoryRect {
+    /// The rectangle, lent as a shape.
+    #[inline]
+    pub fn as_shape(&self) -> &dyn Shape {
+        match self {
+            FactoryRect::Value(rect) => rect,
+            FactoryRect::Shared(rect) => rect.as_shape(),
+        }
+    }
+
+    /// The rectangle as a shared shape: a by-value rectangle moves into a
+    /// new [`Arc`].
+    pub fn into_shape(self) -> Arc<dyn Shape> {
+        match self {
+            FactoryRect::Value(rect) => rect.into_shared(),
+            FactoryRect::Shared(rect) => rect,
+        }
+    }
+}
+
+/// `factory.rect(minX, maxX, minY, maxY)`, by value when `factory` is the
+/// default `ShapeFactoryImpl`.
+///
+/// Internal deviation (rmp #689): Java's `ShapeFactoryImpl.rect` returns a
+/// new `RectangleImpl`, which the JVM allocates by a thread-local bump; the
+/// trait's [`ShapeFactory::rect`] returns an [`Arc`], an allocator round trip
+/// per rectangle (the prefix trees make one per cell). For the default
+/// factory this returns the same rectangle by value
+/// ([`ShapeFactoryImpl::rect_value`](crate::shape::r#impl::shape_factory_impl::ShapeFactoryImpl::rect_value):
+/// same checks, normalisation and errors); any other factory (such as
+/// Lucene's `Geo3dShapeFactory`) is called through `rect` unchanged.
+///
+/// # Errors
+///
+/// The `InvalidShapeException` of `rect`.
+#[doc(hidden)]
+#[inline]
+pub fn rect_by_value(
+    factory: &dyn ShapeFactory,
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+) -> Result<FactoryRect> {
+    match factory
+        .as_any()
+        .downcast_ref::<crate::shape::r#impl::shape_factory_impl::ShapeFactoryImpl>()
+    {
+        Some(default) => default
+            .rect_value(min_x, max_x, min_y, max_y)
+            .map(FactoryRect::Value),
+        None => factory
+            .rect(min_x, max_x, min_y, max_y)
+            .map(FactoryRect::Shared),
+    }
 }

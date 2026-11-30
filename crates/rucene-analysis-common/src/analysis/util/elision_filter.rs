@@ -29,15 +29,6 @@ use rucene::util::attribute::AttributeSource;
 #[derive(Debug)]
 pub struct ElisionFilterLogic {
     articles: CharArraySet,
-    /// The UTF-16 units of the term's prefix, which `articles.contains`
-    /// reads.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java's term buffer is the `char[]`
-    /// `articles.contains(termBuffer, 0, index)` reads directly; `rucene`'s
-    /// `CharTermAttribute` holds `char`s while `CharArraySet` keys are
-    /// UTF-16 units (as Java's are), so the prefix is encoded here first, as
-    /// `rucene`'s `StopFilter` does.
-    scratch: Vec<u16>,
 }
 
 impl TokenFilterLogic for ElisionFilterLogic {
@@ -58,7 +49,7 @@ impl TokenFilterLogic for ElisionFilterLogic {
 
             let mut index = None;
             for (i, &ch) in term_att.buffer()[..term_length].iter().enumerate() {
-                if ch == '\'' || ch == '\u{2019}' {
+                if ch == 0x0027 || ch == 0x2019 {
                     index = Some(i);
                     break;
                 }
@@ -66,17 +57,14 @@ impl TokenFilterLogic for ElisionFilterLogic {
 
             // An apostrophe has been found. If the prefix is an article strip it off.
             if let Some(index) = index {
-                self.scratch.clear();
-                let mut units = [0u16; 2];
-                for c in &term_att.buffer()[..index] {
-                    self.scratch.extend_from_slice(c.encode_utf16(&mut units));
-                }
                 if self
                     .articles
-                    .contains_chars(Some(&self.scratch), 0, self.scratch.len())
+                    .contains_chars(Some(term_att.buffer()), 0, index)
                 {
-                    let rest: Vec<char> = term_att.buffer()[index + 1..term_length].to_vec();
-                    term_att.copy_buffer(&rest, 0, rest.len());
+                    // `termAtt.copyBuffer(termBuffer, index + 1, termLength
+                    // - (index + 1))`: an overlapping copy within the buffer.
+                    term_att.buffer_mut().copy_within(index + 1..term_length, 0);
+                    term_att.set_length(term_length - (index + 1));
                 }
             }
 
@@ -108,13 +96,7 @@ pub fn new_elision_filter(
     input: Box<dyn TokenStream>,
     articles: CharArraySet,
 ) -> Result<ElisionFilter> {
-    let mut filter = TokenFilter::new(
-        input,
-        ElisionFilterLogic {
-            articles,
-            scratch: Vec::new(),
-        },
-    );
+    let mut filter = TokenFilter::new(input, ElisionFilterLogic { articles });
     filter
         .attribute_source_mut()
         .add_attribute_interface::<dyn CharTermAttribute>()?;

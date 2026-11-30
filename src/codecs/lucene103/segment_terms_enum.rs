@@ -394,7 +394,7 @@ impl SegmentTermsEnumFrame {
         };
         self.compression_alg = compression;
         let n = java_read_len(num_suffix_bytes, self.suffix_bytes.len())?;
-        compression.read(terms_in, &mut self.suffix_bytes, n)?;
+        compression.read_index_input(terms_in, &mut self.suffix_bytes, n)?;
         self.suffixes_pos = 0;
         self.suffixes_limit = n;
 

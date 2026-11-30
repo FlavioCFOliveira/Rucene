@@ -263,21 +263,6 @@ pub fn char_count(code_point: i32) -> usize {
     }
 }
 
-/// The `char` a term buffer holds for `code_point`, which Java writes with
-/// `Character.toChars(int, char[], int)`.
-///
-/// **Divergence.** `rucene`'s `CharTermAttribute` holds Unicode scalar
-/// values where Java's holds UTF-16 units (see that trait's documentation): a
-/// lone surrogate, which Java stores as it is, cannot be a `char`, and is
-/// stored as U+FFFD, the replacement `rucene` applies wherever a lone
-/// surrogate meets a `char`.
-pub fn to_term_char(code_point: i32) -> char {
-    u32::try_from(code_point)
-        .ok()
-        .and_then(char::from_u32)
-        .unwrap_or(char::REPLACEMENT_CHARACTER)
-}
-
 /// `Character.UPPERCASE_LETTER`, general category `Lu`.
 pub const UPPERCASE_LETTER: u8 = 1;
 /// `Character.LOWERCASE_LETTER`, general category `Ll`.
@@ -356,34 +341,6 @@ pub fn is_upper_case_latin1(code_point: i32) -> bool {
         "only Latin-1 data is held"
     );
     LATIN1_UPPER_CASE.contains(&(code_point as u8))
-}
-
-/// The UTF-16 units of `chars`, a term buffer of `char`s, as Java's `char[]`
-/// term buffer holds them.
-pub fn chars_to_utf16(chars: &[char]) -> Vec<u16> {
-    let mut units = Vec::with_capacity(chars.len());
-    let mut buf = [0u16; 2];
-    for c in chars {
-        units.extend_from_slice(c.encode_utf16(&mut buf));
-    }
-    units
-}
-
-/// The number of UTF-16 units of `chars`: Java's `CharTermAttribute.length()`
-/// for the same term.
-pub fn utf16_length(chars: &[char]) -> usize {
-    chars.iter().map(|c| c.len_utf16()).sum()
-}
-
-/// The `char`s a term buffer holds for the UTF-16 units `units`.
-///
-/// **Divergence.** A lone surrogate, which Java's `char[]` holds as it is,
-/// cannot be a `char` and becomes U+FFFD, the replacement `rucene` applies
-/// wherever a lone surrogate meets a `char` (see [`to_term_char`]).
-pub fn utf16_to_term_chars(units: &[u16]) -> Vec<char> {
-    char::decode_utf16(units.iter().copied())
-        .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
-        .collect()
 }
 
 /// `Character.toLowerCase(char)`: the simple lowercase mapping of the UTF-16

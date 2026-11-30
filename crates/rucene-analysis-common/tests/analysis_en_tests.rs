@@ -31,9 +31,9 @@
 //! `test*` method). The assertions of `TestAnalyzers.testLowerCaseFilter` and
 //! `testUpperCaseFilter` on unpaired surrogates, and
 //! `testLowerCaseFilterLowSurrogateLeftover` (whose inputs end in unpaired
-//! surrogates), cannot be expressed: a Rust string holds no lone surrogate
-//! and Rucene's `CharTermAttribute` holds `char`s (the divergence declared on
-//! `rucene::analysis::CharTermAttribute`).
+//! surrogates), cannot be expressed: their inputs and expected terms are
+//! Rust strings, which hold no lone surrogate (the `String` divergence
+//! declared on `rucene::analysis::CharTermAttribute`).
 //!
 //! `TestWordDelimiterFilter` is `@Deprecated` and exercises the deprecated
 //! `WordDelimiterFilter`, as in Lucene: deprecation warnings are allowed here.
@@ -144,7 +144,7 @@ fn term_of(source: &AttributeSource) -> String {
     let a = source
         .get_attribute_interface::<dyn CharTermAttribute>()
         .expect("termAtt");
-    a.buffer()[..a.length()].iter().collect()
+    a.term_string()
 }
 
 thread_local! {
@@ -976,10 +976,10 @@ fn sof_test_random_realistic_white_space() -> Result<()> {
             // Make sure we don't try to add two inputs that vary only by case:
             let seen_input_value = if ignore_case {
                 // TODO: can we simply use inputValue.toLowerCase(Locale.ROOT)???
-                let mut buffer: Vec<char> = input_value.chars().collect();
+                let mut buffer: Vec<u16> = input_value.encode_utf16().collect();
                 let len = buffer.len();
                 to_lower_case(&mut buffer, 0, len);
-                buffer.into_iter().collect()
+                String::from_utf16_lossy(&buffer)
             } else {
                 input_value.clone()
             };

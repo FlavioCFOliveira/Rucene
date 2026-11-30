@@ -594,6 +594,34 @@ pub trait DocIDMergerSub {
     }
 }
 
+/// A boxed sub merges as the sub it holds: Java's subs are references.
+impl<T: DocIDMergerSub + ?Sized> DocIDMergerSub for Box<T> {
+    #[inline]
+    fn next_doc(&mut self) -> Result<i32> {
+        (**self).next_doc()
+    }
+
+    #[inline]
+    fn doc_map(&self) -> &DocMap {
+        (**self).doc_map()
+    }
+
+    #[inline]
+    fn mapped_doc_id(&self) -> i32 {
+        (**self).mapped_doc_id()
+    }
+
+    #[inline]
+    fn set_mapped_doc_id(&mut self, doc_id: i32) {
+        (**self).set_mapped_doc_id(doc_id);
+    }
+
+    #[inline]
+    fn next_mapped_doc(&mut self) -> Result<i32> {
+        (**self).next_mapped_doc()
+    }
+}
+
 /// The `NullPointerException` Java's `DocIDMerger.next()` raises when it is
 /// called again after it answered `null`.
 fn exhausted_merger() -> LuceneError {

@@ -33,15 +33,13 @@ use rucene::util::automaton::{
 use rucene::util::ArrayUtil;
 
 use super::simple_pattern_tokenizer::to_code_point;
-use crate::jdk::character::utf16_to_term_chars;
 
 /// The body of [`SimplePatternSplitTokenizer`]: what Lucene's
 /// `SimplePatternSplitTokenizer` adds to `Tokenizer`.
 ///
 /// **Divergence from Lucene 10.5.0.** As for `SimplePatternTokenizer`: the
 /// units Java scans into the term's `char[]` are held by this logic
-/// (`token`) and decoded into the term when a token is emitted, an unpaired
-/// surrogate becoming U+FFFD (`jdk::character::utf16_to_term_chars`).
+/// (`token`) and copied into the term when a token is emitted.
 #[derive(Debug)]
 pub struct SimplePatternSplitTokenizerLogic {
     run_dfa: CharacterRunAutomaton,
@@ -68,11 +66,11 @@ pub struct SimplePatternSplitTokenizerLogic {
 impl SimplePatternSplitTokenizerLogic {
     /// Equivalent to the private `fillToken(int)`.
     fn fill_token(&self, source: &AttributeSource, input: &dyn CharReader, offset_start: i32) {
-        let chars = utf16_to_term_chars(&self.token[..self.token_upto as usize]);
+        let chars: &[u16] = &self.token[..self.token_upto as usize];
         source
             .get_attribute_interface_mut::<dyn CharTermAttribute>()
             .expect("INVARIANT: the constructor added the CharTermAttribute")
-            .copy_buffer(&chars, 0, chars.len());
+            .copy_buffer(chars, 0, chars.len());
         let start = Tokenizer::<Self>::correct_offset_of(Some(input), offset_start);
         let end = Tokenizer::<Self>::correct_offset_of(Some(input), offset_start + self.token_upto);
         source

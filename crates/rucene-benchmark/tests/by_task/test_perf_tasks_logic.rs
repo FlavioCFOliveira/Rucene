@@ -425,7 +425,7 @@ fn test_read_tokens(_f: &mut PerfTasksLogicTest) -> Result<()> {
     // Count how many tokens all ReadTokens saw
     let mut total_token_count1 = 0;
     for stat in &stats {
-        let stat = stat.lock().unwrap();
+        let stat = stat.lock();
         if stat.get_task().get_name() == "ReadTokens" {
             total_token_count1 += stat.get_count();
         }
@@ -1025,7 +1025,7 @@ fn do_test_disable_counting(disable: bool) -> Result<()> {
     let n = if disable { 0 } else { 1 };
     let mut n_checked = 0;
     for stats in benchmark.get_run_data().get_points().task_stats() {
-        let stats = stats.lock().unwrap();
+        let stats = stats.lock();
         let task_name = stats.get_task().get_name();
         if task_name == "Rounds" {
             crate::benchmark_support::assert_equals_msg(

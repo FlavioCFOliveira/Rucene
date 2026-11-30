@@ -88,6 +88,18 @@ impl SimScorerSource {
     pub fn with<R>(&self, f: impl FnOnce(&dyn SimScorer) -> R) -> R {
         f(&*self.scorer)
     }
+
+    /// Consumes this source and returns the scorer it built, shared.
+    ///
+    /// Java's `TermWeight` hands its `Similarity.SimScorer` — the
+    /// similarity's scorer itself — to every `TermScorer`
+    /// (`TermQuery.java:82, 161, 164`). PERF (rmp #689, F10-3): a weight that
+    /// needs nothing else from the source passes this scorer, so each scored
+    /// document makes one dynamic call instead of two (the source forwarding
+    /// to the scorer).
+    pub fn into_shared(self) -> SharedSimScorer {
+        Arc::from(self.scorer)
+    }
 }
 
 impl SimScorer for SimScorerSource {
@@ -97,6 +109,20 @@ impl SimScorer for SimScorerSource {
 
     fn explain(&self, freq: &Explanation, norm: i64) -> Explanation {
         self.with(|scorer| scorer.explain(freq, norm))
+    }
+
+    /// The wrapped scorer's bulk form: Java's `TermScorer` and
+    /// `MaxScoreCache` call `asBulkSimScorer()` on the similarity's scorer
+    /// itself (`TermScorer.java:54, 77`, `MaxScoreCache.java:47`), which
+    /// this source stands for.
+    ///
+    /// PERF (rmp #689, F9-4): without this forward the trait default
+    /// (`None`) made every scored term clause score per document through two
+    /// dynamic calls instead of `BM25Scorer`'s bulk loop.
+    fn owned_bulk_sim_scorer(
+        &self,
+    ) -> Option<Box<dyn crate::search::similarities::BulkSimScorer + Send + Sync>> {
+        self.scorer.owned_bulk_sim_scorer()
     }
 }
 

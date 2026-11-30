@@ -23,16 +23,16 @@ use rucene::util::attribute::AttributeSource;
 
 use crate::analysis::util::stemmer_util::StemmerUtil;
 
-const AA: char = '\u{00C5}'; // Å
-const AA_LOWER: char = '\u{00E5}'; // å
-const AE: char = '\u{00C6}'; // Æ
-const AE_LOWER: char = '\u{00E6}'; // æ
-const AE_SE: char = '\u{00C4}'; // Ä
-const AE_SE_LOWER: char = '\u{00E4}'; // ä
-const OE: char = '\u{00D8}'; // Ø
-const OE_LOWER: char = '\u{00F8}'; // ø
-const OE_SE: char = '\u{00D6}'; // Ö
-const OE_SE_LOWER: char = '\u{00F6}'; // ö
+const AA: u16 = 0x00C5; // Å
+const AA_LOWER: u16 = 0x00E5; // å
+const AE: u16 = 0x00C6; // Æ
+const AE_LOWER: u16 = 0x00E6; // æ
+const AE_SE: u16 = 0x00C4; // Ä
+const AE_SE_LOWER: u16 = 0x00E4; // ä
+const OE: u16 = 0x00D8; // Ø
+const OE_LOWER: u16 = 0x00F8; // ø
+const OE_SE: u16 = 0x00D6; // Ö
+const OE_SE_LOWER: u16 = 0x00F6; // ö
 
 /// The body of [`ScandinavianFoldingFilter`]: what Lucene's
 /// `ScandinavianFoldingFilter` adds to `TokenFilter`.
@@ -62,26 +62,29 @@ impl TokenFilterLogic for ScandinavianFoldingFilterLogic {
         let mut i = 0;
         while i < length {
             if buffer[i] == AA_LOWER || buffer[i] == AE_SE_LOWER || buffer[i] == AE_LOWER {
-                buffer[i] = 'a';
+                buffer[i] = b'a' as u16;
             } else if buffer[i] == AA || buffer[i] == AE_SE || buffer[i] == AE {
-                buffer[i] = 'A';
+                buffer[i] = b'A' as u16;
             } else if buffer[i] == OE_LOWER || buffer[i] == OE_SE_LOWER {
-                buffer[i] = 'o';
+                buffer[i] = b'o' as u16;
             } else if buffer[i] == OE || buffer[i] == OE_SE {
-                buffer[i] = 'O';
+                buffer[i] = b'O' as u16;
             } else if length - 1 > i {
                 let next = buffer[i + 1];
-                if (buffer[i] == 'a' || buffer[i] == 'A')
-                    && (next == 'a'
-                        || next == 'A'
-                        || next == 'e'
-                        || next == 'E'
-                        || next == 'o'
-                        || next == 'O')
+                if (buffer[i] == b'a' as u16 || buffer[i] == b'A' as u16)
+                    && (next == b'a' as u16
+                        || next == b'A' as u16
+                        || next == b'e' as u16
+                        || next == b'E' as u16
+                        || next == b'o' as u16
+                        || next == b'O' as u16)
                 {
                     length = StemmerUtil::delete(buffer, i + 1, length);
-                } else if (buffer[i] == 'o' || buffer[i] == 'O')
-                    && (next == 'e' || next == 'E' || next == 'o' || next == 'O')
+                } else if (buffer[i] == b'o' as u16 || buffer[i] == b'O' as u16)
+                    && (next == b'e' as u16
+                        || next == b'E' as u16
+                        || next == b'o' as u16
+                        || next == b'O' as u16)
                 {
                     length = StemmerUtil::delete(buffer, i + 1, length);
                 }

@@ -30,6 +30,18 @@ pub enum CacheKey {
     Hash(i64),
 }
 
+/// The cache's map: keyed by the label, or by its `longHashCode()` for
+/// [`NameHashIntCacheLRU`](super::name_hash_int_cache_lru::NameHashIntCacheLRU).
+///
+/// PERF (rmp #689, F9-1): Java's `HashMap<Object, Integer>` looks a label up
+/// by reference; typed maps let `get` look up by `&FacetLabel` (or its hash)
+/// without building a [`CacheKey`] per lookup.
+#[derive(Debug)]
+enum Keys {
+    Label(LRUHashMap<FacetLabel, i32>),
+    Hash(LRUHashMap<i64, i32>),
+}
+
 /// An LRU cache of mapping from name to int. Used to cache Ordinals of
 /// category paths.
 ///
@@ -41,7 +53,7 @@ pub struct NameIntCacheLRU {
     /// Java uses an access-ordered `LinkedHashMap` below `Integer.MAX_VALUE`
     /// and a plain `HashMap` at it; the plain map is never trimmed, so the
     /// access order it would lack is never observed.
-    cache: LRUHashMap<CacheKey, i32>,
+    cache: Keys,
     /// For debug.
     pub(crate) n_misses: i64,
     /// For debug.
@@ -61,7 +73,11 @@ impl NameIntCacheLRU {
             // `createCache(int)`; the map itself is never bounded by size, as
             // Java's `LinkedHashMap` is not (`removeEldestEntry` is not
             // overridden): trimming is `makeRoomLRU`'s job.
-            cache: LRUHashMap::new(usize::MAX),
+            cache: if hashed {
+                Keys::Hash(LRUHashMap::new(usize::MAX))
+            } else {
+                Keys::Label(LRUHashMap::new(usize::MAX))
+            },
             n_misses: 0,
             n_hits: 0,
             max_cache_size,
@@ -80,13 +96,36 @@ impl NameIntCacheLRU {
     ///
     /// Equivalent to `getSize()`.
     pub(crate) fn get_size(&self) -> i32 {
-        self.cache.size() as i32
+        self.cache_size() as i32
+    }
+
+    fn cache_size(&self) -> usize {
+        match &self.cache {
+            Keys::Label(map) => map.size(),
+            Keys::Hash(map) => map.size(),
+        }
+    }
+
+    /// `cache.put(key, val)` with the key [`key`](Self::key) or
+    /// [`key_prefix`](Self::key_prefix) built.
+    fn cache_put(&mut self, key: CacheKey, val: i32) {
+        match (&mut self.cache, key) {
+            (Keys::Label(map), CacheKey::Label(label)) => {
+                map.put(label, val);
+            }
+            (Keys::Hash(map), CacheKey::Hash(hash)) => {
+                map.put(hash, val);
+            }
+            _ => unreachable!("INVARIANT: key() builds the key kind of the map"),
+        }
     }
 
     /// Equivalent to `get(FacetLabel)`.
     pub(crate) fn get(&mut self, name: &FacetLabel) -> Option<i32> {
-        let key = self.key(name);
-        let res = self.cache.get(&key).copied();
+        let res = match &mut self.cache {
+            Keys::Label(map) => map.get(name).copied(),
+            Keys::Hash(map) => map.get(&name.long_hash_code()).copied(),
+        };
         if res.is_none() {
             self.n_misses += 1;
         } else {
@@ -123,7 +162,7 @@ impl NameIntCacheLRU {
     /// Equivalent to `put(FacetLabel, Integer)`.
     pub(crate) fn put(&mut self, name: &FacetLabel, val: i32) -> bool {
         let key = self.key(name);
-        self.cache.put(key, val);
+        self.cache_put(key, val);
         self.is_cache_full()
     }
 
@@ -131,18 +170,21 @@ impl NameIntCacheLRU {
     // Public for the port of the facet tests (Java package-private).
     pub fn put_prefix(&mut self, name: &FacetLabel, prefix_len: usize, val: i32) -> bool {
         let key = self.key_prefix(name, prefix_len);
-        self.cache.put(key, val);
+        self.cache_put(key, val);
         self.is_cache_full()
     }
 
     /// Equivalent to `isCacheFull()`.
     fn is_cache_full(&self) -> bool {
-        self.cache.size() as i64 > self.max_cache_size as i64
+        self.cache_size() as i64 > self.max_cache_size as i64
     }
 
     /// Equivalent to `clear()`.
     pub(crate) fn clear(&mut self) {
-        self.cache.clear();
+        match &mut self.cache {
+            Keys::Label(map) => map.clear(),
+            Keys::Hash(map) => map.clear(),
+        }
     }
 
     /// Equivalent to `stats()`.
@@ -159,11 +201,14 @@ impl NameIntCacheLRU {
         if !self.is_cache_full() {
             return false;
         }
-        let n = self.cache.size() as i64 - ((2i64 * self.max_cache_size as i64) / 3) as i32 as i64;
+        let n = self.cache_size() as i64 - ((2i64 * self.max_cache_size as i64) / 3) as i32 as i64;
         if n <= 0 {
             return false;
         }
-        self.cache.remove_eldest_n(n as usize);
+        match &mut self.cache {
+            Keys::Label(map) => map.remove_eldest_n(n as usize),
+            Keys::Hash(map) => map.remove_eldest_n(n as usize),
+        }
         true
     }
 }

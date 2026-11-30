@@ -24,8 +24,6 @@ use rucene::analysis::{
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::AttributeSource;
 
-use crate::jdk::character::utf16_length;
-
 /// The `accept` of [`LengthFilter`]: what Lucene's `LengthFilter` adds to
 /// `FilteringTokenFilter`.
 #[derive(Debug)]
@@ -41,7 +39,7 @@ impl FilteringTokenFilterLogic for LengthFilterLogic {
         let term_att = source
             .get_attribute_interface::<dyn CharTermAttribute>()
             .expect("INVARIANT: the constructor added the CharTermAttribute");
-        let len = utf16_length(&term_att.buffer()[..term_att.length()]) as i32;
+        let len = term_att.length() as i32;
         Ok(len >= self.min && len <= self.max)
     }
 }

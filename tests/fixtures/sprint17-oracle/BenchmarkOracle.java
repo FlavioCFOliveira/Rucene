@@ -124,6 +124,7 @@ public class BenchmarkOracle {
       case "linedoc" -> linedoc(args, out);
       case "report" -> report(args, out);
       case "collation" -> collation(args, out);
+      case "spell" -> spell(out);
       default -> throw unknown(scenario);
     }
   }
@@ -363,5 +364,46 @@ public class BenchmarkOracle {
       }
     }
     b.getRunData().close();
+  }
+
+  /**
+   * {@code n<TAB>format(n)} of icu4j's root spellout ({@code new RuleBasedNumberFormat(Locale.ROOT,
+   * SPELLOUT)}, used by {@code LongToEnglishContentSource}/{@code LongToEnglishQueryMaker}) for
+   * the 38,871 longs of rmp #611, ascending: -2000..2000, MIN/MAX +-30, +-(10^k +- 1) for k <= 18,
+   * 20,000 {@code Random(611).nextLong()} and 500 per magnitude 10^1..10^18. The draws use their
+   * own {@code Random(611)}, independent of the scenario seed.
+   */
+  static void spell(PrintStream out) {
+    com.ibm.icu.text.RuleBasedNumberFormat f =
+        new com.ibm.icu.text.RuleBasedNumberFormat(
+            java.util.Locale.ROOT, com.ibm.icu.text.RuleBasedNumberFormat.SPELLOUT);
+    java.util.TreeSet<Long> vals = new java.util.TreeSet<>();
+    for (long i = -2000; i <= 2000; i++) vals.add(i);
+    for (long i = 0; i <= 30; i++) {
+      vals.add(Long.MIN_VALUE + i);
+      vals.add(Long.MAX_VALUE - i);
+    }
+    long p = 1;
+    for (int k = 0; k <= 18; k++) {
+      for (long dl = -1; dl <= 1; dl++) {
+        vals.add(p + dl);
+        vals.add(-(p + dl));
+      }
+      p *= 10;
+    }
+    Random r = new Random(611);
+    for (int i = 0; i < 20000; i++) vals.add(r.nextLong());
+    for (int k = 1; k <= 18; k++) {
+      long bound = 1;
+      for (int j = 0; j < k; j++) bound *= 10;
+      for (int i = 0; i < 500; i++) {
+        long v = Math.floorMod(r.nextLong(), bound);
+        vals.add(v);
+        vals.add(-v);
+      }
+    }
+    StringBuilder sb = new StringBuilder();
+    for (long v : vals) sb.append(v).append('\t').append(f.format(v)).append('\n');
+    out.print(sb);
   }
 }

@@ -27,7 +27,6 @@ use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 
 use super::portuguese_stemmer::PortugueseStemmer;
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
 
 /// The body of [`PortugueseStemFilter`]: what Lucene's
 /// `PortugueseStemFilter` adds to `TokenFilter`.
@@ -58,13 +57,13 @@ impl TokenFilterLogic for PortugueseStemFilterLogic {
                 let mut term_att = source
                     .get_attribute_interface_mut::<dyn CharTermAttribute>()
                     .expect("INVARIANT: the constructor added the CharTermAttribute");
-                let mut buffer = chars_to_utf16(&term_att.buffer()[..term_att.length()]);
+                let mut buffer = term_att.buffer()[..term_att.length()].to_vec();
                 // this stemmer increases word length by 1: worst case '*ã' -> '*ão'
                 let len = buffer.len();
                 buffer.resize(len + 1, 0);
                 let newlen = self.stemmer.stem(&mut buffer, len);
-                let chars = utf16_to_term_chars(&buffer[..newlen]);
-                term_att.copy_buffer(&chars, 0, chars.len());
+                let chars: &[u16] = &buffer[..newlen];
+                term_att.copy_buffer(chars, 0, chars.len());
             }
             Ok(true)
         } else {

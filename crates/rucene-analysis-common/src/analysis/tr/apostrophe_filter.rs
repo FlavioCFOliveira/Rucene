@@ -48,7 +48,7 @@ impl TokenFilterLogic for ApostropheFilterLogic {
 
         for i in 0..length {
             let c = term_att.buffer()[i];
-            if c == '\'' || c == '\u{2019}' {
+            if c == 0x0027 || c == 0x2019 {
                 term_att.set_length(i);
                 return Ok(true);
             }

@@ -56,23 +56,23 @@ impl MockUTF16TermAttributeImpl {
     }
 
     fn term(&self) -> String {
-        self.inner.buffer()[..self.inner.length()].iter().collect()
+        self.inner.term_string()
     }
 }
 
 impl Attribute for MockUTF16TermAttributeImpl {}
 
 impl CharTermAttribute for MockUTF16TermAttributeImpl {
-    fn copy_buffer(&mut self, buffer: &[char], offset: usize, length: usize) {
+    fn copy_buffer(&mut self, buffer: &[u16], offset: usize, length: usize) {
         self.inner.copy_buffer(buffer, offset, length)
     }
-    fn buffer(&self) -> &[char] {
+    fn buffer(&self) -> &[u16] {
         self.inner.buffer()
     }
-    fn buffer_mut(&mut self) -> &mut [char] {
+    fn buffer_mut(&mut self) -> &mut [u16] {
         self.inner.buffer_mut()
     }
-    fn resize_buffer(&mut self, new_size: usize) -> &mut [char] {
+    fn resize_buffer(&mut self, new_size: usize) -> &mut [u16] {
         self.inner.resize_buffer(new_size)
     }
     fn set_length(&mut self, length: usize) {
@@ -84,7 +84,7 @@ impl CharTermAttribute for MockUTF16TermAttributeImpl {
     fn length(&self) -> usize {
         self.inner.length()
     }
-    fn char_at(&self, index: usize) -> char {
+    fn char_at(&self, index: usize) -> u16 {
         self.inner.char_at(index)
     }
     fn sub_sequence(&self, start: usize, end: usize) -> String {
@@ -96,7 +96,7 @@ impl CharTermAttribute for MockUTF16TermAttributeImpl {
     fn append_string_range(&mut self, s: Option<&str>, start: usize, end: usize) {
         self.inner.append_string_range(s, start, end)
     }
-    fn append_char(&mut self, c: char) {
+    fn append_char(&mut self, c: u16) {
         self.inner.append_char(c)
     }
     fn append_char_term_attribute(&mut self, term_att: Option<&dyn CharTermAttribute>) {

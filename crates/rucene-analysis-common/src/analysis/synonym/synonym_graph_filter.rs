@@ -37,7 +37,6 @@ use rucene::util::ring_buffer::{Resettable, RollingBuffer};
 use rucene::util::BytesRef;
 
 use super::synonym_map::{read_words, SynonymMap};
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
 
 // TODO: maybe we should resolve token -> wordID then run
 // FST on wordIDs, for better perf?
@@ -174,14 +173,14 @@ impl SynonymGraphFilterLogic {
             source.restore_state(state)?;
         } else {
             source.clear_attributes();
-            let chars = utf16_to_term_chars(&token.term);
+            let chars: &[u16] = &token.term;
             {
                 let mut term_att = source
                     .get_attribute_interface_mut::<dyn CharTermAttribute>()
                     .expect("INVARIANT: the constructor added the CharTermAttribute");
                 let length = term_att.length();
                 term_att.resize_buffer(length + chars.len());
-                term_att.buffer_mut()[length..length + chars.len()].copy_from_slice(&chars);
+                term_att.buffer_mut()[length..length + chars.len()].copy_from_slice(chars);
                 term_att.set_length(length + chars.len());
             }
 
@@ -271,7 +270,7 @@ impl SynonymGraphFilterLogic {
                         let term_att = source
                             .get_attribute_interface::<dyn CharTermAttribute>()
                             .expect("INVARIANT: the constructor added the CharTermAttribute");
-                        buffer = chars_to_utf16(&term_att.buffer()[..term_att.length()]);
+                        buffer = term_att.buffer()[..term_att.length()].to_vec();
                     }
                     let (start_offset, end_offset) = {
                         let offset_att = source
@@ -544,7 +543,7 @@ impl SynonymGraphFilterLogic {
             let term_att = source
                 .get_attribute_interface::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            chars_to_utf16(&term_att.buffer()[..term_att.length()])
+            term_att.buffer()[..term_att.length()].to_vec()
         };
         let token = self.lookahead.get(self.lookahead_next_write);
         self.lookahead_next_write += 1;

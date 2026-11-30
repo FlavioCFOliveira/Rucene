@@ -15,7 +15,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::util::attribute::{Attribute, AttributeImpl, AttributeReflector};
 use crate::util::byte_block_pool::hash_bytes;
-use crate::util::{ArrayUtil, BytesRef, BytesRefBuilder};
+use crate::util::{ArrayUtil, BytesRef, BytesRefBuilder, UnicodeUtil};
 
 /// Produces a lazily-initialized `&'static [TypeId]`, computing the `TypeId`s
 /// at runtime because `TypeId::of` is not a `const fn` at the crate's MSRV
@@ -63,39 +63,41 @@ fn java_string_hash_code(s: &str) -> i32 {
 /// This trait exposes a growable character buffer and append-style builders
 /// similar to Java's `CharSequence` / `Appendable` combination.
 ///
-/// # Divergence from Lucene 10.5.0: the buffer holds `char`s
-///
-/// Java's buffer is a `char[]` of UTF-16 code units, where a supplementary
-/// character takes two slots; this buffer holds Rust `char`s, one slot per
-/// Unicode scalar value. The indices and lengths of this trait
-/// ([`length`](Self::length), [`set_length`](Self::set_length),
+/// The buffer holds UTF-16 code units (`u16`), as Java's `char[]` does: a
+/// supplementary character takes two slots, and every index and length of
+/// this trait ([`length`](Self::length), [`set_length`](Self::set_length),
 /// [`char_at`](Self::char_at), [`sub_sequence`](Self::sub_sequence),
 /// [`append_string_range`](Self::append_string_range), the buffer methods)
-/// therefore count `char`s, where Java's count UTF-16 units. The quantities
-/// Java exposes beyond the buffer count UTF-16 units in the port as in Java:
-/// the offsets a tokenizer computes from a term's length, `finalOffset`,
-/// and the token length limits (`StandardTokenizer`, `MockTokenizer`,
-/// `CharacterUtils.fill`). The one Java state the port cannot hold is a
-/// term or input holding a lone surrogate: a Rust `&str` cannot carry one,
-/// so a Java `setLength` or `subSequence` that cuts a surrogate pair (which
-/// `UnicodeUtil.UTF16toUTF8` would then index as U+FFFD) has no
-/// counterpart; no `lucene-core` component cuts a pair.
+/// counts UTF-16 units, as Java's do. A lone surrogate is kept in the buffer
+/// as Java keeps it, and `UnicodeUtil.UTF16toUTF8` turns it into U+FFFD
+/// when the term is encoded.
+///
+/// **Divergence from Lucene 10.5.0, confined to the `String` results.** A
+/// Rust `String` cannot hold a lone surrogate, so the `String`s this trait
+/// returns ([`sub_sequence`](Self::sub_sequence), and the term text of
+/// `toString()`) replace one with U+FFFD, where a Java `String` keeps it.
+/// The buffer, the lengths and the encoded bytes are Java's.
 pub trait CharTermAttribute: Attribute {
-    /// Copies `length` characters from `buffer` starting at `offset` into the
-    /// internal term buffer and sets the term length to `length`.
-    fn copy_buffer(&mut self, buffer: &[char], offset: usize, length: usize);
+    /// Copies `length` UTF-16 units from `buffer` starting at `offset` into
+    /// the internal term buffer and sets the term length to `length`.
+    ///
+    /// Equivalent to `copyBuffer(char[], int, int)`.
+    fn copy_buffer(&mut self, buffer: &[u16], offset: usize, length: usize);
 
-    /// Returns an immutable view of the internal term buffer.
-    fn buffer(&self) -> &[char];
+    /// Returns an immutable view of the internal term buffer (`buffer()`).
+    fn buffer(&self) -> &[u16];
 
-    /// Returns a mutable view of the internal term buffer.
-    fn buffer_mut(&mut self) -> &mut [char];
+    /// Returns a mutable view of the internal term buffer (`buffer()`, which
+    /// Java callers edit in place).
+    fn buffer_mut(&mut self) -> &mut [u16];
 
-    /// Grows the internal buffer to at least `new_size` characters, preserving
-    /// existing content, and returns a mutable view.
-    fn resize_buffer(&mut self, new_size: usize) -> &mut [char];
+    /// Grows the internal buffer to at least `new_size` UTF-16 units,
+    /// preserving existing content, and returns a mutable view.
+    ///
+    /// Equivalent to `resizeBuffer(int)`.
+    fn resize_buffer(&mut self, new_size: usize) -> &mut [u16];
 
-    /// Sets the valid term length.
+    /// Sets the valid term length, in UTF-16 units.
     ///
     /// # Panics
     ///
@@ -105,25 +107,26 @@ pub trait CharTermAttribute: Attribute {
     /// Clears the term length to zero.
     fn set_empty(&mut self);
 
-    /// Returns the number of valid characters in the term.
+    /// Returns the number of valid UTF-16 units in the term (`length()`).
     fn length(&self) -> usize;
 
-    /// Returns the character at `index`.
+    /// Returns the UTF-16 unit at `index` (`charAt(int)`).
     ///
     /// # Panics
     ///
     /// Panics if `index` is out of bounds.
-    fn char_at(&self, index: usize) -> char;
+    fn char_at(&self, index: usize) -> u16;
 
-    /// Returns the characters between `start` (inclusive) and `end` (exclusive)
-    /// as a new `String`.
+    /// Returns the UTF-16 units between `start` (inclusive) and `end`
+    /// (exclusive) as a new `String` (`subSequence(int, int)`); a lone
+    /// surrogate becomes U+FFFD (see the trait docs).
     ///
     /// # Panics
     ///
     /// Panics if the range is invalid.
     fn sub_sequence(&self, start: usize, end: usize) -> String;
 
-    /// Appends the entire string.
+    /// Appends the entire string, as UTF-16 units.
     ///
     /// Equivalent to `append(String)`, `append(StringBuilder)` and
     /// `append(CharSequence)`: a Java `null` argument is `None`, which
@@ -131,19 +134,20 @@ pub trait CharTermAttribute: Attribute {
     /// compliance", `CharTermAttributeImpl.java:119-120, 168-169, 178-179`).
     fn append_string(&mut self, s: Option<&str>);
 
-    /// Appends a substring of `s` between `start` and `end`.
+    /// Appends the UTF-16 units `start..end` of `s`.
     ///
     /// Equivalent to `append(CharSequence csq, int start, int end)`: a Java
     /// `null` `csq` is `None`, which stands for the string `"null"`
-    /// (`CharTermAttributeImpl.java:126-127`).
+    /// (`CharTermAttributeImpl.java:126-127`); the indices are UTF-16 unit
+    /// indices of `s`, as Java's `CharSequence` indices are.
     ///
     /// # Panics
     ///
     /// Panics if the range is invalid.
     fn append_string_range(&mut self, s: Option<&str>, start: usize, end: usize);
 
-    /// Appends a single character.
-    fn append_char(&mut self, c: char);
+    /// Appends a single UTF-16 unit (`append(char)`).
+    fn append_char(&mut self, c: u16);
 
     /// Appends the contents of another `CharTermAttribute`.
     ///
@@ -152,14 +156,14 @@ pub trait CharTermAttribute: Attribute {
     /// (`CharTermAttributeImpl.java:188-189`).
     fn append_char_term_attribute(&mut self, term_att: Option<&dyn CharTermAttribute>);
 
-    /// Appends the characters `start..end` of the term of `csq`.
+    /// Appends the units `start..end` of the term of `csq`.
     ///
     /// Equivalent to `CharTermAttributeImpl.append(CharSequence csq, int
     /// start, int end)` (`CharTermAttributeImpl.java:125-154`) for a `csq`
     /// that is a `CharTermAttribute`: `Objects.checkFromToIndex(start, end,
     /// csq.length())`, then the range is copied out of `csq.buffer()` (Java's
-    /// `System.arraycopy` branch); for a range of at most four characters Java
-    /// copies the same characters one `csq.charAt` at a time. The other
+    /// `System.arraycopy` branch); for a range of at most four units Java
+    /// copies the same units one `csq.charAt` at a time. The other
     /// `CharSequence` kinds Java accepts are Rust strings here, appended by
     /// [`append_string_range`](Self::append_string_range).
     ///
@@ -190,6 +194,13 @@ pub trait CharTermAttribute: Attribute {
             .copy_from_slice(&csq.buffer()[start..end]);
         self.set_length(term_length + len);
     }
+
+    /// The term as a `String`: Java's `toString()`, `new String(termBuffer,
+    /// 0, termLength)` (`CharTermAttributeImpl.java:252-254`); a lone
+    /// surrogate becomes U+FFFD (see the trait docs).
+    fn term_string(&self) -> String {
+        String::from_utf16_lossy(&self.buffer()[..self.length()])
+    }
 }
 
 /// Port of `org.apache.lucene.analysis.tokenattributes.CharTermAttributeImpl`.
@@ -197,7 +208,7 @@ pub trait CharTermAttribute: Attribute {
 /// Default implementation of [`CharTermAttribute`], also implementing
 /// [`TermToBytesRefAttribute`].
 pub struct CharTermAttributeImpl {
-    term_buffer: Vec<char>,
+    term_buffer: Vec<u16>,
     term_length: usize,
     /// Java's `private BytesRefBuilder builder`, which `getBytesRef()` refills
     /// for every term (`CharTermAttributeImpl.java:39,92-95`) so that its
@@ -209,25 +220,27 @@ pub struct CharTermAttributeImpl {
 
 const MIN_BUFFER_SIZE: usize = 10;
 
+/// `Character.BYTES`, the size `ArrayUtil.oversize` is given for a `char[]`.
+const CHAR_BYTES: usize = 2;
+
 impl CharTermAttributeImpl {
     /// Creates an empty attribute with an oversized initial buffer.
     pub fn new() -> Self {
-        let min_size = ArrayUtil::oversize(MIN_BUFFER_SIZE, std::mem::size_of::<char>());
+        let min_size = ArrayUtil::oversize(MIN_BUFFER_SIZE, CHAR_BYTES);
         Self {
-            term_buffer: vec!['\0'; min_size],
+            term_buffer: vec![0u16; min_size],
             term_length: 0,
             builder: Mutex::new(BytesRefBuilder::new()),
         }
     }
 
     fn term(&self) -> String {
-        self.term_buffer[..self.term_length].iter().collect()
+        String::from_utf16_lossy(&self.term_buffer[..self.term_length])
     }
 
     fn grow_term_buffer(&mut self, new_size: usize) {
         if self.term_buffer.len() < new_size {
-            self.term_buffer =
-                vec!['\0'; ArrayUtil::oversize(new_size, std::mem::size_of::<char>())];
+            self.term_buffer = vec![0u16; ArrayUtil::oversize(new_size, CHAR_BYTES)];
         }
     }
 
@@ -245,10 +258,10 @@ impl CharTermAttributeImpl {
         let start_len = self.term_length;
         {
             let buf = self.resize_buffer(start_len + 4);
-            buf[start_len] = 'n';
-            buf[start_len + 1] = 'u';
-            buf[start_len + 2] = 'l';
-            buf[start_len + 3] = 'l';
+            buf[start_len] = b'n' as u16;
+            buf[start_len + 1] = b'u' as u16;
+            buf[start_len + 2] = b'l' as u16;
+            buf[start_len + 3] = b'l' as u16;
         }
         self.term_length += 4;
     }
@@ -263,7 +276,7 @@ impl Default for CharTermAttributeImpl {
 impl Attribute for CharTermAttributeImpl {}
 
 impl CharTermAttribute for CharTermAttributeImpl {
-    fn copy_buffer(&mut self, buffer: &[char], offset: usize, length: usize) {
+    fn copy_buffer(&mut self, buffer: &[u16], offset: usize, length: usize) {
         assert!(
             offset + length <= buffer.len(),
             "source buffer range out of bounds: offset={offset}, length={length}, buffer.len()={}",
@@ -274,18 +287,18 @@ impl CharTermAttribute for CharTermAttributeImpl {
         self.term_length = length;
     }
 
-    fn buffer(&self) -> &[char] {
+    fn buffer(&self) -> &[u16] {
         &self.term_buffer
     }
 
-    fn buffer_mut(&mut self) -> &mut [char] {
+    fn buffer_mut(&mut self) -> &mut [u16] {
         &mut self.term_buffer
     }
 
-    fn resize_buffer(&mut self, new_size: usize) -> &mut [char] {
+    fn resize_buffer(&mut self, new_size: usize) -> &mut [u16] {
         if self.term_buffer.len() < new_size {
-            let new_len = ArrayUtil::oversize(new_size, std::mem::size_of::<char>());
-            let mut new_buffer = vec!['\0'; new_len];
+            let new_len = ArrayUtil::oversize(new_size, CHAR_BYTES);
+            let mut new_buffer = vec![0u16; new_len];
             new_buffer[..self.term_buffer.len()].copy_from_slice(&self.term_buffer);
             self.term_buffer = new_buffer;
         }
@@ -317,7 +330,7 @@ impl CharTermAttribute for CharTermAttributeImpl {
     /// `Objects.checkIndex(index, termLength)` (`CharTermAttributeImpl.java:104-107`):
     /// an index past the term panics with the JDK's `IndexOutOfBoundsException`
     /// message.
-    fn char_at(&self, index: usize) -> char {
+    fn char_at(&self, index: usize) -> u16 {
         if index >= self.term_length {
             throw_index_out_of_bounds(&format!(
                 "Index {} out of bounds for length {}",
@@ -337,21 +350,37 @@ impl CharTermAttribute for CharTermAttributeImpl {
                 start as i32, end as i32, self.term_length as i32
             ));
         }
-        self.term_buffer[start..end].iter().collect()
+        String::from_utf16_lossy(&self.term_buffer[start..end])
     }
 
+    /// `append(String)` (`CharTermAttributeImpl.java:165-173`):
+    /// `s.getChars(0, len, resizeBuffer(termLength + len), termLength)`.
     fn append_string(&mut self, s: Option<&str>) {
         let Some(s) = s else {
             // needed for Appendable compliance
             self.append_null();
             return;
         };
-        let len = s.chars().count();
         let start_len = self.term_length;
+        // PERF: an ASCII string is one unit per byte, written by a
+        // length-known copy.
+        if s.is_ascii() {
+            let len = s.len();
+            let buf = self.resize_buffer(start_len + len);
+            for (dst, &b) in buf[start_len..start_len + len].iter_mut().zip(s.as_bytes()) {
+                *dst = b as u16;
+            }
+            self.term_length += len;
+            return;
+        }
+        let len = s.encode_utf16().count();
         {
             let buf = self.resize_buffer(start_len + len);
-            for (i, c) in s.chars().enumerate() {
-                buf[start_len + i] = c;
+            for (dst, unit) in buf[start_len..start_len + len]
+                .iter_mut()
+                .zip(s.encode_utf16())
+            {
+                *dst = unit;
             }
         }
         self.term_length += len;
@@ -360,11 +389,13 @@ impl CharTermAttribute for CharTermAttributeImpl {
     fn append_string_range(&mut self, s: Option<&str>, start: usize, end: usize) {
         // needed for Appendable compliance
         let s = s.unwrap_or("null");
-        let char_count = s.chars().count();
-        assert!(
-            start <= end && end <= char_count,
-            "invalid append range: start={start}, end={end}, length={char_count}"
-        );
+        let unit_count = s.encode_utf16().count();
+        if !(start <= end && end <= unit_count) {
+            throw_index_out_of_bounds(&format!(
+                "Range [{}, {}) out of bounds for length {}",
+                start as i32, end as i32, unit_count as i32
+            ));
+        }
         let len = end - start;
         if len == 0 {
             return;
@@ -372,14 +403,17 @@ impl CharTermAttribute for CharTermAttributeImpl {
         let start_len = self.term_length;
         {
             let buf = self.resize_buffer(start_len + len);
-            for (i, c) in s.chars().skip(start).take(len).enumerate() {
-                buf[start_len + i] = c;
+            for (dst, unit) in buf[start_len..start_len + len]
+                .iter_mut()
+                .zip(s.encode_utf16().skip(start))
+            {
+                *dst = unit;
             }
         }
         self.term_length += len;
     }
 
-    fn append_char(&mut self, c: char) {
+    fn append_char(&mut self, c: u16) {
         let start_len = self.term_length;
         {
             let buf = self.resize_buffer(start_len + 1);
@@ -403,6 +437,10 @@ impl CharTermAttribute for CharTermAttributeImpl {
         }
         self.term_length += len;
     }
+
+    fn term_string(&self) -> String {
+        self.term()
+    }
 }
 
 impl TermToBytesRefAttribute for CharTermAttributeImpl {
@@ -413,7 +451,7 @@ impl TermToBytesRefAttribute for CharTermAttributeImpl {
     /// Rust caller receives is an owned copy of what Java's points to.
     fn get_bytes_ref(&self) -> BytesRef {
         let mut builder = self.builder.lock().unwrap_or_else(PoisonError::into_inner);
-        builder.copy_char_array(&self.term_buffer[..self.term_length]);
+        builder.copy_chars_utf16(&self.term_buffer, 0, self.term_length);
         builder.get()
     }
 
@@ -430,14 +468,15 @@ impl TermToBytesRefAttribute for CharTermAttributeImpl {
         let text = &self.term_buffer[..self.term_length];
         let out = &mut bytes.bytes;
         out.clear();
-        if text.iter().all(char::is_ascii) {
-            out.extend(text.iter().map(|&c| c as u8));
+        if text.iter().all(|&unit| unit < 0x80) {
+            out.extend(text.iter().map(|&unit| unit as u8));
         } else {
-            out.reserve(text.len());
-            let mut utf8 = [0u8; 4];
-            for &c in text {
-                out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
-            }
+            // `UnicodeUtil.UTF16toUTF8` into `maxUTF8Length` bytes, as
+            // `BytesRefBuilder.copyChars` sizes it; a lone surrogate becomes
+            // U+FFFD, as in Java.
+            out.resize(UnicodeUtil::max_utf8_length(text.len()), 0);
+            let written = UnicodeUtil::utf16_to_utf8(text, 0, text.len(), out);
+            out.truncate(written);
         }
         bytes.offset = 0;
         bytes.length = out.len();
@@ -497,7 +536,10 @@ impl Write for CharTermAttributeImpl {
     }
 
     fn write_char(&mut self, c: char) -> fmt::Result {
-        self.append_char(c);
+        let mut units = [0u16; 2];
+        for &unit in c.encode_utf16(&mut units).iter() {
+            self.append_char(unit);
+        }
         Ok(())
     }
 }
@@ -1208,26 +1250,26 @@ impl PackedTokenAttributeImpl {
     /// from `CharTermAttributeImpl` (`CharTermAttributeImpl.java:252-254`):
     /// the first `length()` characters of the term buffer.
     pub fn term(&self) -> String {
-        self.buffer()[..self.length()].iter().collect()
+        self.term.term_string()
     }
 }
 
 impl Attribute for PackedTokenAttributeImpl {}
 
 impl CharTermAttribute for PackedTokenAttributeImpl {
-    fn copy_buffer(&mut self, buffer: &[char], offset: usize, length: usize) {
+    fn copy_buffer(&mut self, buffer: &[u16], offset: usize, length: usize) {
         self.term.copy_buffer(buffer, offset, length);
     }
 
-    fn buffer(&self) -> &[char] {
+    fn buffer(&self) -> &[u16] {
         self.term.buffer()
     }
 
-    fn buffer_mut(&mut self) -> &mut [char] {
+    fn buffer_mut(&mut self) -> &mut [u16] {
         self.term.buffer_mut()
     }
 
-    fn resize_buffer(&mut self, new_size: usize) -> &mut [char] {
+    fn resize_buffer(&mut self, new_size: usize) -> &mut [u16] {
         self.term.resize_buffer(new_size)
     }
 
@@ -1243,7 +1285,7 @@ impl CharTermAttribute for PackedTokenAttributeImpl {
         self.term.length()
     }
 
-    fn char_at(&self, index: usize) -> char {
+    fn char_at(&self, index: usize) -> u16 {
         self.term.char_at(index)
     }
 
@@ -1259,7 +1301,7 @@ impl CharTermAttribute for PackedTokenAttributeImpl {
         self.term.append_string_range(s, start, end);
     }
 
-    fn append_char(&mut self, c: char) {
+    fn append_char(&mut self, c: u16) {
         self.term.append_char(c);
     }
 
@@ -2391,10 +2433,7 @@ impl std::fmt::Display for CharTermAttributeImpl {
     /// `AttributeImpl.toString()` would give; `CharTermAttributeImpl` overrides
     /// it precisely to print the bare term.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for c in &self.term_buffer[..self.term_length] {
-            f.write_str(c.encode_utf8(&mut [0u8; 4]))?;
-        }
-        Ok(())
+        f.write_str(&self.term())
     }
 }
 
@@ -2437,7 +2476,7 @@ mod tests {
     #[test]
     fn char_term_resize_preserves_content() {
         let mut t = CharTermAttributeImpl::new();
-        let content: Vec<char> = "hello".chars().collect();
+        let content: Vec<u16> = "hello".encode_utf16().collect();
         t.copy_buffer(&content, 0, content.len());
         for i in 0..2000 {
             t.resize_buffer(i);
@@ -2449,13 +2488,13 @@ mod tests {
     #[test]
     fn char_term_set_length_rejects_overflow() {
         let mut t = CharTermAttributeImpl::new();
-        let content: Vec<char> = "hello".chars().collect();
+        let content: Vec<u16> = "hello".encode_utf16().collect();
         t.copy_buffer(&content, 0, content.len());
         t.set_length(5);
         // Setting length beyond buffer capacity should panic.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut t2 = CharTermAttributeImpl::new();
-            let content: Vec<char> = "hello".chars().collect();
+            let content: Vec<u16> = "hello".encode_utf16().collect();
             t2.copy_buffer(&content, 0, content.len());
             t2.set_length(t2.buffer().len() + 1);
         }));
@@ -2467,7 +2506,7 @@ mod tests {
         let mut t = CharTermAttributeImpl::new();
         let mut buf = "ab".to_string();
         for _ in 0..20 {
-            let content: Vec<char> = buf.chars().collect();
+            let content: Vec<u16> = buf.encode_utf16().collect();
             t.copy_buffer(&content, 0, content.len());
             assert_eq!(t.length(), buf.chars().count());
             assert_eq!(t.term(), buf);
@@ -2500,7 +2539,7 @@ mod tests {
 
     #[test]
     fn char_term_to_string_and_copy_buffer() {
-        let chars = ['a', 'l', 'o', 'h', 'a'];
+        let chars: Vec<u16> = "aloha".encode_utf16().collect();
         let mut t = CharTermAttributeImpl::new();
         t.copy_buffer(&chars, 0, 5);
         assert_eq!(t.term(), "aloha");
@@ -2512,7 +2551,7 @@ mod tests {
     #[test]
     fn char_term_clone_is_independent() {
         let mut t = CharTermAttributeImpl::new();
-        let content: Vec<char> = "hello".chars().collect();
+        let content: Vec<u16> = "hello".encode_utf16().collect();
         t.copy_buffer(&content, 0, 5);
         let buf_ptr = t.buffer().as_ptr();
         let clone = t.clone();
@@ -2525,8 +2564,8 @@ mod tests {
         let mut t1a = CharTermAttributeImpl::new();
         let mut t1b = CharTermAttributeImpl::new();
         let mut t2 = CharTermAttributeImpl::new();
-        let c1: Vec<char> = "hello".chars().collect();
-        let c2: Vec<char> = "hello2".chars().collect();
+        let c1: Vec<u16> = "hello".encode_utf16().collect();
+        let c2: Vec<u16> = "hello2".encode_utf16().collect();
         t1a.copy_buffer(&c1, 0, 5);
         t1b.copy_buffer(&c1, 0, 5);
         t2.copy_buffer(&c2, 0, 6);
@@ -2544,7 +2583,7 @@ mod tests {
         assert_eq!(t.term(), "");
         assert_eq!(copy.term(), "");
 
-        let content: Vec<char> = "hello".chars().collect();
+        let content: Vec<u16> = "hello".encode_utf16().collect();
         t.copy_buffer(&content, 0, 5);
         t.copy_to(&mut copy);
         assert_eq!(t.term(), "hello");
@@ -2574,19 +2613,65 @@ mod tests {
         let s = "0123456789";
         let mut t = CharTermAttributeImpl::new();
         t.append_string(Some(s));
-        assert_eq!(t.length(), s.chars().count());
+        assert_eq!(t.length(), s.encode_utf16().count());
         assert_eq!(t.sub_sequence(1, 3), "12");
-        assert_eq!(t.sub_sequence(0, s.chars().count()), s);
-        for (i, c) in s.chars().enumerate() {
+        assert_eq!(t.sub_sequence(0, s.encode_utf16().count()), s);
+        for (i, c) in s.encode_utf16().enumerate() {
             assert_eq!(t.char_at(i), c);
         }
+    }
+
+    /// The term buffer holds UTF-16 units, as Java's `char[]` does: a
+    /// supplementary character counts 2 in `length()` and takes two
+    /// `charAt` indices, and `subSequence` indexes units (Java oracle:
+    /// `new CharTermAttributeImpl().append("a\uD83D\uDE00b")` has length 4,
+    /// `charAt(1) == '\uD83D'`, `charAt(2) == '\uDE00'`, `subSequence(1, 3)`
+    /// is the emoji).
+    #[test]
+    fn char_term_counts_utf16_units_like_java() {
+        let mut t = CharTermAttributeImpl::new();
+        t.append_string(Some("a\u{1F600}b"));
+        assert_eq!(t.length(), 4);
+        assert_eq!(t.char_at(0), u16::from(b'a'));
+        assert_eq!(t.char_at(1), 0xD83D);
+        assert_eq!(t.char_at(2), 0xDE00);
+        assert_eq!(t.char_at(3), u16::from(b'b'));
+        assert_eq!(t.sub_sequence(1, 3), "\u{1F600}");
+        assert_eq!(t.sub_sequence(0, 4), "a\u{1F600}b");
+        // `append(CharSequence, start, end)` indexes the units of `csq`.
+        t.set_empty();
+        t.append_string_range(Some("x\u{1F600}y"), 1, 3);
+        assert_eq!(&t.buffer()[..t.length()], &[0xD83D, 0xDE00]);
+        assert_eq!(t.get_bytes_ref().slice(), "\u{1F600}".as_bytes());
+    }
+
+    /// A lone surrogate stays in the buffer as Java keeps it; `getBytesRef`
+    /// encodes it as U+FFFD, as `UnicodeUtil.UTF16toUTF8` does; `setLength`
+    /// may cut a surrogate pair.
+    #[test]
+    fn char_term_keeps_lone_surrogates_like_java() {
+        let mut t = CharTermAttributeImpl::new();
+        t.copy_buffer(&[u16::from(b'a'), 0xD800, u16::from(b'b')], 0, 3);
+        assert_eq!(t.length(), 3);
+        assert_eq!(t.char_at(1), 0xD800);
+        assert_eq!(t.get_bytes_ref().slice(), b"a\xEF\xBF\xBDb");
+        let mut bytes = BytesRef::new(Vec::new());
+        t.copy_bytes_ref_to(&mut bytes);
+        assert_eq!(bytes.slice(), b"a\xEF\xBF\xBDb");
+
+        t.set_empty();
+        t.append_string(Some("\u{10400}"));
+        t.set_length(1);
+        assert_eq!(&t.buffer()[..t.length()], &[0xD801]);
+        assert_eq!(t.get_bytes_ref().slice(), b"\xEF\xBF\xBD");
+        assert_eq!(t.term_string(), "\u{FFFD}");
     }
 
     #[test]
     fn char_term_appendable_interface() {
         let mut t = CharTermAttributeImpl::new();
         write!(t, "{}{}", 1234, 5678).unwrap();
-        t.append_char('9');
+        t.append_char(u16::from(b'9'));
         t.append_string(Some("0"));
         t.append_string_range(Some("0123456789"), 1, 3);
         assert_eq!(t.term(), "123456789012");
@@ -2605,6 +2690,29 @@ mod tests {
         assert!(std::panic::catch_unwind(|| t.char_at(4)).is_err());
         assert!(std::panic::catch_unwind(|| t.sub_sequence(0, 5)).is_err());
         assert!(std::panic::catch_unwind(|| t.sub_sequence(5, 0)).is_err());
+    }
+
+    /// `copy_bytes_ref_to` writes the bytes `get_bytes_ref` answers
+    /// (`UnicodeUtil.UTF16toUTF8` of the term) for ASCII, mixed, BMP and
+    /// supplementary terms, into a reused buffer that held a longer term.
+    #[test]
+    fn char_term_copy_bytes_ref_to_matches_get_bytes_ref() {
+        let mut bytes = BytesRef::new(b"a previous and much longer term".to_vec());
+        for text in [
+            "lucene",
+            "\u{2212}9,223,372,036,854,775,807",
+            "caf\u{e9} na\u{ef}ve \u{2014} \u{4e2d}\u{6587}",
+            "a\u{1f600}b\u{10ffff}",
+            "",
+        ] {
+            let mut t = CharTermAttributeImpl::new();
+            t.append_string(Some(text));
+            t.copy_bytes_ref_to(&mut bytes);
+            assert_eq!(bytes.slice(), t.get_bytes_ref().slice(), "{text:?}");
+            assert_eq!(bytes.slice(), text.as_bytes(), "{text:?}");
+            assert_eq!(bytes.offset, 0);
+            assert_eq!(bytes.length, text.len());
+        }
     }
 
     #[test]

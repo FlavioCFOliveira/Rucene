@@ -735,11 +735,11 @@ impl TokenFilterLogic for DelimitedTermFrequencyLogic {
     ) -> Result<bool> {
         if input.increment_token()? {
             let mut term = self.term_att.char_term_mut();
-            let buffer: Vec<char> = term.buffer().to_vec();
+            let buffer: Vec<u16> = term.buffer().to_vec();
             let length = term.length();
             let mut i = 0;
             while i < length {
-                if buffer[i] == '|' {
+                if buffer[i] == u16::from(b'|') {
                     term.set_length(i);
                     drop(term);
                     i += 1;

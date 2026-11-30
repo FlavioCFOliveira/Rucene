@@ -87,12 +87,12 @@ use rucene_analysis_common::analysis::pt::portuguese_light_stem_filter::new_port
 /// Folds `word` to ASCII exactly as `ASCIIFoldingFilter.foldToASCII` does.
 #[must_use]
 pub fn fold(word: &str) -> String {
-    let input: Vec<char> = word.chars().collect();
+    let input: Vec<u16> = word.encode_utf16().collect();
     // `ASCIIFoldingFilter` sizes its output at 4 chars per input char, the
     // longest expansion of its table.
-    let mut output = vec!['\0'; input.len() * 4];
+    let mut output = vec![0u16; input.len() * 4];
     let length = fold_to_ascii(&input, 0, &mut output, 0, input.len());
-    output[..length].iter().collect()
+    String::from_utf16_lossy(&output[..length])
 }
 
 static STOP_SET: LazyLock<CharArraySet> = LazyLock::new(|| {
@@ -215,7 +215,7 @@ mod tests {
                 .get_attribute_interface::<dyn CharTermAttribute>()
                 .unwrap();
             // `CharTermAttribute.toString()`: the term text.
-            terms.push(term.buffer()[..term.length()].iter().collect());
+            terms.push(term.term_string());
         }
         stream.end().unwrap();
         stream.close().unwrap();

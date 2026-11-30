@@ -139,6 +139,6 @@ pub fn default_get_tree_cell_iterator<T: SpatialPrefixTree + ?Sized>(
     Ok(Box::new(TreeCellIterator::new(
         Some(shape),
         detail_level,
-        tree.get_world_cell(),
+        &*tree.get_world_cell(),
     )))
 }

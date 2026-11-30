@@ -37,7 +37,7 @@ pub use char_array_map::CharArrayMap;
 pub use char_array_set::CharArraySet;
 pub use character_utils::{
     fill, fill_buffer, new_character_buffer, to_chars, to_code_points, to_lower_case,
-    to_lower_case_utf16, to_upper_case, to_upper_case_utf16, CharacterBuffer,
+    to_upper_case, CharacterBuffer,
 };
 pub use filtering_token_filter::{
     new_filtering_token_filter, new_filtering_token_filter_with, FilteringTokenFilter,
@@ -2378,7 +2378,7 @@ mod tests {
 
     impl<T: CharTermAttribute + ?Sized> TermText for T {
         fn term(&self) -> String {
-            self.buffer()[..self.length()].iter().collect()
+            self.term_string()
         }
     }
     use crate::util::attribute::unwrap_all;
@@ -2763,17 +2763,17 @@ mod tests {
 
     #[test]
     fn character_utils_to_lower_case_ascii_and_unicode() {
-        let mut buf: Vec<char> = "HELLO Ω É".chars().collect();
+        let mut buf: Vec<u16> = "HELLO Ω É".encode_utf16().collect();
         let len = buf.len();
         to_lower_case(&mut buf, 0, len);
-        assert_eq!(buf.iter().collect::<String>(), "hello ω é");
+        assert_eq!(String::from_utf16_lossy(&buf), "hello ω é");
     }
 
     #[test]
     fn character_utils_to_lower_case_preserves_tail() {
-        let mut buf: Vec<char> = "AbCdefG".chars().collect();
+        let mut buf: Vec<u16> = "AbCdefG".encode_utf16().collect();
         to_lower_case(&mut buf, 1, 4);
-        assert_eq!(buf.iter().collect::<String>(), "AbcdefG");
+        assert_eq!(String::from_utf16_lossy(&buf), "AbcdefG");
     }
 
     #[test]

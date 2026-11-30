@@ -36,7 +36,7 @@ use crate::prefix::prefix_tree_strategy::{
     prefix_create_cell_iterator_to_index, prefix_create_indexable_fields,
     prefix_make_distance_value_source, PrefixTreeStrategy, PrefixTreeStrategyBase,
 };
-use crate::prefix::tree::cell::CellRef;
+use crate::prefix::tree::cell::{Cell, CellRef};
 use crate::prefix::tree::cell_iterator::{CellIterator, ListCellIterator};
 use crate::prefix::tree::spatial_prefix_tree::SpatialPrefixTree;
 use crate::prefix::within_prefix_tree_query::WithinPrefixTreeQuery;
@@ -162,11 +162,12 @@ pub trait RecursivePrefixTreeStrategyOps: PrefixTreeStrategy {
             // Awesome; this will be equivalent to a TermQuery.
             let mut cell_iterator =
                 grid.get_tree_cell_iterator(Arc::clone(grid_shape), grid.get_max_levels())?;
-            // get last cell
-            let mut cell = cell_iterator.next();
+            // get last cell (Java keeps the reference past the iterator's end;
+            // a copy here)
+            let mut cell = cell_iterator.next().clone_cell();
             while cell_iterator.has_next() {
                 let prev_level = cell.get_level();
-                cell = cell_iterator.next();
+                cell = cell_iterator.next().clone_cell();
                 debug_assert!(prev_level < cell.get_level());
             }
             debug_assert!(cell.is_leaf());
@@ -230,7 +231,7 @@ pub fn rpt_create_cell_iterator_to_index<S: RecursivePrefixTreeStrategyOps + ?Si
     }
     let mut cells: Vec<CellRef> = Vec::with_capacity(4096);
     recursive_traverse_and_prune(
-        s.get_grid().get_world_cell(),
+        &*s.get_grid().get_world_cell(),
         shape,
         detail_level,
         &mut cells,
@@ -241,8 +242,12 @@ pub fn rpt_create_cell_iterator_to_index<S: RecursivePrefixTreeStrategyOps + ?Si
 /// `recursiveTraverseAndPrune(Cell cell, Shape shape, int detailLevel,
 /// List<Cell> result)`: returns true if cell was added as a leaf. If it
 /// wasn't it recursively descends.
+///
+/// Java adds the cell itself to `result` and may later make it a leaf
+/// (`setLeaf()` after pruning); here `result` holds owned copies, and the
+/// copy is made a leaf with the cell.
 fn recursive_traverse_and_prune(
-    cell: CellRef,
+    cell: &dyn Cell,
     shape: &Arc<dyn Shape>,
     detail_level: i32,
     result: &mut Vec<CellRef>,
@@ -251,11 +256,11 @@ fn recursive_traverse_and_prune(
         cell.set_leaf(); // FYI might already be a leaf
     }
     if cell.is_leaf() {
-        result.push(cell);
+        result.push(cell.clone_cell());
         return true;
     }
     if cell.get_level() != 0 {
-        result.push(Arc::clone(&cell));
+        result.push(cell.clone_cell());
     }
 
     let mut leaves = 0;
@@ -287,6 +292,10 @@ fn recursive_traverse_and_prune(
         }
         // add cell as the leaf
         cell.set_leaf();
+        result
+            .last()
+            .expect("the cell is in result after its leaves")
+            .set_leaf();
         return true;
     }
     false

@@ -887,7 +887,7 @@ mod tests {
 
     impl<T: CharTermAttribute + ?Sized> TermText for T {
         fn term(&self) -> String {
-            self.buffer()[..self.length()].iter().collect()
+            self.term_string()
         }
     }
     use crate::analysis::{

@@ -138,7 +138,7 @@ impl TestPortedSolr3 {
         let mut fx = SpatialFixture::new(NAME);
         fx.ctx = Some(strategy.get_spatial_context());
         fx.strategy = Some(strategy);
-        let shape_factory = fx.ctx().get_shape_factory();
+        let shape_factory = Arc::clone(fx.ctx().get_shape_factory());
         Self { fx, shape_factory }
     }
 

@@ -86,7 +86,7 @@ impl TokenFilterLogic for Word2VecSynonymFilterLogic {
                 let term_att = source
                     .get_attribute_interface::<dyn CharTermAttribute>()
                     .expect("INVARIANT: the constructor added the CharTermAttribute");
-                bytes_ref_builder.copy_char_array(&term_att.buffer()[..term_att.length()]);
+                bytes_ref_builder.copy_chars_utf16(term_att.buffer(), 0, term_att.length());
             }
             let term = bytes_ref_builder.get();
             let synonyms = self.synonym_provider.get_synonyms(

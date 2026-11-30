@@ -10,13 +10,13 @@
 //! `org.locationtech.spatial4j.shape.impl`.
 
 use std::fmt;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use rucene::error::Result;
 use rucene::util::java_fmt::double_to_string;
 
 use crate::context::spatial_context::{SpatialContext, SpatialContextRef};
-use crate::jdk::{double_compare_ne, hash_double, AtomicF64};
+use crate::jdk::{double_compare_ne, hash_double};
 use crate::shape::base_shape::BaseShape;
 use crate::shape::circle::Circle;
 use crate::shape::point::Point;
@@ -31,9 +31,9 @@ pub struct CircleState {
     /// `point`.
     pub(crate) point: Arc<dyn Point>,
     /// `radiusDEG`.
-    pub(crate) radius_deg: AtomicF64,
+    pub(crate) radius_deg: f64,
     /// `enclosingBox`.
-    pub(crate) enclosing_box: RwLock<Arc<dyn Rectangle>>,
+    pub(crate) enclosing_box: Arc<dyn Rectangle>,
 }
 
 impl CircleState {
@@ -50,8 +50,8 @@ impl CircleState {
         Self {
             base: BaseShape::new(Some(SpatialContextRef::from(ctx))),
             point: p,
-            radius_deg: AtomicF64::new(radius_deg),
-            enclosing_box: RwLock::new(enclosing_box),
+            radius_deg,
+            enclosing_box,
         }
     }
 
@@ -61,36 +61,39 @@ impl CircleState {
 
     /// `enclosingBox`.
     pub fn enclosing_box(&self) -> Arc<dyn Rectangle> {
-        Arc::clone(&self.enclosing_box.read().unwrap_or_else(|e| e.into_inner()))
+        Arc::clone(&self.enclosing_box)
+    }
+
+    /// The `enclosingBox` field, lent (Java reads the field).
+    #[inline]
+    pub fn enclosing_box_ref(&self) -> &dyn Rectangle {
+        &*self.enclosing_box
     }
 
     /// `radiusDEG`.
     pub fn radius_deg(&self) -> f64 {
-        self.radius_deg.get()
+        self.radius_deg
     }
 
     /// `CircleImpl.reset(double x, double y, double radiusDEG)`.
-    pub(crate) fn reset(&self, x: f64, y: f64, radius_deg: f64) {
+    pub(crate) fn reset(&mut self, x: f64, y: f64, radius_deg: f64) {
         debug_assert!(!self.point.is_empty());
         self.point.reset(x, y);
-        self.radius_deg.set(radius_deg);
+        self.radius_deg = radius_deg;
         let ctx = self.ctx();
-        let reuse = self.enclosing_box();
-        let new_box = ctx
+        let reuse = Arc::clone(&self.enclosing_box);
+        self.enclosing_box = ctx
             .get_dist_calc()
             .calc_box_by_dist_from_pt(&*self.point, radius_deg, &ctx, Some(reuse))
             .unwrap_or_else(|e| panic!("{e}"));
-        *self
-            .enclosing_box
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = new_box;
     }
 
-    /// `contains(double x, double y)`.
     pub fn contains(&self, x: f64, y: f64) -> bool {
-        self.ctx()
-            .get_dist_calc()
-            .within(&*self.point, x, y, self.radius_deg.get())
+        // PERF (rmp #689): the context and its calculator are lent (Java
+        // reads the fields), not cloned per call.
+        let radius_deg = self.radius_deg;
+        self.base
+            .with_ctx(|ctx| ctx.dist_calc().within(&*self.point, x, y, radius_deg))
     }
 }
 
@@ -179,7 +182,7 @@ impl CircleImpl {
         circle: &C,
         r: &dyn Rectangle,
     ) -> SpatialRelation {
-        let enclosing_box = circle.state().enclosing_box();
+        let enclosing_box = circle.state().enclosing_box_ref();
         let bbox_sect = enclosing_box.relate(r.as_shape());
         if bbox_sect == SpatialRelation::Disjoint || bbox_sect == SpatialRelation::Within {
             return bbox_sect;
@@ -262,7 +265,7 @@ impl CircleImpl {
             .ctx()
             .get_dist_calc()
             .distance(&*state.point, &*circle.get_center());
-        let a_dist = state.radius_deg.get();
+        let a_dist = state.radius_deg;
         let b_dist = circle.get_radius();
         if cross_dist > a_dist + b_dist {
             return SpatialRelation::Disjoint;
@@ -321,12 +324,12 @@ impl CircleOverrides for CircleImpl {
 }
 
 impl Circle for CircleImpl {
-    fn reset(&self, x: f64, y: f64, radius_deg: f64) {
+    fn reset(&mut self, x: f64, y: f64, radius_deg: f64) {
         self.state.reset(x, y, radius_deg);
     }
 
     fn get_radius(&self) -> f64 {
-        self.state.radius_deg.get()
+        self.state.radius_deg
     }
 }
 
@@ -340,11 +343,11 @@ impl Shape for CircleImpl {
     }
 
     fn has_area(&self) -> bool {
-        self.state.radius_deg.get() > 0.0
+        self.state.radius_deg > 0.0
     }
 
     fn get_area(&self, ctx: Option<&SpatialContext>) -> f64 {
-        Self::get_area_impl(self, self.state.radius_deg.get(), ctx)
+        Self::get_area_impl(self, self.state.radius_deg, ctx)
     }
 
     /// `getCenter()`: the `point` field.
@@ -357,7 +360,7 @@ impl Shape for CircleImpl {
     fn get_buffered(&self, distance: f64, ctx: &SpatialContext) -> Result<Arc<dyn Shape>> {
         let c = ctx.make_circle_at(
             Arc::clone(&self.state.point),
-            distance + self.state.radius_deg.get(),
+            distance + self.state.radius_deg,
         )?;
         Ok(c)
     }
@@ -392,7 +395,7 @@ impl fmt::Display for CircleImpl {
             f,
             "Circle({}, d={}\u{00B0})",
             self.state.point,
-            double_to_string(self.state.radius_deg.get())
+            double_to_string(self.state.radius_deg)
         )
     }
 }

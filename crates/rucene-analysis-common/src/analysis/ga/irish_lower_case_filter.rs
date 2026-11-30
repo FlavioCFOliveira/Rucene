@@ -22,7 +22,7 @@ use rucene::analysis::{CharTermAttribute, TokenFilter, TokenFilterLogic, TokenSt
 use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 
-use crate::jdk::character::{chars_to_utf16, to_lower_case_unit, utf16_to_term_chars};
+use crate::jdk::character::to_lower_case_unit;
 
 /// The body of [`IrishLowerCaseFilter`]: what Lucene's
 /// `IrishLowerCaseFilter` adds to `TokenFilter`.
@@ -55,7 +55,7 @@ impl TokenFilterLogic for IrishLowerCaseFilterLogic {
             let mut term_att = source
                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            let mut ch_array = chars_to_utf16(&term_att.buffer()[..term_att.length()]);
+            let mut ch_array = term_att.buffer()[..term_att.length()].to_vec();
             let mut ch_len = ch_array.len();
             let mut idx = 0;
 
@@ -75,8 +75,8 @@ impl TokenFilterLogic for IrishLowerCaseFilterLogic {
             for c in &mut ch_array[idx..ch_len] {
                 *c = to_lower_case_unit(*c);
             }
-            let chars = utf16_to_term_chars(&ch_array[..ch_len]);
-            term_att.copy_buffer(&chars, 0, chars.len());
+            let chars: &[u16] = &ch_array[..ch_len];
+            term_att.copy_buffer(chars, 0, chars.len());
             Ok(true)
         } else {
             Ok(false)

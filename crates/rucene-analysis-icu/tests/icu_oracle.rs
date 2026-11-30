@@ -249,7 +249,7 @@ fn dump(a: &dyn Analyzer, text: &str, out: &mut String) -> Result<()> {
         let term = source
             .get_attribute_interface::<dyn CharTermAttribute>()
             .expect("CharTermAttribute");
-        let term: String = term.buffer()[..term.length()].iter().collect();
+        let term: String = term.term_string();
         let offset = source
             .get_attribute_interface::<dyn OffsetAttribute>()
             .expect("OffsetAttribute");

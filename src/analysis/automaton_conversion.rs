@@ -442,9 +442,9 @@ impl TokenStream for TopoTokenStream {
         let first_of_layer = self.current_edge_index == 0;
         self.source.clear_attributes();
         let source = &self.source;
-        if let Some(c) = char::from_u32(edge.value as u32) {
-            interface_mut::<dyn CharTermAttribute>(source).append_char(c);
-        }
+        // `charAttr.append((char) currentEdge.value)`
+        // (`AutomatonToTokenStream.java:142`).
+        interface_mut::<dyn CharTermAttribute>(source).append_char(edge.value as u16);
         // Only the first arc of a layer advances the position.
         interface_mut::<dyn PositionIncrementAttribute>(source)
             .set_position_increment(if first_of_layer { 1 } else { 0 });

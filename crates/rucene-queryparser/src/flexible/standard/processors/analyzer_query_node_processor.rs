@@ -107,7 +107,7 @@ fn term_text(buffer: &CachingTokenFilter) -> Option<String> {
     buffer
         .attribute_source()
         .get_attribute_interface::<dyn CharTermAttribute>()
-        .map(|att| att.buffer()[..att.length()].iter().collect())
+        .map(|att| att.term_string())
 }
 
 /// `boolean hasNext = buffer.incrementToken(); assert hasNext == true; term =

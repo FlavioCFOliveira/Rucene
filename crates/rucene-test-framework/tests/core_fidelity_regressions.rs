@@ -617,7 +617,7 @@ fn caching_token_filter_keeps_the_states_cached_before_an_error() {
             .attribute_source()
             .get_attribute_interface::<dyn rucene::analysis::CharTermAttribute>()
             .unwrap();
-        replayed.push(att.buffer()[..att.length()].iter().collect::<String>());
+        replayed.push(att.term_string());
     }
     assert_eq!(replayed, vec!["a".to_string(), "b".to_string()]);
 }

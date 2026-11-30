@@ -137,7 +137,7 @@ mod tests {
             .attribute_source()
             .get_attribute_interface::<dyn CharTermAttribute>()
             .unwrap();
-        let term: String = term_att.buffer()[..term_att.length()].iter().collect();
+        let term: String = term_att.term_string();
         assert_eq!(
             term,
             "istanbul \u{3C3}\u{3B1}\u{3C3} \u{DF} \u{10428} \u{1C6}"

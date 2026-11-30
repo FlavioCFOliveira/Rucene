@@ -25,26 +25,24 @@ use rucene::analysis::{
 use rucene::error::Result;
 use rucene::util::attribute::{AttributeSource, CapturedState};
 
-use crate::jdk::character::chars_to_utf16;
-
 /// Equivalent to `CommonGramsFilter.GRAM_TYPE`.
 pub const GRAM_TYPE: &str = "gram";
 
 /// Equivalent to the private `CommonGramsFilter.SEPARATOR`.
-const SEPARATOR: char = '_';
+const SEPARATOR: u16 = b'_' as u16;
 
 /// The body of [`CommonGramsFilter`]: what Lucene's `CommonGramsFilter` adds
 /// to `TokenFilter`.
 #[derive(Debug)]
 pub struct CommonGramsFilterLogic {
     common_words: Option<CharArraySet>,
-    buffer: Vec<char>,
+    buffer: Vec<u16>,
     last_start_offset: i32,
     last_was_common: bool,
     saved_state: Option<CapturedState>,
 }
 
-fn term_of(source: &AttributeSource) -> Vec<char> {
+fn term_of(source: &AttributeSource) -> Vec<u16> {
     let term = source
         .get_attribute_interface::<dyn CharTermAttribute>()
         .expect("INVARIANT: the constructor added the CharTermAttribute");
@@ -59,8 +57,12 @@ impl CommonGramsFilterLogic {
         match &self.common_words {
             None => false,
             Some(common_words) => {
-                let term = chars_to_utf16(&term_of(source));
-                common_words.contains_chars(Some(&term), 0, term.len())
+                // `commonWords.contains(termAttribute.buffer(), 0,
+                // termAttribute.length())`
+                let term = source
+                    .get_attribute_interface::<dyn CharTermAttribute>()
+                    .expect("INVARIANT: the constructor added the CharTermAttribute");
+                common_words.contains_chars(Some(term.buffer()), 0, term.length())
             }
         }
     }

@@ -37,8 +37,6 @@ use rucene::util::fst::Util;
 use rucene::util::refs::CharsRefBuilder;
 use rucene::util::{BytesRef, BytesRefBuilder};
 
-use crate::jdk::character::utf16_to_term_chars;
-
 /// Represents the separation between tokens, if `preserveSep` is true.
 ///
 /// Equivalent to `ConcatenateGraphFilter.SEP_LABEL`,
@@ -352,14 +350,14 @@ impl TokenStream for ConcatenateGraphFilter {
             }
         };
         if let Some(utf16) = utf16 {
-            let chars = utf16_to_term_chars(&utf16);
+            let chars: &[u16] = &utf16;
             let mut char_term_attribute = self
                 .source
                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                 .expect("INVARIANT: reset() found the CharTermAttribute");
             char_term_attribute.set_length(0);
             let length = chars.len();
-            char_term_attribute.resize_buffer(length)[..length].copy_from_slice(&chars);
+            char_term_attribute.resize_buffer(length)[..length].copy_from_slice(chars);
             char_term_attribute.set_length(length);
         }
 

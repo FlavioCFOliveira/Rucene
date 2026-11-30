@@ -35,7 +35,6 @@ use rucene::util::refs::CharsRefBuilder;
 use rucene::util::BytesRef;
 
 use super::synonym_map::{read_words, SynonymMap};
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
 
 /// Hold all buffered (read ahead) stacked input tokens for a future
 /// position. When multiple tokens are at the same position, we only store
@@ -203,16 +202,16 @@ fn term_units(source: &AttributeSource) -> Vec<u16> {
     let term_att = source
         .get_attribute_interface::<dyn CharTermAttribute>()
         .expect("INVARIANT: the constructor added the CharTermAttribute");
-    chars_to_utf16(&term_att.buffer()[..term_att.length()])
+    term_att.buffer()[..term_att.length()].to_vec()
 }
 
 /// `termAtt.copyBuffer(output.chars, output.offset, output.length)`.
 fn set_term(source: &AttributeSource, output: &CharsRef) {
-    let chars = utf16_to_term_chars(&output.chars[output.offset..output.offset + output.length]);
+    let chars: &[u16] = &output.chars[output.offset..output.offset + output.length];
     source
         .get_attribute_interface_mut::<dyn CharTermAttribute>()
         .expect("INVARIANT: the constructor added the CharTermAttribute")
-        .copy_buffer(&chars, 0, chars.len());
+        .copy_buffer(chars, 0, chars.len());
 }
 
 /// `typeAtt.setType(type)`.

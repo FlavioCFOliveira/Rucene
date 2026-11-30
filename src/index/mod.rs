@@ -597,6 +597,24 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     /// Type describing the properties of this field.
     fn field_type(&self) -> &dyn IndexableFieldType;
 
+    /// Internal hook: [`field_type`](Self::field_type) as the concrete
+    /// [`FieldType`](crate::document::FieldType) when it is one, `None`
+    /// otherwise (the default). Not part of Lucene's API.
+    ///
+    /// **Internal deviation from Lucene 10.5.0 (user decision P2, sprint 21).**
+    /// `IndexingChain.processDocument` reads the field type's properties for
+    /// every field of every document; in Java `fieldType()` returns a
+    /// `FieldType` in practice, so those getter calls are monomorphic and the
+    /// JIT inlines them. In Rust each getter of a `&dyn IndexableFieldType`
+    /// is a dynamic call. A field that holds a `FieldType` returns it here,
+    /// and the indexing chain reads its properties with static calls. An
+    /// override must return the same object [`field_type`](Self::field_type)
+    /// returns; behaviour is unchanged.
+    #[doc(hidden)]
+    fn concrete_field_type(&self) -> Option<&crate::document::FieldType> {
+        None
+    }
+
     /// Creates the `TokenStream` used for indexing this field.
     ///
     /// Equivalent to `IndexableField.tokenStream(Analyzer, TokenStream)`.

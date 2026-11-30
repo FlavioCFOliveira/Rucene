@@ -141,33 +141,62 @@ pub fn read_impacts(
     Ok(())
 }
 
+/// `FixedBitSet.nextSetBit(int)` (`FixedBitSet.java:354-358, 413-434`): the
+/// first word is tested before any loop, as Java's `nextSetBitInRange`
+/// does; `None` stands for `NO_MORE_DOCS`.
+///
+/// Java asserts `0 <= from_index < numBits`; out of that range this answers
+/// `None` instead of indexing past the words. Ghost bits are clear in every
+/// set built here, so a set bit of a word is a real bit, as Java relies on;
+/// the loop past the first word keeps the length check.
+#[inline]
 fn next_set_bit(bits: &FixedBitSet, from_index: i32) -> Option<i32> {
-    let len = bits.length() as i32;
-    if from_index >= len {
-        return None;
-    }
-    let from_index = from_index.max(0) as usize;
     let words = bits.get_bits();
-    let num_words = words.len();
-    let mut word_index = from_index >> 6;
-    if word_index >= num_words {
-        return None;
+    let start = from_index.max(0) as usize;
+    let mut i = start >> 6;
+    // PERF: `long word = bits[i] >> start; if (word != 0) return start +
+    // numberOfTrailingZeros(word);` is the hot path of every UNARY `nextDoc`.
+    let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed) >> (start & 0x3f);
+    if word != 0 {
+        let candidate = start + word.trailing_zeros() as usize;
+        return (candidate < bits.length()).then_some(candidate as i32);
     }
-    let shift = from_index & 0x3f;
-    let mut word = words[word_index].load(std::sync::atomic::Ordering::Relaxed) & (!0u64 << shift);
-    while word == 0 {
-        word_index += 1;
-        if word_index >= num_words {
-            return None;
+    loop {
+        i += 1;
+        let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed);
+        if word != 0 {
+            let candidate = (i << 6) + word.trailing_zeros() as usize;
+            return (candidate < bits.length()).then_some(candidate as i32);
         }
-        word = words[word_index].load(std::sync::atomic::Ordering::Relaxed);
     }
-    let bit_index = word.trailing_zeros() as usize;
-    let candidate = (word_index << 6) + bit_index;
-    if candidate >= bits.length() {
-        return None;
+}
+
+/// `FixedBitSet.nextSetBit(int)` as `nextDoc` calls it
+/// (`FixedBitSet.java:354-358, 413-434`): `nextSetBitInRange(index,
+/// numBits)`, which skips the bound check on the result since the ghost bits
+/// are clear. `from_index` is at least 0 (Java asserts it); a negative one
+/// reads past the words and answers `None`, where Java throws.
+///
+/// PERF (rmp #689): the per-document UNARY path without the result bound
+/// check and clamp of [`next_set_bit`], which Java's `nextSetBit` does not
+/// make either.
+#[inline(always)]
+fn next_set_bit_unbounded(bits: &FixedBitSet, from_index: i32) -> Option<i32> {
+    let words = bits.get_bits();
+    let start = from_index as u32 as usize;
+    let mut i = start >> 6;
+    // `long word = bits[i] >> start; if (word != 0) return start + numberOfTrailingZeros(word);`
+    let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed) >> (start & 0x3f);
+    if word != 0 {
+        return Some((start + word.trailing_zeros() as usize) as i32);
     }
-    Some(candidate as i32)
+    loop {
+        i += 1;
+        let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed);
+        if word != 0 {
+            return Some(((i << 6) + word.trailing_zeros() as usize) as i32);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1703,25 +1732,19 @@ impl BlockPostingsEnum {
     }
 }
 
-impl DocIdSetIterator for BlockPostingsEnum {
-    /// The class identity `ScorerUtil.likelyImpactsEnum` compares with
-    /// `Lucene104PostingsFormat.getImpactsEnumImpl()` (`ScorerUtil.java:70`).
-    fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
-        Some(self)
-    }
-
-    fn doc_id(&self) -> i32 {
-        self.doc
-    }
-
-    fn next_doc(&mut self) -> Result<i32> {
+impl BlockPostingsEnum {
+    /// The block-boundary branch of `nextDoc`
+    /// (`Lucene104PostingsReader.java:901-908`), out of line.
+    /// The body of `nextDoc` (`Lucene104PostingsReader.java:900-923`),
+    /// forced inline into the one loop that calls it per document through
+    /// the concrete type (`TermScorer::next_doc_in_window`), as Java's JIT
+    /// inlines the monomorphic call; the block refill stays out of line.
+    /// Other callers keep `next_doc`, whose own inlining is left to the
+    /// compiler (forcing it everywhere cost the phrase matchers 3 % cycles).
+    #[inline(always)]
+    pub(crate) fn next_doc_inlined(&mut self) -> Result<i32> {
         if self.doc == self.level0_last_doc_id || self.needs_refilling {
-            if self.needs_refilling {
-                self.refill_docs()?;
-                self.needs_refilling = false;
-            } else {
-                self.move_to_next_level0_block()?;
-            }
+            self.next_doc_refill()?;
         }
 
         match self.encoding {
@@ -1732,7 +1755,8 @@ impl DocIdSetIterator for BlockPostingsEnum {
                 // Java only asserts that the bit set has a next document
                 // (`Lucene104PostingsReader.java:916`); without assertions it
                 // adds `NO_MORE_DOCS` to the base, as here.
-                let next = next_set_bit(&self.doc_bit_set, self.doc - self.doc_bit_set_base + 1);
+                let next =
+                    next_set_bit_unbounded(&self.doc_bit_set, self.doc - self.doc_bit_set_base + 1);
                 debug_assert!(next.is_some());
                 let next = next.unwrap_or(NO_MORE_DOCS);
                 self.doc = self.doc_bit_set_base.wrapping_add(next);
@@ -1743,13 +1767,41 @@ impl DocIdSetIterator for BlockPostingsEnum {
         Ok(self.doc)
     }
 
-    fn advance(&mut self, target: i32) -> Result<i32> {
-        if target > self.level0_last_doc_id || self.needs_refilling {
-            if target > self.level0_last_doc_id {
-                self.do_advance_shallow(target)?;
-            }
+    #[cold]
+    #[inline(never)]
+    fn next_doc_refill(&mut self) -> Result<()> {
+        if self.needs_refilling {
             self.refill_docs()?;
             self.needs_refilling = false;
+        } else {
+            self.move_to_next_level0_block()?;
+        }
+        Ok(())
+    }
+
+    /// The block-boundary branch of `advance`
+    /// (`Lucene104PostingsReader.java:927-934`), out of line.
+    #[cold]
+    #[inline(never)]
+    fn advance_refill(&mut self, target: i32) -> Result<()> {
+        if target > self.level0_last_doc_id {
+            self.do_advance_shallow(target)?;
+        }
+        self.refill_docs()?;
+        self.needs_refilling = false;
+        Ok(())
+    }
+
+    /// The body of `advance` (`Lucene104PostingsReader.java:926-968`),
+    /// forced inline into the conjunction loop that calls it per document
+    /// through the concrete type (`TermScorer::advance_static`), as Java's
+    /// JIT inlines the monomorphic call; the block refill stays out of line
+    /// (`advance_refill`). Other callers go through
+    /// [`DocIdSetIterator::advance`], which calls this.
+    #[inline(always)]
+    pub(crate) fn advance_inlined(&mut self, target: i32) -> Result<i32> {
+        if target > self.level0_last_doc_id || self.needs_refilling {
+            self.advance_refill(target)?;
         }
 
         match self.encoding {
@@ -1785,6 +1837,27 @@ impl DocIdSetIterator for BlockPostingsEnum {
         }
 
         Ok(self.doc)
+    }
+}
+
+impl DocIdSetIterator for BlockPostingsEnum {
+    /// The class identity `ScorerUtil.likelyImpactsEnum` compares with
+    /// `Lucene104PostingsFormat.getImpactsEnumImpl()` (`ScorerUtil.java:70`).
+    fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn doc_id(&self) -> i32 {
+        self.doc
+    }
+
+    #[inline]
+    fn next_doc(&mut self) -> Result<i32> {
+        self.next_doc_inlined()
+    }
+
+    fn advance(&mut self, target: i32) -> Result<i32> {
+        self.advance_inlined(target)
     }
 
     fn cost(&self) -> i64 {

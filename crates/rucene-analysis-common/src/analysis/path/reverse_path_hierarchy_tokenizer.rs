@@ -28,7 +28,6 @@ use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::{AttributeFactory, AttributeSource};
 
 use super::path_hierarchy_tokenizer::read_unit;
-use crate::jdk::character::utf16_to_term_chars;
 
 /// Equivalent to the private `ReversePathHierarchyTokenizer.DEFAULT_BUFFER_SIZE`.
 const DEFAULT_BUFFER_SIZE: i32 = 1024;
@@ -42,9 +41,8 @@ pub const DEFAULT_SKIP: i32 = 0;
 /// The body of [`ReversePathHierarchyTokenizer`]: what Lucene's
 /// `ReversePathHierarchyTokenizer` adds to `Tokenizer`.
 ///
-/// The input is held as UTF-16 units (Java's `resultTokenBuffer`); a token
-/// copied into the term has its unpaired surrogates turned into U+FFFD
-/// (`jdk::character::utf16_to_term_chars`). Positions and offsets count
+/// The input is held as UTF-16 units (Java's `resultTokenBuffer`), from
+/// which each token is copied into the term. Positions and offsets count
 /// UTF-16 units, as Java's do.
 #[derive(Debug)]
 pub struct ReversePathHierarchyTokenizerLogic {
@@ -109,13 +107,12 @@ impl TokenizerLogic for ReversePathHierarchyTokenizerLogic {
 
         if self.skipped < self.delimiters_count - self.skip - 1 {
             let start = self.delimiter_positions[self.skipped as usize];
-            let chars = utf16_to_term_chars(
-                &self.result_token_buffer[start as usize..self.end_position as usize],
-            );
+            let chars: &[u16] =
+                &self.result_token_buffer[start as usize..self.end_position as usize];
             source
                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute")
-                .copy_buffer(&chars, 0, chars.len());
+                .copy_buffer(chars, 0, chars.len());
             let start_offset = Tokenizer::<Self>::correct_offset_of(Some(&*input), start);
             let end_offset = Tokenizer::<Self>::correct_offset_of(Some(&*input), self.end_position);
             source

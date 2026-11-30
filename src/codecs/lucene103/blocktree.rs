@@ -122,6 +122,29 @@ impl CompressionAlgorithm {
             }
         }
     }
+
+    /// [`read`](Self::read) from a terms-dictionary `IndexInput`, as
+    /// `SegmentTermsEnumFrame.loadBlock` and `IntersectTermsEnumFrame.load`
+    /// call `compressionAlg.read(ste.in, suffixBytes, numSuffixBytes)`.
+    ///
+    /// PERF: `LZ4.decompress` reads the memory-mapped bytes directly when the
+    /// input lends them, as the JIT devirtualises Java's monomorphic
+    /// `MemorySegmentIndexInput` call site; the bytes, the final file pointer
+    /// and every error are the same as [`read`](Self::read)'s.
+    pub(crate) fn read_index_input(
+        &self,
+        input: &mut dyn crate::store::IndexInput,
+        out: &mut [u8],
+        len: usize,
+    ) -> Result<()> {
+        match self {
+            Self::Lz4 => {
+                crate::codecs::compressing::lz4_decompress_index_input(input, len, out)?;
+                Ok(())
+            }
+            _ => self.read(input, out, len),
+        }
+    }
 }
 
 impl fmt::Display for CompressionAlgorithm {

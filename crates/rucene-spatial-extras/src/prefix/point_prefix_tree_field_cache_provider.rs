@@ -69,8 +69,8 @@ impl ShapeFieldCacheProvider<dyn Point> for PointPrefixTreeFieldCacheProvider {
 
     fn read_shape(&self, term: &BytesRef) -> Option<Arc<dyn Point>> {
         let mut scan = self.scan_cell.lock().unwrap_or_else(|e| e.into_inner());
-        let scan_cell = self.grid.read_cell(term, scan.take());
-        *scan = Some(Arc::clone(&scan_cell));
+        let read = self.grid.read_cell(term, scan.take());
+        let scan_cell = scan.insert(read);
         if scan_cell.get_level() == self.grid.get_max_levels() {
             return Some(scan_cell.get_shape().get_center());
         }

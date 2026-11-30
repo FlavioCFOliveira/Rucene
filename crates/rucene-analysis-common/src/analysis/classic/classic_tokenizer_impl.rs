@@ -149,10 +149,6 @@ pub(crate) struct ClassicTokenizerImpl {
     #[allow(dead_code)] // `@SuppressWarnings("unused")`, as in Java
     zz_eof_done: bool,
     // @generated end fields
-    /// The current token decoded to `char`s for [`get_text`](Self::get_text),
-    /// kept across tokens. Java has no such buffer: its term holds the UTF-16
-    /// code units `zzBuffer` holds.
-    text_scratch: Vec<char>,
 }
 
 impl ClassicTokenizerImpl {
@@ -178,7 +174,6 @@ impl ClassicTokenizerImpl {
             zz_at_bol: true,
             zz_eof_done: false,
             // @generated end init
-            text_scratch: Vec::new(),
         }
     }
 
@@ -193,18 +188,13 @@ impl ClassicTokenizerImpl {
     /// Fills CharTermAttribute with the current token text.
     ///
     /// Equivalent to `ClassicTokenizerImpl.getText(CharTermAttribute)`,
-    /// `t.copyBuffer(zzBuffer, zzStartRead, zzMarkedPos - zzStartRead)`. The
-    /// attribute holds `char`s, so the token's UTF-16 code units are decoded
-    /// first (a lone surrogate, which no rule of the grammar matches alone,
-    /// would become U+FFFD).
+    /// `t.copyBuffer(zzBuffer, zzStartRead, zzMarkedPos - zzStartRead)`.
     pub fn get_text(&mut self, t: &mut dyn CharTermAttribute) {
-        let units = &self.zz_buffer[self.zz_start_read..self.zz_marked_pos];
-        self.text_scratch.clear();
-        self.text_scratch.extend(
-            char::decode_utf16(units.iter().copied())
-                .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)),
+        t.copy_buffer(
+            &self.zz_buffer,
+            self.zz_start_read,
+            self.zz_marked_pos - self.zz_start_read,
         );
-        t.copy_buffer(&self.text_scratch, 0, self.text_scratch.len());
     }
 
     /// Equivalent to `ClassicTokenizerImpl.setBufferSize(int)`, which throws

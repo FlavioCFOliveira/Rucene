@@ -805,7 +805,7 @@ impl PerField {
     /// type it was validated with keeps its schema and only moves to the new
     /// document; any other type drops the validation shortcut and starts the
     /// schema afresh.
-    fn reset(&mut self, doc_id: i32, field_type: &dyn IndexableFieldType) {
+    fn reset(&mut self, doc_id: i32, field_type: FieldTypeRef<'_>) {
         self.first = true;
         let identity = field_type.frozen_field_type_identity();
         self.candidate_field_type = identity;
@@ -823,7 +823,7 @@ impl PerField {
     ///
     /// Equivalent to `PerField.multiValueForcesDeoptimize(IndexableFieldType)`
     /// (`IndexingChain.java:1815-1817`).
-    fn multi_value_forces_deoptimize(&self, field_type: &dyn IndexableFieldType) -> bool {
+    fn multi_value_forces_deoptimize(&self, field_type: FieldTypeRef<'_>) -> bool {
         self.validated_frozen_field_type.is_some()
             && field_type.frozen_field_type_identity() != self.validated_frozen_field_type
     }
@@ -851,6 +851,86 @@ impl PerField {
     /// it, as Java's `initAndValidateFields` does.
     fn field_info(&self) -> &FieldInfo {
         initialized(&self.field_info)
+    }
+}
+
+/// A field's type as `processDocument` reads it: the concrete
+/// [`FieldType`](crate::document::FieldType) when the field holds one (its
+/// getters are static calls), the trait object otherwise.
+///
+/// PERF: internal deviation P2 (see
+/// [`IndexableField::concrete_field_type`]); the values read are those of
+/// `field.fieldType()`, as in `IndexingChain.processDocument`.
+#[derive(Clone, Copy)]
+enum FieldTypeRef<'a> {
+    Concrete(&'a crate::document::FieldType),
+    Dyn(&'a dyn IndexableFieldType),
+}
+
+impl<'a> FieldTypeRef<'a> {
+    /// `field.fieldType()`.
+    #[inline]
+    fn of(field: &'a dyn IndexableField) -> Self {
+        match field.concrete_field_type() {
+            Some(field_type) => Self::Concrete(field_type),
+            None => Self::Dyn(field.field_type()),
+        }
+    }
+
+    #[inline]
+    fn as_dyn(self) -> &'a dyn IndexableFieldType {
+        match self {
+            Self::Concrete(field_type) => field_type,
+            Self::Dyn(field_type) => field_type,
+        }
+    }
+
+    #[inline]
+    fn index_options(self) -> IndexOptions {
+        match self {
+            Self::Concrete(field_type) => field_type.index_options(),
+            Self::Dyn(field_type) => field_type.index_options(),
+        }
+    }
+
+    #[inline]
+    fn stored(self) -> bool {
+        match self {
+            Self::Concrete(field_type) => field_type.stored(),
+            Self::Dyn(field_type) => field_type.stored(),
+        }
+    }
+
+    #[inline]
+    fn doc_values_type(self) -> DocValuesType {
+        match self {
+            Self::Concrete(field_type) => field_type.doc_values_type(),
+            Self::Dyn(field_type) => field_type.doc_values_type(),
+        }
+    }
+
+    #[inline]
+    fn point_dimension_count(self) -> i32 {
+        match self {
+            Self::Concrete(field_type) => field_type.point_dimension_count(),
+            Self::Dyn(field_type) => field_type.point_dimension_count(),
+        }
+    }
+
+    #[inline]
+    fn vector_dimension(self) -> i32 {
+        match self {
+            Self::Concrete(field_type) => field_type.vector_dimension(),
+            Self::Dyn(field_type) => field_type.vector_dimension(),
+        }
+    }
+
+    #[inline]
+    fn frozen_field_type_identity(self) -> Option<u64> {
+        match self {
+            Self::Concrete(field_type) => field_type.frozen_field_type_identity(),
+            Self::Dyn(field_type) => field_type.frozen_field_type_identity(),
+        }
     }
 }
 
@@ -1362,6 +1442,20 @@ pub struct DefaultIndexingChain {
     /// is read off the length, and Java's `totalFieldCount` is
     /// `per_fields.len()`.
     field_hash: Vec<Option<usize>>,
+    /// For each position of a document's field list, the per-field index the
+    /// field at that position resolved to in the previous document.
+    ///
+    /// PERF: Java's `getOrAddPerField` costs a cached `String.hashCode` and an
+    /// identity `equals` (the benchmark's field names are the same `String`
+    /// constants every document); the port re-hashed the name per field per
+    /// document. A document usually repeats the previous one's field order,
+    /// so the first pass first compares the name with the per-field at the
+    /// hinted index and uses it on equality; names are unique among
+    /// `per_fields`, so that is the entry the hash lookup would find. A miss,
+    /// or an out-of-range hint after `per_fields` is cleared, takes the
+    /// hash path. Lookup only: the table, its order and every per-field are
+    /// unchanged.
+    field_position_hints: Vec<usize>,
     next_field_gen: i64,
     /// `IndexingChain.fields` (`IndexingChain.java:108`): the indices into
     /// [`per_fields`](Self::per_fields) of a document's unique fields whose
@@ -1403,6 +1497,39 @@ pub struct DefaultIndexingChain {
     ///
     /// Equivalent to `IndexingChain.parentPf`.
     parent_pf: Option<usize>,
+    /// The analyzer, info stream and similarity every document uses, read
+    /// from the configuration once, when the chain is built.
+    ///
+    /// Equivalent to `IndexingChain.infoStream` (`IndexingChain.java:132`)
+    /// and to the `similarity`, `infoStream` and `analyzer` each `PerField`
+    /// takes from the configuration when it is created
+    /// (`IndexingChain.java:1460-1465`); the configuration's values are fixed
+    /// for the life of the chain, so one read serves every field. Taken out
+    /// of the chain for the duration of a document (`None` meanwhile).
+    doc_services: Option<DocServices>,
+}
+
+/// See [`DefaultIndexingChain::doc_services`].
+struct DocServices {
+    analyzer: Option<Arc<dyn Analyzer>>,
+    info_stream: Arc<dyn InfoStream>,
+    similarity: Arc<dyn Similarity>,
+}
+
+impl std::fmt::Debug for DocServices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DocServices")
+    }
+}
+
+impl DocServices {
+    fn of(config: &LiveIndexWriterConfig) -> Self {
+        Self {
+            analyzer: config.analyzer_arc(),
+            info_stream: config.info_stream(),
+            similarity: config.similarity(),
+        }
+    }
 }
 
 impl DefaultIndexingChain {
@@ -1416,7 +1543,9 @@ impl DefaultIndexingChain {
             .parent_field()
             .map(|name| NumericDocValuesField::new(&name, -1));
         let owned_standard = OwnedChainSlot::default();
+        let doc_services = Some(DocServices::of(&config));
         Self {
+            doc_services,
             owned_standard,
             scratch: SharedIndexingScratch::new(Arc::clone(&bytes_used)),
             terms_writer: FreqProxTermsWriter::new(Arc::clone(&bytes_used)),
@@ -1426,6 +1555,7 @@ impl DefaultIndexingChain {
             per_fields: Vec::new(),
             // `fieldHash = new PerField[2]`.
             field_hash: vec![None; 2],
+            field_position_hints: Vec::new(),
             next_field_gen: 0,
             fields: Vec::new(),
             doc_fields: Vec::new(),
@@ -4495,9 +4625,13 @@ impl DefaultIndexingChain {
         panicked: &mut Option<Box<dyn std::any::Any + Send>>,
         fields: &mut Vec<usize>,
         doc_fields: &mut Vec<usize>,
+        services: &DocServices,
     ) -> Result<()> {
-        let analyzer = self.config.analyzer_arc();
-        let info_stream = self.config.info_stream();
+        // PERF: the chain's cached services (see `doc_services`), where every
+        // document read three `RwLock`-guarded settings and cloned three
+        // shared `Arc`s.
+        let analyzer = &services.analyzer;
+        let info_stream = &services.info_stream;
         let field_gen = self.next_field_gen;
         self.next_field_gen += 1;
         // `fields` first holds the unique fields of the document whose
@@ -4569,12 +4703,31 @@ impl DefaultIndexingChain {
                 }
             };
             let field_name = field.name();
-            let field_type = field.field_type();
+            let field_type = FieldTypeRef::of(field);
             if let Err(error) = self.reject_reserved_parent_field(field_name) {
                 outcome = Err(error);
                 break 'first_pass;
             }
-            let pf = self.get_or_add_per_field(field_name);
+            let position = doc_fields.len();
+            let pf = match self.field_position_hints.get(position) {
+                Some(&hint)
+                    if self
+                        .per_fields
+                        .get(hint)
+                        .is_some_and(|per_field| per_field.field_name == field_name) =>
+                {
+                    hint
+                }
+                _ => {
+                    let pf = self.get_or_add_per_field(field_name);
+                    if position < self.field_position_hints.len() {
+                        self.field_position_hints[position] = pf;
+                    } else {
+                        self.field_position_hints.push(pf);
+                    }
+                    pf
+                }
+            };
             let per_field = &mut self.per_fields[pf];
             if per_field.field_gen != field_gen {
                 // first time we see this field in this document
@@ -4592,9 +4745,11 @@ impl DefaultIndexingChain {
             }
             doc_fields.push(pf);
             if per_field.validated_frozen_field_type.is_none() {
-                if let Err(error) =
-                    Self::update_doc_field_schema(field_name, &mut per_field.schema, field_type)
-                {
+                if let Err(error) = Self::update_doc_field_schema(
+                    field_name,
+                    &mut per_field.schema,
+                    field_type.as_dyn(),
+                ) {
                     outcome = Err(error);
                     break 'first_pass;
                 }
@@ -4640,11 +4795,19 @@ impl DefaultIndexingChain {
 
         // 2nd pass – document fields (`IndexingChain.java:659-667`): a new
         // iteration over the document, whose failure leaves the pass too.
-        let second_pass = match (&outcome, doc) {
+        let mut second_pass = match (&outcome, doc) {
             (Ok(()), Some(doc)) => Some(doc.fields_iter()),
             _ => None,
         };
-        for (doc_field_idx, item) in second_pass.into_iter().flatten().enumerate() {
+        // PERF: a plain `while let` over the optional iterator, not
+        // `Option::into_iter().flatten().enumerate()`: the `Flatten` adapter
+        // kept its `next` out of line and returned each item through the
+        // stack, a store-forwarding stall per field (rmp #689 round 5). Same
+        // items, same order.
+        let mut doc_field_idx = 0usize;
+        while let Some(item) = second_pass.as_mut().and_then(Iterator::next) {
+            let field_position = doc_field_idx;
+            doc_field_idx += 1;
             if outcome.is_err() {
                 break;
             }
@@ -4655,11 +4818,11 @@ impl DefaultIndexingChain {
                     break;
                 }
             };
-            let index = doc_fields[doc_field_idx];
+            let index = doc_fields[field_position];
             // `IndexingChain.invertAndStore` inverts first and stores second,
             // for every field instance, in document order, reading
             // `field.fieldType()` once for both (`IndexingChain.java:1408`).
-            let field_type = field.field_type();
+            let field_type = FieldTypeRef::of(field);
             if field_type.index_options() != IndexOptions::NONE {
                 let first = self.per_fields[index].first;
                 let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -4719,7 +4882,7 @@ impl DefaultIndexingChain {
             // `processField` reads `field.fieldType()` once more, after the
             // invert-and-store half, for the doc values, the points and the
             // vectors (`IndexingChain.java:1388`).
-            let field_type = field.field_type();
+            let field_type = FieldTypeRef::of(field);
             // `processField` runs `indexDocValue` for every instance of a
             // field that declares doc values, after the invert-and-store half
             // (`IndexingChain.java:1386-1391`); a validation failure is a
@@ -4797,7 +4960,7 @@ impl DefaultIndexingChain {
             // records that the field stores payloads, which the field infos
             // must carry into the segment, and
             // `TermVectorsConsumerPerField.finish` queues the field's vector.
-            let similarity = self.config.similarity();
+            let similarity = &services.similarity;
             for &index in fields.iter() {
                 // `PerField.finish(docID)` computes the norm *before*
                 // `termsHashPerField.finish()` (`IndexingChain.java:1853-1870`).
@@ -5136,6 +5299,10 @@ impl IndexingChain for DefaultIndexingChain {
         let mut doc_fields = std::mem::take(&mut self.doc_fields);
         fields.clear();
         doc_fields.clear();
+        let services = self
+            .doc_services
+            .take()
+            .unwrap_or_else(|| DocServices::of(&self.config));
         let outcome = self.process_document_body(
             doc_id,
             doc,
@@ -5144,7 +5311,9 @@ impl IndexingChain for DefaultIndexingChain {
             &mut panicked,
             &mut fields,
             &mut doc_fields,
+            &services,
         );
+        self.doc_services = Some(services);
         self.fields = fields;
         self.doc_fields = doc_fields;
         if let Some(payload) = panicked {
@@ -5870,6 +6039,53 @@ mod tests {
 
     /// Resetting the doc-values pool gives back the same block bytes whether
     /// or not a producer still holds the old pool (`ByteBlockPool.reset`).
+    /// The per-position field hint (`field_position_hints`) only short-cuts
+    /// `getOrAddPerField`: whatever order the fields of successive documents
+    /// come in, each field resolves to the per-field of its own name, and a
+    /// name gets exactly one per-field (`IndexingChain.java:592-644`).
+    #[test]
+    fn field_position_hints_resolve_every_order_to_the_named_per_field() {
+        let mut chain = DefaultIndexingChain::new(config());
+        let mut field_infos = builder();
+        let orders: [&[&str]; 6] = [
+            &["a", "b"],
+            &["b", "a"],
+            &["a", "c", "b"],
+            &["c"],
+            &["a", "b", "c", "d"],
+            &["d", "c", "b", "a"],
+        ];
+        for (doc_id, names) in orders.iter().enumerate() {
+            let mut document = Document::new();
+            for name in names.iter() {
+                document.add(
+                    StringField::new(name, format!("{name}-{doc_id}"), Store::NO)
+                        .expect("string field"),
+                );
+            }
+            chain
+                .process_document(doc_id as i32, Some(&document), true, &mut field_infos)
+                .expect("process document");
+            let resolved: Vec<&str> = chain
+                .doc_fields
+                .iter()
+                .map(|&index| chain.per_fields[index].field_name.as_str())
+                .collect();
+            assert_eq!(&resolved, names, "document {doc_id}");
+            for name in names.iter() {
+                let index = chain.get_per_field(name).expect("hashed per-field");
+                assert_eq!(chain.per_fields[index].field_name, *name);
+            }
+        }
+        let mut names: Vec<&str> = chain
+            .per_fields
+            .iter()
+            .map(|pf| pf.field_name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["a", "b", "c", "d"], "one per-field per name");
+    }
+
     #[test]
     fn resetting_a_shared_doc_values_pool_refunds_its_blocks_exactly() {
         use crate::document::SortedDocValuesField;
@@ -7272,7 +7488,7 @@ mod tests {
                 let term = source
                     .get_attribute_interface::<dyn CharTermAttribute>()
                     .expect("term attribute");
-                let text: String = term.buffer()[..term.length()].iter().collect();
+                let text: String = term.term_string();
                 drop(term);
                 let offset = source
                     .get_attribute_interface::<dyn OffsetAttribute>()
@@ -7421,7 +7637,7 @@ mod tests {
                 let term = source
                     .get_attribute_interface::<dyn CharTermAttribute>()
                     .expect("term attribute");
-                let text: String = term.buffer()[..term.length()].iter().collect();
+                let text: String = term.term_string();
                 drop(term);
                 let offset = source
                     .get_attribute_interface::<dyn OffsetAttribute>()

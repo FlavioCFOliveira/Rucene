@@ -47,14 +47,14 @@ const MAX_SHINGLE_SIZE: i32 = 4;
 /// Equivalent to `org.apache.lucene.analysis.shingle.FixedShingleFilter`
 /// (`@lucene.experimental`), a `GraphTokenFilter`: the inherited state is
 /// the [`GraphTokenFilter`] it holds, whose attributes are the stream's. Its
-/// private `CharTermAttributeImpl buffer` is the `buffer` of `char`s.
+/// private `CharTermAttributeImpl buffer` is the `buffer` of UTF-16 units.
 #[derive(Debug)]
 pub struct FixedShingleFilter {
     graph: GraphTokenFilter,
     shingle_size: i32,
     token_separator: String,
     filler_token: String,
-    buffer: Vec<char>,
+    buffer: Vec<u16>,
 }
 
 impl FixedShingleFilter {
@@ -137,7 +137,7 @@ impl FixedShingleFilter {
         (offset.start_offset(), offset.end_offset())
     }
 
-    fn term(&self) -> Vec<char> {
+    fn term(&self) -> Vec<u16> {
         let term = self
             .source()
             .get_attribute_interface::<dyn CharTermAttribute>()
@@ -147,8 +147,8 @@ impl FixedShingleFilter {
 
     /// `buffer.append(tokenSeparator).append(fillerToken)`.
     fn append_filler(&mut self) {
-        self.buffer.extend(self.token_separator.chars());
-        self.buffer.extend(self.filler_token.chars());
+        self.buffer.extend(self.token_separator.encode_utf16());
+        self.buffer.extend(self.filler_token.encode_utf16());
     }
 }
 
@@ -215,7 +215,7 @@ impl TokenStream for FixedShingleFilter {
                         i += 1;
                     }
                 }
-                self.buffer.extend(self.token_separator.chars());
+                self.buffer.extend(self.token_separator.encode_utf16());
                 let term = self.term();
                 self.buffer.extend(term);
                 end_offset = self.offsets().1;

@@ -194,7 +194,7 @@ impl TokenStream for MyTokenStream {
             self.source.clear_attributes();
             {
                 let mut term = self.term_att.char_term_mut();
-                term.buffer_mut()[0] = 'a';
+                term.buffer_mut()[0] = u16::from(b'a');
                 term.set_length(1);
             }
             self.index += 1;

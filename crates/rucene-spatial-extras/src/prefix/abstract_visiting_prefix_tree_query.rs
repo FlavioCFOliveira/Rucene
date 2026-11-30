@@ -28,7 +28,7 @@ use spatial4j::shape::shape::Shape;
 use crate::prefix::abstract_prefix_tree_query::{
     AbstractPrefixTreeQuery, BaseTermsEnumTraverser, TreeDocIdSet,
 };
-use crate::prefix::tree::cell::CellRef;
+use crate::prefix::tree::cell::{Cell, CellRef};
 use crate::prefix::tree::cell_iterator::CellIterator;
 use crate::prefix::tree::spatial_prefix_tree::SpatialPrefixTree;
 
@@ -99,7 +99,7 @@ pub trait VisitorHooks {
         &mut self,
         t: &mut BaseTermsEnumTraverser,
         q: &AbstractVisitingPrefixTreeQuery,
-        cell: &CellRef,
+        cell: &dyn Cell,
     ) -> Result<bool>;
 
     /// `visitLeaf(Cell cell)`: visit an indexed leaf cell. Implementations
@@ -112,7 +112,7 @@ pub trait VisitorHooks {
         &mut self,
         t: &mut BaseTermsEnumTraverser,
         q: &AbstractVisitingPrefixTreeQuery,
-        cell: &CellRef,
+        cell: &dyn Cell,
     ) -> Result<()>;
 
     /// `visitScanned(Cell cell)`: the cell is either indexed as a leaf or
@@ -127,9 +127,9 @@ pub trait VisitorHooks {
         &mut self,
         t: &mut BaseTermsEnumTraverser,
         q: &AbstractVisitingPrefixTreeQuery,
-        cell: &CellRef,
+        cell: &dyn Cell,
     ) -> Result<()> {
-        let relate = cell.get_shape().relate(&*q.base.query_shape);
+        let relate = cell.relate_shape(&*q.base.query_shape);
         if relate.intersects() {
             cell.set_shape_rel(Some(relate)); // just being pedantic
             if cell.is_leaf() {
@@ -148,7 +148,7 @@ pub trait VisitorHooks {
     fn find_sub_cells_to_visit(
         &mut self,
         q: &AbstractVisitingPrefixTreeQuery,
-        cell: &CellRef,
+        cell: &dyn Cell,
     ) -> Box<dyn CellIterator> {
         cell.get_next_level_cells(Some(Arc::clone(&q.base.query_shape)))
     }
@@ -159,7 +159,7 @@ pub trait VisitorHooks {
     /// # Errors
     ///
     /// The errors of the implementation.
-    fn pre_siblings(&mut self, _v_node: &VNode) -> Result<()> {
+    fn pre_siblings(&mut self, _v_node: VNodeRef<'_>) -> Result<()> {
         Ok(())
     }
 
@@ -169,9 +169,19 @@ pub trait VisitorHooks {
     /// # Errors
     ///
     /// The errors of the implementation.
-    fn post_siblings(&mut self, _v_node: &VNode) -> Result<()> {
+    fn post_siblings(&mut self, _v_node: VNodeRef<'_>) -> Result<()> {
         Ok(())
     }
+}
+
+/// A [`VNode`] with its cell, as the hooks receive it (Java's `VNode`
+/// holds its `cell` field).
+#[derive(Clone, Copy)]
+pub struct VNodeRef<'a> {
+    /// The node.
+    pub node: &'a VNode,
+    /// `vNode.cell`.
+    pub cell: &'a dyn Cell,
 }
 
 /// Equivalent to `org.apache.lucene.spatial.prefix.AbstractVisitingPrefixTreeQuery.VNode`
@@ -180,14 +190,17 @@ pub trait VisitorHooks {
 /// like a LinkedList node but forms a tree.
 ///
 /// The nodes of one traversal live in the template's node stack: `parent`
-/// is the index of the parent node there (only `None` at the root).
+/// is the index of the parent node there (only `None` at the root). Java's
+/// `cell` field references the cell the parent's `children` iterator
+/// returned; here that iterator keeps lending it (the root owns the world
+/// cell), so a node's cell is read through the stack ([`VNodeRef`]).
 pub struct VNode {
     /// `parent`: only null at the root.
     pub parent: Option<usize>,
     /// `children`: null, then sometimes set, then null.
     pub(crate) children: Option<VNodeCellIterator>,
-    /// `cell`: not null (except initially before reset()).
-    pub cell: Option<CellRef>,
+    /// `cell` of the root: the world cell. `None` for the other nodes.
+    root_cell: Option<CellRef>,
 }
 
 impl VNode {
@@ -196,18 +209,23 @@ impl VNode {
         Self {
             parent,
             children: None,
-            cell: None,
+            root_cell: None,
         }
     }
+}
 
-    /// `reset(Cell cell)`.
-    fn reset(&mut self, cell: CellRef) {
-        self.cell = Some(cell);
-        debug_assert!(self.children.is_none());
-    }
-
-    fn cell(&self) -> &CellRef {
-        self.cell.as_ref().expect("reset(cell) was called")
+/// `nodes[v].cell`: the root's world cell, or the cell the parent's
+/// children iterator last returned (`reset(cellIter.next())`).
+fn node_cell(nodes: &[VNode], v: usize) -> &dyn Cell {
+    let node = &nodes[v];
+    match node.parent {
+        None => &**node.root_cell.as_ref().expect("reset(cell) was called"),
+        Some(p) => nodes[p]
+            .children
+            .as_ref()
+            .expect("the parent of a node has children")
+            .cell_iter
+            .this_cell(),
     }
 }
 
@@ -225,12 +243,12 @@ impl VNodeCellIterator {
         self.cell_iter.has_next()
     }
 
-    /// Equivalent to `VNodeCellIterator.next()`: resets the one reused node
-    /// (`v_node`, an index into the template's node stack `nodes`) to the
-    /// next cell and returns it.
-    fn next(&mut self, nodes: &mut [VNode]) -> usize {
+    /// Equivalent to `VNodeCellIterator.next()`: `vNode.reset(cellIter.next())`
+    /// — the one reused node (`v_node`, an index into the template's node
+    /// stack) reads its cell from this iterator — and returns that node.
+    fn next(&mut self) -> usize {
         debug_assert!(self.has_next());
-        nodes[self.v_node].reset(self.cell_iter.next());
+        self.cell_iter.next();
         self.v_node
     }
 
@@ -269,8 +287,16 @@ pub struct VisitorTemplate<'q, H: VisitorHooks> {
     nodes: Vec<VNode>,
     cur_v_node: Option<usize>, // current pointer, derived from query shape
     cur_v_node_term: BytesRef, // curVNode.cell's term, without leaf. in main loop only
-    this_term: Option<BytesRef>, // the result of termsEnum.term()
+    // the result of termsEnum.term(): PERF (rmp #689) only whether it is
+    // non-null is kept; the term is read into `indexed_cell` in place,
+    // without copying it.
+    this_term: bool,
     indexed_cell: Option<CellRef>, // Cell wrapper of thisTerm. Always updated when thisTerm is.
+}
+
+/// `indexedCell`, lent.
+fn indexed(indexed_cell: &Option<CellRef>) -> &dyn Cell {
+    &**indexed_cell.as_ref().expect("set with thisTerm")
 }
 
 impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
@@ -291,13 +317,9 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
             nodes: Vec::new(),
             cur_v_node: None,
             cur_v_node_term: BytesRef::new(Vec::new()),
-            this_term: None,
+            this_term: false,
             indexed_cell: None,
         })
-    }
-
-    fn indexed_cell(&self) -> &CellRef {
-        self.indexed_cell.as_ref().expect("set with thisTerm")
     }
 
     fn cur(&self) -> usize {
@@ -306,13 +328,9 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
 
     /// `curVNode.children.next()` of the node `p`.
     fn children_next(&mut self, p: usize) -> usize {
-        // The iterator is lent out of `nodes[p]` while it resets another node
-        // of the stack, then put back.
-        let mut children = self.nodes[p].children.take().expect("children != null");
+        let children = self.nodes[p].children.as_mut().expect("children != null");
         debug_assert!(children.has_next()); // if we put it there then it has something
-        let v = children.next(&mut self.nodes);
-        self.nodes[p].children = Some(children);
-        v
+        children.next()
     }
 
     /// `getDocIdSet()`.
@@ -329,25 +347,25 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
             // advances
             return Ok(None);
         }
-
         self.nodes.clear();
         self.nodes.push(VNode::new(None));
         self.cur_v_node = Some(0);
-        let world = self.query.base.grid.get_world_cell();
-        self.nodes[0].reset(world);
-
+        self.nodes[0].root_cell = Some(self.query.base.grid.get_world_cell()); // reset(cell)
         self.hooks.start(&mut self.traverser)?;
-
         self.add_intersecting_children()?;
 
-        'main: while self.this_term.is_some() {
+        'main: while self.this_term {
             // terminates for other reasons too!
 
             // Advance curVNode pointer
             let cur = self.cur();
             if self.nodes[cur].children.is_some() {
                 // -- HAVE CHILDREN: DESCEND
-                self.hooks.pre_siblings(&self.nodes[cur])?;
+                let v_node = VNodeRef {
+                    node: &self.nodes[cur],
+                    cell: node_cell(&self.nodes, cur),
+                };
+                self.hooks.pre_siblings(v_node)?;
                 self.cur_v_node = Some(self.children_next(cur));
             } else {
                 // -- NO CHILDREN: ADVANCE TO NEXT SIBLING
@@ -367,7 +385,11 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
                         break;
                     } else {
                         // reached end of siblings; pop up
-                        self.hooks.post_siblings(&self.nodes[p])?;
+                        let v_node = VNodeRef {
+                            node: &self.nodes[p],
+                            cell: node_cell(&self.nodes, p),
+                        };
+                        self.hooks.post_siblings(v_node)?;
                         self.nodes[p].children = None; // GC
                         parent_v_node = self.nodes[p].parent;
                     }
@@ -375,8 +397,8 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
             }
 
             // Seek to curVNode's cell (or skip if termsEnum has moved beyond)
-            let cur_cell = Arc::clone(self.nodes[self.cur()].cell());
-            let compare = self.indexed_cell().compare_to_no_leaf(&*cur_cell);
+            let cur_cell = node_cell(&self.nodes, self.cur_v_node.expect("curVNode is set"));
+            let compare = indexed(&self.indexed_cell).compare_to_no_leaf(cur_cell);
             if compare > 0 {
                 // The indexed cell is after; continue loop to next query cell
                 continue;
@@ -393,26 +415,31 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
                 if seek_status == SeekStatus::END {
                     break; // all done
                 }
-                let term = self.traverser.terms_enum().term()?.cloned();
-                self.read_this_term(term);
+                let term = self.traverser.terms_enum().term()?;
+                Self::read_this_term(
+                    self.query,
+                    &mut self.indexed_cell,
+                    &mut self.this_term,
+                    term,
+                );
                 if seek_status == SeekStatus::NOT_FOUND {
                     // Did we find a leaf of the cell we were looking for or something after?
-                    if !self.indexed_cell().is_leaf()
-                        || self.indexed_cell().compare_to_no_leaf(&*cur_cell) != 0
-                    {
+                    let indexed_cell = indexed(&self.indexed_cell);
+                    if !indexed_cell.is_leaf() || indexed_cell.compare_to_no_leaf(cur_cell) != 0 {
                         continue; // The indexed cell is after; continue loop to next query cell
                     }
                 }
             }
-
             // indexedCell == queryCell (disregarding leaf).
 
             // If indexedCell is a leaf then there's no prefix (prefix sorts before) -- just visit and
             // continue
-            if self.indexed_cell().is_leaf() {
-                let indexed_cell = Arc::clone(self.indexed_cell());
-                self.hooks
-                    .visit_leaf(&mut self.traverser, self.query, &indexed_cell)?; // TODO or query cell? Though shouldn't matter.
+            if indexed(&self.indexed_cell).is_leaf() {
+                self.hooks.visit_leaf(
+                    &mut self.traverser,
+                    self.query,
+                    indexed(&self.indexed_cell),
+                )?; // TODO or query cell? Though shouldn't matter.
                 if !self.next_term()? {
                     break;
                 }
@@ -422,17 +449,20 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
             // need to use curVNode.cell not indexedCell
             let descend = self
                 .hooks
-                .visit_prefix(&mut self.traverser, self.query, &cur_cell)?;
-            if !self.next_term()? {
+                .visit_prefix(&mut self.traverser, self.query, cur_cell)?;
+            if !Self::advance(
+                &mut self.traverser,
+                self.query,
+                &mut self.indexed_cell,
+                &mut self.this_term,
+            )? {
                 break;
             }
             // Check for adjacent leaf with the same prefix
-            if self.indexed_cell().is_leaf()
-                && self.indexed_cell().get_level() == cur_cell.get_level()
-            {
-                let indexed_cell = Arc::clone(self.indexed_cell());
+            let indexed_cell = indexed(&self.indexed_cell);
+            if indexed_cell.is_leaf() && indexed_cell.get_level() == cur_cell.get_level() {
                 self.hooks
-                    .visit_leaf(&mut self.traverser, self.query, &indexed_cell)?; // TODO or query cell? Though shouldn't matter.
+                    .visit_leaf(&mut self.traverser, self.query, indexed_cell)?; // TODO or query cell? Though shouldn't matter.
                 if !self.next_term()? {
                     break;
                 }
@@ -449,9 +479,9 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
     /// `addIntersectingChildren()`: called initially, and whenever
     /// `visitPrefix` returns true.
     fn add_intersecting_children(&mut self) -> Result<()> {
-        debug_assert!(self.this_term.is_some());
+        debug_assert!(self.this_term);
         let cur = self.cur();
-        let cell = Arc::clone(self.nodes[cur].cell());
+        let cell = node_cell(&self.nodes, cur);
         if cell.get_level() >= self.query.base.detail_level {
             return Err(LuceneError::illegal_state("Spatial logic error"));
         }
@@ -466,7 +496,7 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
         if !scan {
             // Divide & conquer (ultimately termsEnum.seek())
 
-            let mut sub_cells_iter = self.hooks.find_sub_cells_to_visit(self.query, &cell);
+            let mut sub_cells_iter = self.hooks.find_sub_cells_to_visit(self.query, cell);
             if !sub_cells_iter.has_next() {
                 // not expected
                 return Ok(());
@@ -497,17 +527,22 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
     pub fn scan(&mut self, scan_detail_level: i32) -> Result<()> {
         // note: this can be a do-while instead in 6x; 5x has a back-compat with redundant leaves --
         // LUCENE-4942
-        let cur_cell = Arc::clone(self.nodes[self.cur()].cell());
-        while cur_cell.is_prefix_of(&**self.indexed_cell()) {
-            let indexed_cell = Arc::clone(self.indexed_cell());
+        let cur_cell = node_cell(&self.nodes, self.cur());
+        while cur_cell.is_prefix_of(indexed(&self.indexed_cell)) {
+            let indexed_cell = indexed(&self.indexed_cell);
             if indexed_cell.get_level() == scan_detail_level
                 || (indexed_cell.get_level() < scan_detail_level && indexed_cell.is_leaf())
             {
                 self.hooks
-                    .visit_scanned(&mut self.traverser, self.query, &indexed_cell)?;
+                    .visit_scanned(&mut self.traverser, self.query, indexed_cell)?;
             }
             // advance
-            if !self.next_term()? {
+            if !Self::advance(
+                &mut self.traverser,
+                self.query,
+                &mut self.indexed_cell,
+                &mut self.this_term,
+            )? {
                 break;
             }
         }
@@ -515,22 +550,40 @@ impl<'q, H: VisitorHooks> VisitorTemplate<'q, H> {
     }
 
     /// `thisTerm = term; indexedCell = grid.readCell(thisTerm, indexedCell)`.
-    fn read_this_term(&mut self, term: Option<BytesRef>) {
-        if let Some(t) = &term {
-            let scratch = self.indexed_cell.take();
-            self.indexed_cell = Some(self.query.base.grid.read_cell(t, scratch));
+    fn read_this_term(
+        query: &AbstractVisitingPrefixTreeQuery,
+        indexed_cell: &mut Option<CellRef>,
+        this_term: &mut bool,
+        term: Option<&BytesRef>,
+    ) {
+        if let Some(t) = term {
+            let scratch = indexed_cell.take();
+            *indexed_cell = Some(query.base.grid.read_cell(t, scratch));
         }
-        self.this_term = term;
+        *this_term = term.is_some();
+    }
+
+    /// `nextTerm()` over the fields it changes, so that a cell lent by the
+    /// node stack stays readable across it.
+    fn advance(
+        traverser: &mut BaseTermsEnumTraverser,
+        query: &AbstractVisitingPrefixTreeQuery,
+        indexed_cell: &mut Option<CellRef>,
+        this_term: &mut bool,
+    ) -> Result<bool> {
+        let term = traverser.terms_enum().next()?;
+        let found = term.is_some();
+        Self::read_this_term(query, indexed_cell, this_term, term);
+        Ok(found)
     }
 
     /// `nextTerm()`.
     fn next_term(&mut self) -> Result<bool> {
-        let term = self.traverser.terms_enum().next()?.cloned();
-        if term.is_none() {
-            self.this_term = None;
-            return Ok(false);
-        }
-        self.read_this_term(term);
-        Ok(true)
+        Self::advance(
+            &mut self.traverser,
+            self.query,
+            &mut self.indexed_cell,
+            &mut self.this_term,
+        )
     }
 }

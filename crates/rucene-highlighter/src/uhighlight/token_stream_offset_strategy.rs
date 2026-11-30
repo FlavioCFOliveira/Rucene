@@ -174,7 +174,7 @@ impl OffsetsEnum for TokenStreamOffsetsEnum {
             while stream.increment_token()? {
                 let units: Vec<u16> = {
                     let att = self.char_term_att.borrow();
-                    let chars: String = att.buffer()[..att.length()].iter().collect();
+                    let chars: String = att.term_string();
                     chars.encode_utf16().collect()
                 };
                 for (i, matcher) in self.matchers.iter().enumerate() {

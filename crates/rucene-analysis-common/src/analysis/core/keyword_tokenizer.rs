@@ -26,56 +26,26 @@ use rucene::analysis::{
 };
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::{AttributeFactory, AttributeSource};
-use rucene::util::ArrayUtil;
 
 /// Default read buffer size.
 ///
 /// Equivalent to `KeywordTokenizer.DEFAULT_BUFFER_SIZE`.
 pub const DEFAULT_BUFFER_SIZE: i32 = 256;
 
-/// The length of the `char[]` Java's `CharTermAttributeImpl` starts with,
-/// `ArrayUtil.oversize(MIN_BUFFER_SIZE, Character.BYTES)` with
-/// `MIN_BUFFER_SIZE = 10`.
-fn initial_term_buffer_length() -> usize {
-    ArrayUtil::oversize(10, 2)
-}
-
 /// The body of [`KeywordTokenizer`]: what Lucene's `KeywordTokenizer` adds
 /// to `Tokenizer`.
-///
-/// **Divergence from Lucene 10.5.0.** Java reads the input straight into the
-/// term's `char[]`, growing it when full (`termAtt.resizeBuffer(1 +
-/// buffer.length)`), so each `read` asks for the room left in that array.
-/// `rucene`'s term buffer holds `char`s, not UTF-16 units, so the units are
-/// read into a buffer of this logic that grows exactly as Java's term array
-/// does (from `resizeBuffer(bufferSize)`, with `ArrayUtil.oversize(n,
-/// Character.BYTES)`), and decoded into the term once the input is
-/// exhausted: the reader sees the same requests as Java's while no other
-/// component resizes the term between tokens. A lone surrogate of the input
-/// is decoded to U+FFFD, the limit `rucene`'s `CharTermAttribute` declares.
 #[derive(Debug)]
 pub struct KeywordTokenizerLogic {
     done: bool,
     final_offset: i32,
-    /// The UTF-16 units read, standing for Java's term `char[]`.
-    buffer: Vec<u16>,
-    /// The token decoded into `char`s.
-    text: Vec<char>,
 }
 
 impl KeywordTokenizerLogic {
-    /// The fields of a `KeywordTokenizer`, whose term buffer was resized to
-    /// `buffer_size` (`termAtt.resizeBuffer(bufferSize)`).
-    fn new(buffer_size: i32) -> Self {
-        let mut length = initial_term_buffer_length();
-        if length < buffer_size as usize {
-            length = ArrayUtil::oversize(buffer_size as usize, 2);
-        }
+    /// The fields of a `KeywordTokenizer`.
+    fn new() -> Self {
         Self {
             done: false,
             final_offset: 0,
-            buffer: vec![0; length],
-            text: Vec::new(),
         }
     }
 }
@@ -91,29 +61,28 @@ impl TokenizerLogic for KeywordTokenizerLogic {
             source.clear_attributes();
             self.done = true;
             let mut upto = 0;
-            loop {
-                let length = input.read(&mut self.buffer[upto..])?;
-                if length == 0 {
-                    // `length == -1`: a `CharReader` answers 0 at the end of
-                    // the stream, and the request is never empty here.
-                    break;
+            {
+                // `char[] buffer = termAtt.buffer(); while (true) { ...
+                // input.read(buffer, upto, buffer.length - upto) ... }`
+                // (`KeywordTokenizer.java:70-77`).
+                let mut term_att = source
+                    .get_attribute_interface_mut::<dyn CharTermAttribute>()
+                    .expect("INVARIANT: the constructor added the CharTermAttribute");
+                loop {
+                    let length = input.read(&mut term_att.buffer_mut()[upto..])?;
+                    if length == 0 {
+                        // `length == -1`: a `CharReader` answers 0 at the end
+                        // of the stream, and the request is never empty here.
+                        break;
+                    }
+                    upto += length;
+                    let buffer_length = term_att.buffer().len();
+                    if upto == buffer_length {
+                        term_att.resize_buffer(1 + buffer_length);
+                    }
                 }
-                upto += length;
-                if upto == self.buffer.len() {
-                    // `termAtt.resizeBuffer(1 + buffer.length)`
-                    let new_length = ArrayUtil::oversize(1 + self.buffer.len(), 2);
-                    self.buffer.resize(new_length, 0);
-                }
+                term_att.set_length(upto);
             }
-            self.text.clear();
-            self.text.extend(
-                char::decode_utf16(self.buffer[..upto].iter().copied())
-                    .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)),
-            );
-            source
-                .get_attribute_interface_mut::<dyn CharTermAttribute>()
-                .expect("INVARIANT: the constructor added the CharTermAttribute")
-                .copy_buffer(&self.text, 0, self.text.len());
             self.final_offset = Tokenizer::<Self>::correct_offset_of(Some(&*input), upto as i32);
             let start = Tokenizer::<Self>::correct_offset_of(Some(&*input), 0);
             source
@@ -205,5 +174,5 @@ pub(crate) fn keyword_tokenizer_parts(
         .get_attribute_interface_mut::<dyn CharTermAttribute>()
         .expect("INVARIANT: added above")
         .resize_buffer(buffer_size as usize);
-    Ok((source, KeywordTokenizerLogic::new(buffer_size)))
+    Ok((source, KeywordTokenizerLogic::new()))
 }

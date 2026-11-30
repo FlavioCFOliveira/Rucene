@@ -18,9 +18,9 @@
 //! Java-oracle portability tests of `lucene/benchmark` (rmp #633, harness of
 //! rmp #628): Lucene 10.5.0 (`BenchmarkOracle.java`) and Rucene give equal
 //! dumps for `.alg` parsing (`Algorithm.toString()` of every shipped
-//! `conf/*.alg`), `DemoHTMLParser` on the s611 HTML corpus, TREC and
+//! `conf/*.alg`), `DemoHTMLParser` on the `tests/fixtures/html` corpus, TREC and
 //! line-doc parsing, and the report text of a small run; the root ICU
-//! spellout of `LongToEnglish*` equals the Java table of rmp #611.
+//! spellout of `LongToEnglish*` equals icu4j 77.1 on the values of rmp #611.
 
 #[path = "../../../tests/sprint17_oracle/mod.rs"]
 mod sprint17_oracle;
@@ -46,11 +46,6 @@ use rucene_benchmark::jdk::properties::Properties;
 use sprint17_oracle::{escape, escape_utf16, Module, WorkDir};
 
 const SEED: i64 = 0x0633_0001;
-
-/// The s611 oracle data (rmp #611): `spell.java.tsv` and `html/`.
-fn s611() -> PathBuf {
-    PathBuf::from("/data/dev/github.com/FlavioCFOliveira/.rucene-test-tmp/s611")
-}
 
 fn manifest() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -126,7 +121,8 @@ fn latin1(p: &Path) -> String {
 #[test]
 fn benchmark_html_parser_oracle() {
     sprint17_oracle::pin_tests_seed();
-    let dir = s611().join("html");
+    // The corpus of rmp #611, recreated in-repo by rmp #690.
+    let dir = manifest().join("tests/fixtures/html");
     let java = sprint17_oracle::run(Module::Benchmark, "html", SEED, &[&abs(&dir)]);
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap()
@@ -162,7 +158,7 @@ fn benchmark_html_parser_oracle() {
             out.push_str(&format!("META {}={}\n", escape(&k), escape(&v)));
         }
     }
-    assert_eq!(files.len(), 49, "the s611 corpus has 49 documents");
+    assert_eq!(files.len(), 49, "the HTML corpus has 49 documents");
     // Every differing line (not only the first), so one run shows the whole
     // divergence.
     let (jl, rl): (Vec<&str>, Vec<&str>) = (java.lines().collect(), out.lines().collect());
@@ -377,7 +373,7 @@ fn benchmark_report_oracle() {
         .get_points()
         .task_stats()
         .iter()
-        .map(|s| s.lock().unwrap().clone())
+        .map(|s| s.lock().clone())
         .collect();
     let rep = RepSumByNameTask::new(Arc::clone(b.get_run_data()))
         .unwrap()
@@ -399,9 +395,11 @@ fn benchmark_report_oracle() {
 
 #[test]
 fn benchmark_spellout_oracle() {
-    // `spell.java.tsv`: Java's `new RuleBasedNumberFormat(Locale.ROOT,
-    // SPELLOUT).format(n)` (icu4j 77.1) for 38,871 values (rmp #611).
-    let tsv = std::fs::read_to_string(s611().join("spell.java.tsv")).unwrap();
+    // `n<TAB>text` rows of Java's `new RuleBasedNumberFormat(Locale.ROOT,
+    // SPELLOUT).format(n)` (icu4j 77.1) for the 38,871 values of rmp #611,
+    // computed by `BenchmarkOracle.spell`.
+    sprint17_oracle::pin_tests_seed();
+    let tsv = sprint17_oracle::run(Module::Benchmark, "spell", SEED, &[]);
     let f = RuleBasedNumberFormat::root_spellout();
     let mut rows = 0;
     let mut diffs = Vec::new();
@@ -480,7 +478,7 @@ fn benchmark_collation_icu_oracle() {
             .get_points()
             .task_stats()
             .iter()
-            .map(|s| s.lock().unwrap().clone())
+            .map(|s| s.lock().clone())
             .collect();
         let rep = RepSumByNameTask::new(Arc::clone(b.get_run_data()))
             .unwrap()

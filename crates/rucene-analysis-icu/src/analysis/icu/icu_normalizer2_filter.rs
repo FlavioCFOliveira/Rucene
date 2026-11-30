@@ -22,7 +22,6 @@ use std::sync::Arc;
 
 use icu4j::text::normalizer::Normalizer;
 use icu4j::text::normalizer2::{self, Mode, Normalizer2};
-use rucene::analysis::character_utils::{set_term_utf16, term_to_utf16};
 use rucene::analysis::{CharTermAttribute, TokenFilter, TokenFilterLogic, TokenStream};
 use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
@@ -52,21 +51,12 @@ use rucene::util::attribute::AttributeSource;
 /// Equivalent to the body of `org.apache.lucene.analysis.icu.ICUNormalizer2Filter`
 /// (a `TokenFilter`): its fields and its final `incrementToken()`. The
 /// filter is [`ICUNormalizer2Filter`].
-///
-/// **Divergence from Lucene 10.5.0 (inherited).** Java reads the term
-/// buffer's `char`s (UTF-16 units) and writes the result back with
-/// `termAtt.setEmpty().append(buffer)`; `rucene`'s term buffer holds Rust
-/// `char`s, so the term is converted to UTF-16 units for the normalizer
-/// ([`term_to_utf16`]) and the result decoded back ([`set_term_utf16`],
-/// a lone surrogate becoming U+FFFD), the bridge every port over the term
-/// buffer uses.
+
 #[derive(Debug)]
 pub struct ICUNormalizer2FilterLogic {
     normalizer: Arc<dyn Normalizer2>,
     /// `buffer`: the normalized text.
     buffer: Vec<u16>,
-    /// The term's UTF-16 units, Java's `termAtt` as a `CharSequence`.
-    units: Vec<u16>,
 }
 
 impl ICUNormalizer2FilterLogic {
@@ -87,11 +77,13 @@ impl TokenFilterLogic for ICUNormalizer2FilterLogic {
             let mut term_att = source
                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            term_to_utf16(&term_att.buffer()[..term_att.length()], &mut self.units);
-            if self.normalizer.quick_check(&self.units)? != Normalizer::YES {
+            let length = term_att.length();
+            if self.normalizer.quick_check(&term_att.buffer()[..length])? != Normalizer::YES {
                 self.buffer.clear();
-                self.normalizer.normalize(&self.units, &mut self.buffer)?;
-                set_term_utf16(&mut *term_att, &self.buffer);
+                self.normalizer
+                    .normalize(&term_att.buffer()[..length], &mut self.buffer)?;
+                // `termAtt.setEmpty().append(buffer)`
+                term_att.copy_buffer(&self.buffer, 0, self.buffer.len());
             }
             Ok(true)
         } else {
@@ -144,7 +136,6 @@ pub fn new_icu_normalizer2_filter_with(
         ICUNormalizer2FilterLogic {
             normalizer,
             buffer: Vec::new(),
-            units: Vec::new(),
         },
     );
     filter

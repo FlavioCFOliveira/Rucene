@@ -56,7 +56,7 @@ impl PolyshapeReader {
 
     /// `shpFactory`: `ctx.getShapeFactory()`.
     fn shp_factory(&self) -> Arc<dyn ShapeFactory> {
-        self.ctx().get_shape_factory()
+        Arc::clone(self.ctx().get_shape_factory())
     }
 
     /// `read(Reader r)` (final in Java), over the UTF-16 units of `text`.

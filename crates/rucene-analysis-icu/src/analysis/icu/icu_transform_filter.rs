@@ -25,7 +25,6 @@ use icu4j::text::rule_based_transliterator::RuleBasedTransliterator;
 use icu4j::text::transliterator::{Position, Transliterator};
 use icu4j::text::unicode_filter::UnicodeFilter;
 use icu4j::text::utf16::UTF16;
-use rucene::analysis::character_utils::{set_term_utf16, term_to_utf16};
 use rucene::analysis::{CharTermAttribute, TokenFilter, TokenFilterLogic, TokenStream};
 use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
@@ -68,9 +67,6 @@ pub struct ICUTransformFilterLogic {
 
     // Wraps a termAttribute around the replaceable interface.
     replaceable_attribute: ReplaceableTermAttribute,
-
-    /// The term's UTF-16 units, read once per token.
-    units: Vec<u16>,
 }
 
 impl TokenFilterLogic for ICUTransformFilterLogic {
@@ -87,10 +83,11 @@ impl TokenFilterLogic for ICUTransformFilterLogic {
             let mut term_att = source
                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            term_to_utf16(&term_att.buffer()[..term_att.length()], &mut self.units);
-            self.replaceable_attribute.set_text(&self.units);
+            let length = term_att.length();
+            self.replaceable_attribute
+                .set_text(&term_att.buffer()[..length]);
 
-            let length = self.units.len() as i32;
+            let length = length as i32;
             self.position.start = 0;
             self.position.limit = length;
             self.position.context_start = 0;
@@ -101,7 +98,8 @@ impl TokenFilterLogic for ICUTransformFilterLogic {
                 &mut self.position,
                 false,
             )?;
-            set_term_utf16(&mut *term_att, &self.replaceable_attribute.text());
+            let text = self.replaceable_attribute.text();
+            term_att.copy_buffer(&text, 0, text.len());
             Ok(true)
         } else {
             Ok(false)
@@ -153,7 +151,6 @@ pub fn new_icu_transform_filter(
             transform,
             position: Position::new(),
             replaceable_attribute: ReplaceableTermAttribute::default(),
-            units: Vec::new(),
         },
     );
     filter
@@ -169,11 +166,11 @@ pub fn new_icu_transform_filter(
 /// **Divergence from Lucene 10.5.0 (inherited).** Java wraps the term
 /// buffer itself (`token.buffer()`), edits it in place, and keeps the
 /// token's length in step (`token.setLength`, `token.resizeBuffer`).
-/// `rucene`'s term buffer holds Rust `char`s, not UTF-16 units, so the
-/// wrapper holds the term's UTF-16 units ([`set_text`](Self::set_text)) and
-/// the filter writes the edited units back to the term when the
-/// transliteration ends: nothing reads the term in between, so the term the
-/// filter leaves is the same. The units sit behind a lock because
+/// `Replaceable`'s methods take `&self` and the term is borrowed from the
+/// attribute source, so the wrapper holds a copy of the term's UTF-16 units
+/// ([`set_text`](Self::set_text)) and the filter writes the edited units
+/// back to the term when the transliteration ends: nothing reads the term in
+/// between, so the term the filter leaves is the same. The units sit behind a lock because
 /// `Replaceable`'s methods take `&self` (see `icu4j::text::replaceable`).
 #[derive(Debug, Default)]
 pub(crate) struct ReplaceableTermAttribute {

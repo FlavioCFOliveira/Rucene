@@ -24,8 +24,6 @@ use rucene::analysis::{
 use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 
-use crate::jdk::character::chars_to_utf16;
-
 /// The body of [`RemoveDuplicatesTokenFilter`]: what Lucene's
 /// `RemoveDuplicatesTokenFilter` adds to `TokenFilter`.
 #[derive(Debug)]
@@ -35,21 +33,18 @@ pub struct RemoveDuplicatesTokenFilterLogic {
 }
 
 impl TokenFilterLogic for RemoveDuplicatesTokenFilterLogic {
-    /// Equivalent to `RemoveDuplicatesTokenFilter.incrementToken()`; the terms
-    /// are kept as their UTF-16 units, the set's keys.
+    /// Equivalent to `RemoveDuplicatesTokenFilter.incrementToken()`.
     fn increment_token(
         &mut self,
         source: &mut AttributeSource,
         input: &mut dyn TokenStream,
     ) -> Result<bool> {
         while input.increment_token()? {
-            let mut term = {
-                let term_attribute = source
-                    .get_attribute_interface::<dyn CharTermAttribute>()
-                    .expect("INVARIANT: the constructor added the CharTermAttribute");
-                chars_to_utf16(&term_attribute.buffer()[..term_attribute.length()])
-            };
-            let length = term.len();
+            let term_attribute = source
+                .get_attribute_interface::<dyn CharTermAttribute>()
+                .expect("INVARIANT: the constructor added the CharTermAttribute");
+            let term = term_attribute.buffer();
+            let length = term_attribute.length();
             let pos_increment = source
                 .get_attribute_interface::<dyn PositionIncrementAttribute>()
                 .expect("INVARIANT: the constructor added the PositionIncrementAttribute")
@@ -60,10 +55,12 @@ impl TokenFilterLogic for RemoveDuplicatesTokenFilterLogic {
             }
 
             let duplicate =
-                pos_increment == 0 && self.previous.contains_chars(Some(&term), 0, length);
+                pos_increment == 0 && self.previous.contains_chars(Some(term), 0, length);
 
             // clone the term, and add to the set of seen terms.
-            self.previous.add_chars(&mut term, 0, length);
+            let mut saved = term[..length].to_vec();
+            drop(term_attribute);
+            self.previous.add_chars(&mut saved, 0, length);
 
             if !duplicate {
                 return Ok(true);

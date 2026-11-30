@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use rucene::error::{LuceneError, Result};
+use rucene::store::java_nio_file::JavaIoException;
 use rucene_analysis_common::jdk::charset::Charset;
 use rucene_analysis_common::jdk::io::{BufferedReader, InputStreamReader};
 
@@ -199,8 +200,148 @@ impl LineParser for HeaderLineParser {
     }
 }
 
-/// The line reader `openFile` builds.
-type LineReader = BufferedReader<InputStreamReader<Box<dyn Read + Send>>>;
+/// The line reader `openFile` builds: `new BufferedReader(new
+/// InputStreamReader(is, encoding), BUFFER_SIZE)`.
+enum LineReader {
+    /// A UTF-8 file, decoded once (see [`Utf8LineReader`]).
+    Utf8(Utf8LineReader),
+    /// Any other encoding, through the JDK decoder's UTF-16 units.
+    Units(BufferedReader<InputStreamReader<Box<dyn Read + Send>>>),
+}
+
+impl LineReader {
+    /// `readLine()`.
+    fn read_line(&mut self) -> Result<Option<String>> {
+        match self {
+            LineReader::Utf8(reader) => reader.read_line(),
+            LineReader::Units(reader) => Ok(reader
+                .read_line()?
+                .map(|line| String::from_utf16_lossy(&line))),
+        }
+    }
+
+    /// `close()`.
+    fn close(&mut self) -> Result<()> {
+        match self {
+            LineReader::Utf8(reader) => {
+                reader.input = None;
+                Ok(())
+            }
+            LineReader::Units(reader) => reader.close(),
+        }
+    }
+}
+
+/// `BufferedReader.readLine()` over `new InputStreamReader(is, UTF_8)`
+/// (malformed input replaced), decoding each line once into a `String`.
+///
+/// Java decodes the bytes once, into the UTF-16 `String` of each line.
+/// The JDK decoder's line terminators `\n` and `\r` are single bytes that
+/// no UTF-8 sequence contains and that its malformed-input lengths never
+/// cover, so the lines are split on the bytes, as `readLine` splits the
+/// characters (`\n`, `\r` or `\r\n`). A line of valid UTF-8 becomes its
+/// `String` directly; any other line is decoded by the JDK decoder
+/// emulation (`InputStreamReader`, `REPLACE`), as Java decodes it.
+struct Utf8LineReader {
+    input: Option<Box<dyn Read + Send>>,
+    buf: Vec<u8>,
+    pos: usize,
+    len: usize,
+    /// `skipLF`: the last line ended with `\r`.
+    skip_lf: bool,
+    /// The bytes of the line being read.
+    line: Vec<u8>,
+}
+
+impl Utf8LineReader {
+    fn new(input: Box<dyn Read + Send>) -> Self {
+        Self {
+            input: Some(input),
+            buf: vec![0; StreamUtils::BUFFER_SIZE],
+            pos: 0,
+            len: 0,
+            skip_lf: false,
+            line: Vec::new(),
+        }
+    }
+
+    /// `fill()`: reads the next bytes; the buffer is left empty at the end
+    /// of the stream.
+    fn fill(&mut self) -> Result<()> {
+        let input = self.input.as_mut().ok_or_else(|| {
+            LuceneError::from(
+                JavaIoException::new("java.io.IOException", Some("Stream closed".to_string()))
+                    .into_io_error(),
+            )
+        })?;
+        self.pos = 0;
+        self.len = input.read(&mut self.buf)?;
+        Ok(())
+    }
+
+    /// `readLine()`: the next line without its terminator, `None` at the end
+    /// of the stream.
+    fn read_line(&mut self) -> Result<Option<String>> {
+        self.line.clear();
+        let mut omit_lf = self.skip_lf;
+        loop {
+            if self.pos >= self.len {
+                self.fill()?;
+            }
+            if self.pos >= self.len {
+                // EOF
+                return Ok((!self.line.is_empty()).then(|| decode_utf8_line(&self.line)));
+            }
+            // Skip a leftover '\n', if necessary
+            if omit_lf && self.buf[self.pos] == b'\n' {
+                self.pos += 1;
+            }
+            self.skip_lf = false;
+            omit_lf = false;
+            let rest = &self.buf[self.pos..self.len];
+            match rest.iter().position(|&b| b == b'\n' || b == b'\r') {
+                Some(i) => {
+                    let terminator = rest[i];
+                    let line = if self.line.is_empty() {
+                        decode_utf8_line(&rest[..i])
+                    } else {
+                        self.line.extend_from_slice(&rest[..i]);
+                        decode_utf8_line(&self.line)
+                    };
+                    self.pos += i + 1;
+                    if terminator == b'\r' {
+                        self.skip_lf = true;
+                    }
+                    return Ok(Some(line));
+                }
+                None => {
+                    self.line.extend_from_slice(rest);
+                    self.pos = self.len;
+                }
+            }
+        }
+    }
+}
+
+/// The `String` the JDK's UTF-8 decoder (`REPLACE`) gives for the bytes of
+/// one line.
+fn decode_utf8_line(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => {
+            let mut reader = InputStreamReader::with_charset(bytes, Charset::utf_8());
+            let mut units = Vec::with_capacity(bytes.len());
+            let mut chunk = [0u16; 1024];
+            loop {
+                match reader.read_units(&mut chunk) {
+                    Ok(0) | Err(_) => break, // `REPLACE` never fails on a byte slice
+                    Ok(n) => units.extend_from_slice(&chunk[..n]),
+                }
+            }
+            String::from_utf16_lossy(&units)
+        }
+    }
+}
 
 #[derive(Default)]
 struct State {
@@ -251,10 +392,14 @@ impl LineDocSource {
             let is = StreamUtils::input_stream(&file)?;
             let encoding = self.base.encoding().unwrap_or_else(|| "UTF-8".to_string());
             let charset = Charset::for_name(&encoding)?;
-            let mut reader = BufferedReader::with_size(
-                InputStreamReader::with_charset(is, charset),
-                StreamUtils::BUFFER_SIZE as i32,
-            )?;
+            let mut reader = if charset.name() == Charset::utf_8().name() {
+                LineReader::Utf8(Utf8LineReader::new(is))
+            } else {
+                LineReader::Units(BufferedReader::with_size(
+                    InputStreamReader::with_charset(is, charset),
+                    StreamUtils::BUFFER_SIZE as i32,
+                )?)
+            };
             if s.skip_header_line {
                 reader.read_line()?; // skip one line - the header line - already handled that info
             }
@@ -362,7 +507,7 @@ impl ContentSource for LineDocSource {
             loop {
                 let reader = s.reader.as_mut().ok_or_else(LuceneError::null_pointer)?;
                 let line = match reader.read_line()? {
-                    Some(line) => String::from_utf16_lossy(&line),
+                    Some(line) => line,
                     None => {
                         if !self.base.forever() {
                             return Err(NoMoreDataException::new());
@@ -401,3 +546,114 @@ impl ContentSource for LineDocSource {
 /// A constructor of a `LineParser`: `getConstructor(String[].class)`.
 pub type LineParserConstructor =
     Arc<dyn Fn(Option<Vec<String>>) -> Result<Arc<dyn LineParser>> + Send + Sync>;
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use rucene_analysis_common::jdk::charset::Charset;
+    use rucene_analysis_common::jdk::io::{BufferedReader, InputStreamReader};
+
+    use super::Utf8LineReader;
+
+    /// A stream that returns at most `chunk` bytes per read, so that lines,
+    /// `\r\n` pairs and UTF-8 sequences straddle the reads.
+    struct Chunked {
+        data: Vec<u8>,
+        pos: usize,
+        chunk: usize,
+    }
+
+    impl Read for Chunked {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.chunk.min(buf.len()).min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    fn chunked(data: &[u8], chunk: usize) -> Box<dyn Read + Send> {
+        Box::new(Chunked {
+            data: data.to_vec(),
+            pos: 0,
+            chunk,
+        })
+    }
+
+    /// The lines Java's `BufferedReader(InputStreamReader(is, UTF_8))`
+    /// reads, through the JDK decoder emulation and its UTF-16 units.
+    fn jdk_lines(data: &[u8], chunk: usize) -> Vec<String> {
+        let mut reader = BufferedReader::with_size(
+            InputStreamReader::with_charset(chunked(data, chunk), Charset::utf_8()),
+            16,
+        )
+        .unwrap();
+        let mut lines = Vec::new();
+        while let Some(line) = reader.read_line().unwrap() {
+            lines.push(String::from_utf16_lossy(&line));
+        }
+        lines
+    }
+
+    fn utf8_lines(data: &[u8], chunk: usize) -> Vec<String> {
+        let mut reader = Utf8LineReader::new(chunked(data, chunk));
+        let mut lines = Vec::new();
+        while let Some(line) = reader.read_line().unwrap() {
+            lines.push(line);
+        }
+        lines
+    }
+
+    /// The decode-once reader reads the lines the JDK decoder emulation
+    /// reads: terminators `\n`, `\r`, `\r\n` (also split across reads),
+    /// a last line without terminator, empty lines, and valid, truncated,
+    /// overlong, surrogate and stray UTF-8 sequences.
+    #[test]
+    fn utf8_lines_match_the_jdk_decoder_lines() {
+        let mut cases: Vec<Vec<u8>> = vec![
+            b"".to_vec(),
+            b"a".to_vec(),
+            b"a\n".to_vec(),
+            b"\n\n\r\r\n\r".to_vec(),
+            b"title\t2009-12-15\tbody\r\nnext\rlast".to_vec(),
+            "caf\u{e9}\t\u{10348}\u{2212}x\n\u{feff}bom"
+                .as_bytes()
+                .to_vec(),
+            vec![0xE2, 0x82, b'\n', 0xF0, 0x90, b'\r', 0xC3],
+            vec![
+                0xF0, 0x80, 0x80, b'a', 0xED, 0xA0, 0x80, b'\n', 0xE0, 0x80, 0xAF,
+            ],
+            vec![0x80, 0xBF, 0xFF, 0xFE, b'\r', b'\n', 0xF4, 0x90, 0x80, 0x80],
+        ];
+        // Deterministic pseudo-random mixes of ASCII, terminators, valid
+        // multi-byte sequences and stray bytes.
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..200 {
+            let mut data = Vec::new();
+            for _ in 0..(x % 64) {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                match x % 8 {
+                    0 => data.push(b'\n'),
+                    1 => data.push(b'\r'),
+                    2 => data.extend_from_slice("\u{e9}".as_bytes()),
+                    3 => data.extend_from_slice("\u{1F600}".as_bytes()),
+                    4 => data.push((x >> 8) as u8),
+                    _ => data.push(b'a' + (x >> 16) as u8 % 26),
+                }
+            }
+            cases.push(data);
+        }
+        for data in &cases {
+            for chunk in [1, 2, 3, 7, 4096] {
+                assert_eq!(
+                    utf8_lines(data, chunk),
+                    jdk_lines(data, chunk),
+                    "{data:?} / {chunk}"
+                );
+            }
+        }
+    }
+}

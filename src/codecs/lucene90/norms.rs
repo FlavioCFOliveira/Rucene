@@ -1298,7 +1298,7 @@ impl NumericDocValues for DenseConstantNormsIterator {
 /// document's norm. [`NumericDocValues::long_value`] takes `&self` while
 /// [`RandomAccessInput`] reads through `&mut self`, so the slice sits in a
 /// [`RefCell`].
-struct DenseNormsIterator {
+pub(crate) struct DenseNormsIterator {
     max_doc: i32,
     doc: i32,
     slice: RefCell<NormsSlice>,
@@ -1355,6 +1355,16 @@ impl DocIdSetIterator for DenseNormsIterator {
 
     fn cost(&self) -> i64 {
         self.max_doc as i64
+    }
+
+    /// The concrete-type hook [`TypedNorms`] reads (rmp #689).
+    fn disi_as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
+    /// See [`disi_as_any_mut`](Self::disi_as_any_mut).
+    fn disi_into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        Some(self)
     }
 }
 
@@ -1444,7 +1454,7 @@ impl NumericDocValues for SparseConstantNormsIterator {
 /// Equivalent to the `SparseNormsIterator` subclasses of
 /// `Lucene90NormsProducer.getNorms`, whose `longValue()` reads the norm at
 /// `disi.index()`. See [`DenseNormsIterator`] for the [`RefCell`].
-struct SparseNormsIterator {
+pub(crate) struct SparseNormsIterator {
     disi: IndexedDISI,
     slice: RefCell<NormsSlice>,
     /// The bytes of `slice` in memory ([`values_segment_of`]).
@@ -1515,9 +1525,20 @@ impl DocIdSetIterator for SparseNormsIterator {
     fn cost(&self) -> i64 {
         self.disi.cost()
     }
+
+    /// The concrete-type hook [`TypedNorms`] reads (rmp #689).
+    fn disi_as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
+    /// See [`disi_as_any_mut`](Self::disi_as_any_mut).
+    fn disi_into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        Some(self)
+    }
 }
 
 impl DocValuesIterator for SparseNormsIterator {
+    #[inline]
     fn advance_exact(&mut self, target: i32) -> Result<bool> {
         self.disi.advance_exact(target)
     }
@@ -1594,6 +1615,7 @@ impl NumericDocValues for SparseNormsIterator {
         Ok(())
     }
 
+    #[inline]
     fn long_value(&self) -> Result<i64> {
         // PERF: see `values`.
         if let Some(values) = self.values.as_ref().filter(|s| s.is_alive()) {
@@ -1606,6 +1628,99 @@ impl NumericDocValues for SparseNormsIterator {
         self.slice
             .borrow_mut()
             .read_norm_at(self.disi.index(), self.bytes_per_norm)
+    }
+}
+
+/// A norms iterator held by its concrete type when it is one of the core's
+/// on-demand iterators, so that a scorer reads each norm with static calls.
+///
+/// **Internal deviation from Lucene 10.5.0, no observable difference**
+/// (rmp #689): Java's `TermScorer` holds `NumericDocValues norms` and the
+/// JIT inlines the monomorphic `advanceExact` and `longValue` calls
+/// (`TermScorer.java:119-127`); the values and errors are the iterator's
+/// own, read by the same methods.
+pub(crate) enum TypedNorms {
+    /// A [`SparseNormsIterator`].
+    Sparse(Box<SparseNormsIterator>),
+    /// A [`DenseNormsIterator`].
+    Dense(Box<DenseNormsIterator>),
+    /// Any other norms.
+    Dyn(Box<dyn NumericDocValues>),
+}
+
+impl fmt::Debug for TypedNorms {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TypedNorms::Sparse(n) => fmt::Debug::fmt(n, f),
+            TypedNorms::Dense(n) => fmt::Debug::fmt(n, f),
+            TypedNorms::Dyn(_) => f.write_str("NumericDocValues"),
+        }
+    }
+}
+
+impl TypedNorms {
+    /// `norms`, by its concrete type when the hook names one.
+    pub(crate) fn new(mut norms: Box<dyn NumericDocValues>) -> Self {
+        let (sparse, dense) = match norms.disi_as_any_mut() {
+            Some(any) => (
+                any.is::<SparseNormsIterator>(),
+                any.is::<DenseNormsIterator>(),
+            ),
+            None => (false, false),
+        };
+        if sparse {
+            TypedNorms::Sparse(
+                norms
+                    .disi_into_any()
+                    .and_then(|any| any.downcast::<SparseNormsIterator>().ok())
+                    .expect("INVARIANT: disi_as_any_mut named a SparseNormsIterator"),
+            )
+        } else if dense {
+            TypedNorms::Dense(
+                norms
+                    .disi_into_any()
+                    .and_then(|any| any.downcast::<DenseNormsIterator>().ok())
+                    .expect("INVARIANT: disi_as_any_mut named a DenseNormsIterator"),
+            )
+        } else {
+            TypedNorms::Dyn(norms)
+        }
+    }
+
+    /// `norms.advanceExact(doc) ? norms.longValue() : default`.
+    ///
+    /// # Errors
+    ///
+    /// The iterator's I/O errors.
+    #[inline(always)]
+    pub(crate) fn value_or(&mut self, doc: i32, default: i64) -> Result<i64> {
+        match self {
+            TypedNorms::Sparse(n) => {
+                if n.advance_exact(doc)? {
+                    return n.long_value();
+                }
+            }
+            TypedNorms::Dense(n) => {
+                if n.advance_exact(doc)? {
+                    return n.long_value();
+                }
+            }
+            TypedNorms::Dyn(n) => {
+                if n.advance_exact(doc)? {
+                    return n.long_value();
+                }
+            }
+        }
+        Ok(default)
+    }
+
+    /// The iterator, as a `NumericDocValues`.
+    pub(crate) fn as_dyn_mut(&mut self) -> &mut dyn NumericDocValues {
+        match self {
+            TypedNorms::Sparse(n) => &mut **n,
+            TypedNorms::Dense(n) => &mut **n,
+            TypedNorms::Dyn(n) => &mut **n,
+        }
     }
 }
 

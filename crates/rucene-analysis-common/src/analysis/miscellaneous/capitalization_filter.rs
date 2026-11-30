@@ -23,9 +23,7 @@ use rucene::analysis::{
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::AttributeSource;
 
-use crate::jdk::character::{
-    chars_to_utf16, to_lower_case_unit, to_upper_case_unit, utf16_to_term_chars,
-};
+use crate::jdk::character::{to_lower_case_unit, to_upper_case_unit};
 
 /// Equivalent to `CapitalizationFilter.DEFAULT_MAX_WORD_COUNT`.
 pub const DEFAULT_MAX_WORD_COUNT: i32 = i32::MAX;
@@ -123,14 +121,14 @@ impl TokenFilterLogic for CapitalizationFilterLogic {
         let mut term_att = source
             .get_attribute_interface_mut::<dyn CharTermAttribute>()
             .expect("INVARIANT: the constructor added the CharTermAttribute");
-        let mut term_buffer = chars_to_utf16(&term_att.buffer()[..term_att.length()]);
-        let term_buffer_length = term_buffer.len();
+        let term_buffer_length = term_att.length();
         let mut backup: Option<Vec<u16>> = None;
 
         if self.max_word_count < DEFAULT_MAX_WORD_COUNT {
             // make a backup in case we exceed the word count
-            backup = Some(term_buffer.clone());
+            backup = Some(term_att.buffer()[..term_buffer_length].to_vec());
         }
+        let term_buffer = term_att.buffer_mut();
 
         if (term_buffer_length as i64) < i64::from(self.max_token_length) {
             let mut word_count = 0;
@@ -142,7 +140,7 @@ impl TokenFilterLogic for CapitalizationFilterLogic {
                 if c <= u16::from(b' ') || c == u16::from(b'.') {
                     let len = i - last_word_start;
                     if len > 0 {
-                        self.process_word(&mut term_buffer, last_word_start, len, word_count);
+                        self.process_word(term_buffer, last_word_start, len, word_count);
                         word_count += 1;
                         last_word_start = i + 1;
                         i += 1;
@@ -154,7 +152,7 @@ impl TokenFilterLogic for CapitalizationFilterLogic {
             // process the last word
             if last_word_start < term_buffer_length {
                 self.process_word(
-                    &mut term_buffer,
+                    term_buffer,
                     last_word_start,
                     term_buffer_length - last_word_start,
                     word_count,
@@ -162,12 +160,10 @@ impl TokenFilterLogic for CapitalizationFilterLogic {
                 word_count += 1;
             }
 
-            let chars = if word_count > self.max_word_count {
-                utf16_to_term_chars(backup.as_deref().expect("INVARIANT: a backup was made"))
-            } else {
-                utf16_to_term_chars(&term_buffer)
-            };
-            term_att.copy_buffer(&chars, 0, chars.len());
+            if word_count > self.max_word_count {
+                let backup = backup.expect("INVARIANT: a backup was made");
+                term_att.copy_buffer(&backup, 0, term_buffer_length);
+            }
         }
 
         Ok(true)

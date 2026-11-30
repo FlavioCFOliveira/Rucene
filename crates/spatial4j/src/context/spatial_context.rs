@@ -53,6 +53,20 @@ impl SpatialContextRef {
             SpatialContextRef::Weak(ctx) => ctx.upgrade().expect("the SpatialContext is alive"),
         }
     }
+
+    /// Runs `f` on the context, lent without a reference-count round trip
+    /// when the reference is strong (Java reads the `ctx` field).
+    ///
+    /// # Panics
+    ///
+    /// When a weak reference outlives its context.
+    #[inline]
+    pub fn with<R>(&self, f: impl FnOnce(&SpatialContext) -> R) -> R {
+        match self {
+            SpatialContextRef::Strong(ctx) => f(ctx),
+            SpatialContextRef::Weak(ctx) => f(&ctx.upgrade().expect("the SpatialContext is alive")),
+        }
+    }
 }
 
 impl From<&Arc<SpatialContext>> for SpatialContextRef {
@@ -221,12 +235,14 @@ impl SpatialContext {
     }
 
     /// `getShapeFactory()`.
-    pub fn get_shape_factory(&self) -> Arc<dyn ShapeFactory> {
-        Arc::clone(
-            self.shape_factory
-                .get()
-                .expect("the shape factory is made in the constructor"),
-        )
+    ///
+    /// PERF (rmp #689): lends the factory, as Java returns its field's
+    /// reference; a caller that keeps it clones the `Arc`. A per-call clone
+    /// was two atomic read-modify-writes per prefix-tree cell shape.
+    pub fn get_shape_factory(&self) -> &Arc<dyn ShapeFactory> {
+        self.shape_factory
+            .get()
+            .expect("the shape factory is made in the constructor")
     }
 
     /// `getFormats()`.
@@ -245,6 +261,16 @@ impl SpatialContext {
         )
     }
 
+    /// `getDistCalc()`, lent: the calculator without a reference-count
+    /// round trip (Java returns the field).
+    #[inline]
+    pub fn dist_calc(&self) -> &dyn DistanceCalculator {
+        &**self
+            .calculator
+            .get()
+            .expect("the calculator is set in the constructor")
+    }
+
     /// `calcDistance(Point p, double x2, double y2)`.
     pub fn calc_distance_xy(&self, p: &dyn Point, x2: f64, y2: f64) -> f64 {
         self.get_dist_calc().distance_xy(p, x2, y2)
@@ -253,6 +279,14 @@ impl SpatialContext {
     /// `calcDistance(Point p, Point p2)`.
     pub fn calc_distance(&self, p: &dyn Point, p2: &dyn Point) -> f64 {
         self.get_dist_calc().distance(p, p2)
+    }
+
+    /// `getWorldBounds()` lent by its concrete type, for the shape
+    /// factory's bound checks, which read it per shape made.
+    pub(crate) fn world_bounds_impl(&self) -> &RectangleImpl {
+        self.world_bounds
+            .get()
+            .expect("the world bounds are set in the constructor")
     }
 
     /// `getWorldBounds()`.

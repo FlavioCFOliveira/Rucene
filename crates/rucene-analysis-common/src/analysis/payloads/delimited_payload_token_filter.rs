@@ -27,7 +27,6 @@ use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 
 use super::payload_encoder::PayloadEncoder;
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
 
 /// Equivalent to `DelimitedPayloadTokenFilter.DEFAULT_DELIMITER`.
 pub const DEFAULT_DELIMITER: u16 = b'|' as u16;
@@ -59,7 +58,7 @@ impl TokenFilterLogic for DelimitedPayloadTokenFilterLogic {
                 let term = source
                     .get_attribute_interface::<dyn CharTermAttribute>()
                     .expect("INVARIANT: the constructor added the CharTermAttribute");
-                chars_to_utf16(&term.buffer()[..term.length()])
+                term.buffer()[..term.length()].to_vec()
             };
             let length = buffer.len();
             for i in 0..length {
@@ -72,11 +71,11 @@ impl TokenFilterLogic for DelimitedPayloadTokenFilterLogic {
                         .expect("INVARIANT: the constructor added the PayloadAttribute")
                         .set_payload(Some(payload));
                     // simply set a new length
-                    let chars = utf16_to_term_chars(&buffer[..i]);
+                    let chars: &[u16] = &buffer[..i];
                     source
                         .get_attribute_interface_mut::<dyn CharTermAttribute>()
                         .expect("INVARIANT: the constructor added the CharTermAttribute")
-                        .copy_buffer(&chars, 0, chars.len());
+                        .copy_buffer(chars, 0, chars.len());
                     return Ok(true);
                 }
             }

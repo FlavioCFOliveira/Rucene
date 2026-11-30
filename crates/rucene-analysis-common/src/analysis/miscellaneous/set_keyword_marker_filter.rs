@@ -24,7 +24,6 @@ use rucene::util::attribute::AttributeSource;
 use super::keyword_marker_filter::{
     new_keyword_marker_filter, KeywordMarkerFilter, KeywordMarkerFilterLogic,
 };
-use crate::jdk::character::chars_to_utf16;
 
 /// The `isKeyword()` of [`SetKeywordMarkerFilter`].
 #[derive(Debug)]
@@ -40,10 +39,9 @@ impl KeywordMarkerFilterLogic for SetKeywordMarkerFilterLogic {
         let term_att = source
             .get_attribute_interface::<dyn CharTermAttribute>()
             .expect("INVARIANT: the constructor added the CharTermAttribute");
-        let units = chars_to_utf16(&term_att.buffer()[..term_att.length()]);
         Ok(self
             .keyword_set
-            .contains_chars(Some(&units), 0, units.len()))
+            .contains_chars(Some(term_att.buffer()), 0, term_att.length()))
     }
 }
 

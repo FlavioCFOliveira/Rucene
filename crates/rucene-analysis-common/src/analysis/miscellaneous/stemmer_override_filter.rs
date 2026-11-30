@@ -66,7 +66,7 @@ impl TokenFilterLogic for StemmerOverrideFilterLogic {
             .is_keyword();
         if !is_keyword {
             // don't muck with already-keyworded terms
-            let term: Vec<char> = {
+            let term: Vec<u16> = {
                 let term_att = source
                     .get_attribute_interface::<dyn CharTermAttribute>()
                     .expect("INVARIANT: the constructor added the CharTermAttribute");
@@ -79,7 +79,10 @@ impl TokenFilterLogic for StemmerOverrideFilterLogic {
                 fst_reader.as_mut(),
             )?;
             if let Some(stem) = stem {
-                let chars: Vec<char> = String::from_utf8_lossy(stem.slice()).chars().collect();
+                // `UnicodeUtil.UTF8toUTF16(stem, spare)`
+                let chars: Vec<u16> = String::from_utf8_lossy(stem.slice())
+                    .encode_utf16()
+                    .collect();
                 source
                     .get_attribute_interface_mut::<dyn CharTermAttribute>()
                     .expect("INVARIANT: the constructor added the CharTermAttribute")
@@ -168,9 +171,9 @@ impl StemmerOverrideMap {
     /// Returns the value mapped to the given key or `None` if the key is not
     /// in the FST dictionary.
     ///
-    /// Equivalent to `StemmerOverrideMap.get(char[], int, Arc, BytesReader)`;
-    /// `buffer` holds `char`s, one per code point, which Java's loop reads
-    /// with `Character.codePointAt` and advances by `Character.charCount`.
+    /// Equivalent to `StemmerOverrideMap.get(char[], int, Arc, BytesReader)`:
+    /// the loop reads each code point with `Character.codePointAt` and
+    /// advances by `Character.charCount`.
     ///
     /// # Errors
     ///
@@ -181,7 +184,7 @@ impl StemmerOverrideMap {
     /// With the `NullPointerException` Java throws when there is no FST.
     pub fn get(
         &self,
-        buffer: &[char],
+        buffer: &[u16],
         buffer_len: usize,
         scratch_arc: &mut FSTArc<BytesRef>,
         fst_reader: &mut dyn BytesReader,
@@ -195,7 +198,7 @@ impl StemmerOverrideMap {
         let mut buf_upto = 0;
         fst.get_first_arc(scratch_arc);
         while buf_upto < buffer_len {
-            let code_point = buffer[buf_upto] as i32;
+            let code_point = crate::jdk::character::code_point_at(buffer, buf_upto, buffer_len);
             let label = if self.ignore_case {
                 rucene::util::automaton::case_folding::to_lower_case(code_point)
             } else {
@@ -205,7 +208,7 @@ impl StemmerOverrideMap {
                 return Ok(None);
             }
             pending_output = outputs.add(&pending_output, scratch_arc.output());
-            buf_upto += 1;
+            buf_upto += crate::jdk::character::char_count(code_point);
         }
         if scratch_arc.is_final() {
             match_output = Some(outputs.add(&pending_output, scratch_arc.next_final_output()));
@@ -270,16 +273,13 @@ impl Builder {
     /// holds.
     pub fn add(&mut self, input: &str, output: &str) -> Result<bool> {
         if self.ignore_case {
-            // convert on the fly to lowercase
-            let lower: String = input
-                .chars()
-                .map(|c| {
-                    crate::jdk::character::to_term_char(
-                        rucene::util::automaton::case_folding::to_lower_case(c as i32),
-                    )
-                })
-                .collect();
-            self.spare.copy_chars(&lower);
+            // convert on the fly to lowercase: `i += Character.toChars(
+            // Character.toLowerCase(Character.codePointAt(input, i)), buffer,
+            // i)` over the input's UTF-16 units
+            let mut buffer: Vec<u16> = input.encode_utf16().collect();
+            let length = buffer.len();
+            rucene::analysis::character_utils::to_lower_case(&mut buffer, 0, length);
+            self.spare.copy_chars_utf16(&buffer, 0, length);
         } else {
             self.spare.copy_chars(input);
         }

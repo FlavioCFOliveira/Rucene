@@ -84,6 +84,19 @@ impl SharedPostings {
         }
     }
 
+    /// Takes the postings list out of its sharing cell, for a phrase matcher
+    /// that owns it from then on.
+    ///
+    /// When another handle still shares the list, the shared handle itself is
+    /// owned instead, so every caller keeps seeing one enum.
+    pub(crate) fn into_phrase_postings(self) -> PhrasePostings {
+        let inner = match Rc::try_unwrap(self.inner) {
+            Ok(cell) => cell.into_inner(),
+            Err(inner) => SharedEnum::Dyn(Box::new(SharedPostings { inner })),
+        };
+        PhrasePostings { inner }
+    }
+
     /// Returns the term frequency in the current document.
     ///
     /// Equivalent to `PostingsEnum.freq()`.
@@ -239,6 +252,311 @@ impl PostingsEnum for SharedPostings {
 
 impl ImpactsEnum for SharedPostings {}
 
+/// One phrase term's postings list, owned by the
+/// [`PhraseConjunction`] of its phrase matcher.
+///
+/// Java's phrase matchers hold the term's `PostingsEnum` by reference in
+/// three places: the conjunction that iterates it, the impacts source and the
+/// `PhrasePositions` / `PostingsAndPosition` that reads its positions
+/// (`SloppyPhraseMatcher.java:95-102`, `ExactPhraseMatcher.java:62-82`). Here
+/// the conjunction owns the enums in a slice (an arena), and the readers of
+/// positions hold an index into it: the equivalent of those shared
+/// references, with no reference counting and no runtime borrow check. The
+/// core's block postings enum is held by its concrete type, so that every
+/// per-position call is static and inlinable, as Java's JIT inlines the
+/// monomorphic call; any other enum is called through `dyn`. The calls and
+/// their results are the same either way.
+pub struct PhrasePostings {
+    inner: SharedEnum,
+}
+
+impl std::fmt::Debug for PhrasePostings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PhrasePostings")
+    }
+}
+
+impl PhrasePostings {
+    /// Returns the term frequency in the current document.
+    ///
+    /// Equivalent to `PostingsEnum.freq()`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while reading the frequency.
+    #[inline]
+    pub fn freq(&self) -> Result<i32> {
+        with_enum!(&self.inner, e => e.freq())
+    }
+
+    /// Returns the next position.
+    ///
+    /// Equivalent to `PostingsEnum.nextPosition()`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while reading the position.
+    #[inline]
+    pub fn next_position(&mut self) -> Result<i32> {
+        with_enum!(&mut self.inner, e => e.next_position())
+    }
+
+    /// Returns the start offset of the current position.
+    ///
+    /// Equivalent to `PostingsEnum.startOffset()`.
+    pub fn start_offset(&self) -> i32 {
+        with_enum!(&self.inner, e => e.start_offset())
+    }
+
+    /// Returns the end offset of the current position.
+    ///
+    /// Equivalent to `PostingsEnum.endOffset()`.
+    pub fn end_offset(&self) -> i32 {
+        with_enum!(&self.inner, e => e.end_offset())
+    }
+
+    #[inline]
+    fn doc_id(&self) -> i32 {
+        with_enum!(&self.inner, e => e.doc_id())
+    }
+
+    #[inline]
+    fn next_doc(&mut self) -> Result<i32> {
+        with_enum!(&mut self.inner, e => e.next_doc())
+    }
+
+    #[inline]
+    fn advance(&mut self, target: i32) -> Result<i32> {
+        with_enum!(&mut self.inner, e => e.advance(target))
+    }
+
+    fn cost(&self) -> i64 {
+        with_enum!(&self.inner, e => e.cost())
+    }
+
+    fn advance_shallow(&mut self, target: i32) -> Result<()> {
+        with_enum!(&mut self.inner, e => e.advance_shallow(target))
+    }
+
+    fn get_impacts(&mut self) -> Result<ImpactsRef<'_>> {
+        with_enum!(&mut self.inner, e => e.get_impacts())
+    }
+}
+
+/// The impacts a [`PhraseConjunction`] reports to its `MaxScoreCache`.
+#[derive(Debug, Clone, Copy)]
+enum PhraseImpacts {
+    /// The sloppy matcher's dummy impacts ([`DummyImpactsSource`]).
+    Dummy,
+    /// The exact matcher's merged impacts of every term
+    /// (`ExactPhraseMatcher.mergeImpacts`), led by the term at this index.
+    Merged { lead_index: usize },
+}
+
+/// The conjunction of a phrase's term postings, which owns them.
+///
+/// Equivalent to the `ConjunctionDISI` that
+/// `ConjunctionUtils.intersectIterators` builds over the phrase's
+/// `PostingsEnum`s (`ConjunctionUtils.java:52-63`, `ConjunctionDISI.java:93-199`):
+/// the iterators sorted by
+/// increasing cost, a stable sort, the two cheapest leading
+/// (`ConjunctionDISI.doNext`, `ConjunctionDISI.java:165-199`). Postings are
+/// never bit set iterators nor two-phase iterators, so the bit set and
+/// two-phase branches of `createConjunction` never apply.
+///
+/// It is also the impacts source of the phrase: dummy impacts for sloppy
+/// phrases (`SloppyPhraseMatcher.java:103-139`), the merged impacts of every
+/// term for exact phrases (`ExactPhraseMatcher.mergeImpacts`,
+/// `ExactPhraseMatcher.java:207-300`). Java builds those sources over the same
+/// enum objects; here they read the owned enums.
+///
+/// The postings stay in the order the matcher received them, so a phrase
+/// position's ordinal indexes its own postings list.
+pub struct PhraseConjunction {
+    postings: Vec<PhrasePostings>,
+    lead1: usize,
+    lead2: usize,
+    others: Vec<usize>,
+    impacts: PhraseImpacts,
+}
+
+impl std::fmt::Debug for PhraseConjunction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PhraseConjunction")
+            .field("terms", &self.postings.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PhraseConjunction {
+    fn new(postings: Vec<PhrasePostings>, impacts: PhraseImpacts) -> Result<Self> {
+        if postings.len() < 2 {
+            return Err(crate::error::LuceneError::illegal_argument(
+                "Cannot make a ConjunctionDISI of less than 2 iterators".to_string(),
+            ));
+        }
+        // Check that all sub-iterators are on the same doc ID
+        // (`ConjunctionDISI.java:95-104`).
+        let cur_doc = postings[0].doc_id();
+        if postings.iter().any(|p| p.doc_id() != cur_doc) {
+            return Err(crate::error::LuceneError::illegal_argument(
+                "Sub-iterators of ConjunctionDISI are not on the same document!".to_string(),
+            ));
+        }
+        // Sort the list first to allow the sparser iterator to lead the
+        // matching (`ConjunctionDISI.java:129-131`; `CollectionUtil.timSort` is
+        // stable, and so is `sort_by_key`).
+        let mut order: Vec<usize> = (0..postings.len()).collect();
+        order.sort_by_key(|&i| postings[i].cost());
+        Ok(Self {
+            lead1: order[0],
+            lead2: order[1],
+            others: order[2..].to_vec(),
+            postings,
+            impacts,
+        })
+    }
+
+    /// The conjunction of a sloppy phrase, with dummy impacts.
+    pub(crate) fn sloppy(postings: Vec<PhrasePostings>) -> Result<Self> {
+        Self::new(postings, PhraseImpacts::Dummy)
+    }
+
+    /// The conjunction of an exact phrase, with the merged impacts of its
+    /// terms.
+    ///
+    /// Iteration of block boundaries uses the impacts enum with the lower
+    /// cost, consistent with `BlockMaxConjunctionScorer`
+    /// (`ExactPhraseMatcher.java:208-216`).
+    pub(crate) fn exact(postings: Vec<PhrasePostings>) -> Result<Self> {
+        let mut lead_index = 0usize;
+        for (i, e) in postings.iter().enumerate() {
+            if i == 0 || e.cost() < postings[lead_index].cost() {
+                lead_index = i;
+            }
+        }
+        Self::new(postings, PhraseImpacts::Merged { lead_index })
+    }
+
+    /// The postings lists, in the order the matcher received them.
+    #[inline]
+    pub fn postings(&self) -> &[PhrasePostings] {
+        &self.postings
+    }
+
+    /// The postings lists, mutably, in the order the matcher received them.
+    #[inline]
+    pub fn postings_mut(&mut self) -> &mut [PhrasePostings] {
+        &mut self.postings
+    }
+
+    /// Equivalent to the private `ConjunctionDISI.doNext(int)`
+    /// (`ConjunctionDISI.java:165-199`).
+    #[inline]
+    fn do_next(&mut self, mut doc: i32) -> Result<i32> {
+        let (lead1, lead2) = (self.lead1, self.lead2);
+        'advance_head: loop {
+            debug_assert_eq!(doc, self.postings[lead1].doc_id());
+
+            // Find agreement between the two iterators with the lower costs;
+            // they are special-cased because they do not need the
+            // `other.docID() < doc` check the other iterators need.
+            let next2 = self.postings[lead2].advance(doc)?;
+            if next2 != doc {
+                doc = self.postings[lead1].advance(next2)?;
+                if next2 != doc {
+                    continue 'advance_head;
+                }
+            }
+
+            // Then find agreement with the other iterators.
+            for k in 0..self.others.len() {
+                let other = self.others[k];
+                // `other.docID()` may already equal `doc` if the previous
+                // iteration continued `advanceHead` and the advance on the
+                // lead exactly matched.
+                if self.postings[other].doc_id() < doc {
+                    let next = self.postings[other].advance(doc)?;
+                    if next > doc {
+                        // Iterator beyond the current doc: advance the lead
+                        // and continue to the new highest doc.
+                        doc = self.postings[lead1].advance(next)?;
+                        continue 'advance_head;
+                    }
+                }
+            }
+
+            // Success: all iterators are on the same doc.
+            return Ok(doc);
+        }
+    }
+
+    /// Equivalent to the private `ConjunctionDISI.assertItersOnSameDoc()`.
+    fn assert_iters_on_same_doc(&self) -> bool {
+        let cur_doc = self.postings[self.lead1].doc_id();
+        self.postings.iter().all(|p| p.doc_id() == cur_doc)
+    }
+}
+
+impl DocIdSetIterator for PhraseConjunction {
+    #[inline]
+    fn doc_id(&self) -> i32 {
+        self.postings[self.lead1].doc_id()
+    }
+
+    fn next_doc(&mut self) -> Result<i32> {
+        debug_assert!(
+            self.assert_iters_on_same_doc(),
+            "Sub-iterators of ConjunctionDISI are not on the same document!"
+        );
+        let doc = self.postings[self.lead1].next_doc()?;
+        self.do_next(doc)
+    }
+
+    fn advance(&mut self, target: i32) -> Result<i32> {
+        debug_assert!(
+            self.assert_iters_on_same_doc(),
+            "Sub-iterators of ConjunctionDISI are not one the same document!"
+        );
+        let doc = self.postings[self.lead1].advance(target)?;
+        self.do_next(doc)
+    }
+
+    /// `ConjunctionDISI.cost()`: the cost of the cheapest iterator.
+    fn cost(&self) -> i64 {
+        self.postings[self.lead1].cost()
+    }
+}
+
+impl ImpactsSource for PhraseConjunction {
+    fn advance_shallow(&mut self, target: i32) -> Result<()> {
+        match self.impacts {
+            PhraseImpacts::Dummy => Ok(()),
+            PhraseImpacts::Merged { .. } => {
+                for postings in &mut self.postings {
+                    postings.advance_shallow(target)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn get_impacts(&mut self) -> Result<ImpactsRef<'_>> {
+        match self.impacts {
+            PhraseImpacts::Dummy => Ok(ImpactsRef::Owned(Box::new(DummyImpacts::new()))),
+            PhraseImpacts::Merged { lead_index } => {
+                let mut impacts = Vec::with_capacity(self.postings.len());
+                for postings in &mut self.postings {
+                    impacts.push(postings.get_impacts()?);
+                }
+                Ok(ImpactsRef::Owned(Box::new(
+                    crate::search::exact_phrase_matcher::MergedImpacts::new(impacts, lead_index),
+                )))
+            }
+        }
+    }
+}
+
 /// A [`DocIdSetIterator`] paired with the [`ImpactsSource`] that describes it.
 ///
 /// **This has no counterpart in Lucene 10.5.0.** Java passes the iterator and
@@ -311,8 +629,12 @@ impl<I: DocIdSetIterator> ImpactsSource for IteratorWithImpacts<I> {
     }
 }
 
-/// The impacts-aware approximation both phrase matchers expose.
-pub type PhraseImpactsDISI = ImpactsDISI<IteratorWithImpacts>;
+/// The impacts-aware approximation both phrase matchers expose: the
+/// [`PhraseConjunction`] that owns the phrase's postings, wrapped with its
+/// `MaxScoreCache` (`new ImpactsDISI(approximation, new
+/// MaxScoreCache(impactsSource, scorer))`, `SloppyPhraseMatcher.java:140`,
+/// `ExactPhraseMatcher.java:67-68`).
+pub type PhraseImpactsDISI = ImpactsDISI<PhraseConjunction>;
 
 /// The base of exact and sloppy phrase matching.
 ///

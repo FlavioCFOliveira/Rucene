@@ -63,10 +63,7 @@ impl TokenFilterLogic for ClassicFilterLogic {
     ///
     /// Removes dots from acronyms.
     ///
-    /// Equivalent to `ClassicFilter.incrementToken()`. Java tests the last two
-    /// UTF-16 units of the term and removes `'.'` units; the characters it
-    /// looks for are of the Basic Multilingual Plane and not surrogates, so the
-    /// test and the removal read the term's `char`s with the same result.
+    /// Equivalent to `ClassicFilter.incrementToken()`.
     fn increment_token(
         &mut self,
         source: &mut AttributeSource,
@@ -97,9 +94,9 @@ impl TokenFilterLogic for ClassicFilterLogic {
         // remove 's
         if is_apostrophe_type
             && buffer_length >= 2
-            && term_att.buffer()[buffer_length - 2] == '\''
-            && (term_att.buffer()[buffer_length - 1] == 's'
-                || term_att.buffer()[buffer_length - 1] == 'S')
+            && term_att.buffer()[buffer_length - 2] == 0x0027
+            && (term_att.buffer()[buffer_length - 1] == b's' as u16
+                || term_att.buffer()[buffer_length - 1] == b'S' as u16)
         {
             // Strip last 2 characters off
             term_att.set_length(buffer_length - 2);
@@ -109,7 +106,7 @@ impl TokenFilterLogic for ClassicFilterLogic {
             let mut upto = 0;
             for i in 0..buffer_length {
                 let c = buffer[i];
-                if c != '.' {
+                if c != b'.' as u16 {
                     buffer[upto] = c;
                     upto += 1;
                 }

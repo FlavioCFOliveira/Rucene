@@ -119,7 +119,7 @@ pub struct ShingleFilterLogic {
     /// in "token n-grams".
     gram_size: CircularSequence,
     /// Shingle and unigram text is composed here.
-    gram_builder: Vec<char>,
+    gram_builder: Vec<u16>,
     /// The token type attribute value to use - default is "shingle"
     ///
     /// Java's `String tokenType` is a reference that every shingle's
@@ -130,7 +130,7 @@ pub struct ShingleFilterLogic {
     token_separator: String,
     /// The string to insert for each position at which there is no token
     /// (i.e., when position increment is greater than one).
-    filler_token: Vec<char>,
+    filler_token: Vec<u16>,
     /// By default, we output unigrams (individual tokens) as well as
     /// shingles (token n-grams).
     output_unigrams: bool,
@@ -264,7 +264,7 @@ impl ShingleFilterLogic {
     /// Equivalent to `ShingleFilter.setFillerToken(String)`: `None` (Java's
     /// `null`) is the empty string.
     pub fn set_filler_token(&mut self, filler_token: Option<&str>) {
-        self.filler_token = filler_token.unwrap_or("").chars().collect();
+        self.filler_token = filler_token.unwrap_or("").encode_utf16().collect();
     }
 
     /// Get the next token from the input stream.
@@ -441,7 +441,8 @@ impl TokenFilterLogic for ShingleFilterLogic {
                 index += 1;
                 if built_gram_size < gram_num {
                     if built_gram_size > 0 {
-                        self.gram_builder.extend(self.token_separator.chars());
+                        self.gram_builder
+                            .extend(self.token_separator.encode_utf16());
                     }
                     // `gramBuilder.append(nextToken.termAtt.buffer(), 0,
                     // nextToken.termAtt.length())`, from the borrowed buffer.
@@ -623,7 +624,7 @@ pub fn new_shingle_filter(
         gram_builder: Vec::new(),
         token_type: Cow::Borrowed(DEFAULT_TOKEN_TYPE),
         token_separator: DEFAULT_TOKEN_SEPARATOR.to_string(),
-        filler_token: DEFAULT_FILLER_TOKEN.chars().collect(),
+        filler_token: DEFAULT_FILLER_TOKEN.encode_utf16().collect(),
         output_unigrams: true,
         output_unigrams_if_no_shingles: false,
         max_shingle_size: 0,
@@ -817,7 +818,7 @@ impl InputWindowToken {
     }
 
     /// `termAtt.copyBuffer(buffer, 0, buffer.length)`.
-    fn set_term(&mut self, buffer: &[char]) {
+    fn set_term(&mut self, buffer: &[u16]) {
         self.term_att
             .borrow_mut()
             .copy_buffer(buffer, 0, buffer.len());
@@ -917,7 +918,7 @@ struct OwnedWindowToken {
 
 impl OwnedWindowToken {
     /// `termAtt.copyBuffer(buffer, 0, buffer.length)`.
-    fn set_term(&mut self, buffer: &[char]) {
+    fn set_term(&mut self, buffer: &[u16]) {
         self.state.packed.copy_buffer(buffer, 0, buffer.len());
     }
 }
@@ -930,10 +931,10 @@ impl OwnedWindowToken {
 pub struct OwnedShingleFilter {
     input_window: VecDeque<OwnedWindowToken>,
     gram_size: CircularSequence,
-    gram_builder: Vec<char>,
+    gram_builder: Vec<u16>,
     token_type: Cow<'static, str>,
     token_separator: String,
-    filler_token: Vec<char>,
+    filler_token: Vec<u16>,
     output_unigrams: bool,
     output_unigrams_if_no_shingles: bool,
     max_shingle_size: i32,
@@ -961,7 +962,7 @@ impl OwnedShingleFilter {
             gram_builder: Vec::new(),
             token_type: Cow::Borrowed(DEFAULT_TOKEN_TYPE),
             token_separator: DEFAULT_TOKEN_SEPARATOR.to_string(),
-            filler_token: DEFAULT_FILLER_TOKEN.chars().collect(),
+            filler_token: DEFAULT_FILLER_TOKEN.encode_utf16().collect(),
             output_unigrams: true,
             output_unigrams_if_no_shingles: false,
             max_shingle_size: 0,
@@ -1039,7 +1040,7 @@ impl OwnedShingleFilter {
 
     /// `setFillerToken(String)`; `None` is the empty string.
     pub fn set_filler_token(&mut self, filler_token: Option<&str>) {
-        self.filler_token = filler_token.unwrap_or("").chars().collect();
+        self.filler_token = filler_token.unwrap_or("").encode_utf16().collect();
     }
 
     /// `getNextToken(InputWindowToken)` (`ShingleFilter.java:328-397`).
@@ -1209,7 +1210,8 @@ impl rucene::analysis::owned::OwnedTokenFilter for OwnedShingleFilter {
                 index += 1;
                 if built_gram_size < gram_num {
                     if built_gram_size > 0 {
-                        self.gram_builder.extend(self.token_separator.chars());
+                        self.gram_builder
+                            .extend(self.token_separator.encode_utf16());
                     }
                     let term = &token.state.packed;
                     self.gram_builder

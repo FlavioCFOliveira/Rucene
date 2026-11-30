@@ -413,12 +413,12 @@ pub trait NumberRangePrefixTreeImpl: SpatialPrefixTree {
 
     /// `getWorldCell()`.
     fn nr_get_world_cell(&self) -> CellRef {
-        Arc::new(NRCell::new_cell_stack(self.me_nr(), self.nr().base.max_levels as usize).cell(0))
+        Box::new(NRCell::new_cell_stack(self.me_nr(), self.nr().base.max_levels as usize).cell(0))
     }
 
     /// `readCell(BytesRef term, Cell scratch)`.
     fn nr_read_cell(&self, term: &BytesRef, scratch: Option<CellRef>) -> CellRef {
-        let scratch = scratch.unwrap_or_else(|| self.nr_get_world_cell());
+        let mut scratch = scratch.unwrap_or_else(|| self.nr_get_world_cell());
         // We decode level #, leaf boolean, and populate bytes by reference. We don't decode the stack.
         // reverse lookup term length to the level and hence the cell
         let cells_by_level = Arc::clone(&nr_cell(&*scratch).stack);
@@ -435,6 +435,7 @@ pub trait NumberRangePrefixTreeImpl: SpatialPrefixTree {
                 panic!("java.lang.ArrayIndexOutOfBoundsException: Index {level} out of bounds")
             }),
         );
+        let result_level = result.level;
         {
             let mut st = cells_by_level.lock();
             if st.term_buf.is_none() {
@@ -452,7 +453,14 @@ pub trait NumberRangePrefixTreeImpl: SpatialPrefixTree {
             }
             cs.cell_number = -1; // lazy decode flag
         }
-        Arc::new(result)
+        // `return result` (`cellsByLevel[level]`): the owned scratch becomes
+        // the handle on that level of the same stack.
+        scratch
+            .as_any_mut()
+            .and_then(|any| any.downcast_mut::<NRCell>())
+            .expect("checked: the scratch is an NRCell")
+            .level = result_level;
+        scratch
     }
 
     /// `toString()`: `getClass().getSimpleName()`.
@@ -1196,6 +1204,15 @@ impl Cell for NRCell {
     fn as_any(&self) -> &dyn Any {
         self
     }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        Some(self)
+    }
+
+    fn clone_cell(&self) -> CellRef {
+        // another handle on the same cell of the same stack
+        Box::new(self.clone())
+    }
 }
 
 impl CellIterator for NRCell {
@@ -1235,7 +1252,7 @@ impl CellIterator for NRCell {
         true
     }
 
-    fn next(&mut self) -> CellRef {
+    fn next(&mut self) -> &dyn Cell {
         let next_cell = self.stack.lock().cells[self.level].next_cell;
         let has_next = next_cell || self.has_next();
         if !has_next {
@@ -1244,15 +1261,16 @@ impl CellIterator for NRCell {
         let mut st = self.stack.lock();
         st.cells[self.level].this_cell = true;
         st.cells[self.level].next_cell = false;
-        Arc::new(self.clone())
+        drop(st);
+        self // the iterator is the cell (`thisCell = nextCell = this`)
     }
 
-    fn this_cell(&self) -> CellRef {
+    fn this_cell(&self) -> &dyn Cell {
         assert!(
             self.stack.lock().cells[self.level].this_cell,
             "Only call thisCell() after next(), not hasNext()"
         );
-        Arc::new(self.clone())
+        self
     }
 
     // TODO override nextFrom to be more efficient

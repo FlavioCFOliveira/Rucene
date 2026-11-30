@@ -532,13 +532,11 @@ impl SegmentingTokenizerBaseLogic for WholeSentenceTokenizer {
         if self.has_sentence {
             self.has_sentence = false;
             source.clear_attributes();
-            let chars = rucene_analysis_common::jdk::character::utf16_to_term_chars(
-                &buffer[self.sentence_start as usize..self.sentence_end as usize],
-            );
+            let chars: &[u16] = &buffer[self.sentence_start as usize..self.sentence_end as usize];
             source
                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                 .expect("termAtt")
-                .copy_buffer(&chars, 0, chars.len());
+                .copy_buffer(chars, 0, chars.len());
             let start = correct_offset(Some(input), offset + self.sentence_start);
             let end = correct_offset(Some(input), offset + self.sentence_end);
             source
@@ -604,13 +602,11 @@ impl SegmentingTokenizerBaseLogic for SentenceAndWordTokenizer {
             self.word_end += 1;
         }
         source.clear_attributes();
-        let chars = rucene_analysis_common::jdk::character::utf16_to_term_chars(
-            &buffer[self.word_start as usize..self.word_end as usize],
-        );
+        let chars: &[u16] = &buffer[self.word_start as usize..self.word_end as usize];
         source
             .get_attribute_interface_mut::<dyn CharTermAttribute>()
             .expect("termAtt")
-            .copy_buffer(&chars, 0, chars.len());
+            .copy_buffer(chars, 0, chars.len());
         let start = correct_offset(Some(input), offset + self.word_start);
         let end = correct_offset(Some(input), offset + self.word_end);
         source
