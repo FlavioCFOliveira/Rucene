@@ -21,7 +21,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rucene::document::{
@@ -187,6 +187,35 @@ pub struct DocState {
     pub(crate) doc: Option<Document>,
     /// `docData`.
     pub doc_data: DocData,
+    /// The doc maker's settings as of the `setConfig` this state belongs to
+    /// (see [`DocMaker::get_doc_state`]); `None` for a state not made by a
+    /// doc maker.
+    settings: Option<DocSettings>,
+}
+
+/// The fields of `DocMaker` that `makeDocument` and `createDocument` read,
+/// as `setConfig` last set them.
+///
+/// PERF (rmp #689, round 14): Java reads them as plain fields of the shared
+/// doc maker. The port's settings sit behind a [`Mutex`], and every read
+/// was a lock round trip plus a reference-count round trip per `Arc`
+/// field, about 20 locked read-modify-writes per document (F14-2). A
+/// thread's [`DocState`] is rebuilt after every `setConfig` (Java replaces
+/// the `docState` thread-local), so it carries a copy of these fields made
+/// with it, and a document reads them from the state it already holds.
+/// Measured on `collation.alg` (one-word documents): -2.6 % cycles, -0.8 %
+/// instructions (rmp #689 round 15, F15-2).
+#[derive(Clone)]
+struct DocSettings {
+    /// The `setConfig` generation ([`DocMaker::generation`]) this copy is of.
+    generation: u64,
+    val_type: Arc<FieldType>,
+    body_val_type: Arc<FieldType>,
+    source: Option<Arc<dyn ContentSource>>,
+    index_properties: bool,
+    store_bytes: bool,
+    /// `r != null` (`doc.random.id.limit`); `r` itself stays shared.
+    random_ids: bool,
 }
 
 impl DocState {
@@ -254,6 +283,7 @@ impl DocState {
                 reuse_fields,
                 doc: Some(Document::new()),
                 doc_data: DocData::new(),
+                settings: None,
             })
         } else {
             Ok(DocState {
@@ -262,6 +292,7 @@ impl DocState {
                 reuse_fields,
                 doc: None,
                 doc_data: DocData::new(),
+                settings: None,
             })
         }
     }
@@ -418,7 +449,6 @@ struct Settings {
     store_bytes: bool,
     update_doc_id_limit: i32,
     r: Option<JavaRandom>,
-    doc_state: Arc<ThreadLocal<DocState>>,
 }
 
 /// Equivalent to `org.apache.lucene.benchmark.byTask.feeds.DocMaker`
@@ -465,6 +495,14 @@ struct Settings {
 /// (`leftovr`, `docState`, `dateParsers`) is thread-local, as in Java.
 pub struct DocMaker {
     settings: Mutex<Settings>,
+    /// `docState`. Java replaces the thread-local in `setConfig` "to reset
+    /// the cache of all threads"; here `setConfig` advances
+    /// [`generation`](Self::generation) instead, and a thread whose state is
+    /// of an older generation gets a new one, as it would from a new
+    /// thread-local.
+    doc_state: ThreadLocal<DocState>,
+    /// The number of `setConfig` calls so far.
+    generation: AtomicU64,
     /// `leftovr`: leftovers are thread local, because it is unsafe to share
     /// residues between threads.
     leftovr: ThreadLocal<LeftOver>,
@@ -509,8 +547,9 @@ impl DocMaker {
                 store_bytes: false,
                 update_doc_id_limit: 0,
                 r: None,
-                doc_state: Arc::new(ThreadLocal::new()),
             }),
+            doc_state: ThreadLocal::new(),
+            generation: AtomicU64::new(0),
             leftovr: ThreadLocal::new(),
             date_parsers: ThreadLocal::new(),
             num_docs_created: AtomicI32::new(0),
@@ -544,19 +583,39 @@ impl DocMaker {
         &self,
         ds: &mut DocState,
         doc_data: &mut DocData,
+        size: i32,
+        cnt: i32,
+    ) -> Result<Document> {
+        // PERF (F14-2): the settings are the copy the thread's state holds.
+        let settings = ds
+            .settings
+            .take()
+            .expect("INVARIANT: a DocMaker's DocState carries its settings");
+        let result = self.create_document_with(ds, &settings, doc_data, size, cnt);
+        ds.settings = Some(settings);
+        result
+    }
+
+    /// The body of [`create_document`](Self::create_document), over the
+    /// settings of `ds`.
+    fn create_document_with(
+        &self,
+        ds: &mut DocState,
+        settings: &DocSettings,
+        doc_data: &mut DocData,
         mut size: i32,
         cnt: i32,
     ) -> Result<Document> {
-        let (val_type, body_val_type, reuse_fields, index_properties, store_bytes) = {
-            let s = self.settings();
-            (
-                Arc::clone(&s.val_type),
-                Arc::clone(&s.body_val_type),
-                s.reuse_fields,
-                s.index_properties,
-                s.store_bytes,
-            )
-        };
+        let DocSettings {
+            val_type,
+            body_val_type,
+            index_properties,
+            store_bytes,
+            random_ids,
+            ..
+        } = settings;
+        let (index_properties, store_bytes) = (*index_properties, *store_bytes);
+        let reuse_fields = ds.reuse_fields;
         let mut doc = if reuse_fields {
             ds.doc.take().expect("reuseFields")
         } else {
@@ -565,18 +624,21 @@ impl DocMaker {
         doc.clear();
 
         // Set ID_FIELD
-        let id = {
+        let random_id = if *random_ids {
             let mut s = self.settings();
             let limit = s.update_doc_id_limit;
-            match s.r.as_mut() {
-                Some(r) => r.next_int_bound(limit),
-                None => {
-                    let id = doc_data.get_id();
-                    if id == -1 {
-                        self.num_docs_created.fetch_add(1, Ordering::SeqCst)
-                    } else {
-                        id
-                    }
+            s.r.as_mut().map(|r| r.next_int_bound(limit))
+        } else {
+            None
+        };
+        let id = match random_id {
+            Some(id) => id,
+            None => {
+                let id = doc_data.get_id();
+                if id == -1 {
+                    self.num_docs_created.fetch_add(1, Ordering::SeqCst)
+                } else {
+                    id
                 }
             }
         };
@@ -584,7 +646,7 @@ impl DocMaker {
         // (`DocMaker.java:226-229`), built when the field is.
         // PERF: no field type built and dropped per document.
         let id_ft = || {
-            let ft = FieldType::new_from(&*val_type);
+            let ft = FieldType::new_from(&**val_type);
             ft.set_stored(true)?;
             Ok(Arc::new(ft))
         };
@@ -608,7 +670,7 @@ impl DocMaker {
             push_decimal(&mut joined, cnt);
             joined
         };
-        ds.with_field(Self::NAME_FIELD, &val_type, |name_field| {
+        ds.with_field(Self::NAME_FIELD, val_type, |name_field| {
             name_field.set_string_value(name)?;
             doc.add_shared(name_field.indexable());
             Ok(())
@@ -633,7 +695,7 @@ impl DocMaker {
             }
             None => String::new(),
         };
-        ds.with_field(Self::DATE_FIELD, &val_type, |date_string_field| {
+        ds.with_field(Self::DATE_FIELD, val_type, |date_string_field| {
             date_string_field.set_string_value(date_string)?;
             doc.add_shared(date_string_field.indexable());
             Ok(())
@@ -668,7 +730,7 @@ impl DocMaker {
         // The field holds the Java String; Lucene indexes it as
         // `UnicodeUtil.UTF16toUTF8` of it.
         let title = doc_data.get_title_string().unwrap_or_default();
-        ds.with_field(Self::TITLE_FIELD, &val_type, |title_field| {
+        ds.with_field(Self::TITLE_FIELD, val_type, |title_field| {
             title_field.set_string_value(title)?;
             doc.add_shared(title_field.indexable());
             Ok(())
@@ -697,7 +759,7 @@ impl DocMaker {
                 None => jdk::string_get_bytes_utf8(&body.clone().take_units()),
             });
             let text = body.into_text();
-            ds.with_field(Self::BODY_FIELD, &body_val_type, |body_field| {
+            ds.with_field(Self::BODY_FIELD, body_val_type, |body_field| {
                 body_field.set_string_value(text)?;
                 doc.add_shared(body_field.indexable());
                 Ok(())
@@ -727,7 +789,7 @@ impl DocMaker {
             let left = body.split_off(size as usize); // use part
             doc_data.set_body_utf16(Some(left)); // some left
             let bdy: &[u16] = &body;
-            ds.with_field(Self::BODY_FIELD, &body_val_type, |body_field| {
+            ds.with_field(Self::BODY_FIELD, body_val_type, |body_field| {
                 body_field.set_string_value(jdk::utf16_to_string(bdy))?;
                 doc.add_shared(body_field.indexable());
                 Ok(())
@@ -744,7 +806,7 @@ impl DocMaker {
         if index_properties {
             if let Some(props) = doc_data.get_props() {
                 for (key, value) in props.entries() {
-                    ds.with_field(key, &val_type, |f| {
+                    ds.with_field(key, val_type, |f| {
                         f.set_string_value(value.to_string())?;
                         doc.add_shared(f.indexable());
                         Ok(())
@@ -777,22 +839,69 @@ impl DocMaker {
     ///
     /// The `IllegalArgumentException` of building the reused fields.
     pub fn get_doc_state(&self) -> Result<Arc<Mutex<DocState>>> {
-        let (tl, reuse_fields, val_type, body_val_type) = {
-            let s = self.settings();
-            (
-                Arc::clone(&s.doc_state),
-                s.reuse_fields,
-                Arc::clone(&s.val_type),
-                Arc::clone(&s.body_val_type),
-            )
-        };
-        match tl.get() {
+        let ds = self.doc_state.get();
+        if let Some(ds) = &ds {
+            self.renew_doc_state(&mut jdk::lock(ds))?;
+        }
+        match ds {
             Some(ds) => Ok(ds),
             None => {
-                let ds = DocState::new(reuse_fields, &val_type, &body_val_type)?;
-                Ok(tl.set(Some(ds)).expect("just set"))
+                let ds = self.new_doc_state()?;
+                Ok(self.doc_state.set(Some(ds)).expect("just set"))
             }
         }
+    }
+
+    /// `new DocState(reuseFields, valType, bodyValType)`, with the settings
+    /// it reads ([`DocSettings`]).
+    fn new_doc_state(&self) -> Result<DocState> {
+        // The generation is read before the settings: a `setConfig` racing
+        // with this leaves an older generation, so the state is rebuilt on
+        // its next use.
+        let generation = self.generation.load(Ordering::Acquire);
+        let s = self.settings();
+        let mut ds = DocState::new(s.reuse_fields, &s.val_type, &s.body_val_type)?;
+        ds.settings = Some(DocSettings {
+            generation,
+            val_type: Arc::clone(&s.val_type),
+            body_val_type: Arc::clone(&s.body_val_type),
+            source: s.source.clone(),
+            index_properties: s.index_properties,
+            store_bytes: s.store_bytes,
+            random_ids: s.r.is_some(),
+        });
+        Ok(ds)
+    }
+
+    /// Replaces the thread's state `ds` with a new one when a `setConfig`
+    /// has run since it was made (Java's new `docState` thread-local, whose
+    /// first `get()` returns `null`).
+    fn renew_doc_state(&self, ds: &mut DocState) -> Result<()> {
+        let current = self.generation.load(Ordering::Acquire);
+        if ds.settings.as_ref().map(|s| s.generation) != Some(current) {
+            *ds = self.new_doc_state()?;
+        }
+        Ok(())
+    }
+
+    /// The thread's `docState` object, made on first use; the caller locks
+    /// it and [renews](Self::renew_doc_state) it.
+    fn thread_doc_state(&self) -> Result<Arc<Mutex<DocState>>> {
+        match self.doc_state.get() {
+            Some(ds) => Ok(ds),
+            None => {
+                let ds = self.new_doc_state()?;
+                Ok(self.doc_state.set(Some(ds)).expect("just set"))
+            }
+        }
+    }
+
+    /// The content source of the settings `settings` of a thread's state.
+    fn settings_source(settings: &Option<DocSettings>) -> &Arc<dyn ContentSource> {
+        settings
+            .as_ref()
+            .and_then(|s| s.source.as_ref())
+            .expect("setConfig was called")
     }
 
     /// `makeDocument()`: creates a [`Document`] object ready for indexing.
@@ -806,12 +915,13 @@ impl DocMaker {
     /// The `NoMoreDataException` or `IOException` of the source.
     pub fn make_document(&self) -> Result<Document> {
         self.reset_leftovers();
-        let ds = self.get_doc_state()?;
-        let mut ds = jdk::lock(&ds);
-        let source = self.source();
-        source.get_next_doc_data(&mut ds.doc_data)?;
+        let ds_cell = self.thread_doc_state()?;
+        let mut guard = jdk::lock(&ds_cell);
+        self.renew_doc_state(&mut guard)?;
+        let ds = &mut *guard;
+        Self::settings_source(&ds.settings).get_next_doc_data(&mut ds.doc_data)?;
         let mut doc_data = std::mem::take(&mut ds.doc_data);
-        let doc = self.create_document(&mut ds, &mut doc_data, 0, -1);
+        let doc = self.create_document(ds, &mut doc_data, 0, -1);
         ds.doc_data = doc_data;
         doc
     }
@@ -832,12 +942,15 @@ impl DocMaker {
                 None => true,
             }
         });
-        let ds_cell = self.get_doc_state()?;
-        let mut ds = jdk::lock(&ds_cell);
+        let ds_cell = self.thread_doc_state()?;
+        let mut guard = jdk::lock(&ds_cell);
+        self.renew_doc_state(&mut guard)?;
+        let ds = &mut *guard;
         if lvr.is_none() || !lvr_usable {
             self.reset_leftovers();
         }
-        let source = self.source();
+        // PERF (F14-2): the source is the thread's settings copy, lent.
+        let source = Self::settings_source(&ds.settings);
         // `dd`: `None` while it is the DocState's own `docData` object.
         let mut dd: Option<DocData>;
         let mut cnt;
@@ -878,10 +991,10 @@ impl DocMaker {
             dd = Some(next);
         }
         let doc = match dd.as_mut() {
-            Some(d) => self.create_document(&mut ds, d, size, cnt)?,
+            Some(d) => self.create_document(ds, d, size, cnt)?,
             None => {
                 let mut own = std::mem::take(&mut ds.doc_data);
-                let doc = self.create_document(&mut ds, &mut own, size, cnt);
+                let doc = self.create_document(ds, &mut own, size, cnt);
                 ds.doc_data = own;
                 doc?
             }
@@ -960,15 +1073,16 @@ impl DocMaker {
         s.body_val_type = Arc::new(body_val_type);
         s.store_bytes = store_bytes;
         s.reuse_fields = reuse_fields;
-        // In a multi-rounds run, it is important to reset DocState since settings
-        // of fields may change between rounds, and this is the only way to reset
-        // the cache of all threads.
-        s.doc_state = Arc::new(ThreadLocal::new());
         s.index_properties = index_properties;
         s.update_doc_id_limit = update_doc_id_limit;
         if update_doc_id_limit != -1 {
             s.r = Some(JavaRandom::new(179));
         }
+        // In a multi-rounds run, it is important to reset DocState since settings
+        // of fields may change between rounds, and this is the only way to reset
+        // the cache of all threads.
+        // `docState = new ThreadLocal<>()` (see `doc_state`).
+        self.generation.fetch_add(1, Ordering::Release);
         Ok(())
     }
 
