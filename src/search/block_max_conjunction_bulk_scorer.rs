@@ -12,6 +12,7 @@ use crate::search::doc_id_set_iterator::NO_MORE_DOCS;
 use crate::search::scorable::SimpleScorable;
 use crate::search::scorer::Scorer;
 use crate::search::scorer_util::{DocAndScoreAccBuffer, ScorerUtil};
+use crate::search::term_scorer::TermScorer;
 use crate::util::{Bits, MathUtil};
 
 /// The largest window this scorer computes score upper bounds over.
@@ -143,6 +144,19 @@ impl BlockMaxConjunctionBulkScorer {
         min: i32,
         max: i32,
     ) -> CollectionResult<i32> {
+        // PERF (rmp #689, F11-1): when every clause is a `TermScorer`, the
+        // same loop runs over the concrete scorers, whose postings calls are
+        // static (see `score_doc_first_terms`).
+        if let Some(mut terms) = term_scorers(&mut self.scorers) {
+            return score_doc_first_terms(
+                &mut terms,
+                &mut self.scorable,
+                collector,
+                accept_docs,
+                min,
+                max,
+            );
+        }
         let mut doc = self.scorers[0].doc_id();
         if doc < min {
             doc = self.scorers[0].iterator().advance(min)?;
@@ -315,4 +329,68 @@ impl BulkScorer for BlockMaxConjunctionBulkScorer {
             window_min
         })
     }
+}
+
+/// The clauses as `TermScorer`s, in the same order, or `None` when any clause
+/// is another scorer.
+fn term_scorers(scorers: &mut [Box<dyn Scorer>]) -> Option<Vec<&mut TermScorer>> {
+    let mut terms = Vec::with_capacity(scorers.len());
+    for scorer in scorers.iter_mut() {
+        terms.push(scorer.as_any_mut()?.downcast_mut::<TermScorer>()?);
+    }
+    Some(terms)
+}
+
+/// `scoreDocFirstUntilDynamicPruning` (`BlockMaxConjunctionBulkScorer.java:115-152`)
+/// over clauses that are all `TermScorer`s: the same steps, in the same
+/// order, with `terms[0]` as `lead`.
+///
+/// PERF (rmp #689, F11-1): Java's JIT inlines the monomorphic `docID`,
+/// `advance`, `nextDoc` and `score` calls of this loop; through
+/// `Box<dyn Scorer>` each was a dynamic `Scorer::iterator` call followed by a
+/// dynamic postings call (three per `advance`). Holding the concrete scorers
+/// makes them static calls into the core's block postings.
+fn score_doc_first_terms(
+    terms: &mut [&mut TermScorer],
+    scorable: &mut SimpleScorable,
+    collector: &mut dyn LeafCollector,
+    accept_docs: Option<&dyn Bits>,
+    min: i32,
+    max: i32,
+) -> CollectionResult<i32> {
+    let Some((lead, others)) = terms.split_first_mut() else {
+        return Ok(max);
+    };
+    let mut doc = lead.doc_id_static();
+    if doc < min {
+        doc = lead.advance_static(min)?;
+    }
+
+    'outer: while doc < max {
+        if accept_docs.is_none_or(|bits| bits.get(doc as usize)) {
+            for other in others.iter_mut() {
+                let mut other_doc = other.doc_id_static();
+                if other_doc < doc {
+                    other_doc = other.advance_static(doc)?;
+                }
+                if doc != other_doc {
+                    doc = lead.advance_static(other_doc)?;
+                    continue 'outer;
+                }
+            }
+
+            let mut score = 0.0f64;
+            score += f64::from(lead.score_static()?);
+            for other in others.iter_mut() {
+                score += f64::from(other.score_static()?);
+            }
+            scorable.set_score(score as f32);
+            collector.collect(doc, scorable)?;
+            if scorable.min_competitive_score() > 0.0 {
+                return Ok(lead.next_doc_in_window()?);
+            }
+        }
+        doc = lead.next_doc_in_window()?;
+    }
+    Ok(doc)
 }

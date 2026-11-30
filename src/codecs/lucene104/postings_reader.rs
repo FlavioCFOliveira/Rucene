@@ -1778,31 +1778,30 @@ impl BlockPostingsEnum {
         }
         Ok(())
     }
-}
 
-impl DocIdSetIterator for BlockPostingsEnum {
-    /// The class identity `ScorerUtil.likelyImpactsEnum` compares with
-    /// `Lucene104PostingsFormat.getImpactsEnumImpl()` (`ScorerUtil.java:70`).
-    fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
-        Some(self)
+    /// The block-boundary branch of `advance`
+    /// (`Lucene104PostingsReader.java:927-934`), out of line.
+    #[cold]
+    #[inline(never)]
+    fn advance_refill(&mut self, target: i32) -> Result<()> {
+        if target > self.level0_last_doc_id {
+            self.do_advance_shallow(target)?;
+        }
+        self.refill_docs()?;
+        self.needs_refilling = false;
+        Ok(())
     }
 
-    fn doc_id(&self) -> i32 {
-        self.doc
-    }
-
-    #[inline]
-    fn next_doc(&mut self) -> Result<i32> {
-        self.next_doc_inlined()
-    }
-
-    fn advance(&mut self, target: i32) -> Result<i32> {
+    /// The body of `advance` (`Lucene104PostingsReader.java:926-968`),
+    /// forced inline into the conjunction loop that calls it per document
+    /// through the concrete type (`TermScorer::advance_static`), as Java's
+    /// JIT inlines the monomorphic call; the block refill stays out of line
+    /// (`advance_refill`). Other callers go through
+    /// [`DocIdSetIterator::advance`], which calls this.
+    #[inline(always)]
+    pub(crate) fn advance_inlined(&mut self, target: i32) -> Result<i32> {
         if target > self.level0_last_doc_id || self.needs_refilling {
-            if target > self.level0_last_doc_id {
-                self.do_advance_shallow(target)?;
-            }
-            self.refill_docs()?;
-            self.needs_refilling = false;
+            self.advance_refill(target)?;
         }
 
         match self.encoding {
@@ -1838,6 +1837,27 @@ impl DocIdSetIterator for BlockPostingsEnum {
         }
 
         Ok(self.doc)
+    }
+}
+
+impl DocIdSetIterator for BlockPostingsEnum {
+    /// The class identity `ScorerUtil.likelyImpactsEnum` compares with
+    /// `Lucene104PostingsFormat.getImpactsEnumImpl()` (`ScorerUtil.java:70`).
+    fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn doc_id(&self) -> i32 {
+        self.doc
+    }
+
+    #[inline]
+    fn next_doc(&mut self) -> Result<i32> {
+        self.next_doc_inlined()
+    }
+
+    fn advance(&mut self, target: i32) -> Result<i32> {
+        self.advance_inlined(target)
     }
 
     fn cost(&self) -> i64 {

@@ -137,6 +137,13 @@ enum Iteration {
     /// The second constructor with `topLevelScoringClause == false`: the
     /// impacts enum is iterated directly.
     Impacts(BoxedImpactsEnum, MaxScoreCache),
+    /// [`Impacts`](Self::Impacts) over the core's own postings enum, held by
+    /// its concrete type, as [`SlowBlock`](Self::SlowBlock) holds it: Java's
+    /// JIT inlines the monomorphic `docID`/`advance`/`nextDoc`/`freq` calls of
+    /// the conjunction loop (`BlockMaxConjunctionBulkScorer.java:115-152`),
+    /// which this port reaches by calling [`BlockPostingsEnum`] statically
+    /// (rmp #689, F11-1). Same object, same calls.
+    ImpactsBlock(Box<BlockPostingsEnum>, MaxScoreCache),
     /// The second constructor with `topLevelScoringClause == true`: the impacts
     /// enum is iterated through an [`ImpactsDISI`], which skips
     /// non-competitive blocks and owns the [`MaxScoreCache`] in this port.
@@ -153,7 +160,20 @@ impl Iteration {
             Self::Slow(e, _) => e.delegate_mut(),
             Self::SlowBlock(e, _) => e.delegate_mut(),
             Self::Impacts(e, _) => &mut *e.0,
+            Self::ImpactsBlock(e, _) => &mut **e,
             Self::ImpactsDisi(d) => &mut *d.inner().0,
+        }
+    }
+
+    /// `postingsEnum.freq()`, called statically on the core's block postings.
+    #[inline(always)]
+    fn freq(&self) -> Result<i32> {
+        match self {
+            Self::SlowBlock(e, _) => e.delegate_ref().freq(),
+            Self::ImpactsBlock(e, _) => e.freq(),
+            Self::Slow(e, _) => e.delegate_ref().freq(),
+            Self::Impacts(e, _) => e.0.freq(),
+            Self::ImpactsDisi(d) => d.inner_ref().0.freq(),
         }
     }
 
@@ -162,6 +182,7 @@ impl Iteration {
             Self::Slow(e, _) => e.delegate_ref().doc_id(),
             Self::SlowBlock(e, _) => e.delegate_ref().doc_id(),
             Self::Impacts(e, _) => e.0.doc_id(),
+            Self::ImpactsBlock(e, _) => e.doc_id(),
             Self::ImpactsDisi(d) => d.doc_id(),
         }
     }
@@ -174,6 +195,7 @@ impl Iteration {
             Self::Slow(e, c) => (e, c),
             Self::SlowBlock(e, c) => (e, c),
             Self::Impacts(e, c) => (e, c),
+            Self::ImpactsBlock(e, c) => (&mut **e, c),
             Self::ImpactsDisi(d) => {
                 let (inner, cache) = d.split_mut();
                 (inner, cache)
@@ -192,6 +214,7 @@ impl Iteration {
             // PERF (rmp #689, F10-1): `iterator = impactsEnum`
             // (`TermScorer.java:73`), the enum the newtype holds.
             Self::Impacts(e, _) => &mut *e.0,
+            Self::ImpactsBlock(e, _) => &mut **e,
             Self::ImpactsDisi(d) => &mut **d,
         }
     }
@@ -265,6 +288,27 @@ impl TermScorer {
         top_level_scoring_clause: bool,
     ) -> Self {
         let max_score_cache = MaxScoreCache::new(Box::new(SharedSimScorerRef::new(scorer.clone())));
+        let mut impacts_enum = impacts_enum;
+        // PERF (rmp #689, F11-1): the core's block postings are kept by their
+        // concrete type (see `Iteration::ImpactsBlock`); any other enum stays
+        // boxed.
+        let is_block = !top_level_scoring_clause
+            && impacts_enum
+                .as_any_mut()
+                .is_some_and(|any| any.is::<BlockPostingsEnum>());
+        if is_block {
+            let block = impacts_enum
+                .into_any()
+                .and_then(|any| any.downcast::<BlockPostingsEnum>().ok())
+                .expect("INVARIANT: as_any_mut named a BlockPostingsEnum");
+            return Self {
+                iteration: Iteration::ImpactsBlock(block, max_score_cache),
+                bulk_scorer: scorer.owned_bulk_sim_scorer(),
+                scorer,
+                norms,
+                norm_values: Vec::new(),
+            };
+        }
         let impacts_enum = BoxedImpactsEnum::new(impacts_enum);
         let iteration = if top_level_scoring_clause {
             // `ImpactsDISI` owns the cache in this port, because both need the
@@ -294,8 +338,49 @@ impl TermScorer {
     pub(crate) fn next_doc_in_window(&mut self) -> Result<i32> {
         match &mut self.iteration {
             Iteration::SlowBlock(e, _) => e.delegate_mut().next_doc_inlined(),
+            Iteration::ImpactsBlock(e, _) => e.next_doc_inlined(),
             other => other.iterator().next_doc(),
         }
+    }
+
+    /// `iterator.docID()` of the conjunction loop
+    /// (`BlockMaxConjunctionBulkScorer.java:127`): the same call as
+    /// `Scorer::iterator(self).doc_id()`, made statically when the postings
+    /// are the core's [`BlockPostingsEnum`] (rmp #689, F11-1).
+    #[inline(always)]
+    pub(crate) fn doc_id_static(&self) -> i32 {
+        self.iteration.doc_id()
+    }
+
+    /// `iterator.advance(target)` of the conjunction loop
+    /// (`BlockMaxConjunctionBulkScorer.java:119,129,132`): the same call as
+    /// `Scorer::iterator(self).advance(target)`, made statically when the
+    /// postings are the core's [`BlockPostingsEnum`] (rmp #689, F11-1).
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while reading the postings.
+    #[inline(always)]
+    pub(crate) fn advance_static(&mut self, target: i32) -> Result<i32> {
+        match &mut self.iteration {
+            Iteration::SlowBlock(e, _) => e.delegate_mut().advance_inlined(target),
+            Iteration::ImpactsBlock(e, _) => e.advance_inlined(target),
+            other => other.iterator().advance(target),
+        }
+    }
+
+    /// `TermScorer.score()` (`TermScorer.java:119-127`), callable statically
+    /// by a loop that holds the concrete scorer; [`Scorable::score`] is this.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while reading the frequency or norm.
+    #[inline(always)]
+    pub(crate) fn score_static(&mut self) -> Result<f32> {
+        let doc = self.iteration.doc_id();
+        let freq = self.iteration.freq()?;
+        let norm = self.norm(doc)?;
+        Ok(self.scorer.score(freq as f32, norm))
     }
 
     /// Returns the term frequency in the current document.
@@ -331,10 +416,7 @@ impl Scorable for TermScorer {
     }
 
     fn score(&mut self) -> Result<f32> {
-        let doc = self.iteration.doc_id();
-        let freq = self.iteration.postings().freq()?;
-        let norm = self.norm(doc)?;
-        Ok(self.scorer.score(freq as f32, norm))
+        self.score_static()
     }
 
     fn smoothing_score(&mut self, doc_id: i32) -> Result<f32> {
