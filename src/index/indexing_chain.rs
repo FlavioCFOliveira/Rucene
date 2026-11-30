@@ -4795,11 +4795,19 @@ impl DefaultIndexingChain {
 
         // 2nd pass – document fields (`IndexingChain.java:659-667`): a new
         // iteration over the document, whose failure leaves the pass too.
-        let second_pass = match (&outcome, doc) {
+        let mut second_pass = match (&outcome, doc) {
             (Ok(()), Some(doc)) => Some(doc.fields_iter()),
             _ => None,
         };
-        for (doc_field_idx, item) in second_pass.into_iter().flatten().enumerate() {
+        // PERF: a plain `while let` over the optional iterator, not
+        // `Option::into_iter().flatten().enumerate()`: the `Flatten` adapter
+        // kept its `next` out of line and returned each item through the
+        // stack, a store-forwarding stall per field (rmp #689 round 5). Same
+        // items, same order.
+        let mut doc_field_idx = 0usize;
+        while let Some(item) = second_pass.as_mut().and_then(Iterator::next) {
+            let field_position = doc_field_idx;
+            doc_field_idx += 1;
             if outcome.is_err() {
                 break;
             }
@@ -4810,7 +4818,7 @@ impl DefaultIndexingChain {
                     break;
                 }
             };
-            let index = doc_fields[doc_field_idx];
+            let index = doc_fields[field_position];
             // `IndexingChain.invertAndStore` inverts first and stores second,
             // for every field instance, in document order, reading
             // `field.fieldType()` once for both (`IndexingChain.java:1408`).

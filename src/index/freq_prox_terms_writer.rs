@@ -2270,7 +2270,7 @@ impl TermsEnum for FreqProxTermsEnum {
 ///
 /// Equivalent to `FreqProxFields.FreqProxDocsEnum`.
 #[derive(Debug)]
-struct FreqProxDocsEnum {
+pub(crate) struct FreqProxDocsEnum {
     field: Arc<FieldPostings>,
     reader: ByteSliceReader,
     read_term_freq: bool,
@@ -2411,7 +2411,7 @@ impl PostingsEnum for FreqProxDocsEnum {
 ///
 /// Equivalent to `FreqProxFields.FreqProxPostingsEnum`.
 #[derive(Debug)]
-struct FreqProxPostingsEnum {
+pub(crate) struct FreqProxPostingsEnum {
     field: Arc<FieldPostings>,
     reader: ByteSliceReader,
     pos_reader: ByteSliceReader,

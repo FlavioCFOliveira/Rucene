@@ -28,6 +28,7 @@ use crate::codecs::norms::NormsProducer;
 use crate::codecs::state::{SegmentReadState, SegmentWriteState};
 use crate::codecs::stub::FieldInfo;
 use crate::error::{LuceneError, Result};
+use crate::index::freq_prox_terms_writer::{FreqProxDocsEnum, FreqProxPostingsEnum};
 use crate::index::{IndexOptions, NumericDocValues};
 use crate::search::NO_MORE_DOCS;
 use crate::store::{DataInput, DataOutput, IndexInput, IndexOutput};
@@ -893,15 +894,38 @@ pub trait PushPostingsWriterBase {
         let postings_enum = terms_enum.postings(reuse, enum_flags)?;
         debug_assert!(postings_enum.is_some());
         let mut postings_enum = postings_enum.ok_or_else(LuceneError::null_pointer)?;
-        let walked = push_postings(
-            self,
-            postings_enum.as_mut(),
-            docs_seen,
+        let flags = PushFlags {
             write_freqs,
             write_positions,
             write_payloads,
             write_offsets,
-        );
+        };
+        // PERF: at flush the enum is always one of the indexing chain's two
+        // in-memory enums, so the walk is monomorphised for them and every
+        // per-document and per-position call is static, as the JIT inlines
+        // the monomorphic `FreqProxFields` enums; merges and any other enum
+        // keep the `dyn` walk. Same calls, same order, same results.
+        let walked = if postings_enum
+            .as_any_mut()
+            .is_some_and(|any| any.is::<FreqProxPostingsEnum>())
+        {
+            let postings = postings_enum
+                .as_any_mut()
+                .and_then(|any| any.downcast_mut::<FreqProxPostingsEnum>())
+                .expect("INVARIANT: the enum was just checked to be a FreqProxPostingsEnum");
+            push_postings(self, postings, docs_seen, flags)
+        } else if postings_enum
+            .as_any_mut()
+            .is_some_and(|any| any.is::<FreqProxDocsEnum>())
+        {
+            let postings = postings_enum
+                .as_any_mut()
+                .and_then(|any| any.downcast_mut::<FreqProxDocsEnum>())
+                .expect("INVARIANT: the enum was just checked to be a FreqProxDocsEnum");
+            push_postings(self, postings, docs_seen, flags)
+        } else {
+            push_postings(self, postings_enum.as_mut(), docs_seen, flags)
+        };
         self.push_state_mut().postings_enum = Some(postings_enum);
         let (doc_freq, total_term_freq) = walked?;
 
@@ -917,6 +941,16 @@ pub trait PushPostingsWriterBase {
     }
 }
 
+/// What [`push_postings`] writes: `writeFreqs`, `writePositions`,
+/// `writePayloads` and `writeOffsets` of `PushPostingsWriterBase`.
+#[derive(Debug, Clone, Copy)]
+struct PushFlags {
+    write_freqs: bool,
+    write_positions: bool,
+    write_payloads: bool,
+    write_offsets: bool,
+}
+
 /// Pushes every document, frequency and position of `postings_enum` and
 /// returns the term's `docFreq` and `totalTermFreq`.
 ///
@@ -924,15 +958,18 @@ pub trait PushPostingsWriterBase {
 /// (`PushPostingsWriterBase.java:130-164`), split out so that
 /// [`write_term`](PushPostingsWriterBase::write_term) keeps the enum whether or not the
 /// loop fails.
-fn push_postings<W: PushPostingsWriterBase + ?Sized>(
+fn push_postings<W: PushPostingsWriterBase + ?Sized, P: PostingsEnum + ?Sized>(
     writer: &mut W,
-    postings_enum: &mut dyn PostingsEnum,
+    postings_enum: &mut P,
     docs_seen: &mut FixedBitSet,
-    write_freqs: bool,
-    write_positions: bool,
-    write_payloads: bool,
-    write_offsets: bool,
+    flags: PushFlags,
 ) -> Result<(i32, i64)> {
+    let PushFlags {
+        write_freqs,
+        write_positions,
+        write_payloads,
+        write_offsets,
+    } = flags;
     let mut doc_freq = 0i32;
     let mut total_term_freq = 0i64;
     loop {

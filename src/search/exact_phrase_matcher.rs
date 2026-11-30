@@ -5,12 +5,11 @@
 
 use crate::error::Result;
 use crate::index::{FreqAndNormBuffer, Impacts, ImpactsRef, ImpactsSource};
-use crate::search::conjunction_utils::ConjunctionUtils;
 use crate::search::doc_id_set_iterator::DocIdSetIterator;
 use crate::search::impacts_disi::ImpactsDISI;
 use crate::search::max_score_cache::MaxScoreCache;
 use crate::search::phrase_matcher::{
-    IteratorWithImpacts, PhraseImpactsDISI, PhraseMatcher, SharedPostings,
+    PhraseConjunction, PhraseImpactsDISI, PhraseMatcher, PhrasePostings, SharedPostings,
 };
 use crate::search::phrase_query::PostingsAndFreq;
 use crate::search::score_mode::ScoreMode;
@@ -19,10 +18,12 @@ use crate::search::sim_scorer_source::{SharedSimScorer, SharedSimScorerRef};
 /// One phrase term's postings and its state within the current document.
 ///
 /// Equivalent to the private
-/// `ExactPhraseMatcher.PostingsAndPosition`.
+/// `ExactPhraseMatcher.PostingsAndPosition` (`ExactPhraseMatcher.java:38-47`).
+/// Java's `postings` field references the enum the conjunction iterates; here
+/// it is the index of that enum in the [`PhraseConjunction`] that owns it.
 #[derive(Debug)]
 struct PostingsAndPosition {
-    postings: SharedPostings,
+    postings: usize,
     offset: i32,
     freq: i32,
     up_to: i32,
@@ -69,17 +70,18 @@ impl ExactPhraseMatcher {
         scorer: SharedSimScorer,
         match_cost: f32,
     ) -> Result<Self> {
-        let iterators: Vec<Box<dyn DocIdSetIterator>> = postings
-            .iter()
-            .map(|p| Box::new(p.postings().clone()) as Box<dyn DocIdSetIterator>)
+        // Every term's offset first, then its postings: the conjunction owns
+        // the postings, which are both its iterators and the impacts it
+        // merges (`ExactPhraseMatcher.java:62-68`).
+        let offsets: Vec<i32> = postings.iter().map(PostingsAndFreq::position).collect();
+        let arena: Vec<PhrasePostings> = postings
+            .into_iter()
+            .map(|posting| posting.into_postings().into_phrase_postings())
             .collect();
-        let approximation = ConjunctionUtils::intersect_iterators(iterators)?;
-        let impacts_source: Box<dyn ImpactsSource> = Box::new(merge_impacts(
-            postings.iter().map(|p| p.postings().clone()).collect(),
-        ));
+        let approximation = PhraseConjunction::exact(arena)?;
 
         let impacts_approximation = ImpactsDISI::new(
-            IteratorWithImpacts::from_scorer_iterator(approximation, impacts_source),
+            approximation,
             MaxScoreCache::new(Box::new(SharedSimScorerRef::new(scorer))),
         );
 
@@ -89,11 +91,12 @@ impl ExactPhraseMatcher {
         // Lucene's current, unconditional behaviour.
         let use_impacts = score_mode == ScoreMode::TOP_SCORES;
 
-        let postings_and_positions = postings
+        let postings_and_positions = offsets
             .into_iter()
-            .map(|posting| PostingsAndPosition {
-                offset: posting.position(),
-                postings: posting.into_postings(),
+            .enumerate()
+            .map(|(i, offset)| PostingsAndPosition {
+                postings: i,
+                offset,
                 freq: 0,
                 up_to: 0,
                 pos: -1,
@@ -114,15 +117,26 @@ impl ExactPhraseMatcher {
     ///
     /// Equivalent to the private static
     /// `ExactPhraseMatcher.advancePosition(PostingsAndPosition, int)`.
-    fn advance_position(posting: &mut PostingsAndPosition, target: i32) -> Result<bool> {
+    #[inline]
+    fn advance_position(
+        posting: &mut PostingsAndPosition,
+        arena: &mut [PhrasePostings],
+        target: i32,
+    ) -> Result<bool> {
         while posting.pos < target {
             if posting.up_to == posting.freq {
                 return Ok(false);
             }
-            posting.pos = posting.postings.next_position()?;
+            posting.pos = arena[posting.postings].next_position()?;
             posting.up_to += 1;
         }
         Ok(true)
+    }
+
+    /// The postings the conjunction owns, in this matcher's term order.
+    #[inline]
+    fn arena(&self) -> &[PhrasePostings] {
+        self.impacts_approximation.inner_ref().postings()
     }
 }
 
@@ -148,10 +162,11 @@ impl PhraseMatcher for ExactPhraseMatcher {
         // `reset_positions` in TOP_SCORES mode. `PhraseScorer` uses this to
         // short-circuit non-competitive documents before paying the cost of
         // `reset_positions` and `next_match`.
-        let mut min_freq = self.postings[0].postings.freq()?;
+        let arena = self.impacts_approximation.inner_ref().postings();
+        let mut min_freq = arena[self.postings[0].postings].freq()?;
         self.postings[0].freq = min_freq;
         for i in 1..self.postings.len() {
-            let f = self.postings[i].postings.freq()?;
+            let f = arena[self.postings[i].postings].freq()?;
             self.postings[i].freq = f;
             min_freq = min_freq.min(f);
         }
@@ -170,8 +185,9 @@ impl PhraseMatcher for ExactPhraseMatcher {
             }
         } else {
             // Freqs not yet loaded; the original single-loop path.
+            let arena = self.impacts_approximation.inner_ref().postings();
             for posting in &mut self.postings {
-                posting.freq = posting.postings.freq()?;
+                posting.freq = arena[posting.postings].freq()?;
                 posting.pos = -1;
                 posting.up_to = 0;
             }
@@ -180,10 +196,11 @@ impl PhraseMatcher for ExactPhraseMatcher {
     }
 
     fn next_match(&mut self) -> Result<bool> {
+        let arena = self.impacts_approximation.inner().postings_mut();
         {
             let lead = &mut self.postings[0];
             if lead.up_to < lead.freq {
-                lead.pos = lead.postings.next_position()?;
+                lead.pos = arena[lead.postings].next_position()?;
                 lead.up_to += 1;
             } else {
                 return Ok(false);
@@ -195,7 +212,7 @@ impl PhraseMatcher for ExactPhraseMatcher {
                 let expected_pos = phrase_pos + self.postings[j].offset;
 
                 // Advance up to the same position as the lead.
-                if !Self::advance_position(&mut self.postings[j], expected_pos)? {
+                if !Self::advance_position(&mut self.postings[j], arena, expected_pos)? {
                     break 'advance_head;
                 }
 
@@ -203,7 +220,7 @@ impl PhraseMatcher for ExactPhraseMatcher {
                     // We advanced too far.
                     let target =
                         self.postings[j].pos - self.postings[j].offset + self.postings[0].offset;
-                    if Self::advance_position(&mut self.postings[0], target)? {
+                    if Self::advance_position(&mut self.postings[0], arena, target)? {
                         continue 'advance_head;
                     } else {
                         break 'advance_head;
@@ -228,11 +245,11 @@ impl PhraseMatcher for ExactPhraseMatcher {
     }
 
     fn start_offset(&self) -> Result<i32> {
-        Ok(self.postings[0].postings.start_offset())
+        Ok(self.arena()[self.postings[0].postings].start_offset())
     }
 
     fn end_offset(&self) -> Result<i32> {
-        Ok(self.postings[self.postings.len() - 1].postings.end_offset())
+        Ok(self.arena()[self.postings[self.postings.len() - 1].postings].end_offset())
     }
 
     fn get_match_cost(&self) -> f32 {
@@ -300,14 +317,10 @@ impl ImpactsSource for MergedImpactsSource {
         for impacts_enum in &mut self.impacts_enums {
             impacts.push(impacts_enum.get_impacts()?);
         }
-        // `mergedImpacts.growNoCopy(1)` (`ExactPhraseMatcher.java:253-257`).
-        let mut merged_impacts = FreqAndNormBuffer::new();
-        merged_impacts.grow_no_copy(1);
-        Ok(ImpactsRef::Owned(Box::new(MergedImpacts {
+        Ok(ImpactsRef::Owned(Box::new(MergedImpacts::new(
             impacts,
-            lead_index: self.lead_index,
-            merged_impacts,
-        })))
+            self.lead_index,
+        ))))
     }
 }
 
@@ -315,7 +328,7 @@ impl ImpactsSource for MergedImpactsSource {
 ///
 /// Equivalent to the anonymous `Impacts` of
 /// `ExactPhraseMatcher.mergeImpacts`, which reads the terms' views.
-struct MergedImpacts<'a> {
+pub(crate) struct MergedImpacts<'a> {
     impacts: Vec<ImpactsRef<'a>>,
     lead_index: usize,
     /// Java's `mergedImpacts` field, refilled by every
@@ -460,6 +473,20 @@ impl<'b> SubIteratorQueue<'b> {
             }
         }
         self.heap[i] = Some(node);
+    }
+}
+
+impl<'a> MergedImpacts<'a> {
+    /// The merged view of the given impacts, led by `impacts[lead_index]`,
+    /// with `mergedImpacts.growNoCopy(1)` (`ExactPhraseMatcher.java:253-257`).
+    pub(crate) fn new(impacts: Vec<ImpactsRef<'a>>, lead_index: usize) -> Self {
+        let mut merged_impacts = FreqAndNormBuffer::new();
+        merged_impacts.grow_no_copy(1);
+        Self {
+            impacts,
+            lead_index,
+            merged_impacts,
+        }
     }
 }
 
