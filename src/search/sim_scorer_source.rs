@@ -98,6 +98,20 @@ impl SimScorer for SimScorerSource {
     fn explain(&self, freq: &Explanation, norm: i64) -> Explanation {
         self.with(|scorer| scorer.explain(freq, norm))
     }
+
+    /// The wrapped scorer's bulk form: Java's `TermScorer` and
+    /// `MaxScoreCache` call `asBulkSimScorer()` on the similarity's scorer
+    /// itself (`TermScorer.java:54, 77`, `MaxScoreCache.java:47`), which
+    /// this source stands for.
+    ///
+    /// PERF (rmp #689, F9-4): without this forward the trait default
+    /// (`None`) made every scored term clause score per document through two
+    /// dynamic calls instead of `BM25Scorer`'s bulk loop.
+    fn owned_bulk_sim_scorer(
+        &self,
+    ) -> Option<Box<dyn crate::search::similarities::BulkSimScorer + Send + Sync>> {
+        self.scorer.owned_bulk_sim_scorer()
+    }
 }
 
 /// A [`SimScorer`] whose score is always `1`.

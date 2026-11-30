@@ -18,8 +18,55 @@
 //! Port of `LRUHashMap.java`, of the Java package
 //! `org.apache.lucene.facet.taxonomy`.
 
-use std::collections::{BTreeMap, HashMap};
-use std::hash::Hash;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hash, Hasher};
+
+/// No neighbour: the end of the access-order list.
+const NIL: usize = usize::MAX;
+
+/// Hashes a key as Java's `hashCode()` does for the keys this map holds
+/// (`FacetLabel.hashCode()`, written through `write_i32`; `Integer.hashCode`;
+/// `Long.hashCode` for `write_i64`), then spreads the bits for the table.
+///
+/// PERF (rmp #689, F9-1): Java's `HashMap` uses the key's `hashCode()`
+/// directly; SipHash over it cost ~1.2 G cycles of the facets taxonomy cache
+/// per 739k documents. The hash only places entries in the table: the
+/// map's iteration order is its access-order list, never the table's.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct JavaHashCodeHasher(u64);
+
+impl Hasher for JavaHashCodeHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(31).wrapping_add(u64::from(b));
+        }
+    }
+
+    fn write_i32(&mut self, i: i32) {
+        self.0 = self.0.wrapping_mul(31).wrapping_add(u64::from(i as u32));
+    }
+
+    fn write_i64(&mut self, i: i64) {
+        // `Long.hashCode`: `(int) (value ^ (value >>> 32))`.
+        let v = i as u64;
+        self.write_i32((v ^ (v >> 32)) as i32);
+    }
+
+    fn finish(&self) -> u64 {
+        let h = self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h ^ (h >> 29)
+    }
+}
+
+type JavaHashBuilder = BuildHasherDefault<JavaHashCodeHasher>;
+
+/// One entry of the access-order list; `entry` is `None` on a free slot.
+#[derive(Debug, Clone)]
+struct Node<K, V> {
+    entry: Option<(K, V)>,
+    prev: usize,
+    next: usize,
+}
 
 /// A simple LRU cache: a map of limited size which, when full, discards the
 /// least recently used entry. Access order is that of Java's
@@ -28,12 +75,22 @@ use std::hash::Hash;
 /// removes the eldest.
 ///
 /// Equivalent to `org.apache.lucene.facet.taxonomy.LRUHashMap`.
+///
+/// PERF (rmp #689, F9-1): the access order is a doubly linked list over
+/// slot indices, as `LinkedHashMap`'s entries are linked: a `get` is one
+/// hash lookup and an O(1) relink (`LinkedHashMap.afterNodeAccess`), where
+/// the earlier port hashed the key three times and moved a stamp in a
+/// `BTreeMap`.
 #[derive(Debug, Clone)]
 pub struct LRUHashMap<K: Eq + Hash + Clone, V> {
     max_size: usize,
-    entries: HashMap<K, (V, u64)>,
-    order: BTreeMap<u64, K>,
-    next_stamp: u64,
+    index: HashMap<K, usize, JavaHashBuilder>,
+    nodes: Vec<Node<K, V>>,
+    free: Vec<usize>,
+    /// The eldest entry (`LinkedHashMap.head`).
+    head: usize,
+    /// The most recently used entry (`LinkedHashMap.tail`).
+    tail: usize,
 }
 
 impl<K: Eq + Hash + Clone, V> LRUHashMap<K, V> {
@@ -44,9 +101,11 @@ impl<K: Eq + Hash + Clone, V> LRUHashMap<K, V> {
     pub fn new(max_size: usize) -> Self {
         Self {
             max_size,
-            entries: HashMap::with_capacity(16),
-            order: BTreeMap::new(),
-            next_stamp: 0,
+            index: HashMap::with_capacity_and_hasher(16, JavaHashBuilder::default()),
+            nodes: Vec::new(),
+            free: Vec::new(),
+            head: NIL,
+            tail: NIL,
         }
     }
 
@@ -65,80 +124,137 @@ impl<K: Eq + Hash + Clone, V> LRUHashMap<K, V> {
         self.max_size = max_size;
     }
 
-    fn touch(&mut self, key: &K) {
-        let stamp = self.next_stamp;
-        self.next_stamp += 1;
-        if let Some(entry) = self.entries.get_mut(key) {
-            self.order.remove(&entry.1);
-            entry.1 = stamp;
-            self.order.insert(stamp, key.clone());
+    fn unlink(&mut self, slot: usize) {
+        let (prev, next) = (self.nodes[slot].prev, self.nodes[slot].next);
+        if prev == NIL {
+            self.head = next;
+        } else {
+            self.nodes[prev].next = next;
+        }
+        if next == NIL {
+            self.tail = prev;
+        } else {
+            self.nodes[next].prev = prev;
+        }
+    }
+
+    fn link_last(&mut self, slot: usize) {
+        self.nodes[slot].prev = self.tail;
+        self.nodes[slot].next = NIL;
+        if self.tail == NIL {
+            self.head = slot;
+        } else {
+            self.nodes[self.tail].next = slot;
+        }
+        self.tail = slot;
+    }
+
+    /// `LinkedHashMap.afterNodeAccess`: move the entry to the most recent end.
+    fn touch(&mut self, slot: usize) {
+        if self.tail != slot {
+            self.unlink(slot);
+            self.link_last(slot);
         }
     }
 
     /// `LinkedHashMap.get(Object)` in access order.
     pub fn get(&mut self, key: &K) -> Option<&V> {
-        if !self.entries.contains_key(key) {
-            return None;
-        }
-        self.touch(key);
-        self.entries.get(key).map(|(v, _)| v)
+        let slot = *self.index.get(key)?;
+        self.touch(slot);
+        self.nodes[slot].entry.as_ref().map(|(_, v)| v)
     }
 
     /// `LinkedHashMap.put(K, V)` followed by `removeEldestEntry`.
     pub fn put(&mut self, key: K, value: V) -> Option<V> {
-        if let Some(entry) = self.entries.get_mut(&key) {
-            let old = std::mem::replace(&mut entry.0, value);
-            self.touch(&key);
-            return Some(old);
+        if let Some(&slot) = self.index.get(&key) {
+            let old = self.nodes[slot]
+                .entry
+                .as_mut()
+                .map(|(_, v)| std::mem::replace(v, value));
+            self.touch(slot);
+            return old;
         }
-        let stamp = self.next_stamp;
-        self.next_stamp += 1;
-        self.entries.insert(key.clone(), (value, stamp));
-        self.order.insert(stamp, key);
+        let node = Node {
+            entry: Some((key.clone(), value)),
+            prev: NIL,
+            next: NIL,
+        };
+        let slot = match self.free.pop() {
+            Some(slot) => {
+                self.nodes[slot] = node;
+                slot
+            }
+            None => {
+                self.nodes.push(node);
+                self.nodes.len() - 1
+            }
+        };
+        self.index.insert(key, slot);
+        self.link_last(slot);
         // `removeEldestEntry(eldest)`: `size() > maxSize`.
-        if self.entries.len() > self.max_size {
+        if self.index.len() > self.max_size {
             self.remove_eldest();
         }
         None
     }
 
+    fn remove_slot(&mut self, slot: usize) -> Option<(K, V)> {
+        self.unlink(slot);
+        self.free.push(slot);
+        self.nodes[slot].entry.take()
+    }
+
     fn remove_eldest(&mut self) -> Option<(K, V)> {
-        let (&stamp, _) = self.order.iter().next()?;
-        let key = self.order.remove(&stamp)?;
-        self.entries.remove(&key).map(|(v, _)| (key, v))
+        if self.head == NIL {
+            return None;
+        }
+        let slot = self.head;
+        let (key, value) = self.remove_slot(slot)?;
+        self.index.remove(&key);
+        Some((key, value))
     }
 
     /// `HashMap.remove(Object)`.
     pub fn remove(&mut self, key: &K) -> Option<V> {
-        let (value, stamp) = self.entries.remove(key)?;
-        self.order.remove(&stamp);
-        Some(value)
+        let slot = self.index.remove(key)?;
+        self.remove_slot(slot).map(|(_, v)| v)
     }
 
     /// `HashMap.size()`.
     pub fn size(&self) -> usize {
-        self.entries.len()
+        self.index.len()
     }
 
     /// `HashMap.isEmpty()`.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.index.is_empty()
     }
 
     /// `HashMap.clear()`.
     pub fn clear(&mut self) {
-        self.entries.clear();
-        self.order.clear();
+        self.index.clear();
+        self.nodes.clear();
+        self.free.clear();
+        self.head = NIL;
+        self.tail = NIL;
     }
 
     /// `HashMap.containsKey(Object)`, which does not count as an access.
     pub fn contains_key(&self, key: &K) -> bool {
-        self.entries.contains_key(key)
+        self.index.contains_key(key)
     }
 
     /// The keys from eldest to most recently used, as `keySet()` iterates.
     pub fn keys(&self) -> impl Iterator<Item = &K> + '_ {
-        self.order.values()
+        let mut slot = self.head;
+        std::iter::from_fn(move || {
+            if slot == NIL {
+                return None;
+            }
+            let node = &self.nodes[slot];
+            slot = node.next;
+            node.entry.as_ref().map(|(k, _)| k)
+        })
     }
 
     /// Removes up to `n` of the eldest entries, as an iterator over `keySet()`

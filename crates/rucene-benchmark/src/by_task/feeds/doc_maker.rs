@@ -595,11 +595,18 @@ impl DocMaker {
         })?;
 
         // Set NAME_FIELD
-        let name = doc_data.get_name().unwrap_or("").to_string();
+        let name = doc_data.get_name().unwrap_or("");
         let name = if cnt < 0 {
-            name
+            name.to_string()
         } else {
-            format!("{name}_{cnt}")
+            // PERF (rmp #689, F9-6): Java's `name + "_" + cnt`
+            // (`DocMaker.java:245`) as one sized string; `format!` cost
+            // 338 cycles per document in `fmt::format_inner`.
+            let mut joined = String::with_capacity(name.len() + 12);
+            joined.push_str(name);
+            joined.push('_');
+            push_decimal(&mut joined, cnt);
+            joined
         };
         ds.with_field(Self::NAME_FIELD, &val_type, |name_field| {
             name_field.set_string_value(name)?;
@@ -1047,5 +1054,27 @@ impl DocMakerClass for DocMaker {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+/// Appends `value` in decimal, as Java's `String.valueOf(int)`.
+fn push_decimal(out: &mut String, value: i32) {
+    let mut v = i64::from(value);
+    if v < 0 {
+        out.push('-');
+        v = -v;
+    }
+    let mut digits = [0u8; 20];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    for &d in &digits[start..] {
+        out.push(char::from(d));
     }
 }
