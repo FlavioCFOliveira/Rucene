@@ -3,6 +3,7 @@
 
 #![deny(unsafe_code)]
 
+use crate::codecs::lucene104::postings_reader::BlockPostingsEnum;
 use crate::error::Result;
 use crate::index::{
     DocAndFloatFeatureBuffer, ImpactsEnum, ImpactsRef, ImpactsSource, NumericDocValues,
@@ -127,6 +128,12 @@ enum Iteration {
     /// the iterator are the wrapped enum itself (`TermScorer.java:48-50`), so
     /// its bulk paths (`intoBitSet`, `docIDRunEnd`) are the ones callers reach.
     Slow(SlowImpactsEnum, MaxScoreCache),
+    /// [`Slow`](Self::Slow) over the core's own postings enum, held by its
+    /// concrete type: Java's JIT inlines the monomorphic `nextDoc` of the
+    /// window loop (`BooleanScorer.java:281-289`), which this port reaches
+    /// by calling [`BlockPostingsEnum`] statically
+    /// ([`TermScorer::next_doc_in_window`]). Same object, same calls.
+    SlowBlock(SlowImpactsEnum<BlockPostingsEnum>, MaxScoreCache),
     /// The second constructor with `topLevelScoringClause == false`: the
     /// impacts enum is iterated directly.
     Impacts(BoxedImpactsEnum, MaxScoreCache),
@@ -140,6 +147,7 @@ impl Iteration {
     fn postings(&mut self) -> &mut dyn PostingsEnum {
         match self {
             Self::Slow(e, _) => e.delegate_mut(),
+            Self::SlowBlock(e, _) => e.delegate_mut(),
             Self::Impacts(e, _) => e,
             Self::ImpactsDisi(d) => d.inner(),
         }
@@ -148,6 +156,7 @@ impl Iteration {
     fn doc_id(&self) -> i32 {
         match self {
             Self::Slow(e, _) => e.delegate_ref().doc_id(),
+            Self::SlowBlock(e, _) => e.delegate_ref().doc_id(),
             Self::Impacts(e, _) => e.doc_id(),
             Self::ImpactsDisi(d) => d.doc_id(),
         }
@@ -159,6 +168,7 @@ impl Iteration {
     fn split(&mut self) -> (&mut dyn ImpactsSource, &mut MaxScoreCache) {
         match self {
             Self::Slow(e, c) => (e, c),
+            Self::SlowBlock(e, c) => (e, c),
             Self::Impacts(e, c) => (e, c),
             Self::ImpactsDisi(d) => {
                 let (inner, cache) = d.split_mut();
@@ -174,6 +184,7 @@ impl Iteration {
             // wrapped enum, whose `into_bit_set`/`doc_id_run_end` overrides
             // the `SlowImpactsEnum` forwarder does not carry.
             Self::Slow(e, _) => e.delegate_mut(),
+            Self::SlowBlock(e, _) => e.delegate_mut(),
             Self::Impacts(e, _) => e,
             Self::ImpactsDisi(d) => &mut **d,
         }
@@ -208,13 +219,27 @@ impl TermScorer {
     /// Equivalent to
     /// `TermScorer(PostingsEnum, SimScorer, NumericDocValues)`.
     pub fn new(
-        postings_enum: Box<dyn PostingsEnum>,
+        mut postings_enum: Box<dyn PostingsEnum>,
         scorer: SharedSimScorer,
         norms: Option<Box<dyn NumericDocValues>>,
     ) -> Self {
         let max_score_cache = MaxScoreCache::new(Box::new(SharedSimScorerRef::new(scorer.clone())));
+        // PERF: the core's block postings are kept by their concrete type
+        // (see `Iteration::SlowBlock`); any other enum stays boxed.
+        let is_block = postings_enum
+            .as_any_mut()
+            .is_some_and(|any| any.is::<BlockPostingsEnum>());
+        let iteration = if is_block {
+            let block = postings_enum
+                .into_any()
+                .and_then(|any| any.downcast::<BlockPostingsEnum>().ok())
+                .expect("INVARIANT: as_any_mut named a BlockPostingsEnum");
+            Iteration::SlowBlock(SlowImpactsEnum::new_typed(block), max_score_cache)
+        } else {
+            Iteration::Slow(SlowImpactsEnum::new(postings_enum), max_score_cache)
+        };
         Self {
-            iteration: Iteration::Slow(SlowImpactsEnum::new(postings_enum), max_score_cache),
+            iteration,
             bulk_scorer: scorer.owned_bulk_sim_scorer(),
             scorer,
             norms,
@@ -248,6 +273,22 @@ impl TermScorer {
             scorer,
             norms,
             norm_values: Vec::new(),
+        }
+    }
+
+    /// `it.nextDoc()` of the window loop that hoists `it = w.iterator`
+    /// (`BooleanScorer.java:281-289`): the same call as
+    /// `Scorer::iterator(self).next_doc()`, made statically when the postings
+    /// are the core's [`BlockPostingsEnum`].
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while reading the postings.
+    #[inline(always)]
+    pub(crate) fn next_doc_in_window(&mut self) -> Result<i32> {
+        match &mut self.iteration {
+            Iteration::SlowBlock(e, _) => e.delegate_mut().next_doc_inlined(),
+            other => other.iterator().next_doc(),
         }
     }
 

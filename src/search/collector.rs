@@ -336,8 +336,9 @@ pub trait LeafCollector {
     /// When the scorer is a [`TermScorer`](crate::search::TermScorer), the
     /// loop also hoists the iterator as Java's `it = w.iterator`
     /// (`BooleanScorer.java:281`): `TermScorer::iterator` is then a static,
-    /// inlined call, leaving one dynamic `nextDoc` per document. The scorer
-    /// handed to `collect` is the same `TermScorer` either way.
+    /// inlined call, and `nextDoc` on the core's block postings is static too
+    /// (`TermScorer::next_doc_in_window`), as Java's JIT inlines both. The
+    /// scorer handed to `collect` is the same `TermScorer` either way.
     ///
     /// # Errors
     ///
@@ -365,7 +366,7 @@ pub trait LeafCollector {
                         &mut crate::search::scorer::ScorerAsScorable::new(&mut *term),
                     )?;
                 }
-                doc = crate::search::scorer::Scorer::iterator(term).next_doc()?;
+                doc = term.next_doc_in_window()?;
             }
             return Ok(doc);
         }

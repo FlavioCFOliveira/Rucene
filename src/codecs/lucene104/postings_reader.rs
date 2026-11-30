@@ -141,33 +141,34 @@ pub fn read_impacts(
     Ok(())
 }
 
+/// `FixedBitSet.nextSetBit(int)` (`FixedBitSet.java:354-358, 413-434`): the
+/// first word is tested before any loop, as Java's `nextSetBitInRange`
+/// does; `None` stands for `NO_MORE_DOCS`.
+///
+/// Java asserts `0 <= from_index < numBits`; out of that range this answers
+/// `None` instead of indexing past the words. Ghost bits are clear in every
+/// set built here, so a set bit of a word is a real bit, as Java relies on;
+/// the loop past the first word keeps the length check.
+#[inline]
 fn next_set_bit(bits: &FixedBitSet, from_index: i32) -> Option<i32> {
-    let len = bits.length() as i32;
-    if from_index >= len {
-        return None;
-    }
-    let from_index = from_index.max(0) as usize;
     let words = bits.get_bits();
-    let num_words = words.len();
-    let mut word_index = from_index >> 6;
-    if word_index >= num_words {
-        return None;
+    let start = from_index.max(0) as usize;
+    let mut i = start >> 6;
+    // PERF: `long word = bits[i] >> start; if (word != 0) return start +
+    // numberOfTrailingZeros(word);` is the hot path of every UNARY `nextDoc`.
+    let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed) >> (start & 0x3f);
+    if word != 0 {
+        let candidate = start + word.trailing_zeros() as usize;
+        return (candidate < bits.length()).then_some(candidate as i32);
     }
-    let shift = from_index & 0x3f;
-    let mut word = words[word_index].load(std::sync::atomic::Ordering::Relaxed) & (!0u64 << shift);
-    while word == 0 {
-        word_index += 1;
-        if word_index >= num_words {
-            return None;
+    loop {
+        i += 1;
+        let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed);
+        if word != 0 {
+            let candidate = (i << 6) + word.trailing_zeros() as usize;
+            return (candidate < bits.length()).then_some(candidate as i32);
         }
-        word = words[word_index].load(std::sync::atomic::Ordering::Relaxed);
     }
-    let bit_index = word.trailing_zeros() as usize;
-    let candidate = (word_index << 6) + bit_index;
-    if candidate >= bits.length() {
-        return None;
-    }
-    Some(candidate as i32)
 }
 
 // ---------------------------------------------------------------------------
@@ -1703,25 +1704,19 @@ impl BlockPostingsEnum {
     }
 }
 
-impl DocIdSetIterator for BlockPostingsEnum {
-    /// The class identity `ScorerUtil.likelyImpactsEnum` compares with
-    /// `Lucene104PostingsFormat.getImpactsEnumImpl()` (`ScorerUtil.java:70`).
-    fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
-        Some(self)
-    }
-
-    fn doc_id(&self) -> i32 {
-        self.doc
-    }
-
-    fn next_doc(&mut self) -> Result<i32> {
+impl BlockPostingsEnum {
+    /// The block-boundary branch of `nextDoc`
+    /// (`Lucene104PostingsReader.java:901-908`), out of line.
+    /// The body of `nextDoc` (`Lucene104PostingsReader.java:900-923`),
+    /// forced inline into the one loop that calls it per document through
+    /// the concrete type (`TermScorer::next_doc_in_window`), as Java's JIT
+    /// inlines the monomorphic call; the block refill stays out of line.
+    /// Other callers keep `next_doc`, whose own inlining is left to the
+    /// compiler (forcing it everywhere cost the phrase matchers 3 % cycles).
+    #[inline(always)]
+    pub(crate) fn next_doc_inlined(&mut self) -> Result<i32> {
         if self.doc == self.level0_last_doc_id || self.needs_refilling {
-            if self.needs_refilling {
-                self.refill_docs()?;
-                self.needs_refilling = false;
-            } else {
-                self.move_to_next_level0_block()?;
-            }
+            self.next_doc_refill()?;
         }
 
         match self.encoding {
@@ -1741,6 +1736,35 @@ impl DocIdSetIterator for BlockPostingsEnum {
 
         self.doc_buffer_upto += 1;
         Ok(self.doc)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn next_doc_refill(&mut self) -> Result<()> {
+        if self.needs_refilling {
+            self.refill_docs()?;
+            self.needs_refilling = false;
+        } else {
+            self.move_to_next_level0_block()?;
+        }
+        Ok(())
+    }
+}
+
+impl DocIdSetIterator for BlockPostingsEnum {
+    /// The class identity `ScorerUtil.likelyImpactsEnum` compares with
+    /// `Lucene104PostingsFormat.getImpactsEnumImpl()` (`ScorerUtil.java:70`).
+    fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn doc_id(&self) -> i32 {
+        self.doc
+    }
+
+    #[inline]
+    fn next_doc(&mut self) -> Result<i32> {
+        self.next_doc_inlined()
     }
 
     fn advance(&mut self, target: i32) -> Result<i32> {

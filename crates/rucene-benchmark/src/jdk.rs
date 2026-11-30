@@ -10,7 +10,8 @@
 //! | the functions below | `System`, `Thread`, `String`, `Integer`, `Double` and `Boolean` members |
 //! | [`run_main`] | the `java` launcher running a class's `main(String[])` |
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rucene::error::{LuceneError, Result};
@@ -398,8 +399,61 @@ pub fn lock<T: ?Sized>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_,
 /// [`CountingAllocator`]; the `benchmark` executable installs it.
 pub struct Runtime;
 
-/// The live heap bytes of [`CountingAllocator`].
-static LIVE_HEAP_BYTES: AtomicUsize = AtomicUsize::new(0);
+/// Number of per-thread counters of [`CountingAllocator`]; threads past
+/// this many share [`SHARED_HEAP_BYTES`].
+const HEAP_SLOTS: usize = 32;
+
+/// One thread's share of the live heap bytes, alone on its cache line so
+/// that the owning thread's writes do not invalidate another's.
+#[repr(align(64))]
+struct HeapSlot(AtomicIsize);
+
+/// The live heap bytes of [`CountingAllocator`], one counter per thread:
+/// slot `i` is written only by the thread that was handed index `i`, so its
+/// update is a plain load and store; the total is the sum of all slots and
+/// [`SHARED_HEAP_BYTES`]. A slot may go negative when its thread frees what
+/// another allocated; the sum stays exact.
+static HEAP_SLOTS_BYTES: [HeapSlot; HEAP_SLOTS] =
+    [const { HeapSlot(AtomicIsize::new(0)) }; HEAP_SLOTS];
+
+/// Slot indices handed out so far (slot `i` is in use when `i < NEXT_HEAP_SLOT`).
+static NEXT_HEAP_SLOT: AtomicUsize = AtomicUsize::new(0);
+
+/// The live heap bytes of the threads that found no free slot, updated
+/// atomically.
+static SHARED_HEAP_BYTES: AtomicIsize = AtomicIsize::new(0);
+
+thread_local! {
+    /// This thread's slot index, `usize::MAX` until its first allocation.
+    /// `const`-initialised and without a destructor, so the allocator can
+    /// read it without allocating.
+    static HEAP_SLOT: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+/// Adds `delta` to the calling thread's live-heap counter.
+#[inline]
+fn add_heap_bytes(delta: isize) {
+    let slot = HEAP_SLOT.with(|slot| {
+        let mut index = slot.get();
+        if index == usize::MAX {
+            index = NEXT_HEAP_SLOT.fetch_add(1, Ordering::Relaxed);
+            slot.set(index);
+        }
+        index
+    });
+    match HEAP_SLOTS_BYTES.get(slot) {
+        // Single writer: a load and a store, no locked instruction.
+        Some(HeapSlot(bytes)) => {
+            bytes.store(
+                bytes.load(Ordering::Relaxed).wrapping_add(delta),
+                Ordering::Relaxed,
+            );
+        }
+        None => {
+            SHARED_HEAP_BYTES.fetch_add(delta, Ordering::Relaxed);
+        }
+    }
+}
 
 /// A global allocator that forwards to [`System`](std::alloc::System) and
 /// keeps the number of live heap bytes for [`Runtime::total_memory`].
@@ -407,8 +461,11 @@ static LIVE_HEAP_BYTES: AtomicUsize = AtomicUsize::new(0);
 /// PERF: `TaskStats` reads `totalMemory()` twice per task run, i.e. twice per
 /// `AddDoc`; reading `/proc` for the process RSS was a syscall per read
 /// (27 % of an indexing run with a held `statm` file, 77 % with
-/// `/proc/self/status`; rmp #679). The counter costs one relaxed atomic add
-/// per allocation and one subtraction per release.
+/// `/proc/self/status`; rmp #679). A single shared atomic counter then cost a
+/// locked read-modify-write per allocation and per release (about 32 per
+/// indexed document, rmp #689 round 5), where Java's `totalMemory()` costs
+/// the allocations nothing; the counters are per thread instead (see
+/// [`HEAP_SLOTS_BYTES`]), so an allocation pays a plain add.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CountingAllocator;
 
@@ -420,7 +477,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
         // SAFETY: forwarded unchanged; the caller upholds `alloc`'s contract.
         let ptr = unsafe { std::alloc::System.alloc(layout) };
         if !ptr.is_null() {
-            LIVE_HEAP_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+            add_heap_bytes(layout.size() as isize);
         }
         ptr
     }
@@ -429,7 +486,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
         // SAFETY: forwarded unchanged; the caller upholds `alloc_zeroed`'s contract.
         let ptr = unsafe { std::alloc::System.alloc_zeroed(layout) };
         if !ptr.is_null() {
-            LIVE_HEAP_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+            add_heap_bytes(layout.size() as isize);
         }
         ptr
     }
@@ -438,7 +495,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
         // SAFETY: forwarded unchanged; `ptr` was allocated by this allocator,
         // i.e. by `System`, with `layout`.
         unsafe { std::alloc::System.dealloc(ptr, layout) };
-        LIVE_HEAP_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
+        add_heap_bytes(-(layout.size() as isize));
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
@@ -446,8 +503,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
         let new_ptr = unsafe { std::alloc::System.realloc(ptr, layout, new_size) };
         if !new_ptr.is_null() {
             // On failure the old block stays allocated with its old size.
-            LIVE_HEAP_BYTES.fetch_add(new_size, Ordering::Relaxed);
-            LIVE_HEAP_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
+            add_heap_bytes((new_size as isize).wrapping_sub(layout.size() as isize));
         }
         new_ptr
     }
@@ -456,7 +512,13 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
 impl Runtime {
     /// `Runtime.getRuntime().totalMemory()`.
     pub fn total_memory() -> i64 {
-        LIVE_HEAP_BYTES.load(Ordering::Relaxed) as i64
+        let used = NEXT_HEAP_SLOT.load(Ordering::Relaxed).min(HEAP_SLOTS);
+        let slots = HEAP_SLOTS_BYTES[..used]
+            .iter()
+            .fold(0isize, |sum, HeapSlot(bytes)| {
+                sum.wrapping_add(bytes.load(Ordering::Relaxed))
+            });
+        slots.wrapping_add(SHARED_HEAP_BYTES.load(Ordering::Relaxed)) as i64
     }
 
     /// `Runtime.getRuntime().freeMemory()`.

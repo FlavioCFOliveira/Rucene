@@ -235,7 +235,10 @@ pub struct MappingMultiPostingsEnum {
     field: String,
     /// Java's `final DocIDMerger<MappingPostingsSub> docIDMerger`, which owns
     /// Java's `subs` list.
-    doc_id_merger: DocIDMerger<MappingPostingsSub>,
+    // PERF: subs are boxed, as Java's are references: `reset` moves each
+    // sub between `all_subs` and the merger's list once per term, and a
+    // pointer move avoids the store-forwarding stall of copying the struct.
+    doc_id_merger: DocIDMerger<Box<MappingPostingsSub>>,
     /// `true` while Java's `current` is not `null`: the merger has positioned
     /// a sub on a document, which [`DocIDMerger::current_sub`] then names.
     positioned: bool,
@@ -244,7 +247,7 @@ pub struct MappingMultiPostingsEnum {
     doc: i32,
     /// Java's `final MappingPostingsSub[] allSubs`, one per source segment; a
     /// slot is `None` while its sub is in the merger's list.
-    all_subs: Vec<Option<MappingPostingsSub>>,
+    all_subs: Vec<Option<Box<MappingPostingsSub>>>,
 }
 
 impl std::fmt::Debug for MappingMultiPostingsEnum {
@@ -283,13 +286,13 @@ impl MappingMultiPostingsEnum {
                     ),
                 )
             })?;
-            all_subs.push(Some(MappingPostingsSub {
+            all_subs.push(Some(Box::new(MappingPostingsSub {
                 doc_map: Arc::clone(doc_map),
                 postings: None,
                 mapped_doc_id: -1,
                 reader_index: i,
                 block: None,
-            }));
+            })));
         }
         let doc_id_merger = DocIDMerger::of(Vec::new(), count, merge_state.needs_index_sort)?;
         Ok(Self {
@@ -461,7 +464,10 @@ impl MappingMultiPostingsEnum {
         if !self.positioned {
             return Err(null_current());
         }
-        self.doc_id_merger.current_sub().ok_or_else(null_current)
+        self.doc_id_merger
+            .current_sub()
+            .map(|sub| &**sub)
+            .ok_or_else(null_current)
     }
 }
 

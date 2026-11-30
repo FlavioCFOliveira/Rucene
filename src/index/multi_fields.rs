@@ -1867,8 +1867,14 @@ impl PostingsEnum for MultiPostingsEnum {
 /// it reports one level covering the whole postings list, with the maximum
 /// possible frequency and the minimum possible norm, which is always a valid
 /// (if useless) upper bound.
-pub struct SlowImpactsEnum {
-    delegate: Box<dyn PostingsEnum>,
+///
+/// The delegate's type is a parameter that defaults to `dyn PostingsEnum`,
+/// the only form Java has. `TermScorer` also wraps a concrete
+/// [`BlockPostingsEnum`](crate::codecs::lucene104::postings_reader::BlockPostingsEnum)
+/// so that its window loop calls `nextDoc` statically, as Java's JIT inlines
+/// the monomorphic call; behaviour is the same for every delegate type.
+pub struct SlowImpactsEnum<P: ?Sized + PostingsEnum = dyn PostingsEnum> {
+    delegate: Box<P>,
 }
 
 impl SlowImpactsEnum {
@@ -1878,17 +1884,30 @@ impl SlowImpactsEnum {
     pub fn new(delegate: Box<dyn PostingsEnum>) -> Self {
         Self { delegate }
     }
+}
 
+impl<P: PostingsEnum> SlowImpactsEnum<P> {
+    /// Wraps `delegate`, keeping its concrete type (see the type docs).
+    ///
+    /// Equivalent to `SlowImpactsEnum(PostingsEnum)`.
+    pub(crate) fn new_typed(delegate: Box<P>) -> Self {
+        Self { delegate }
+    }
+}
+
+impl<P: ?Sized + PostingsEnum> SlowImpactsEnum<P> {
     /// The wrapped postings enum, which Java's `TermScorer` keeps as its
     /// `postingsEnum` and `iterator` beside the `SlowImpactsEnum` it builds
     /// over the same object (`TermScorer.java:48-49`).
-    pub(crate) fn delegate_mut(&mut self) -> &mut dyn PostingsEnum {
-        &mut *self.delegate
+    #[inline]
+    pub(crate) fn delegate_mut(&mut self) -> &mut P {
+        &mut self.delegate
     }
 
     /// The shared form of [`delegate_mut`](Self::delegate_mut).
-    pub(crate) fn delegate_ref(&self) -> &dyn PostingsEnum {
-        &*self.delegate
+    #[inline]
+    pub(crate) fn delegate_ref(&self) -> &P {
+        &self.delegate
     }
 }
 
@@ -1903,7 +1922,7 @@ impl SlowImpacts {
     }
 }
 
-impl DocIdSetIterator for SlowImpactsEnum {
+impl<P: ?Sized + PostingsEnum> DocIdSetIterator for SlowImpactsEnum<P> {
     fn doc_id(&self) -> i32 {
         self.delegate.doc_id()
     }
@@ -1921,7 +1940,7 @@ impl DocIdSetIterator for SlowImpactsEnum {
     }
 }
 
-impl std::fmt::Display for SlowImpactsEnum {
+impl<P: ?Sized + PostingsEnum> std::fmt::Display for SlowImpactsEnum<P> {
     /// `org.apache.lucene.index.SlowImpactsEnum` declares no `toString()` in Lucene 10.5.0, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
@@ -1935,7 +1954,7 @@ impl std::fmt::Display for SlowImpactsEnum {
     }
 }
 
-impl PostingsEnum for SlowImpactsEnum {
+impl<P: ?Sized + PostingsEnum> PostingsEnum for SlowImpactsEnum<P> {
     fn freq(&self) -> Result<i32> {
         self.delegate.freq()
     }
@@ -1957,7 +1976,7 @@ impl PostingsEnum for SlowImpactsEnum {
     }
 }
 
-impl ImpactsSource for SlowImpactsEnum {
+impl<P: ?Sized + PostingsEnum> ImpactsSource for SlowImpactsEnum<P> {
     fn advance_shallow(&mut self, _target: i32) -> Result<()> {
         Ok(())
     }
@@ -1967,7 +1986,7 @@ impl ImpactsSource for SlowImpactsEnum {
     }
 }
 
-impl ImpactsEnum for SlowImpactsEnum {}
+impl<P: ?Sized + PostingsEnum> ImpactsEnum for SlowImpactsEnum<P> {}
 
 impl Impacts for SlowImpacts {
     fn num_levels(&self) -> i32 {
