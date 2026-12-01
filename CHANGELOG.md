@@ -10,6 +10,290 @@ an `rmp` task or sprint of the `rucene` roadmap.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
+Third release. It covers the 28 commits of `develop` from `v0.2.0` to
+`5df28574`: sprints 21 ("Benchmark-driven optimisation", tasks #686–#690) and
+22 ("Performance optimization", task #691) of the `rucene` roadmap, and the
+merge of `main` (release 0.2.0) into `develop` (`9ae98ab3`), plus the
+release fixes on `release/0.3.0` (`2479b706`, `44a03b89`, `78d6fb4b`). Each of the 25
+non-merge commits names the `rmp` task it serves. The release adds no
+dependency, no cargo feature and no workspace crate, and no commit or task
+records a change to an index file format.
+
+Release notes: [`docs/releases/0.3.0.md`](docs/releases/0.3.0.md).
+
+**Breaking changes.** The public API of `rucene` changed incompatibly, mainly
+because the term buffer now holds UTF-16 code units; see
+[Changed — breaking changes to the public API](#changed--breaking-changes-to-the-public-api).
+The crate is pre-1.0, so the minor version is bumped. The API changes were
+found by comparing the rustdoc JSON (nightly `--output-format json`) of
+`v0.2.0` and `develop` for every crate whose sources changed; items marked
+`#[doc(hidden)]` are not part of that comparison.
+
+**Coverage figures.** The KG coverage and divergence figures were not
+re-measured for this release.
+
+### Added
+
+* **`tools/bench-compare`: the dataset-dependent algorithms.** New commands
+  `layout`, `enwiki-bz2`, `reuters-lines` and `input-index` place Lucene's
+  external datasets (enwiki-20070527, `enwiki.random.lines.txt`, geonames
+  2013, top-100k words) where the `.alg` files read them; per-algorithm path
+  overrides run on a copy of the `.alg`; Lucene runs lift the JDK 25 JAXP
+  entity limits that stop its enwiki reader after 1,079 documents; the size,
+  line count and SHA-256 of an output line file are recorded. 9 of the 14
+  dataset algorithms now have a Lucene reference. #688 (`4402b6d6`;
+  `tools/bench-compare/README.md`).
+* **`CharTermAttribute::term_string`**, a provided method, Java's
+  `toString()` on the UTF-16 buffer. #686 (`076975be`).
+* **`rucene::search::phrase_matcher::PhrasePostings` and
+  `PhraseConjunction`**, which own the postings of a phrase (see
+  [Changed — performance](#changed--performance)). #689 (`9c167505`).
+* **`SimScorerSource::into_shared`**. #689 (`55ecebfa`).
+* **Tests** (unit tests in the changed modules):
+  `char_term_counts_utf16_units_like_java`,
+  `char_term_keeps_lone_surrogates_like_java`,
+  `char_term_copy_bytes_ref_to_matches_get_bytes_ref`
+  (`src/analysis/tokenattributes.rs`); `utf8_to_utf16_matches_encode_utf16`
+  (`src/analysis/reusable_string_reader.rs`);
+  `field_position_hints_resolve_every_order_to_the_named_per_field`
+  (`src/index/indexing_chain.rs`); `lz4_sequence_fast_path_matches_the_java_path`
+  (`src/util/compress.rs`); `read_v_int_and_v_long_match_the_input_at_every_cut`,
+  `read_group_vints_matches_lucene_fall_through_path`,
+  `branch_less_group_decodes_each_width` (`src/codecs/compressing.rs`);
+  `mapped_reads_match_heap_reads` (`src/codecs/lucene104/postings_reader.rs`);
+  `point_tree_cells_equal_cells_read_from_prefixes` (`rucene-spatial-extras`);
+  five in `rucene-benchmark` (`jdk/sax.rs`, `jdk.rs`, `line_doc_source.rs`);
+  `TestLengthFilter.testCountsUtf16Units` (`rucene-analysis-common`).
+  #686, #687, #689, #691.
+
+### Changed — breaking changes to the public API
+
+Pre-1.0: allowed in a minor release, declared here. No item was renamed
+without a replacement; the removed items were port-only conversions that the
+UTF-16 buffer makes unnecessary.
+
+**`rucene`**
+
+* **`CharTermAttribute` holds UTF-16 code units, as Java's `char[]`**:
+  `copy_buffer`, `buffer`, `buffer_mut` and `resize_buffer` take or return
+  `[u16]` instead of `[char]`; `char_at` returns `u16`; `append_char` takes
+  `u16`. Lengths and indices count UTF-16 units. **Migration:** pass and read
+  UTF-16 units (`str::encode_utf16`, `char::encode_utf16`); use
+  `term_string()` for the term as a `String`. #686 (`076975be`).
+* Following the same change: `character_utils::to_lower_case` and
+  `to_upper_case`, `ArrayUtil::parse_int`, `parse_int_radix` and `hash_code`,
+  and `CharacterRunAutomaton::run_chars` take `[u16]` instead of `[char]`.
+  **Removed:** `character_utils::term_to_utf16`, `set_term_utf16`,
+  `to_lower_case_utf16` and `to_upper_case_utf16` (and their re-exports in
+  `rucene::analysis`), and `BytesRefBuilder::copy_char_array`. **Migration:**
+  call `to_lower_case` / `to_upper_case` on the UTF-16 buffer; the other
+  removed functions converted to or from the old `char` buffer and have no
+  use now. #686 (`076975be`).
+* **`PhrasePositions`**: the public field `postings` is an index (`usize`)
+  into the postings a `PhraseConjunction` owns, instead of a
+  `SharedPostings`; `new` takes that index, and `first_position` and
+  `next_position` take `&mut PhrasePostings`. `PhraseImpactsDISI` is
+  `ImpactsDISI<PhraseConjunction>`. #689 (`9c167505`).
+* **`SlowImpactsEnum<P: ?Sized + PostingsEnum = dyn PostingsEnum>`** is
+  generic over its delegate; the default keeps the old type. #689
+  (`15564a27`).
+* **`MaxScoreCache::advance_shallow`, `get_max_score`,
+  `get_max_score_for_level_zero` and `get_skip_up_to`** take
+  `&mut S` for `S: ImpactsSource + ?Sized` instead of
+  `&mut dyn ImpactsSource`. Calls compile unchanged; a function-pointer use
+  needs the type parameter. #691 (`34c7e676`).
+* **`postings_reader::read_v_int15` and `read_v_long15`** are generic over
+  `I: DataInput + ?Sized` instead of taking `&mut dyn DataInput`. Calls
+  compile unchanged. #691 (`9c11d2d6`).
+
+**Other workspace crates** (`publish = false`; listed for users who depend on
+them through git)
+
+* `rucene-analysis-common` and `rucene-queryparser`: `jdk::character::chars_to_utf16`,
+  `to_term_char`, `utf16_length` and `utf16_to_term_chars` removed;
+  `rucene-analysis-common` adds `code_point_count`, `to_chars_into` and
+  `RuleBasedCollator::get_collation_key_units`. `fold_to_ascii`,
+  `ASCIIFoldingFilterLogic::fold_to_ascii_term`,
+  `ScandinavianNormalizer::process_token` and `StemmerOverrideMap::get` take
+  `[u16]`; `CollationKey::get_source_string` returns `String` instead of
+  `&str`. #686 (`076975be`).
+* `rucene-benchmark`: `jdk::sax::SaxParser::parse` reads bytes
+  (`&mut dyn Read`) and `DefaultHandler::characters` receives `&str`
+  (`bcc49775`); `TaskStatsRef` is a struct with `lock()` returning a
+  `TaskStatsGuard`, instead of a type alias (`18b92467`); new
+  `jdk::ThreadIdHasher` (`bcc49775`). #689.
+* `rucene-facet`: new `taxonomy::lru_hash_map::JavaHashCodeHasher`. #689
+  (`686c327a`).
+* `spatial4j`: `SpatialContext::get_shape_factory` returns `&Arc<dyn ShapeFactory>`
+  (`6c5a4846`); `Circle::reset` takes `&mut self` (`ae73425c`); new
+  `SpatialContext::dist_calc`, `SpatialContextRef::with`,
+  `BaseShape::is_geo`, `BaseShape::with_ctx` and
+  `CircleState::enclosing_box_ref`. #689.
+* `rucene-spatial-extras`: the cell API of `prefix::tree` and of the visiting
+  prefix-tree queries changed: `CellRef` is `Box<dyn Cell>`;
+  `CellIterator::next`, `next_from` and `this_cell` lend `&dyn Cell`;
+  `CellIteratorBase` and the public fields of `LegacyCellState` are removed
+  (accessors replace the fields); `VisitorHooks` and `FacetVisitor::visit`
+  take the new `VNodeRef`; new `AsCell`, `CellBytes` and `CellShape`. #689
+  (`2a37b434`, `ae73425c`, `ca62ec21`, `26501da2`).
+
+Hidden trait methods with default bodies were added to `IndexableField`
+(`concrete_field_type`), `LeafCollector` (`collect_single_scorer_window`) and
+`DocIdSetIterator` (`disi_as_any_mut`, `disi_into_any`). Implementors need no
+change. #689 (`076975be`, `ae73425c`).
+
+### Changed — behaviour made faithful to Lucene
+
+* **Term text is UTF-16, as in Java.** A supplementary character counts as
+  two units in a term's length (for example in `LengthFilter`), `charAt` and
+  `subSequence` index UTF-16 units, and a lone surrogate is kept in the
+  buffer and encoded as `EF BF BD` in UTF-8, as `UnicodeUtil.UTF16toUTF8`
+  does. The tokenizers, scanners and filters of `rucene`,
+  `rucene-analysis-common`, `rucene-analysis-icu`, `rucene-queryparser` and
+  the other crates that use the buffer are rewritten to Java's buffer form; this removes the `char`-buffer
+  divergences declared on them in 0.2.0. Remaining declared divergence: the
+  Rust `String` results (`term_string`, `sub_sequence`) show a lone surrogate
+  as U+FFFD. #686 (`076975be`; tests listed under [Added](#added)).
+* **Group-varint decoding** takes Lucene's branch-less path for
+  memory-mapped inputs again; the declared divergence (always the
+  fall-through path) is now limited to callers that hold only a
+  `&mut dyn DataInput`. Both paths decode the same bytes to the same values.
+  #691 (`9c11d2d6`; `src/util.rs`).
+
+### Changed — performance
+
+Sprint 21 compared Rucene with Lucene 10.5.0 on Lucene's `byTask` algorithms
+(`tools/bench-compare`) and removed observed root causes over 15 rounds
+(#687, #689); sprint 22 ran six gain-per-cost rounds on the `rucene` crate
+(#691). Every change keeps Lucene's behaviour, random draws and file
+formats; new internal deviations are declared in the code (see below).
+
+* **Result** (ratio R/L of Rucene to Lucene wall time; below 1.0 Rucene is
+  faster): at `f22e657a`, against the stored Lucene 10.5.0 references,
+  **all 28 algorithms with a comparable total are below 1.0; total wall
+  R/L 0.733, geometric mean 0.704** (sprint 22 `PROGRESS` and #691
+  `DECISION` of 2026-12-01; recomputed from the recorded table for these
+  notes). At 0.2.0, 17 of 20 algorithms were below 1.0. The figures were not
+  re-measured at `9c11d2d6` (round 6, the last perf commit), which was judged
+  on instruction counts only (−0.2 % to −2.1 % on five algorithms, unchanged
+  on `sloppy-phrase`, +0.2 % to +0.5 % on `sort-standard` and `collector`;
+  wall time within noise; #691 `PROGRESS` of 2026-12-01).
+  Method and per-algorithm values: [release notes](docs/releases/0.3.0.md#performance-compared-with-lucene).
+* **Correction to 0.2.0.** The 0.2.0 figures predated the release fix
+  `0306398d`; round 1 of sprint 21 measured that this fix had raised
+  `sort-standard` `SearchWithSort` from 1.02 to 1.88 (per-document dynamic
+  `next_doc` and `collect`). The window hook of `076975be` (below) removes
+  that cost without changing the collection order. #687, #689.
+* **Indexing:** per-field position hint in `IndexingChain`; in-place UTF-8
+  term copy (`04024043`, #687); concrete field type read once per field
+  (`076975be`); analyzer, info stream and similarity read once per chain
+  (`2a37b434`); field loop and flush postings walk without adapters
+  (`9c167505`); per-token analysis, postings push, `invert` helpers and
+  `ByteBuffersDataOutput` v-int writes inlined (`34c7e676`, `f22e657a`, #691);
+  `ReusableStringReader` decodes UTF-8 to UTF-16 with an ASCII fast path
+  (`7cb76352`).
+* **Search:** the `BooleanScorer` single-scorer window runs a static
+  `collect` loop per collector type, with the `TermScorer` iterator hoisted
+  as `BooleanScorer.java:281-289` does (`076975be`, `2a37b434`);
+  `TermScorer` holds its postings, impacts and norms by concrete type
+  (`15564a27`, `55ecebfa`, `22cfece9`, `ae73425c`); the block-max
+  conjunction loop runs over concrete `TermScorer`s (`22cfece9`); BM25 bulk
+  scorer pass-through (`686c327a`); `DisjunctionScorer` reuses one buffer
+  (`55ecebfa`); `MaxScoreCache` dispatches statically (`34c7e676`); phrase
+  postings are owned by `PhraseConjunction`, with no `Rc<RefCell>` borrow per
+  position step (`9c167505`); `SloppyPhraseMatcher::advance_pp` inlined
+  (`7cb76352`).
+* **Codecs and store:** block-tree suffixes and postings tails, skip
+  entries and stored-field v-ints read from the mapped input (`2a37b434`,
+  `9c11d2d6`); dense norms read the mapped bytes (`f22e657a`); norms
+  instance caches for merging (`7cb76352`); LZ4 decodes whole sequences from
+  the mapped input, with wide literal and match copies and the same output
+  bytes (`18b92467`, `6c5a4846`, `55ecebfa`).
+* **Merging:** merge postings owned by their subs and reset in place, passed
+  by concrete type, and the merge sub step inlined (`15564a27`, `18b92467`,
+  `6c5a4846`, `7cb76352`, `9a86a41c`).
+* **Modules:** `rucene-facet` label cache is an access-ordered map as Java's
+  `LinkedHashMap(accessOrder=true)` (`686c327a`); `spatial4j` and
+  `rucene-spatial-extras` cells and shapes without per-read locks or clones,
+  and by-value rectangles for the default shape factory (`bcc49775`,
+  `2a37b434`, `6c5a4846`, `ae73425c`, `ca62ec21`, `26501da2`);
+  `rucene-queryparser` `SimpleDateFormat` computes its text coder once per
+  parse and caches the Latin-1 status of its names, and the JDK collation
+  key of `rucene-analysis-common` is built from the term's UTF-16 units
+  (`076975be`, `bcc49775`).
+* **`rucene-benchmark` harness** (#689): the enwiki and line-file readers
+  decode UTF-8 once (`bcc49775`); per-thread allocation counters
+  (`15564a27`); pooled task statistics (`18b92467`); `DocMaker` settings
+  read as plain copies (`702ec4ee`). mimalloc was added to the benchmark
+  binary (`26501da2`) and removed by user decision (`d3627216`); the release
+  has no allocator change.
+* **New internal deviations, declared in the code** (no observable
+  difference, user-approved where noted): the hidden hooks above (P1 and P2,
+  user decisions of 2026-11-29; the norms hook, user-approved), the
+  mapped-input reads of norms, postings and group varints, the
+  `ReusableStringReader` UTF-8 decoder, and the by-value rectangle of the
+  default shape factory, whose `getBoundingBox` returns an equal copy
+  (`spatial4j/src/shape/shape_factory.rs`).
+
+### Changed — tests
+
+* The `DemoHTMLParser` oracle corpus (49 files) is in the repository,
+  `crates/rucene-benchmark/tests/fixtures/html/`, stored byte for byte
+  (`-text`); `benchmark_spellout_oracle` gets Lucene's values at test time
+  from a new `spell` scenario of `tests/fixtures/sprint17-oracle/BenchmarkOracle.java`.
+  No test reads fixtures from `.rucene-test-tmp` any more. #690 (`589ec175`,
+  `145d07bf`, `08abc297`).
+* Release fix: `test_doc_values_suite_draws_match_lucene`
+  (`rucene-test-framework`) failed one row under load at `5df28574`. Lucene's
+  own draws on that row depend on whether a background
+  `ConcurrentMergeScheduler` merge finishes before `getReader()`; with the same
+  merge delay injected, Java and Rust draw the same value. The Java oracle
+  `BaseFormatSuitesOracle` now runs a shadow `ConcurrentMergeScheduler` with a
+  system-property merge delay, sweeps 0–500 ms, and records Lucene's other
+  values as `alt` rows of `base_doc_values_draws.tsv`; the Rust test accepts
+  only recorded values, and rows without alternatives stay exact (`2479b706`).
+
+### Fixed — documentation (release fixes)
+
+* The five rustdoc warnings added since 0.2.0 (links to private items and a
+  redundant link target in `src/util.rs`, `rucene-spatial-extras`
+  `legacy_cell.rs`, `rucene-benchmark` `stats/points.rs` and `jdk.rs`) are
+  fixed; `cargo doc --workspace --no-deps` reports 88 warnings, as at 0.2.0
+  (`44a03b89`).
+* The doc comment of `PackedQuadPrefixTree::read_cell` no longer describes the
+  fallback that `ca62ec21` removed (`78d6fb4b`).
+
+### Known limitations
+
+Changes since 0.2.0 only; the rest of the
+[0.2.0 list](#known-limitations-1) is not repeated and was not re-verified
+unless stated.
+
+* **No longer applies:** the three algorithms slower than Lucene in 0.2.0
+  (`collector`, `sort-standard`, `sloppy-phrase`) are below 1.0 at
+  `f22e657a` (0.952, 0.951 and 0.938). Per-operation ratios were not
+  re-tabulated at that commit.
+* **No longer applies:** the UTF-16 term buffer (#686) and the
+  `Rc<RefCell>` shared postings in phrase matching (`9c167505`).
+* **New:** the `basicNRT` search rate is about 6 % below Lucene's, and was
+  bimodal across runs (#691, 2026-12-01; not traced).
+* **New:** three optimisations await a user decision because each needs a
+  new public API, a new trait hook or a new divergence: F22-5-4
+  (`MergeState` field), F22-5-9 (`PhraseMatcher` hook), F22-5-8 (batched
+  rate-limited writes). #691.
+* **New:** some filters still copy the term into a scratch `Vec<u16>` and
+  back instead of editing in place (Turkish, Irish and Greek lower case,
+  Serbian, German normalization, and others; #686 log).
+* **Benchmark comparison:** `facets` and `tokenize` never end in Lucene
+  (`ReutersContentSource` ignores `content.source.forever`); `highlighters-*`
+  and `readContentSource` fail in Lucene 10.5.0 itself, and Rucene reproduces
+  each failure; `micro-standard` has no Lucene total. #688, #689.
+* **Not re-checked for 0.3.0:** the `collector` memory growth, the
+  store-slice allocations per query and `IndexFileDeleter::check` on the
+  merge thread.
+
 ## [0.2.0] - 2026-11-27
 
 Second release. It covers the 97 commits of `develop` from `v0.1.0` to
@@ -468,6 +752,7 @@ all ported):
   fixed by rmp #576; the missing `NOTICE` file (sprint 12) is added in this
   release (see [Licensing and attribution](#added--licensing-and-attribution)).
 
-[Unreleased]: https://github.com/FlavioCFOliveira/Rucene/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/FlavioCFOliveira/Rucene/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/FlavioCFOliveira/Rucene/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/FlavioCFOliveira/Rucene/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/FlavioCFOliveira/Rucene/releases/tag/v0.1.0

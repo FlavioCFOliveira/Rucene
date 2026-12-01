@@ -1424,9 +1424,8 @@ impl GroupVIntUtil {
     /// `RandomAccessInput` and an `IndexInput` and, when it is and four whole
     /// ints remain, decodes the group branch-lessly through absolute reads
     /// followed by a single `seek` (`GroupVIntUtil.java:75-90`). That path is
-    /// [`read_group_vint_absolute`](Self::read_group_vint_absolute), which the
-    /// postings reader takes over the mapped bytes of its memory-mapped
-    /// inputs. **Divergence from Lucene 10.5.0, declared:** an input reached
+    /// `read_group_vint_absolute`, which the postings reader takes over the
+    /// mapped bytes of its memory-mapped inputs. **Divergence from Lucene 10.5.0, declared:** an input reached
     /// only as a `&mut dyn DataInput` cannot be asked `instanceof`, so it
     /// always takes this fall-through path. Both paths decode the identical
     /// bytes to the identical values and leave the input at the same

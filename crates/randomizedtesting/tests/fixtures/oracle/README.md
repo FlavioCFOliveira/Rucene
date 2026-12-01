@@ -98,6 +98,19 @@ write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
   `base_test_check_index_suites.rs` and
   `threaded_indexing_and_searching_suites.rs`. Further arguments after the
   output directory name the files to write (all of them when there are none).
+* **Merge-timing alternatives (`base_doc_values_draws.tsv`):** a background
+  `ConcurrentMergeScheduler` merge races `getReader()` in Lucene itself, so
+  some draws depend on merge timing. `shadow/` holds a copy of Lucene
+  10.5.0's `ConcurrentMergeScheduler` whose `doMerge` first waits
+  `rucene.oracle.mergeDelayMs` milliseconds when that system property is
+  positive (unset, it is Lucene's class); `regenerate.sh` compiles it apart
+  and puts it on `BaseFormatSuitesOracle`'s class path alone. After the
+  baseline run of each seed, the oracle runs the suite at the delays of
+  `MERGE_DELAYS_MS`, then each test whose draw changed alone at every
+  `FINE_DELAY_STEP_MS` up to `FINE_DELAY_MAX_MS`, and writes each other
+  `next` value as an `alt` row (`<seed>\t<method>\talt\t<value>`);
+  `tests/suite_draws/mod.rs` (`accept_alternatives`) accepts a Rust value
+  only if it is the baseline or one of them.
 * **The test codecs:** `org.apache.lucene.tests.codecs.TestCodecsOracle`
   writes `crates/rucene-test-framework/tests/fixtures/testcodecs_*.tsv`: the
   `nocfs` and `cfs` corpus of `SimpleTextOracle.writeCorpus` (public for it)

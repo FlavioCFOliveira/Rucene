@@ -42,7 +42,7 @@ struct State {
 /// moves the survivors out of the way of the indexing heap. One heap block
 /// per run here interleaves millions of retained records with the indexing
 /// chain's allocations (a run per `AddDoc`), and the indexing cost grows with
-/// them. The records are therefore stored contiguously, [`STATS_CHUNK`] to a
+/// them. The records are therefore stored contiguously, `STATS_CHUNK` to a
 /// block: the same records, kept for the same reports.
 #[derive(Default)]
 pub struct Points {
