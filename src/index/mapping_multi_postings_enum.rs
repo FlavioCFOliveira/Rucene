@@ -123,7 +123,7 @@ impl SubPostings {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn next_doc(&mut self) -> Result<i32> {
         with_sub!(self, e => e.next_doc())
     }
@@ -183,8 +183,10 @@ struct MappingPostingsSub {
 
 impl DocIDMergerSub for MappingPostingsSub {
     // PERF (rmp #691, F22-1-4): inlined into the merge's postings walk, as
-    // the JIT inlines `MappingPostingsSub.nextDoc` (`DocIDMerger.java:122-132`).
-    #[inline]
+    // the JIT inlines `MappingPostingsSub.nextDoc` (`DocIDMerger.java:122-132`);
+    // forced (F22-2-2): `#[inline]` alone was outlined once `next_mapped_doc`
+    // was forced inline.
+    #[inline(always)]
     fn next_doc(&mut self) -> Result<i32> {
         // Java wraps the IOException in a RuntimeException here because
         // DocIDMerger.Sub.nextDoc() is declared without `throws`; Rucene's
