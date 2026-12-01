@@ -1,8 +1,9 @@
 # seed	method	kind	value (BaseFormatSuitesOracle, Lucene 10.5.0, JDK 25): TestDocValuesSuiteDraws, next random().nextLong() after each test and the class
+# merge delays (ms)	suite at 0,10,25,50,100,300,500 (2 runs each), then each changed test alone at every 5 ms up to 500	(alt rows: the other next values Lucene gives under them)
 # property	os.arch	amd64
-# property	os.version	7.0.0-42-generic
+# property	os.version	7.0.0-43-generic
 # property	java.vendor	Ubuntu
-# property	java.runtime.version	25.0.4.1+1-1-26.04.4-Ubuntu
+# property	java.runtime.version	25.0.5.1+2-1-26.04.1-Ubuntu
 DEADBEEF	#class	next	4214429466410893671
 DEADBEEF	#counts	run=145 fail=0 assume=8	-
 DEADBEEF	testBigNumericRange	next	-7574359815560993667
@@ -36,6 +37,11 @@ DEADBEEF	testMultiClose	next	939768549329737948
 DEADBEEF	testNumberMergeAwayAllValues	next	-3749593370919660023
 DEADBEEF	testNumberMergeAwayAllValuesWithSkipper	next	-8772836039615370966
 DEADBEEF	testNumericDocValuesWithSkipperBig	A	'nightly' test group is disabled (@org.apache.lucene.tests.util.LuceneTestCase.Nightly())
+DEADBEEF	testNumericDocValuesWithSkipperMedium	alt	-3674688692525577827
+DEADBEEF	testNumericDocValuesWithSkipperMedium	alt	-496673360358624537
+DEADBEEF	testNumericDocValuesWithSkipperMedium	alt	-5076162335378912847
+DEADBEEF	testNumericDocValuesWithSkipperMedium	alt	-8802557714720680377
+DEADBEEF	testNumericDocValuesWithSkipperMedium	alt	3842966743489169313
 DEADBEEF	testNumericDocValuesWithSkipperMedium	next	7242329759049798016
 DEADBEEF	testNumericDocValuesWithSkipperSmall	next	-6929230875608171092
 DEADBEEF	testNumericMergeAwayAllValuesLargeSegment	next	-6177552511577420828
@@ -81,7 +87,9 @@ DEADBEEF	testSortedNumericDocValuesWithSkipperMedium	next	-5479619222264793521
 DEADBEEF	testSortedNumericDocValuesWithSkipperSmall	next	-6744584644514858676
 DEADBEEF	testSortedNumericMergeAwayAllValuesLargeSegment	next	-434020581669656292
 DEADBEEF	testSortedNumericMergeAwayAllValuesLargeSegmentWithSkipper	next	7043213547478167100
+DEADBEEF	testSortedNumericsFewUniqueSetsVsStoredFields	alt	1467886908935471100
 DEADBEEF	testSortedNumericsFewUniqueSetsVsStoredFields	next	2629355390413062669
+DEADBEEF	testSortedNumericsMultipleValuesVsStoredFields	alt	-6589549038810471083
 DEADBEEF	testSortedNumericsMultipleValuesVsStoredFields	next	7732146165060646012
 DEADBEEF	testSortedNumericsSingleValuedMissingVsStoredFields	next	-5786425746692906719
 DEADBEEF	testSortedNumericsSingleValuedVsStoredFields	next	5296556245027106564
@@ -212,6 +220,8 @@ DEADBEEF	testZeros	next	3476409961181300446
 1	testSortedBytesTwoDocuments	next	-65431675625901489
 1	testSortedBytesTwoDocumentsMerged	next	9155786634593273279
 1	testSortedDocValuesWithSkipperBig	A	'nightly' test group is disabled (@org.apache.lucene.tests.util.LuceneTestCase.Nightly())
+1	testSortedDocValuesWithSkipperMedium	alt	-7314791661167984307
+1	testSortedDocValuesWithSkipperMedium	alt	-8754606018066402785
 1	testSortedDocValuesWithSkipperMedium	next	-9145505112766126898
 1	testSortedDocValuesWithSkipperSmall	next	-3489627640016407191
 1	testSortedEnumAdvanceIndependently	next	8484638742859747286
@@ -229,6 +239,7 @@ DEADBEEF	testZeros	next	3476409961181300446
 1	testSortedNumericMergeAwayAllValuesLargeSegment	next	7856397998418181531
 1	testSortedNumericMergeAwayAllValuesLargeSegmentWithSkipper	next	-6808712110817864004
 1	testSortedNumericsFewUniqueSetsVsStoredFields	next	-4471643889037138437
+1	testSortedNumericsMultipleValuesVsStoredFields	alt	-8089955592136810346
 1	testSortedNumericsMultipleValuesVsStoredFields	next	5713585082120133638
 1	testSortedNumericsSingleValuedMissingVsStoredFields	next	3770806743939917727
 1	testSortedNumericsSingleValuedVsStoredFields	next	5418691299525703918
@@ -330,7 +341,49 @@ C0FFEE	testMultiClose	next	39453275133403513
 C0FFEE	testNumberMergeAwayAllValues	next	4443777410606094674
 C0FFEE	testNumberMergeAwayAllValuesWithSkipper	next	1643730979222226194
 C0FFEE	testNumericDocValuesWithSkipperBig	A	'nightly' test group is disabled (@org.apache.lucene.tests.util.LuceneTestCase.Nightly())
-C0FFEE	testNumericDocValuesWithSkipperMedium	next	5872044385230971308
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-1027249301011248741
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-1562036775790264526
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-2339104462887211325
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-2672869710220054344
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-2769842168302933929
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-3266673770616287932
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-4188666494888288353
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-4436170224302482377
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-4803857038167468565
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-5092847062094889809
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-5288967204836744539
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-54697629688317865
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-5617140061892239358
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-6161226704465446254
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-6180882186455762136
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-6293194393836561767
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-6681907012941303813
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-7084881228039898111
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-7255454756242950148
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-754171278640075426
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-8142783731904742726
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-9024665469198660803
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	-9136687401553173614
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	2302319782529777767
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	2715661921520620727
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	3085467322712003213
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	3241153683860799935
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	3641933494890273752
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	4757693412343857825
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	4922753910499071734
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	5243236280274425169
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	5369970640248063774
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	5483901809233603636
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	5872044385230971308
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	6442842259604835218
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	6658099048199982713
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	7109038662257592134
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	7212174666600453222
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	7765882133862396941
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	8122989157772039141
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	8343153659859109557
+C0FFEE	testNumericDocValuesWithSkipperMedium	alt	8850685437604724307
+C0FFEE	testNumericDocValuesWithSkipperMedium	next	5775895223021074824
 C0FFEE	testNumericDocValuesWithSkipperSmall	next	-9032051450861417389
 C0FFEE	testNumericMergeAwayAllValuesLargeSegment	next	-6847663989499479752
 C0FFEE	testNumericMergeAwayAllValuesLargeSegmentWithSkipper	next	-4759198501751187983
@@ -359,6 +412,23 @@ C0FFEE	testSortedBytesThreeDocuments	next	6566866193606565342
 C0FFEE	testSortedBytesTwoDocuments	next	7849135691879596416
 C0FFEE	testSortedBytesTwoDocumentsMerged	next	6740701087774810077
 C0FFEE	testSortedDocValuesWithSkipperBig	A	'nightly' test group is disabled (@org.apache.lucene.tests.util.LuceneTestCase.Nightly())
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	-1057365480349617049
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	-2327033589579286585
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	-2776901052246898042
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	-3237888195986950285
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	-4968670115143838581
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	-5143921498951412933
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	-5471459547182382408
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	-5990401392380653261
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	-6510895481867758214
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	-9097908641698567385
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	1066338383607117136
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	2672205615594587097
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	3124882921277125253
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	3836096058428456304
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	6011576119631248392
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	7258746282725108995
+C0FFEE	testSortedDocValuesWithSkipperMedium	alt	7740662443173671541
 C0FFEE	testSortedDocValuesWithSkipperMedium	next	9165614545081455544
 C0FFEE	testSortedDocValuesWithSkipperSmall	next	2919081799065709600
 C0FFEE	testSortedEnumAdvanceIndependently	next	7093262542824810109
@@ -371,6 +441,7 @@ C0FFEE	testSortedNumberMerge	next	-3492902434489772961
 C0FFEE	testSortedNumberMergeAwayAllValues	next	7278369261508403878
 C0FFEE	testSortedNumberMergeAwayAllValuesWithSkipper	next	-2340741078158269707
 C0FFEE	testSortedNumericDocValuesWithSkipperBig	A	'nightly' test group is disabled (@org.apache.lucene.tests.util.LuceneTestCase.Nightly())
+C0FFEE	testSortedNumericDocValuesWithSkipperMedium	alt	6216580726376305740
 C0FFEE	testSortedNumericDocValuesWithSkipperMedium	next	5501171941820802738
 C0FFEE	testSortedNumericDocValuesWithSkipperSmall	next	3476769325675247001
 C0FFEE	testSortedNumericMergeAwayAllValuesLargeSegment	next	-3598076090498281196
@@ -386,6 +457,7 @@ C0FFEE	testSortedSetEnumAdvanceIndependently	next	7221173466683058180
 C0FFEE	testSortedSetFixedLengthFewUniqueSetsVsStoredFields	next	3498145738396643058
 C0FFEE	testSortedSetFixedLengthManyValuesPerDocVsStoredFields	next	2931738300167392445
 C0FFEE	testSortedSetFixedLengthSingleValuedVsStoredFields	next	-6477138619130978653
+C0FFEE	testSortedSetFixedLengthVsStoredFields	alt	6379864754538372772
 C0FFEE	testSortedSetFixedLengthVsStoredFields	next	4623143432317780221
 C0FFEE	testSortedSetMergeAwayAllValues	next	4825715533427983591
 C0FFEE	testSortedSetMergeAwayAllValuesLargeSegment	next	-6984030771087969052

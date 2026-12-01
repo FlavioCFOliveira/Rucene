@@ -78,7 +78,9 @@ pub fn draw_rows(seed: &str, class: fn() -> Arc<Class>, draws: &Mutex<Vec<String
 }
 
 /// Asserts that, on the seeds of the fixture `fixture` (a file of
-/// `tests/fixtures/`), every row of the draws class equals Java's.
+/// `tests/fixtures/`), every row of the draws class equals Java's; a `next`
+/// row for which the fixture records alternatives may instead equal one of
+/// them ([`accept_alternatives`]).
 // Each test binary includes this module and calls one of the two entry points.
 #[allow(dead_code)]
 pub fn assert_draws_match(fixture: &str, class: fn() -> Arc<Class>, draws: &Mutex<Vec<String>>) {
@@ -125,10 +127,70 @@ impl Drop for OracleProperties {
     }
 }
 
+/// The values a fixture's `alt` rows record (`<seed>\t<method>\talt\t<value>`,
+/// written by `BaseFormatSuitesOracle`): for a `(seed, method)`, the `next`
+/// values other than the baseline one that Lucene itself produces on that
+/// seed when the timing of its background merges changes (see
+/// [`accept_alternatives`]).
+pub struct Alternatives(Vec<(String, String, String)>);
+
+impl Alternatives {
+    /// Splits the `alt` rows out of `rows` (fixture rows without comments).
+    pub fn take(rows: &mut Vec<String>) -> Alternatives {
+        let mut alternatives = Vec::new();
+        rows.retain(|row| {
+            let f: Vec<&str> = row.split('\t').collect();
+            if f.len() == 4 && f[2] == "alt" {
+                alternatives.push((f[0].to_string(), f[1].to_string(), f[3].to_string()));
+                false
+            } else {
+                true
+            }
+        });
+        Alternatives(alternatives)
+    }
+
+    /// Whether Lucene also produces `value` as the `next` value of `method`
+    /// on `seed`.
+    fn contains(&self, seed: &str, method: &str, value: &str) -> bool {
+        self.0
+            .iter()
+            .any(|(s, m, v)| s == seed && m == method && v == value)
+    }
+}
+
+/// Rewrites each `next` row of `rust` whose value is one of Lucene's
+/// recorded alternatives for its `(seed, method)` into the `next` row of
+/// `java` (the baseline) for that `(seed, method)`, so that the comparison
+/// accepts a value only if it is in the set Java produces for that row;
+/// returns the rows it accepted that way. A row without alternatives, or
+/// whose value is outside the set, is left as it is and still compared
+/// exactly.
+pub fn accept_alternatives(
+    java: &[String],
+    rust: &mut [String],
+    alternatives: &Alternatives,
+) -> Vec<String> {
+    let mut accepted = Vec::new();
+    for row in rust.iter_mut() {
+        let f: Vec<&str> = row.split('\t').collect();
+        if f.len() != 4 || f[2] != "next" || !alternatives.contains(f[0], f[1], f[3]) {
+            continue;
+        }
+        let prefix = format!("{}\t{}\tnext\t", f[0], f[1]);
+        if let Some(baseline) = java.iter().find(|j| j.starts_with(&prefix)) {
+            accepted.push(row.clone());
+            *row = baseline.clone();
+        }
+    }
+    accepted
+}
+
 /// [`assert_draws_match`], leaving out of the comparison the `next` row of
 /// each `(seed, method)` of `excluded` (on both sides): rows Java itself
-/// does not reproduce from run to run. The method still runs, and its
-/// failure and `#counts` rows are still compared.
+/// does not reproduce from run to run, for a cause the fixture's `alt` rows
+/// do not capture. The method still runs, and its failure and `#counts`
+/// rows are still compared.
 pub fn assert_draws_match_excluding(
     fixture: &str,
     class: fn() -> Arc<Class>,
@@ -146,12 +208,13 @@ pub fn assert_draws_match_excluding(
                 .iter()
                 .any(|(s, m)| seed == Some(*s) && method == Some(*m))
     };
-    let java: Vec<String> = lines
+    let mut java: Vec<String> = lines
         .iter()
         .filter(|l| !l.starts_with('#'))
         .filter(|l| !is_excluded(l))
         .cloned()
         .collect();
+    let alternatives = Alternatives::take(&mut java);
     let mut seeds: Vec<String> = Vec::new();
     for row in &java {
         let seed = row.split('\t').next().unwrap().to_string();
@@ -166,6 +229,9 @@ pub fn assert_draws_match_excluding(
     }
     drop(properties);
     rust.retain(|r| !is_excluded(r));
+    for r in accept_alternatives(&java, &mut rust, &alternatives) {
+        println!("  accepted as one of Lucene's recorded alternatives: {r}");
+    }
     let only_java: Vec<&String> = java.iter().filter(|r| !rust.contains(r)).collect();
     let only_rust: Vec<&String> = rust.iter().filter(|r| !java.contains(r)).collect();
     println!(
