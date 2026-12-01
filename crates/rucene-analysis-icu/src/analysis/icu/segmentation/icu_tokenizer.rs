@@ -30,7 +30,6 @@ use rucene::analysis::{
 };
 use rucene::error::Result;
 use rucene::util::attribute::{AttributeFactory, AttributeSource};
-use rucene_analysis_common::jdk::character::utf16_to_term_chars;
 
 use super::composite_break_iterator::CompositeBreakIterator;
 use super::default_icu_tokenizer_config::DefaultICUTokenizerConfig;
@@ -205,11 +204,11 @@ impl ICUTokenizerLogic {
             return false; // BreakIterator exhausted
         }
 
-        let chars = utf16_to_term_chars(&self.buffer[start as usize..end as usize]);
+        let chars: &[u16] = &self.buffer[start as usize..end as usize];
         source
             .get_attribute_interface_mut::<dyn CharTermAttribute>()
             .expect("INVARIANT: the constructor added the CharTermAttribute")
-            .copy_buffer(&chars, 0, chars.len());
+            .copy_buffer(chars, 0, chars.len());
         let start_offset = Tokenizer::<Self>::correct_offset_of(Some(input), self.offset + start);
         let end_offset = Tokenizer::<Self>::correct_offset_of(Some(input), self.offset + end);
         source

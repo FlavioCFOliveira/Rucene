@@ -1738,7 +1738,8 @@ impl<'a> CollationElementIterator<'a> {
 /// and the key string `getCollationKey` built.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CollationKey {
-    source: String,
+    /// The source string's UTF-16 units (Java keeps the `String`).
+    source: Vec<u16>,
     key: Vec<u16>,
 }
 
@@ -1748,9 +1749,10 @@ impl CollationKey {
         java_compare_to(&self.key, &target.key).signum()
     }
 
-    /// `getSourceString()`.
-    pub fn get_source_string(&self) -> &str {
-        &self.source
+    /// `getSourceString()`; a lone surrogate renders as U+FFFD (a Rust
+    /// `String` holds none).
+    pub fn get_source_string(&self) -> String {
+        String::from_utf16_lossy(&self.source)
     }
 
     /// `toByteArray()`: each key code unit, big-endian.
@@ -2259,6 +2261,13 @@ impl RuleBasedCollator {
     /// `getCollationKey(source)`.
     pub fn get_collation_key(&self, source: &str) -> CollationKey {
         let units: Vec<u16> = source.encode_utf16().collect();
+        self.get_collation_key_units(&units)
+    }
+
+    /// [`get_collation_key`](Self::get_collation_key) of the string whose
+    /// UTF-16 units are `units`: a Java `String` is its UTF-16 units, which
+    /// the collator reads as they are (a lone surrogate included).
+    pub fn get_collation_key_units(&self, units: &[u16]) -> CollationKey {
         let tables = &*self.tables;
         let mut prim: Vec<u16> = Vec::new();
         let mut sec: Vec<u16> = Vec::new();
@@ -2266,7 +2275,7 @@ impl RuleBasedCollator {
         let compare_sec = self.strength >= SECONDARY;
         let compare_ter = self.strength >= TERTIARY;
         let mut pre_sec_ignore = 0usize;
-        let mut cursor = CollationElementIterator::new(&units, self);
+        let mut cursor = CollationElementIterator::new(units, self);
         loop {
             let order = cursor.next();
             if order == NULLORDER {
@@ -2315,13 +2324,13 @@ impl RuleBasedCollator {
         if self.strength == IDENTICAL {
             prim.push(0);
             match self.decomposition {
-                CANONICAL_DECOMPOSITION => prim.extend(normalize(&units, false)),
-                FULL_DECOMPOSITION => prim.extend(normalize(&units, true)),
-                _ => prim.extend_from_slice(&units),
+                CANONICAL_DECOMPOSITION => prim.extend(normalize(units, false)),
+                FULL_DECOMPOSITION => prim.extend(normalize(units, true)),
+                _ => prim.extend_from_slice(units),
             }
         }
         CollationKey {
-            source: source.to_string(),
+            source: units.to_vec(),
             key: prim,
         }
     }

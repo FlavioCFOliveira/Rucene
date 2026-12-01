@@ -81,7 +81,7 @@ impl fmt::Debug for Geo3dCircleShape {
 }
 
 impl Circle for Geo3dCircleShape {
-    fn reset(&self, x: f64, y: f64, radius_deg: f64) {
+    fn reset(&mut self, x: f64, y: f64, radius_deg: f64) {
         let shape = GeoCircleFactory::make_geo_circle(
             self.circle_shape().get_planet_model(),
             y * DistanceUtils::DEGREES_TO_RADIANS,

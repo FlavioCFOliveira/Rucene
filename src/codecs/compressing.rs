@@ -796,6 +796,32 @@ impl Lz4WithPresetDictDecompressor {
 /// logical position. The arena is checked open when the bytes are taken
 /// (`segmentSliceOrNull`); the mapping itself is reference-counted, so a read
 /// can never touch unmapped memory.
+/// `LZ4.decompress(input, len, dest, 0)` over an [`IndexInput`]: the
+/// memory-mapped bytes from the input's file pointer are read directly through
+/// a [`MappedDataInput`] when the input lends them, otherwise every read goes
+/// through the input. The decompressed bytes, the returned offset, the input's
+/// final file pointer and every error are those of
+/// [`Lz4::decompress`] over the input itself.
+pub(crate) fn lz4_decompress_index_input(
+    input: &mut dyn IndexInput,
+    len: usize,
+    dest: &mut [u8],
+) -> Result<usize> {
+    let Some((segment, base)) = MappedDataInput::segment_of(input) else {
+        return Lz4::decompress(input, len, dest, 0);
+    };
+    let mut mapped = MappedDataInput::new(segment.bytes(), base, input);
+    let outcome = Lz4::decompress_with(
+        &mut mapped,
+        len,
+        dest,
+        0,
+        <MappedDataInput<'_> as Lz4Window>::lz4_window,
+    );
+    let finished = mapped.finish();
+    outcome.and_then(|end| finished.map(|()| end))
+}
+
 /// An input [`Lz4::decompress_with`] can ask for its unread bytes, so that
 /// short literal runs are copied in one fixed 16-byte move.
 trait Lz4Window: DataInput {
@@ -820,7 +846,7 @@ impl Lz4Window for MappedDataInput<'_> {
     }
 }
 
-struct MappedDataInput<'a> {
+pub(crate) struct MappedDataInput<'a> {
     bytes: &'a [u8],
     pos: usize,
     /// The input's file pointer at `bytes[0]`.
@@ -834,7 +860,7 @@ impl<'a> MappedDataInput<'a> {
     /// The mapped bytes of `input` from its file pointer to its end, with that
     /// file pointer; `None` when `input` is not memory-mapped in one segment
     /// over that range, or refuses the request.
-    fn segment_of(input: &dyn IndexInput) -> Option<(crate::store::MemorySegment, i64)> {
+    pub(crate) fn segment_of(input: &dyn IndexInput) -> Option<(crate::store::MemorySegment, i64)> {
         let base = input.file_pointer().ok()?;
         let segment = input
             .as_memory_segment_access_input()?
@@ -843,7 +869,7 @@ impl<'a> MappedDataInput<'a> {
         Some((segment, base))
     }
 
-    fn new(bytes: &'a [u8], base: i64, input: &'a mut dyn IndexInput) -> Self {
+    pub(crate) fn new(bytes: &'a [u8], base: i64, input: &'a mut dyn IndexInput) -> Self {
         Self {
             bytes,
             pos: 0,
@@ -876,13 +902,98 @@ impl<'a> MappedDataInput<'a> {
         Ok(&mut *self.input)
     }
 
+    /// `getFilePointer()` of the input: the logical position.
+    #[inline]
+    pub(crate) fn file_pointer(&self) -> Result<i64> {
+        if self.delegated {
+            self.input.file_pointer()
+        } else {
+            Ok(self.base + self.pos as i64)
+        }
+    }
+
     /// Leaves `input` at the logical position.
-    fn finish(self) -> Result<()> {
+    pub(crate) fn finish(self) -> Result<()> {
         if self.delegated {
             Ok(())
         } else {
             self.input.seek(self.base + self.pos as i64)
         }
+    }
+
+    /// `GroupVIntUtil.readGroupVInts(in, dst, limit)`
+    /// (`GroupVIntUtil.java:43-51`) over this input, statically dispatched.
+    ///
+    /// Each group takes Lucene's branch-less path of `readGroupVInt`
+    /// (`GroupVIntUtil.java:75-90`, [`GroupVIntUtil::read_group_vint_absolute`])
+    /// when at least four whole ints follow the flag byte, as Java does for an
+    /// input that is a `RandomAccessInput` and an `IndexInput`: the mapped
+    /// bytes reach the input's end, so `bytes.len() - pos` is Java's
+    /// `iin.length() - pos`. Otherwise the group goes through Java's
+    /// fall-through path, and the tail through `readVInt`.
+    ///
+    /// [`GroupVIntUtil::read_group_vint_absolute`]: crate::util::GroupVIntUtil::read_group_vint_absolute
+    #[inline]
+    pub(crate) fn read_group_vints(&mut self, dst: &mut [i32], limit: usize) -> Result<()> {
+        let mut i = 0;
+        while i + 4 <= limit {
+            if !self.delegated {
+                let bytes: &'a [u8] = self.bytes;
+                if let Some(&flag) = bytes.get(self.pos) {
+                    let pos = self.pos + 1;
+                    if bytes.len() - pos >= 4 * 4 {
+                        self.pos = crate::util::GroupVIntUtil::read_group_vint_absolute(
+                            bytes, pos, flag, dst, i,
+                        );
+                        i += 4;
+                        continue;
+                    }
+                }
+            }
+            crate::util::GroupVIntUtil::read_group_vint_input(self, dst, i)?;
+            i += 4;
+        }
+        while i < limit {
+            dst[i] = self.read_v_int()?;
+            i += 1;
+        }
+        Ok(())
+    }
+
+    /// `DataInput.readVInt()` (`DataInput.java:127-135`) through
+    /// [`read_byte`](DataInput::read_byte), for the cases the inline fast path
+    /// of [`read_v_int`](DataInput::read_v_int) leaves: fewer than five
+    /// mapped bytes left, reads delegated to the input, or a malformed varint
+    /// longer than five bytes.
+    /// `DataInput.readVLong()` (`DataInput.java:180-199`) through
+    /// [`read_byte`](DataInput::read_byte), for the cases the inline fast path
+    /// of [`read_v_long`](DataInput::read_v_long) leaves.
+    #[cold]
+    #[inline(never)]
+    fn read_v_long_slow(&mut self) -> Result<i64> {
+        let mut b = self.read_byte()? as i64;
+        let mut i = b & 0x7F;
+        let mut shift = 0u32;
+        while (b & 0x80) != 0 {
+            b = self.read_byte()? as i64;
+            shift += 7;
+            i |= (b & 0x7F_i64).wrapping_shl(shift);
+        }
+        Ok(i)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn read_v_int_slow(&mut self) -> Result<i32> {
+        let mut b = self.read_byte()? as i32;
+        let mut i = b & 0x7F;
+        let mut shift = 0u32;
+        while (b & 0x80) != 0 {
+            b = self.read_byte()? as i32;
+            shift += 7;
+            i |= (b & 0x7F).wrapping_shl(shift);
+        }
+        Ok(i)
     }
 }
 
@@ -932,6 +1043,75 @@ impl DataInput for MappedDataInput<'_> {
             }
         }
         self.delegate()?.skip_bytes(num_bytes)
+    }
+
+    /// `DataInput.readVInt()` (`DataInput.java:127-135`).
+    ///
+    /// PERF (rmp #691, F22-5-5/F22-5-11): a varint of at most five bytes is
+    /// decoded from the mapped bytes in place, so the stored-fields chunk
+    /// header and the postings tails read it without a call; the same bytes
+    /// give the same value, and every other case goes through the byte loop.
+    #[inline(always)]
+    fn read_v_int(&mut self) -> Result<i32> {
+        if !self.delegated {
+            if let Some(&[b0, b1, b2, b3, b4]) = self
+                .bytes
+                .get(self.pos..)
+                .and_then(|rest| rest.first_chunk::<5>())
+            {
+                let mut i = (b0 & 0x7F) as i32;
+                let mut n = 1;
+                if b0 & 0x80 != 0 {
+                    i |= ((b1 & 0x7F) as i32) << 7;
+                    n = 2;
+                    if b1 & 0x80 != 0 {
+                        i |= ((b2 & 0x7F) as i32) << 14;
+                        n = 3;
+                        if b2 & 0x80 != 0 {
+                            i |= ((b3 & 0x7F) as i32) << 21;
+                            n = 4;
+                            if b3 & 0x80 != 0 {
+                                if b4 & 0x80 != 0 {
+                                    return self.read_v_int_slow();
+                                }
+                                // `(b & 0x7F) << 28`: Java's `int` shift
+                                // drops the bits past 32.
+                                i |= ((b4 & 0x7F) as i32).wrapping_shl(28);
+                                n = 5;
+                            }
+                        }
+                    }
+                }
+                self.pos += n;
+                return Ok(i);
+            }
+        }
+        self.read_v_int_slow()
+    }
+
+    /// `DataInput.readVLong()` (`DataInput.java:180-199`).
+    ///
+    /// PERF (rmp #691, F22-5-5): a varint of at most nine bytes is decoded
+    /// from the mapped bytes in place (the postings skip entries); the same
+    /// bytes give the same value, and every other case goes through the byte
+    /// loop.
+    #[inline(always)]
+    fn read_v_long(&mut self) -> Result<i64> {
+        if !self.delegated {
+            if let Some(rest) = self.bytes.get(self.pos..) {
+                let mut i = 0i64;
+                let mut shift = 0u32;
+                for (k, &b) in rest.iter().take(9).enumerate() {
+                    i |= ((b & 0x7F) as i64).wrapping_shl(shift);
+                    if b & 0x80 == 0 {
+                        self.pos += k + 1;
+                        return Ok(i);
+                    }
+                    shift += 7;
+                }
+            }
+        }
+        self.read_v_long_slow()
     }
 
     #[inline]
@@ -2171,5 +2351,188 @@ mod census_gap_tests {
             input.file_pointer().unwrap(),
             reference.file_pointer().unwrap()
         );
+    }
+}
+
+/// rmp #691 (F22-5-5, F22-5-11): the inline varint fast paths and the
+/// group-varint reader of [`MappedDataInput`] read exactly what the input
+/// itself reads, to the same values, errors and final position.
+#[cfg(test)]
+mod mapped_data_input_tests {
+    use super::MappedDataInput;
+    use crate::error::Result;
+    use crate::store::{DataInput, DataOutput, IndexInput, MockIndexInput, VecDataOutput};
+    use crate::util::GroupVIntUtil;
+
+    /// What a read sequence produced, and where the input stopped.
+    fn outcome<T: std::fmt::Debug>(values: Result<Vec<T>>, fp: i64) -> String {
+        match values {
+            Ok(v) => format!("ok {v:?} fp={fp}"),
+            Err(e) => format!("err {}: {e} fp={fp}", e.java_simple_name()),
+        }
+    }
+
+    /// Runs `read` over the input itself and over a [`MappedDataInput`] whose
+    /// bytes stop after `mapped_len` bytes (the rest delegated to the input),
+    /// from `start`, and asserts the same outcome.
+    fn assert_same<T: std::fmt::Debug>(
+        data: &[u8],
+        start: usize,
+        mapped_len: usize,
+        read: impl Fn(&mut dyn DataInput) -> Result<Vec<T>>,
+        read_mapped: impl Fn(&mut MappedDataInput<'_>) -> Result<Vec<T>>,
+    ) {
+        let mut plain = MockIndexInput::new(data.to_vec(), "plain");
+        plain.seek(start as i64).unwrap();
+        let values = read(&mut plain);
+        let expected = outcome(values, plain.file_pointer().unwrap());
+
+        let mut input = MockIndexInput::new(data.to_vec(), "plain");
+        input.seek(start as i64).unwrap();
+        let bytes = &data[start..(start + mapped_len).min(data.len())];
+        let mut mapped = MappedDataInput::new(bytes, start as i64, &mut input);
+        let values = read_mapped(&mut mapped);
+        let finished = mapped.finish();
+        let values = values.and_then(|v| finished.map(|()| v));
+        let actual = outcome(values, input.file_pointer().unwrap());
+        assert_eq!(actual, expected, "start {start} mapped_len {mapped_len}");
+    }
+
+    fn v_ints() -> Vec<i32> {
+        vec![
+            0,
+            1,
+            0x7F,
+            0x80,
+            0x3FFF,
+            0x4000,
+            0x1F_FFFF,
+            0x20_0000,
+            0x0FFF_FFFF,
+            0x1000_0000,
+            i32::MAX,
+            -1,
+            i32::MIN,
+            42,
+        ]
+    }
+
+    #[test]
+    fn read_v_int_and_v_long_match_the_input_at_every_cut() {
+        let mut out = VecDataOutput::new();
+        for v in v_ints() {
+            out.write_v_int(v).unwrap();
+        }
+        let longs = [0i64, 1, 0x80, 1 << 35, i64::MAX, 1 << 56, 0x7F];
+        for v in longs {
+            out.write_v_long(v).unwrap();
+        }
+        // A malformed varint: six bytes with the continuation bit (Java's
+        // unbounded loop), then a malformed ten-byte long.
+        out.write_bytes(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01], 0, 6)
+            .unwrap();
+        out.write_bytes(&[0x81; 9], 0, 9).unwrap();
+        out.write_byte(0x02).unwrap();
+        let data = out.into_inner();
+        let n_ints = v_ints().len();
+        let read_all = |i: &mut dyn DataInput| -> Result<Vec<i64>> {
+            let mut v = Vec::new();
+            for _ in 0..n_ints {
+                v.push(i64::from(i.read_v_int()?));
+            }
+            for _ in 0..longs.len() {
+                v.push(i.read_v_long()?);
+            }
+            v.push(i64::from(i.read_v_int()?));
+            v.push(i.read_v_long()?);
+            Ok(v)
+        };
+        let read_all_mapped = |i: &mut MappedDataInput<'_>| -> Result<Vec<i64>> {
+            let mut v = Vec::new();
+            for _ in 0..n_ints {
+                v.push(i64::from(i.read_v_int()?));
+            }
+            for _ in 0..longs.len() {
+                v.push(i.read_v_long()?);
+            }
+            v.push(i64::from(i.read_v_int()?));
+            v.push(i.read_v_long()?);
+            Ok(v)
+        };
+        for mapped_len in 0..=data.len() {
+            assert_same(&data, 0, mapped_len, read_all, read_all_mapped);
+        }
+        // Truncated streams: the input raises its own end-of-file error at
+        // the same position on both paths.
+        for cut in [1, 3, 7, data.len() - 1] {
+            for mapped_len in [0, cut / 2, cut] {
+                assert_same(&data[..cut], 0, mapped_len, read_all, read_all_mapped);
+            }
+        }
+    }
+
+    #[test]
+    fn read_group_vints_matches_lucene_fall_through_path() {
+        // Every byte width in every group slot.
+        let values: Vec<i32> = (0..23)
+            .map(|i: i32| match i % 4 {
+                0 => i,
+                1 => 0x100 + i,
+                2 => 0x1_0000 + i,
+                _ => 0x100_0000 + i,
+            })
+            .chain([-1, i32::MIN, i32::MAX])
+            .collect();
+        for limit in 0..=values.len() {
+            let mut out = VecDataOutput::new();
+            out.write_group_vints(&values, limit).unwrap();
+            let body = out.into_inner();
+            // With and without 16 trailing bytes: groups near the end take the
+            // fall-through path, the others the branch-less one.
+            for trailing in [0usize, 16] {
+                let mut data = body.clone();
+                data.extend(std::iter::repeat_n(0xA5u8, trailing));
+                let read = |i: &mut dyn DataInput| -> Result<Vec<i32>> {
+                    let mut dst = vec![0i32; limit];
+                    GroupVIntUtil::read_group_vints_input(i, &mut dst, limit)?;
+                    Ok(dst)
+                };
+                let read_mapped = |i: &mut MappedDataInput<'_>| -> Result<Vec<i32>> {
+                    let mut dst = vec![0i32; limit];
+                    i.read_group_vints(&mut dst, limit)?;
+                    Ok(dst)
+                };
+                for mapped_len in [0, body.len() / 2, body.len(), data.len()] {
+                    assert_same(&data, 0, mapped_len, read, read_mapped);
+                }
+                // Truncated: end-of-file at the same position.
+                if !body.is_empty() {
+                    let cut = &body[..body.len() - 1];
+                    assert_same(cut, 0, cut.len(), read, read_mapped);
+                }
+            }
+            let mut decoded = vec![0i32; limit];
+            let mut input = MockIndexInput::new(body.clone(), "groups");
+            let mut mapped = MappedDataInput::new(&body, 0, &mut input);
+            mapped.read_group_vints(&mut decoded, limit).unwrap();
+            assert_eq!(decoded, values[..limit]);
+        }
+    }
+
+    /// `GroupVIntUtil.readGroupVInt`'s branch-less path
+    /// (`GroupVIntUtil.java:75-90`) decodes each width to its value and ends
+    /// after the group.
+    #[test]
+    fn branch_less_group_decodes_each_width() {
+        let values = [0xAB, 0xBEEF, 0xC0FFEE, -2];
+        let mut out = VecDataOutput::new();
+        out.write_group_vints(&values, 4).unwrap();
+        let mut bytes = out.into_inner();
+        let len = bytes.len();
+        bytes.extend([0u8; 16]);
+        let mut dst = [0i32; 4];
+        let end = GroupVIntUtil::read_group_vint_absolute(&bytes, 1, bytes[0], &mut dst, 0);
+        assert_eq!(dst, values);
+        assert_eq!(end, len);
     }
 }

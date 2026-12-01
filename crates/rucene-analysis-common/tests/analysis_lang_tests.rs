@@ -160,7 +160,7 @@ fn term_of(source: &AttributeSource) -> String {
     let a = source
         .get_attribute_interface::<dyn CharTermAttribute>()
         .expect("termAtt");
-    a.buffer()[..a.length()].iter().collect()
+    a.term_string()
 }
 
 // -----------------------------------------------------------------------------

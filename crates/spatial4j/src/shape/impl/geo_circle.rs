@@ -11,7 +11,7 @@
 
 use rucene::util::java_math;
 use std::fmt;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use rucene::error::Result;
 
@@ -19,7 +19,6 @@ use crate::context::spatial_context::SpatialContext;
 use crate::distance::distance_utils::DistanceUtils;
 use rucene::util::java_fmt::format_fixed;
 
-use crate::jdk::AtomicF64;
 use crate::shape::circle::Circle;
 use crate::shape::point::Point;
 use crate::shape::r#impl::circle_impl::{CircleImpl, CircleOverrides, CircleState};
@@ -33,9 +32,9 @@ use crate::shape::spatial_relation::SpatialRelation;
 pub struct GeoCircle {
     state: CircleState,
     /// `inverseCircle`: cached when the radius exceeds half the world.
-    inverse_circle: RwLock<Option<Arc<GeoCircle>>>,
+    inverse_circle: Option<Box<GeoCircle>>,
     /// `horizAxisY`.
-    horiz_axis_y: AtomicF64,
+    horiz_axis_y: f64,
 }
 
 /// `Math.ulp(double)`.
@@ -57,32 +56,28 @@ fn ulp(d: f64) -> f64 {
 impl GeoCircle {
     /// `GeoCircle(Point p, double radiusDEG, SpatialContext ctx)`.
     pub fn new(p: Arc<dyn Point>, radius_deg: f64, ctx: &Arc<SpatialContext>) -> Arc<GeoCircle> {
-        let circle = Arc::new(GeoCircle {
+        Arc::new(Self::build(p, radius_deg, ctx))
+    }
+
+    /// The circle `new GeoCircle(p, radiusDEG, ctx)` makes, by value.
+    fn build(p: Arc<dyn Point>, radius_deg: f64, ctx: &Arc<SpatialContext>) -> GeoCircle {
+        let mut circle = GeoCircle {
             state: CircleState::new(p, radius_deg, ctx),
-            inverse_circle: RwLock::new(None),
-            horiz_axis_y: AtomicF64::new(0.0),
-        });
+            inverse_circle: None,
+            horiz_axis_y: 0.0,
+        };
         debug_assert!(ctx.is_geo());
         circle.init();
         circle
     }
 
-    fn inverse(&self) -> Option<Arc<GeoCircle>> {
-        self.inverse_circle
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    /// The `inverseCircle` field.
+    fn inverse(&self) -> Option<&GeoCircle> {
+        self.inverse_circle.as_deref()
     }
 
-    fn set_inverse(&self, c: Option<Arc<GeoCircle>>) {
-        *self
-            .inverse_circle
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = c;
-    }
-
-    fn init(&self) {
-        let radius_deg = self.state.radius_deg.get();
+    fn init(&mut self) {
+        let radius_deg = self.state.radius_deg;
         let enclosing_box = self.state.enclosing_box();
         let ctx = self.state.ctx();
         if radius_deg > 90.0 {
@@ -93,29 +88,30 @@ impl GeoCircle {
                 let back_x = DistanceUtils::norm_lon_deg(self.get_center().get_x() + 180.0);
                 let back_y = DistanceUtils::norm_lat_deg(self.get_center().get_y() + 180.0);
                 back_radius -= ulp(back_y.abs() + back_radius).max(ulp(back_x.abs() + back_radius));
-                if let Some(inverse) = self.inverse() {
+                if let Some(inverse) = self.inverse_circle.as_mut() {
                     inverse.reset(back_x, back_y, back_radius);
                 } else {
                     let point = ctx
                         .make_point(back_x, back_y)
                         .unwrap_or_else(|e| panic!("{e}"));
-                    self.set_inverse(Some(GeoCircle::new(point, back_radius, &ctx)));
+                    self.inverse_circle =
+                        Some(Box::new(GeoCircle::build(point, back_radius, &ctx)));
                 }
             } else {
-                self.set_inverse(None); //whole globe
+                self.inverse_circle = None; //whole globe
             }
-            self.horiz_axis_y.set(self.get_center().get_y()); //although probably not used
+            self.horiz_axis_y = self.get_center().get_y(); //although probably not used
         } else {
-            self.set_inverse(None);
+            self.inverse_circle = None;
             let horiz_axis_y = ctx
                 .get_dist_calc()
                 .calc_box_by_dist_from_pt_y_horiz_axis_deg(&*self.get_center(), radius_deg, &ctx);
             if horiz_axis_y > enclosing_box.get_max_y() {
-                self.horiz_axis_y.set(enclosing_box.get_max_y());
+                self.horiz_axis_y = enclosing_box.get_max_y();
             } else if horiz_axis_y < enclosing_box.get_min_y() {
-                self.horiz_axis_y.set(enclosing_box.get_min_y());
+                self.horiz_axis_y = enclosing_box.get_min_y();
             } else {
-                self.horiz_axis_y.set(horiz_axis_y);
+                self.horiz_axis_y = horiz_axis_y;
             }
         }
     }
@@ -126,12 +122,12 @@ impl GeoCircle {
     }
 
     fn relate_rectangle_circle_wraps_pole(&self, r: &dyn Rectangle) -> SpatialRelation {
-        let radius_deg = self.state.radius_deg.get();
+        let radius_deg = self.state.radius_deg;
         if radius_deg == 180.0 {
             //whole globe
             return SpatialRelation::Contains;
         }
-        let y_top = self.get_center().get_y() + radius_deg;
+        let y_top = self.state.point.get_y() + radius_deg;
         if y_top > 90.0 {
             let y_top_overlap = y_top - 90.0;
             debug_assert!(y_top_overlap <= 90.0);
@@ -154,7 +150,7 @@ impl GeoCircle {
             return SpatialRelation::Intersects;
         }
         let corners_intersect = self.num_corners_intersect(r);
-        let front_x = self.get_center().get_x();
+        let front_x = self.state.point.get_x();
         if corners_intersect == 4 {
             //all
             let back_x = if front_x <= 0.0 {
@@ -219,7 +215,7 @@ impl CircleOverrides for GeoCircle {
 
     /// `getYAxis()`: `horizAxisY`.
     fn get_y_axis(&self) -> f64 {
-        self.horiz_axis_y.get()
+        self.horiz_axis_y
     }
 
     fn relate_rectangle_phase2(
@@ -230,7 +226,7 @@ impl CircleOverrides for GeoCircle {
         if let Some(inverse) = self.inverse() {
             return inverse.relate(r.as_shape()).inverse();
         }
-        let enclosing_box = self.state.enclosing_box();
+        let enclosing_box = self.state.enclosing_box_ref();
         if enclosing_box.get_width() == 360.0 {
             return self.relate_rectangle_circle_wraps_pole(r);
         }
@@ -261,10 +257,10 @@ impl CircleOverrides for GeoCircle {
             .intersects()
         {
             // at x horizontal
-            let radius_deg = self.state.radius_deg.get();
-            let y_top = self.get_center().get_y() + radius_deg;
+            let radius_deg = self.state.radius_deg;
+            let y_top = self.state.point.get_y() + radius_deg;
             debug_assert!(y_top <= 90.0);
-            let y_bot = self.get_center().get_y() - radius_deg;
+            let y_bot = self.state.point.get_y() - radius_deg;
             debug_assert!(y_bot >= -90.0);
             if r.relate_y_range(y_bot, y_top).intersects() {
                 //back bottom
@@ -276,13 +272,13 @@ impl CircleOverrides for GeoCircle {
 }
 
 impl Circle for GeoCircle {
-    fn reset(&self, x: f64, y: f64, radius_deg: f64) {
+    fn reset(&mut self, x: f64, y: f64, radius_deg: f64) {
         self.state.reset(x, y, radius_deg);
         self.init();
     }
 
     fn get_radius(&self) -> f64 {
-        self.state.radius_deg.get()
+        self.state.radius_deg
     }
 }
 
@@ -296,11 +292,11 @@ impl Shape for GeoCircle {
     }
 
     fn has_area(&self) -> bool {
-        self.state.radius_deg.get() > 0.0
+        self.state.radius_deg > 0.0
     }
 
     fn get_area(&self, ctx: Option<&SpatialContext>) -> f64 {
-        CircleImpl::get_area_impl(self, self.state.radius_deg.get(), ctx)
+        CircleImpl::get_area_impl(self, self.state.radius_deg, ctx)
     }
 
     fn get_center(&self) -> Arc<dyn Point> {
@@ -310,7 +306,7 @@ impl Shape for GeoCircle {
     fn get_buffered(&self, distance: f64, ctx: &SpatialContext) -> Result<Arc<dyn Shape>> {
         let c = ctx.make_circle_at(
             Arc::clone(&self.state.point),
-            distance + self.state.radius_deg.get(),
+            distance + self.state.radius_deg,
         )?;
         Ok(c)
     }
@@ -342,7 +338,7 @@ impl fmt::Display for GeoCircle {
     /// `toString()`: `Circle(<point>, d=<deg>° <km>km)` with
     /// `String.format(Locale.ROOT, "%.1f° %.2fkm", ...)`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let radius_deg = self.state.radius_deg.get();
+        let radius_deg = self.state.radius_deg;
         let dist_km = DistanceUtils::degrees2_dist(radius_deg, DistanceUtils::EARTH_MEAN_RADIUS_KM);
         write!(
             f,

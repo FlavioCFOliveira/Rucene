@@ -29,7 +29,7 @@ use crate::error::{LuceneError, Result};
 use crate::index::filter_reader::FilterFields;
 use crate::index::mapping_multi_postings_enum::MappingMultiPostingsEnum;
 use crate::index::merge::MergeState;
-use crate::index::multi_fields::{MultiFields, MultiPostingsEnum, MultiTerms, MultiTermsEnum};
+use crate::index::multi_fields::{MultiFields, MultiTerms, MultiTermsEnum};
 use crate::index::postings_enum::{ImpactsEnum, PostingsEnum};
 use crate::index::terms::{EmptyTermsEnum, Fields, SeekStatus, TermState, Terms, TermsEnum};
 use crate::util::attribute::AttributeSource;
@@ -280,15 +280,14 @@ impl TermsEnum for MappedMultiTermsEnum {
     /// `reuse` is reused exactly when Java reuses it: when it is a
     /// [`MappingMultiPostingsEnum`] ([`PostingsEnum::as_any_mut`] standing for
     /// `instanceof`) for this very field; the box handed back is then the one
-    /// that came in. Its [`MultiPostingsEnum`] is offered to the wrapped
-    /// [`MultiTermsEnum`] as `reuse` in turn, and what comes back — cast to
-    /// `MultiPostingsEnum`, as Java casts — resets it.
+    /// that came in. Its [`MultiPostingsEnum`](crate::index::multi_fields::MultiPostingsEnum) is offered to the wrapped
+    /// [`MultiTermsEnum`] as `reuse` in turn, and the `MultiPostingsEnum` that
+    /// comes back resets it. Java's cast cannot fail: the wrapped enum is a
+    /// `MultiTermsEnum`, whose `postings` always returns one.
     ///
     /// # Errors
     ///
-    /// Returns Java's `ClassCastException`
-    /// when the wrapped enum answers anything but a `MultiPostingsEnum`, and
-    /// propagates whatever building or resetting the postings raises.
+    /// Propagates whatever building or resetting the postings raises.
     fn postings(
         &mut self,
         reuse: Option<Box<dyn PostingsEnum>>,
@@ -310,35 +309,14 @@ impl TermsEnum for MappedMultiTermsEnum {
             )?),
         };
 
-        let mut docs_and_positions_enum = self
-            .inner
-            .postings(mapping.take_multi_docs_and_positions_enum(), flags)?
-            // A `null` passes Java's cast and fails in `reset`, which
-            // dereferences it at once.
-            .ok_or_else(LuceneError::null_pointer)?;
-        // `(MultiPostingsEnum) in.postings(...)`
-        if docs_and_positions_enum
-            .as_any_mut()
-            .and_then(|any| any.downcast_mut::<MultiPostingsEnum>())
-            .is_none()
-        {
-            return Err(LuceneError::unchecked(
-                "java.lang.ClassCastException",
-                format!(
-                    "{docs_and_positions_enum} cannot be cast to class \
-                     org.apache.lucene.index.MultiPostingsEnum"
-                ),
-            ));
-        }
-        let multi = docs_and_positions_enum
-            .into_any()
-            .and_then(|any| any.downcast::<MultiPostingsEnum>().ok())
-            .ok_or_else(|| {
-                LuceneError::illegal_state(
-                    "INVARIANT: the enum was just checked to be a MultiPostingsEnum".to_string(),
-                )
-            })?;
-        mapping.reset_multi(multi)?;
+        // `(MultiPostingsEnum) in.postings(mappingDocsAndPositionsEnum.multiDocsAndPositionsEnum, flags)`
+        // then `mappingDocsAndPositionsEnum.reset(docsAndPositionsEnum)`:
+        // `in` is this field's `MultiTermsEnum`, whose `postings` always
+        // returns a `MultiPostingsEnum`, so the cast cannot fail. PERF (rmp
+        // #679, #689): both run as one pass over the subs, each sub's postings
+        // reset in place by their one owner
+        // (`MappingMultiPostingsEnum::reset_for_merge`).
+        mapping.reset_for_merge(&mut self.inner, flags)?;
         Ok(Some(mapping))
     }
 

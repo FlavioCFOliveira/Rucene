@@ -33,7 +33,6 @@ use rucene::util::ArrayUtil;
 use super::word_delimiter_iterator::{
     is_alpha, is_digit, WordDelimiterIterator, DEFAULT_WORD_DELIM_TABLE, DONE,
 };
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
 
 /// Causes parts of words to be generated: "PowerShot" => "Power" "Shot"
 ///
@@ -399,7 +398,7 @@ impl WordDelimiterGraphFilterLogic {
             let term_att = source
                 .get_attribute_interface::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            chars_to_utf16(&term_att.buffer()[..term_att.length()])
+            term_att.buffer()[..term_att.length()].to_vec()
         };
         self.saved_term_length = term.len();
         {
@@ -560,7 +559,7 @@ impl TokenFilterLogic for WordDelimiterGraphFilterLogic {
                     let term_att = source
                         .get_attribute_interface::<dyn CharTermAttribute>()
                         .expect("INVARIANT: the constructor added the CharTermAttribute");
-                    chars_to_utf16(&term_att.buffer()[..term_att.length()])
+                    term_att.buffer()[..term_att.length()].to_vec()
                 };
                 let term_length = term_buffer.len();
 
@@ -628,16 +627,14 @@ impl TokenFilterLogic for WordDelimiterGraphFilterLogic {
                 offset_att(source).set_offset(start_offset, end_offset);
                 self.last_start_offset = start_offset;
 
-                let chars = match &term_part {
-                    None => utf16_to_term_chars(
-                        &self.saved_term_buffer[start_part as usize..end_part as usize],
-                    ),
-                    Some(term_part) => utf16_to_term_chars(term_part),
+                let chars: &[u16] = match &term_part {
+                    None => &self.saved_term_buffer[start_part as usize..end_part as usize],
+                    Some(term_part) => term_part,
                 };
                 source
                     .get_attribute_interface_mut::<dyn CharTermAttribute>()
                     .expect("INVARIANT: the constructor added the CharTermAttribute")
-                    .copy_buffer(&chars, 0, chars.len());
+                    .copy_buffer(chars, 0, chars.len());
 
                 pos_inc_att(source)
                     .set_position_increment(self.accum_pos_inc + start_pos - self.word_pos);

@@ -6,13 +6,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::Result;
-use crate::index::{ImpactsSource, Term};
-use crate::search::conjunction_utils::ConjunctionUtils;
+use crate::index::Term;
 use crate::search::doc_id_set_iterator::DocIdSetIterator;
 use crate::search::impacts_disi::ImpactsDISI;
 use crate::search::max_score_cache::MaxScoreCache;
 use crate::search::phrase_matcher::{
-    DummyImpactsSource, IteratorWithImpacts, PhraseImpactsDISI, PhraseMatcher,
+    PhraseConjunction, PhraseImpactsDISI, PhraseMatcher, PhrasePostings,
 };
 use crate::search::phrase_positions::PhrasePositions;
 use crate::search::phrase_query::PostingsAndFreq;
@@ -116,32 +115,26 @@ impl SloppyPhraseMatcher {
         let num_postings = postings.len();
         let pq = PhraseQueue::new(num_postings);
 
-        let iterators: Vec<Box<dyn DocIdSetIterator>> = postings
-            .iter()
-            .map(|p| Box::new(p.postings().clone()) as Box<dyn DocIdSetIterator>)
-            .collect();
-        let approximation = ConjunctionUtils::intersect_iterators(iterators)?;
-
+        // `phrasePositions[i] = new PhrasePositions(postings[i].postings, ...)`
+        // (`SloppyPhraseMatcher.java:95-99`): phrase position `i` reads the
+        // postings the conjunction owns at index `i`.
         let mut phrase_positions = Vec::with_capacity(num_postings);
+        let mut arena = Vec::with_capacity(num_postings);
         for (i, posting) in postings.into_iter().enumerate() {
             let position = posting.position();
             let terms = posting.terms().to_vec();
-            phrase_positions.push(PhrasePositions::new(
-                posting.into_postings(),
-                position,
-                i as i32,
-                terms,
-            ));
+            phrase_positions.push(PhrasePositions::new(i, position, i as i32, terms));
+            arena.push(posting.into_postings().into_phrase_postings());
         }
+        let approximation = PhraseConjunction::sloppy(arena)?;
 
         // What would be a good upper bound of the sloppy frequency? A sum of
         // the sub frequencies would be correct, but it is usually so much
         // higher than the actual sloppy frequency that it does not help skip
         // irrelevant documents. As a consequence, for now, sloppy phrase
-        // queries use dummy impacts.
-        let impacts_source: Box<dyn ImpactsSource> = Box::new(DummyImpactsSource);
+        // queries use dummy impacts, which the conjunction reports.
         let impacts_approximation = ImpactsDISI::new(
-            IteratorWithImpacts::from_scorer_iterator(approximation, impacts_source),
+            approximation,
             MaxScoreCache::new(Box::new(SharedSimScorerRef::new(scorer))),
         );
 
@@ -183,14 +176,19 @@ impl SloppyPhraseMatcher {
     /// Equivalent to the private
     /// `SloppyPhraseMatcher.advancePP(PhrasePositions)`.
     // PERF: called per position step of `next_match`; inlined as the JIT
-    // inlines it, so the per-step call and `Result` return disappear.
-    #[inline]
+    // inlines it (`SloppyPhraseMatcher.java:189, 286`), so the per-step call
+    // and `Result` return disappear. `#[inline]` alone left it out of line
+    // (rmp #691, F22-1-2: 22.7 % of its self time on entry and exit), hence
+    // `always`; one bounds-checked reference serves the whole step.
+    #[inline(always)]
     fn advance_pp(&mut self, pp: usize) -> Result<bool> {
-        if !self.phrase_positions[pp].next_position()? {
+        let arena = self.impacts_approximation.inner().postings_mut();
+        let phrase_positions = &mut self.phrase_positions[pp];
+        if !phrase_positions.next_position(&mut arena[phrase_positions.postings])? {
             return Ok(false);
         }
-        if self.phrase_positions[pp].position > self.end {
-            self.end = self.phrase_positions[pp].position;
+        if phrase_positions.position > self.end {
+            self.end = phrase_positions.position;
         }
         Ok(true)
     }
@@ -209,8 +207,10 @@ impl SloppyPhraseMatcher {
         let position = self.phrase_positions[pp].position + self.phrase_positions[pp].offset;
         self.lead_ord = self.phrase_positions[pp].ord;
         self.lead_position = position;
-        self.lead_offset = self.phrase_positions[pp].postings.start_offset();
-        self.lead_end_offset = self.phrase_positions[pp].postings.end_offset();
+        let postings = &self.arena()[self.phrase_positions[pp].postings];
+        let (start_offset, end_offset) = (postings.start_offset(), postings.end_offset());
+        self.lead_offset = start_offset;
+        self.lead_end_offset = end_offset;
         Ok(())
     }
 
@@ -333,6 +333,13 @@ impl SloppyPhraseMatcher {
     ///
     /// Equivalent to the private
     /// `SloppyPhraseMatcher.tpPos(PhrasePositions)`.
+    /// The postings the conjunction owns, indexed by
+    /// [`PhrasePositions::postings`].
+    #[inline]
+    fn arena(&self) -> &[PhrasePostings] {
+        self.impacts_approximation.inner_ref().postings()
+    }
+
     fn tp_pos(&self, pp: usize) -> i32 {
         self.phrase_positions[pp].position + self.phrase_positions[pp].offset
     }
@@ -364,8 +371,10 @@ impl SloppyPhraseMatcher {
     fn init_simple(&mut self) -> Result<()> {
         self.pq.clear();
         // Position the phrase positions and build the queue from the list.
+        let arena = self.impacts_approximation.inner().postings_mut();
         for i in 0..self.phrase_positions.len() {
-            self.phrase_positions[i].first_position()?;
+            let postings = self.phrase_positions[i].postings;
+            self.phrase_positions[i].first_position(&mut arena[postings])?;
             if self.phrase_positions[i].position > self.end {
                 self.end = self.phrase_positions[i].position;
             }
@@ -393,8 +402,9 @@ impl SloppyPhraseMatcher {
     /// Equivalent to the private
     /// `SloppyPhraseMatcher.placeFirstPositions()`.
     fn place_first_positions(&mut self) -> Result<()> {
+        let arena = self.impacts_approximation.inner().postings_mut();
         for pp in &mut self.phrase_positions {
-            pp.first_position()?;
+            pp.first_position(&mut arena[pp.postings])?;
         }
         Ok(())
     }
@@ -460,7 +470,9 @@ impl SloppyPhraseMatcher {
                 for j in 1..self.rpt_groups[g].len() {
                     for _ in 0..j {
                         let pp = self.rpt_groups[g][j];
-                        if !self.phrase_positions[pp].next_position()? {
+                        let postings = self.phrase_positions[pp].postings;
+                        let arena = self.impacts_approximation.inner().postings_mut();
+                        if !self.phrase_positions[pp].next_position(&mut arena[postings])? {
                             // Positions exhausted.
                             return Ok(false);
                         }
@@ -778,8 +790,9 @@ impl PhraseMatcher for SloppyPhraseMatcher {
         // short-circuit non-competitive documents before paying the cost of
         // `reset_positions` and `init_phrase_positions`.
         let mut max_freq = 0f32;
+        let arena = self.impacts_approximation.inner_ref().postings();
         for pp in &mut self.phrase_positions {
-            pp.freq = pp.postings.freq()?;
+            pp.freq = arena[pp.postings].freq()?;
             max_freq += pp.freq as f32;
         }
         self.freqs_loaded = true;
@@ -792,8 +805,9 @@ impl PhraseMatcher for SloppyPhraseMatcher {
             self.freqs_loaded = false;
         } else {
             // Freqs not yet loaded; load them now.
+            let arena = self.impacts_approximation.inner_ref().postings();
             for pp in &mut self.phrase_positions {
-                pp.freq = pp.postings.freq()?;
+                pp.freq = arena[pp.postings].freq()?;
             }
         }
         self.positioned = self.init_phrase_positions()?;
@@ -825,7 +839,10 @@ impl PhraseMatcher for SloppyPhraseMatcher {
                 // Positions exhausted.
                 break;
             }
-            if self.phrase_positions[pp].position > next {
+            // PERF (rmp #691, F22-1-2): `pp.position` read once per step (after
+            // `advance_rpts`, which may move it), one bounds check instead of two.
+            let position = self.phrase_positions[pp].position;
+            if position > next {
                 // Done minimising the current match length.
                 self.pq.add(&self.phrase_positions, pp);
                 if self.match_length <= self.slop {
@@ -842,7 +859,7 @@ impl PhraseMatcher for SloppyPhraseMatcher {
                 .position;
                 self.match_length = self.end - self.phrase_positions[pp].position;
             } else {
-                let match_length2 = self.end - self.phrase_positions[pp].position;
+                let match_length2 = self.end - position;
                 if match_length2 < self.match_length {
                     self.match_length = match_length2;
                 }
@@ -889,7 +906,7 @@ impl PhraseMatcher for SloppyPhraseMatcher {
         // See `start_position` for why every term is visited.
         let mut lead_offset = self.lead_offset;
         for pp in &self.phrase_positions {
-            lead_offset = lead_offset.min(pp.postings.start_offset());
+            lead_offset = lead_offset.min(self.arena()[pp.postings].start_offset());
         }
         Ok(lead_offset)
     }
@@ -898,7 +915,7 @@ impl PhraseMatcher for SloppyPhraseMatcher {
         let mut end_offset = self.lead_end_offset;
         for pp in &self.phrase_positions {
             if pp.ord != self.lead_ord {
-                end_offset = end_offset.max(pp.postings.end_offset());
+                end_offset = end_offset.max(self.arena()[pp.postings].end_offset());
             }
         }
         Ok(end_offset)

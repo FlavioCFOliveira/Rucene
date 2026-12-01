@@ -147,7 +147,7 @@ fn sb_test_filter_tokens() -> Result<()> {
         let a = s
             .get_attribute_interface::<dyn CharTermAttribute>()
             .unwrap();
-        a.buffer()[..a.length()].iter().collect()
+        a.term_string()
     };
     Assert::assert_equals("accent", term.as_str());
     let (start, end) = {

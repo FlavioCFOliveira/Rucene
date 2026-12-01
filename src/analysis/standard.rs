@@ -213,10 +213,18 @@ impl StandardTokenizerLogic {
     ///
     /// Crate-internal: the owned-chain prototype of rmp #679
     /// ([`OwnedStandardTokenizer`]).
-    pub(crate) fn increment_token_packed(
+    // PERF (rmp #691, F22-5-1): generic over the reader and forced inline
+    // into the owned stage's per-token step, as the JIT inlines
+    // `StandardTokenizer.incrementToken` into the analysis chain. The reader
+    // is the stage's own `ReusableStringReader`, so `correctOffset`'s
+    // `input instanceof CharFilter` test (`Tokenizer.java:94-98`), asked
+    // once for both offsets, is a constant; the scanner step
+    // (`get_next_token`) stays one out-of-line call.
+    #[inline(always)]
+    pub(crate) fn increment_token_packed<R: CharReader>(
         &mut self,
         packed: &mut PackedTokenAttributeImpl,
-        reader: &mut dyn CharReader,
+        reader: &mut R,
     ) -> Result<bool> {
         self.skipped_positions = 0;
         loop {
@@ -227,9 +235,13 @@ impl StandardTokenizerLogic {
             if self.scanner.yylength() <= self.max_token_length {
                 let position_increment = self.skipped_positions + 1;
                 let start = self.scanner.yychar();
-                let input: &dyn CharReader = reader;
-                let correct =
-                    |offset: i32| Tokenizer::<Self>::correct_offset_of(Some(input), offset);
+                // `correctOffset(start)` and `correctOffset(end)`: the
+                // reader's `CharFilter` view does not change between them.
+                let filter = reader.as_char_filter();
+                let correct = |offset: i32| match filter {
+                    Some(filter) => filter.correct_offset(offset),
+                    None => offset,
+                };
                 let (start_offset, end_offset) =
                     (correct(start), correct(start + self.scanner.yylength()));
                 packed.set_position_increment(position_increment);
@@ -467,6 +479,21 @@ impl OwnedStandardTokenizer {
         Self::with_max_token_length(MaxTokenLength::Fixed)
     }
 
+    /// `incrementToken()` with Java's `ILLEGAL_STATE_READER` as the input
+    /// (no `reset()` since the reader was set): the scanner's read fails.
+    ///
+    /// PERF (rmp #691, F22-5-1): out of line, so the per-token step inlines
+    /// only the open reader's path.
+    #[cold]
+    #[inline(never)]
+    fn increment_token_illegal(
+        logic: &mut StandardTokenizerLogic,
+        packed: &mut PackedTokenAttributeImpl,
+    ) -> Result<bool> {
+        let mut illegal = crate::analysis::IllegalStateReader;
+        logic.increment_token_packed(packed, &mut illegal)
+    }
+
     fn with_max_token_length(max_token_length: MaxTokenLength) -> Self {
         Self {
             logic: StandardTokenizerLogic::new(),
@@ -512,7 +539,10 @@ impl crate::analysis::owned::OwnedTokenizer for OwnedStandardTokenizer {
         Ok(())
     }
 
-    #[inline]
+    // PERF (rmp #691, F22-5-1): forced, so the fused stage's per-token step
+    // holds the whole tokenizer step; `#[inline]` alone left it out of line
+    // once `increment_token_packed` was inlined into it.
+    #[inline(always)]
     fn increment_token(
         &mut self,
         attrs: &mut crate::analysis::owned::TokenAttrs<'_>,
@@ -522,8 +552,7 @@ impl crate::analysis::owned::OwnedTokenizer for OwnedStandardTokenizer {
             self.logic
                 .increment_token_packed(attrs.term, &mut self.reader)
         } else {
-            let mut illegal = crate::analysis::IllegalStateReader;
-            self.logic.increment_token_packed(attrs.term, &mut illegal)
+            Self::increment_token_illegal(&mut self.logic, attrs.term)
         }
     }
 
@@ -887,7 +916,7 @@ mod tests {
 
     impl<T: CharTermAttribute + ?Sized> TermText for T {
         fn term(&self) -> String {
-            self.buffer()[..self.length()].iter().collect()
+            self.term_string()
         }
     }
     use crate::analysis::{

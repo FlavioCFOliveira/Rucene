@@ -46,7 +46,7 @@
 
 use std::cell::RefCell;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use crate::codecs::codec_util;
 use crate::codecs::lucene90::indexed_disi::{
@@ -62,7 +62,7 @@ use crate::index::index_file_names::{segment_file_name, NORMS_EXTENSION, NORMS_M
 use crate::internal::hppc::IntObjectHashMap;
 use crate::search::{DocIdSetIterator, NO_MORE_DOCS};
 use crate::store::{DataInput, IndexInput, IndexOutput, MemorySegment, RandomAccessInput};
-use crate::util::atomic_ref_cell::AtomicRefCell;
+use crate::util::atomic_ref_cell::{AtomicRefCell, AtomicRefMut};
 use crate::util::IOUtils;
 
 const DATA_CODEC: &str = "Lucene90NormsData";
@@ -390,14 +390,28 @@ pub struct Lucene90NormsProducer {
     merging: bool,
     /// `disiInputs`: the docs-with-field inputs a merge instance opened, by
     /// field number.
-    disi_inputs: Mutex<IntObjectHashMap<Arc<DisiBlockSlice>>>,
+    disi_inputs: MergeCache<Arc<DisiBlockSlice>>,
     /// `disiJumpTables`: the jump tables a merge instance opened, by field
     /// number, each with its resource description read once.
-    disi_jump_tables: Mutex<IntObjectHashMap<SharedRandomAccessInput>>,
+    disi_jump_tables: MergeCache<SharedRandomAccessInput>,
     /// `dataInputs`: the values slices a merge instance opened, by field
     /// number, each with its resource description read once.
-    data_inputs: Mutex<IntObjectHashMap<SharedRandomAccessSlice>>,
+    data_inputs: MergeCache<SharedRandomAccessSlice>,
 }
+
+/// One of a merge instance's per-field caches (`disiInputs`,
+/// `disiJumpTables`, `dataInputs`), Java's plain `IntObjectHashMap` fields.
+///
+/// PERF (rmp #691, F22-1-1): an [`AtomicRefCell`], not a `Mutex`. Java reads
+/// and fills these maps without any lock (`Lucene90NormsProducer.java:246-265,
+/// 278-288, 358-375`), because a merge instance "may only be used from the
+/// thread that acquires it" (`NormsProducer.java:51-57`); a merge looks one up
+/// per term (`PushPostingsWriterBase.java:119-124`). Each access holds the
+/// cell for the lookup or insertion only, so within that contract no borrow
+/// ever conflicts; a use outside it panics instead of blocking. The exclusive
+/// borrow costs one compare-exchange and a plain release store, where an
+/// uncontended `Mutex` costs a compare-exchange and an atomic swap.
+type MergeCache<T> = AtomicRefCell<IntObjectHashMap<T>>;
 
 /// An `IndexInput` several readers of a merge instance share: Java shares
 /// the object, a Rust input reads through `&mut self`.
@@ -517,9 +531,9 @@ impl Lucene90NormsProducer {
             max_doc,
             data: crate::store::SharedIndexInput::new(data),
             merging: false,
-            disi_inputs: Mutex::new(IntObjectHashMap::new()),
-            disi_jump_tables: Mutex::new(IntObjectHashMap::new()),
-            data_inputs: Mutex::new(IntObjectHashMap::new()),
+            disi_inputs: MergeCache::new(IntObjectHashMap::new()),
+            disi_jump_tables: MergeCache::new(IntObjectHashMap::new()),
+            data_inputs: MergeCache::new(IntObjectHashMap::new()),
         })
     }
 
@@ -532,9 +546,9 @@ impl Lucene90NormsProducer {
             max_doc: self.max_doc,
             data: crate::store::SharedIndexInput::new(self.data.clone_input()?),
             merging: true,
-            disi_inputs: Mutex::new(IntObjectHashMap::new()),
-            disi_jump_tables: Mutex::new(IntObjectHashMap::new()),
-            data_inputs: Mutex::new(IntObjectHashMap::new()),
+            disi_inputs: MergeCache::new(IntObjectHashMap::new()),
+            disi_jump_tables: MergeCache::new(IntObjectHashMap::new()),
+            data_inputs: MergeCache::new(IntObjectHashMap::new()),
         })
     }
 
@@ -548,7 +562,7 @@ impl Lucene90NormsProducer {
     fn get_data_input(&self, field: &FieldInfo, entry: &NormsEntry) -> Result<NormsSlice> {
         let mut slice: Option<SharedRandomAccessSlice> = None;
         if self.merging {
-            slice = lock(&self.data_inputs).get(field.number).cloned();
+            slice = cache(&self.data_inputs).get(field.number).cloned();
         }
         let slice = match slice {
             Some(slice) => slice,
@@ -563,12 +577,13 @@ impl Lucene90NormsProducer {
                     return Ok(NormsSlice::Owned(slice));
                 }
                 let slice = SharedRandomAccessSlice::new(Arc::new(AtomicRefCell::new(slice)));
-                lock(&self.data_inputs).put(field.number, slice.clone());
+                cache(&self.data_inputs).put(field.number, slice.clone());
                 slice
             }
         };
         // PERF: the cached handle itself, as Java returns its cached slice:
-        // cloning it copies two reference counts, and it is not boxed.
+        // cloning it copies one reference count (rmp #691), and it is not
+        // boxed.
         Ok(NormsSlice::Shared(slice))
     }
 
@@ -621,7 +636,7 @@ impl Lucene90NormsProducer {
             ));
         }
 
-        let mut disi_inputs = lock(&self.disi_inputs);
+        let mut disi_inputs = cache(&self.disi_inputs);
         let r#in = match disi_inputs.get(field.number) {
             Some(r#in) => Arc::clone(r#in),
             None => {
@@ -666,7 +681,7 @@ impl Lucene90NormsProducer {
     ) -> Result<Option<JumpTable>> {
         let mut jump_table: Option<SharedRandomAccessInput> = None;
         if self.merging {
-            jump_table = lock(&self.disi_jump_tables).get(field.number).cloned();
+            jump_table = cache(&self.disi_jump_tables).get(field.number).cloned();
         }
         let jump_table = match jump_table {
             Some(jump_table) => jump_table,
@@ -684,7 +699,7 @@ impl Lucene90NormsProducer {
                     return Ok(Some(JumpTable::Owned(jump_table)));
                 }
                 let jump_table = Arc::new(AtomicRefCell::new(jump_table));
-                lock(&self.disi_jump_tables).put(field.number, Arc::clone(&jump_table));
+                cache(&self.disi_jump_tables).put(field.number, Arc::clone(&jump_table));
                 jump_table
             }
         };
@@ -771,13 +786,9 @@ fn read_fields(
 impl Lucene90NormsProducer {
     /// The body of `Lucene90NormsProducer.getNorms(FieldInfo)`.
     fn norms_of(&self, field: &FieldInfo) -> Result<Box<dyn NumericDocValues>> {
-        let entry = self.norms.get(field.number).ok_or_else(|| {
-            // `entry.docsWithFieldOffset` on the `null` that `norms.get`
-            // returns: the JVM's `NullPointerException`.
-            LuceneError::null_pointer_with_message(
-                "Cannot read field \"docsWithFieldOffset\" because \"entry\" is null",
-            )
-        })?;
+        let Some(entry) = self.norms.get(field.number) else {
+            return Err(missing_norms_entry());
+        };
 
         if entry.docs_with_field_offset == -2 {
             // No documents have a value.
@@ -817,6 +828,19 @@ impl Lucene90NormsProducer {
     }
 }
 
+/// `entry.docsWithFieldOffset` on the `null` that `norms.get` returns in
+/// `Lucene90NormsProducer.getNorms`: the JVM's `NullPointerException`.
+///
+/// PERF (rmp #691, F22-1-1): out of line and cold, so the per-term
+/// `getNorms` call of a merge carries no error construction in its body.
+#[cold]
+#[inline(never)]
+fn missing_norms_entry() -> LuceneError {
+    LuceneError::null_pointer_with_message(
+        "Cannot read field \"docsWithFieldOffset\" because \"entry\" is null",
+    )
+}
+
 impl NormsProducer for Lucene90NormsProducer {
     fn get_norms(&self, field: &FieldInfo) -> Result<Option<Box<dyn NumericDocValues>>> {
         // Java's body never answers `null`.
@@ -838,10 +862,11 @@ impl NormsProducer for Lucene90NormsProducer {
     }
 }
 
-/// Locks one of a merge instance's caches; a panic while it was held leaves
-/// a map that is still whole.
-fn lock<T>(cache: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    cache.lock().unwrap_or_else(PoisonError::into_inner)
+/// Borrows one of a merge instance's caches for one lookup or insertion
+/// (see [`MergeCache`]).
+#[inline]
+fn cache<T>(cache: &MergeCache<T>) -> AtomicRefMut<'_, IntObjectHashMap<T>> {
+    cache.borrow_mut()
 }
 
 /// A slice a merge instance shares between the readers it hands out: every
@@ -851,10 +876,20 @@ fn lock<T>(cache: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// A merge instance caches one per field and hands out clones of it, which
 /// share both the input and its resource description, read once when the
 /// slice is opened.
+///
+/// PERF (rmp #691, F22-1-1): the shared state sits behind one [`Arc`], so a
+/// clone (one per term during a merge, `getDataInput` -> `getNorms`) costs one
+/// reference-count increment, not four (the input, the description, and the
+/// mapping and scope of the segment). Java hands out the one cached object.
 #[derive(Clone)]
 struct SharedRandomAccessSlice {
+    inner: Arc<SharedSliceState>,
+}
+
+/// The state every clone of a [`SharedRandomAccessSlice`] shares.
+struct SharedSliceState {
     input: SharedRandomAccessInput,
-    resource_description: Arc<str>,
+    resource_description: Box<str>,
     /// The bytes of the slice in memory, read once when it is opened
     /// ([`values_segment_of`]).
     ///
@@ -874,49 +909,57 @@ impl SharedRandomAccessSlice {
                     .ok()
                     .flatten()
             });
-            (Arc::from(slice.resource_description()), segment)
+            (Box::from(slice.resource_description()), segment)
         };
         Self {
-            input,
-            resource_description,
-            segment,
+            inner: Arc::new(SharedSliceState {
+                input,
+                resource_description,
+                segment,
+            }),
         }
+    }
+
+    /// The shared input.
+    #[inline]
+    fn input(&self) -> &SharedRandomAccessInput {
+        &self.inner.input
     }
 }
 
 impl DataInput for SharedRandomAccessSlice {
     fn read_byte(&mut self) -> Result<u8> {
-        self.input.borrow_mut().read_byte()
+        self.input().borrow_mut().read_byte()
     }
 
     fn to_java_string(&self) -> std::borrow::Cow<'_, str> {
-        std::borrow::Cow::Borrowed(&self.resource_description)
+        std::borrow::Cow::Borrowed(&self.inner.resource_description)
     }
 
     fn read_bytes(&mut self, b: Option<&mut [u8]>, offset: usize, len: usize) -> Result<()> {
-        self.input.borrow_mut().read_bytes(b, offset, len)
+        self.input().borrow_mut().read_bytes(b, offset, len)
     }
 
     fn skip_bytes(&mut self, num_bytes: i64) -> Result<()> {
-        self.input.borrow_mut().skip_bytes(num_bytes)
+        self.input().borrow_mut().skip_bytes(num_bytes)
     }
 }
 
 impl IndexInput for SharedRandomAccessSlice {
     fn close(&mut self) -> Result<()> {
-        self.input.borrow_mut().close()
+        self.input().borrow_mut().close()
     }
 
     fn file_pointer(&self) -> Result<i64> {
-        self.input.borrow().file_pointer()
+        self.input().borrow().file_pointer()
     }
 
     fn length(&self) -> i64 {
-        self.input.borrow().length()
+        self.input().borrow().length()
     }
 
     fn seek(&mut self, pos: i64) -> Result<()> {
-        self.input.borrow_mut().seek(pos)
+        self.input().borrow_mut().seek(pos)
     }
 
     fn slice(
@@ -925,25 +968,27 @@ impl IndexInput for SharedRandomAccessSlice {
         offset: i64,
         length: i64,
     ) -> Result<Box<dyn IndexInput>> {
-        self.input.borrow().slice(slice_description, offset, length)
+        self.input()
+            .borrow()
+            .slice(slice_description, offset, length)
     }
 
     fn clone_input(&self) -> Result<Box<dyn IndexInput>> {
-        self.input.borrow().clone_input()
+        self.input().borrow().clone_input()
     }
 
     fn resource_description(&self) -> &str {
-        &self.resource_description
+        &self.inner.resource_description
     }
 
     fn prefetch(&self, offset: i64, length: i64) -> Result<()> {
-        self.input.borrow().prefetch(offset, length)
+        self.input().borrow().prefetch(offset, length)
     }
 }
 
 impl RandomAccessInput for SharedRandomAccessSlice {
     fn read_byte_at(&mut self, pos: i64) -> Result<u8> {
-        self.input.borrow_mut().read_byte_at(pos)
+        self.input().borrow_mut().read_byte_at(pos)
     }
 
     fn read_bytes_at(
@@ -953,21 +998,21 @@ impl RandomAccessInput for SharedRandomAccessSlice {
         offset: usize,
         len: usize,
     ) -> Result<()> {
-        self.input
+        self.input()
             .borrow_mut()
             .read_bytes_at(pos, bytes, offset, len)
     }
 
     fn read_short_at(&mut self, pos: i64) -> Result<i16> {
-        self.input.borrow_mut().read_short_at(pos)
+        self.input().borrow_mut().read_short_at(pos)
     }
 
     fn read_int_at(&mut self, pos: i64) -> Result<i32> {
-        self.input.borrow_mut().read_int_at(pos)
+        self.input().borrow_mut().read_int_at(pos)
     }
 
     fn read_long_at(&mut self, pos: i64) -> Result<i64> {
-        self.input.borrow_mut().read_long_at(pos)
+        self.input().borrow_mut().read_long_at(pos)
     }
 }
 
@@ -1188,7 +1233,7 @@ fn values_segment_of(slice: &NormsSlice) -> Option<MemorySegment> {
             .segment_slice_or_null(0, slice.length())
             .ok()
             .flatten(),
-        NormsSlice::Shared(slice) => slice.segment.clone(),
+        NormsSlice::Shared(slice) => slice.inner.segment.clone(),
     }
 }
 
@@ -1298,10 +1343,21 @@ impl NumericDocValues for DenseConstantNormsIterator {
 /// document's norm. [`NumericDocValues::long_value`] takes `&self` while
 /// [`RandomAccessInput`] reads through `&mut self`, so the slice sits in a
 /// [`RefCell`].
-struct DenseNormsIterator {
+pub(crate) struct DenseNormsIterator {
     max_doc: i32,
     doc: i32,
     slice: RefCell<NormsSlice>,
+    /// The bytes of `slice` in memory ([`values_segment_of`]).
+    ///
+    /// **Internal deviation from Lucene 10.5.0, no observable difference**
+    /// (rmp #691, F22-5-3), as [`SparseNormsIterator`]'s `values`: Java's
+    /// `longValue()` reads `slice.readByte(doc)` (or the `readShort`/
+    /// `readInt`/`readLong` of its `bytesPerNorm`;
+    /// `Lucene90NormsProducer.java:394-431`), which the JIT inlines into a
+    /// plain load; here it reads the same bytes at the same position, and any
+    /// read the bytes cannot serve goes through `slice`, which raises exactly
+    /// what Java raises.
+    values: Option<MemorySegment>,
     bytes_per_norm: i8,
 }
 
@@ -1317,10 +1373,12 @@ impl fmt::Debug for DenseNormsIterator {
 
 impl DenseNormsIterator {
     fn new(max_doc: i32, slice: NormsSlice, bytes_per_norm: i8) -> Self {
+        let values = values_segment_of(&slice);
         Self {
             max_doc,
             doc: -1,
             slice: RefCell::new(slice),
+            values,
             bytes_per_norm,
         }
     }
@@ -1356,10 +1414,21 @@ impl DocIdSetIterator for DenseNormsIterator {
     fn cost(&self) -> i64 {
         self.max_doc as i64
     }
+
+    /// The concrete-type hook [`TypedNorms`] reads (rmp #689).
+    fn disi_as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
+    /// See [`disi_as_any_mut`](Self::disi_as_any_mut).
+    fn disi_into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        Some(self)
+    }
 }
 
 impl DocValuesIterator for DenseNormsIterator {
     /// `this.doc = target; return true;`.
+    #[inline]
     fn advance_exact(&mut self, target: i32) -> Result<bool> {
         self.doc = target;
         Ok(true)
@@ -1369,7 +1438,14 @@ impl DocValuesIterator for DenseNormsIterator {
 impl NumericDocValues for DenseNormsIterator {
     /// Reads the norm of `doc`, wherever the iterator stands; the slice
     /// rejects a position it does not hold, as in Java.
+    #[inline]
     fn long_value(&self) -> Result<i64> {
+        // PERF (rmp #691, F22-5-3): see `values`.
+        if let Some(values) = self.values.as_ref().filter(|s| s.is_alive()) {
+            if let Some(value) = norm_in_bytes(values.bytes(), self.doc, self.bytes_per_norm) {
+                return Ok(value);
+            }
+        }
         self.slice
             .borrow_mut()
             .read_norm_at(self.doc, self.bytes_per_norm)
@@ -1444,7 +1520,7 @@ impl NumericDocValues for SparseConstantNormsIterator {
 /// Equivalent to the `SparseNormsIterator` subclasses of
 /// `Lucene90NormsProducer.getNorms`, whose `longValue()` reads the norm at
 /// `disi.index()`. See [`DenseNormsIterator`] for the [`RefCell`].
-struct SparseNormsIterator {
+pub(crate) struct SparseNormsIterator {
     disi: IndexedDISI,
     slice: RefCell<NormsSlice>,
     /// The bytes of `slice` in memory ([`values_segment_of`]).
@@ -1515,9 +1591,20 @@ impl DocIdSetIterator for SparseNormsIterator {
     fn cost(&self) -> i64 {
         self.disi.cost()
     }
+
+    /// The concrete-type hook [`TypedNorms`] reads (rmp #689).
+    fn disi_as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
+    /// See [`disi_as_any_mut`](Self::disi_as_any_mut).
+    fn disi_into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        Some(self)
+    }
 }
 
 impl DocValuesIterator for SparseNormsIterator {
+    #[inline]
     fn advance_exact(&mut self, target: i32) -> Result<bool> {
         self.disi.advance_exact(target)
     }
@@ -1594,6 +1681,7 @@ impl NumericDocValues for SparseNormsIterator {
         Ok(())
     }
 
+    #[inline]
     fn long_value(&self) -> Result<i64> {
         // PERF: see `values`.
         if let Some(values) = self.values.as_ref().filter(|s| s.is_alive()) {
@@ -1606,6 +1694,99 @@ impl NumericDocValues for SparseNormsIterator {
         self.slice
             .borrow_mut()
             .read_norm_at(self.disi.index(), self.bytes_per_norm)
+    }
+}
+
+/// A norms iterator held by its concrete type when it is one of the core's
+/// on-demand iterators, so that a scorer reads each norm with static calls.
+///
+/// **Internal deviation from Lucene 10.5.0, no observable difference**
+/// (rmp #689): Java's `TermScorer` holds `NumericDocValues norms` and the
+/// JIT inlines the monomorphic `advanceExact` and `longValue` calls
+/// (`TermScorer.java:119-127`); the values and errors are the iterator's
+/// own, read by the same methods.
+pub(crate) enum TypedNorms {
+    /// A [`SparseNormsIterator`].
+    Sparse(Box<SparseNormsIterator>),
+    /// A [`DenseNormsIterator`].
+    Dense(Box<DenseNormsIterator>),
+    /// Any other norms.
+    Dyn(Box<dyn NumericDocValues>),
+}
+
+impl fmt::Debug for TypedNorms {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TypedNorms::Sparse(n) => fmt::Debug::fmt(n, f),
+            TypedNorms::Dense(n) => fmt::Debug::fmt(n, f),
+            TypedNorms::Dyn(_) => f.write_str("NumericDocValues"),
+        }
+    }
+}
+
+impl TypedNorms {
+    /// `norms`, by its concrete type when the hook names one.
+    pub(crate) fn new(mut norms: Box<dyn NumericDocValues>) -> Self {
+        let (sparse, dense) = match norms.disi_as_any_mut() {
+            Some(any) => (
+                any.is::<SparseNormsIterator>(),
+                any.is::<DenseNormsIterator>(),
+            ),
+            None => (false, false),
+        };
+        if sparse {
+            TypedNorms::Sparse(
+                norms
+                    .disi_into_any()
+                    .and_then(|any| any.downcast::<SparseNormsIterator>().ok())
+                    .expect("INVARIANT: disi_as_any_mut named a SparseNormsIterator"),
+            )
+        } else if dense {
+            TypedNorms::Dense(
+                norms
+                    .disi_into_any()
+                    .and_then(|any| any.downcast::<DenseNormsIterator>().ok())
+                    .expect("INVARIANT: disi_as_any_mut named a DenseNormsIterator"),
+            )
+        } else {
+            TypedNorms::Dyn(norms)
+        }
+    }
+
+    /// `norms.advanceExact(doc) ? norms.longValue() : default`.
+    ///
+    /// # Errors
+    ///
+    /// The iterator's I/O errors.
+    #[inline(always)]
+    pub(crate) fn value_or(&mut self, doc: i32, default: i64) -> Result<i64> {
+        match self {
+            TypedNorms::Sparse(n) => {
+                if n.advance_exact(doc)? {
+                    return n.long_value();
+                }
+            }
+            TypedNorms::Dense(n) => {
+                if n.advance_exact(doc)? {
+                    return n.long_value();
+                }
+            }
+            TypedNorms::Dyn(n) => {
+                if n.advance_exact(doc)? {
+                    return n.long_value();
+                }
+            }
+        }
+        Ok(default)
+    }
+
+    /// The iterator, as a `NumericDocValues`.
+    pub(crate) fn as_dyn_mut(&mut self) -> &mut dyn NumericDocValues {
+        match self {
+            TypedNorms::Sparse(n) => &mut **n,
+            TypedNorms::Dense(n) => &mut **n,
+            TypedNorms::Dyn(n) => &mut **n,
+        }
     }
 }
 
@@ -2377,15 +2558,15 @@ mod tests {
         let mut direct = producer.get_norms(&body).unwrap().unwrap();
         let expected = collect_values(&mut *direct, 50);
         assert!(!producer.merging);
-        assert!(lock(&producer.disi_inputs).is_empty());
-        assert!(lock(&producer.data_inputs).is_empty());
+        assert!(cache(&producer.disi_inputs).is_empty());
+        assert!(cache(&producer.data_inputs).is_empty());
 
         let merge = producer.merge_instance().unwrap();
         assert!(merge.merging);
         let mut first = merge.get_norms(&body).unwrap().unwrap();
         let mut second = merge.get_norms(&body).unwrap().unwrap();
-        assert_eq!(lock(&merge.disi_inputs).size(), 1);
-        assert_eq!(lock(&merge.data_inputs).size(), 1);
+        assert_eq!(cache(&merge.disi_inputs).size(), 1);
+        assert_eq!(cache(&merge.data_inputs).size(), 1);
         // Interleaved: each iterator keeps its own position over the shared
         // inputs.
         assert_eq!(first.next_doc().unwrap(), 1);
@@ -2426,7 +2607,7 @@ mod tests {
             producer.get_disi_jump_table(&body, &entry).unwrap(),
             Some(JumpTable::Owned(_))
         ));
-        assert!(lock(&producer.disi_jump_tables).is_empty());
+        assert!(cache(&producer.disi_jump_tables).is_empty());
 
         let merge = producer.merge_instance().unwrap();
         let shared = |table: Option<JumpTable>| match table {
@@ -2438,7 +2619,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &second));
         assert!(Arc::ptr_eq(
             &first,
-            lock(&merge.disi_jump_tables).get(body.number).unwrap()
+            cache(&merge.disi_jump_tables).get(body.number).unwrap()
         ));
 
         let (target, value) = *values.last().unwrap();
@@ -2474,7 +2655,7 @@ mod tests {
 
         let merge = producer.merge_instance().unwrap();
         let shared = |slice: NormsSlice| match slice {
-            NormsSlice::Shared(slice) => slice.input,
+            NormsSlice::Shared(slice) => Arc::clone(slice.input()),
             NormsSlice::Owned(_) => panic!("a merge instance hands out its cached slice"),
         };
         let first = shared(merge.get_data_input(&body, &entry).unwrap());
@@ -2482,7 +2663,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &second));
         assert!(Arc::ptr_eq(
             &first,
-            &lock(&merge.data_inputs).get(body.number).unwrap().input
+            cache(&merge.data_inputs).get(body.number).unwrap().input()
         ));
     }
 

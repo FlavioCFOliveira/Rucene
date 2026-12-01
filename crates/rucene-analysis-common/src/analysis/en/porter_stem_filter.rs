@@ -26,7 +26,6 @@ use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 
 use super::porter_stemmer::PorterStemmer;
-use crate::jdk::character::{chars_to_utf16_into, utf16_to_term_chars_into};
 
 /// The body of [`PorterStemFilter`]: what Lucene's `PorterStemFilter` adds
 /// to `TokenFilter`.
@@ -37,11 +36,6 @@ pub struct PorterStemFilterLogic {
     term_att: AttributeHandle<dyn CharTermAttribute>,
     /// `private final KeywordAttribute keywordAttr = addAttribute(KeywordAttribute.class)`.
     keyword_attr: AttributeHandle<dyn KeywordAttribute>,
-    /// PERF: the term's UTF-16 units, Java's `termAtt.buffer()`, and the
-    /// stem's term `char`s: buffers reused across tokens for the port-only
-    /// conversions between the term's `char`s and UTF-16 (rmp #679).
-    units: Vec<u16>,
-    chars: Vec<char>,
 }
 
 impl TokenFilterLogic for PorterStemFilterLogic {
@@ -62,14 +56,16 @@ impl TokenFilterLogic for PorterStemFilterLogic {
         let is_keyword = self.keyword_attr.borrow().is_keyword();
         if !is_keyword {
             let mut term_att = self.term_att.borrow_mut();
-            chars_to_utf16_into(&term_att.buffer()[..term_att.length()], &mut self.units);
-            let units = &self.units;
-            if self.stemmer.stem_range(units, 0, units.len()) {
-                utf16_to_term_chars_into(
-                    &self.stemmer.get_result_buffer()[..self.stemmer.get_result_length()],
-                    &mut self.chars,
+            // `stemmer.stem(termAtt.buffer(), 0, termAtt.length())`, then
+            // `termAtt.copyBuffer(stemmer.getResultBuffer(), 0,
+            // stemmer.getResultLength())` (`PorterStemFilter.java:61-65`).
+            let length = term_att.length();
+            if self.stemmer.stem_range(term_att.buffer(), 0, length) {
+                term_att.copy_buffer(
+                    self.stemmer.get_result_buffer(),
+                    0,
+                    self.stemmer.get_result_length(),
                 );
-                term_att.copy_buffer(&self.chars, 0, self.chars.len());
             }
         }
         Ok(true)
@@ -82,8 +78,6 @@ impl TokenFilterLogic for PorterStemFilterLogic {
 #[derive(Debug, Default)]
 pub struct OwnedPorterStemFilter {
     stemmer: PorterStemmer,
-    units: Vec<u16>,
-    chars: Vec<char>,
 }
 
 impl rucene::analysis::owned::OwnedTokenFilter for OwnedPorterStemFilter {
@@ -98,14 +92,16 @@ impl rucene::analysis::owned::OwnedTokenFilter for OwnedPorterStemFilter {
         }
         if !attrs.is_keyword() {
             let term_att = &mut *attrs.term;
-            chars_to_utf16_into(&term_att.buffer()[..term_att.length()], &mut self.units);
-            let units = &self.units;
-            if self.stemmer.stem_range(units, 0, units.len()) {
-                utf16_to_term_chars_into(
-                    &self.stemmer.get_result_buffer()[..self.stemmer.get_result_length()],
-                    &mut self.chars,
+            // `stemmer.stem(termAtt.buffer(), 0, termAtt.length())`, then
+            // `termAtt.copyBuffer(stemmer.getResultBuffer(), 0,
+            // stemmer.getResultLength())` (`PorterStemFilter.java:61-65`).
+            let length = term_att.length();
+            if self.stemmer.stem_range(term_att.buffer(), 0, length) {
+                term_att.copy_buffer(
+                    self.stemmer.get_result_buffer(),
+                    0,
+                    self.stemmer.get_result_length(),
                 );
-                term_att.copy_buffer(&self.chars, 0, self.chars.len());
             }
         }
         Ok(true)
@@ -157,8 +153,6 @@ pub fn new_porter_stem_filter(input: Box<dyn TokenStream>) -> Result<PorterStemF
             stemmer: PorterStemmer::new(),
             term_att,
             keyword_attr,
-            units: Vec::new(),
-            chars: Vec::new(),
         })
     })
 }

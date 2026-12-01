@@ -291,7 +291,9 @@ impl TaskSequence {
         let counts_by_time = self.lock().counts_by_time.clone();
         if let Some(counts_by_time) = counts_by_time {
             if let Some(stats) = self.base.get_run_data().get_points().get_current_stats() {
-                jdk::lock(&stats).set_counts_by_time(counts_by_time, self.log_by_time_msec);
+                stats
+                    .lock()
+                    .set_counts_by_time(counts_by_time, self.log_by_time_msec);
             }
         }
         self.base.set_stop_now(false);
@@ -497,7 +499,9 @@ impl TaskSequence {
         }
         let counts_by_time = self.lock().counts_by_time.clone();
         if let (Some(counts_by_time), Some(stats)) = (counts_by_time, stats) {
-            jdk::lock(&stats).set_counts_by_time(counts_by_time, self.log_by_time_msec);
+            stats
+                .lock()
+                .set_counts_by_time(counts_by_time, self.log_by_time_msec);
         }
         // return total count
         Ok(count)

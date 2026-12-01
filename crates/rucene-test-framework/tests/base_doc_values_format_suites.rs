@@ -682,12 +682,28 @@ static SUITES: Mutex<()> = Mutex::new(());
 /// order, hence the merged doc order `testSortedSetVariableLengthSingleValuedVsStoredFields`
 /// draws over on DEADBEEF).
 ///
-/// One row is left out: the `next` row of `testNumericDocValuesWithSkipperMedium`
-/// on C0FFEE. Java itself does not reproduce it: the test's
-/// `RandomIndexWriter` config can pick `ConcurrentMergeScheduler`, whose
-/// background merge timing changes the segments the reader sees and so the
-/// draws (5 Java runs of that seed gave 5 different values, none the
-/// fixture's). The test still runs, and its failure rows are still compared.
+/// Some `next` rows are not reproducible in Lucene itself: a background
+/// `ConcurrentMergeScheduler` merge that is not a full-flush merge
+/// (`MergePolicy.findFullFlushMerges`, `MergePolicy.java:704-728`) races
+/// `getReader()`, so the segments a test reads, and the draws it makes per
+/// segment (`BaseDocValuesFormatTestCase.java:747-764`), depend on merge
+/// timing. With a merge delay injected into Lucene's `doMerge`, DEADBEEF
+/// `testNumericDocValuesWithSkipperMedium` gave 7242329759049798016 at 0 ms,
+/// -8802557714720680377 from 25 to 260 ms, -3674688692525577827 at 270 and
+/// 280 ms and -5076162335378912847 from 290 to 500 ms; Rucene, with a delay
+/// in its `doMerge`, gave the first at 0 ms, the second at 50 and 100 ms and
+/// the third at 300 ms. The fixture therefore records, per row, the other
+/// values Lucene gives under the oracle's merge delays (`alt` rows,
+/// `BaseFormatSuitesOracle.MERGE_DELAYS_MS` and `FINE_DELAY_STEP_MS`), and a
+/// row passes only if its value is the baseline or one of them
+/// ([`suite_draws::accept_alternatives`]).
+///
+/// One row is still left out: the `next` row of
+/// `testNumericDocValuesWithSkipperMedium` on C0FFEE. Its layout space is
+/// too large for any recorded set: 22 Java runs (2 per delay of 0, 10, 25,
+/// 50, 75, 100, 150, 200, 300, 500 and 1000 ms) gave 18 distinct values, and
+/// the two runs at one delay never agreed. The test still runs,
+/// and its failure rows are still compared.
 #[test]
 fn test_doc_values_suite_draws_match_lucene() {
     let _one = SUITES.lock().unwrap_or_else(|e| e.into_inner());
@@ -697,6 +713,32 @@ fn test_doc_values_suite_draws_match_lucene() {
         &DRAWS,
         &[("C0FFEE", "testNumericDocValuesWithSkipperMedium")],
     );
+}
+
+/// The `alt` rows of a fixture admit exactly the values they record: a
+/// recorded alternative is accepted as the baseline row, any other value
+/// (a value of another row, or of another seed) is still compared exactly.
+#[test]
+fn test_draw_alternatives_admit_only_recorded_values() {
+    let mut java: Vec<String> = [
+        "S\tm\tnext\t1",
+        "S\tm\talt\t2",
+        "S\tm\talt\t3",
+        "S\tn\tnext\t5",
+        "T\tm\tnext\t7",
+    ]
+    .iter()
+    .map(|r| r.to_string())
+    .collect();
+    let alternatives = suite_draws::Alternatives::take(&mut java);
+    assert_eq!(java, ["S\tm\tnext\t1", "S\tn\tnext\t5", "T\tm\tnext\t7"]);
+    let mut rust: Vec<String> = ["S\tm\tnext\t3", "S\tn\tnext\t2", "T\tm\tnext\t2"]
+        .iter()
+        .map(|r| r.to_string())
+        .collect();
+    let accepted = suite_draws::accept_alternatives(&java, &mut rust, &alternatives);
+    assert_eq!(accepted, ["S\tm\tnext\t3"]);
+    assert_eq!(rust, ["S\tm\tnext\t1", "S\tn\tnext\t2", "T\tm\tnext\t2"]);
 }
 
 #[test]

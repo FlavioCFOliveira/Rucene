@@ -32,8 +32,6 @@ use rucene::util::fst::{Builder as FSTCompilerBuilder, ByteSequenceOutputs, Inpu
 use rucene::util::refs::{CharsRefBuilder, IntsRefBuilder};
 use rucene::util::{BytesRef, BytesRefBuilder, BytesRefHash};
 
-use crate::jdk::character::chars_to_utf16;
-
 /// The output words of a [`SynonymMap`]: Java's `BytesRefHash`, which owns
 /// its `ByteBlockPool`; `rucene`'s [`BytesRefHash`] keeps the pool apart, so
 /// the two travel together here.
@@ -517,7 +515,6 @@ fn analyze(analyzer: &dyn Analyzer, text: &[u16], reuse: &mut CharsRefBuilder) -
                         .get_position_increment();
                     (term_att.buffer()[..term_att.length()].to_vec(), pos_inc)
                 };
-                let term = chars_to_utf16(&term);
                 let length = term.len();
                 if length == 0 {
                     return Err(LuceneError::illegal_argument(format!(

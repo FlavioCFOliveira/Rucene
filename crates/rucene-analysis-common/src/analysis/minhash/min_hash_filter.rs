@@ -29,8 +29,6 @@ use rucene::analysis::{
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::{AttributeSource, CapturedState};
 
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
-
 /// Equivalent to the private `MinHashFilter.HASH_CACHE_SIZE`.
 const HASH_CACHE_SIZE: i32 = 512;
 
@@ -72,12 +70,7 @@ pub fn get_bytes(i: i32) -> [u8; 4] {
 
 /// The body of [`MinHashFilter`]: what Lucene's `MinHashFilter` adds to
 /// `TokenFilter`.
-///
-/// **Divergence from Lucene 10.5.0.** A min hash term is a sequence of
-/// arbitrary 16-bit values, which Java appends to the term's `char[]` as
-/// they are; `rucene`'s term buffer holds `char`s, so the units are decoded
-/// into it, a value that is an unpaired surrogate becoming U+FFFD (see
-/// `jdk::character::utf16_to_term_chars`).
+
 #[derive(Debug)]
 pub struct MinHashFilterLogic {
     min_hash_sets: Vec<Vec<FixedSizeTreeSet<LongPair>>>,
@@ -142,7 +135,7 @@ impl TokenFilterLogic for MinHashFilterLogic {
                     let term = source
                         .get_attribute_interface::<dyn CharTermAttribute>()
                         .expect("INVARIANT: the constructor added the CharTermAttribute");
-                    chars_to_utf16(&term.buffer()[..term.length()])
+                    term.buffer()[..term.length()].to_vec()
                 };
                 for i in 0..self.hash_count {
                     // `current.getBytes(StandardCharsets.UTF_16LE)`
@@ -221,11 +214,11 @@ impl TokenFilterLogic for MinHashFilterLogic {
                                 units.push(long2(low));
                                 units.push(long3(low));
                             }
-                            let chars = utf16_to_term_chars(&units);
+                            let chars: &[u16] = &units;
                             source
                                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                                 .expect("INVARIANT: the constructor added the CharTermAttribute")
-                                .copy_buffer(&chars, 0, chars.len());
+                                .copy_buffer(chars, 0, chars.len());
                             source
                                 .get_attribute_interface_mut::<dyn PositionIncrementAttribute>()
                                 .expect(

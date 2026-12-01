@@ -26,7 +26,6 @@ use rucene::search::{BoostAttribute, BoostAttributeImpl};
 use rucene::util::attribute::AttributeSource;
 
 use crate::analysis::synonym::word2vec::dl4j_model_reader::parse_float;
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
 
 /// The body of [`DelimitedBoostTokenFilter`]: what Lucene's
 /// `DelimitedBoostTokenFilter` adds to `TokenFilter`.
@@ -56,7 +55,7 @@ impl TokenFilterLogic for DelimitedBoostTokenFilterLogic {
                 let term = source
                     .get_attribute_interface::<dyn CharTermAttribute>()
                     .expect("INVARIANT: the constructor added the CharTermAttribute");
-                chars_to_utf16(&term.buffer()[..term.length()])
+                term.buffer()[..term.length()].to_vec()
             };
             let length = buffer.len();
             for i in 0..length {
@@ -66,11 +65,11 @@ impl TokenFilterLogic for DelimitedBoostTokenFilterLogic {
                         .get_attribute_mut::<BoostAttributeImpl>()
                         .expect("INVARIANT: the constructor added the BoostAttribute")
                         .set_boost(boost);
-                    let chars = utf16_to_term_chars(&buffer[..i]);
+                    let chars: &[u16] = &buffer[..i];
                     source
                         .get_attribute_interface_mut::<dyn CharTermAttribute>()
                         .expect("INVARIANT: the constructor added the CharTermAttribute")
-                        .copy_buffer(&chars, 0, chars.len());
+                        .copy_buffer(chars, 0, chars.len());
                     return Ok(true);
                 }
             }

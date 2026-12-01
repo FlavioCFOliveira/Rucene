@@ -24,8 +24,6 @@ use rucene::analysis::{
 use rucene::error::Result;
 use rucene::util::attribute::{AttributeSource, CapturedState};
 
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
-
 /// Equivalent to `FingerprintFilter.DEFAULT_MAX_OUTPUT_TOKEN_SIZE`.
 pub const DEFAULT_MAX_OUTPUT_TOKEN_SIZE: i32 = 1024;
 
@@ -69,7 +67,7 @@ impl FingerprintFilterLogic {
                 let term_attribute = source
                     .get_attribute_interface::<dyn CharTermAttribute>()
                     .expect("INVARIANT: the constructor added the CharTermAttribute");
-                chars_to_utf16(&term_attribute.buffer()[..term_attribute.length()])
+                term_attribute.buffer()[..term_attribute.length()].to_vec()
             };
             let length = term.len();
             if !unique_terms.contains_chars(Some(&term), 0, length) {
@@ -130,12 +128,10 @@ impl FingerprintFilterLogic {
 
         // Special case - faster option when we have a single token
         if unique_terms.size() == 1 {
-            let chars = utf16_to_term_chars(
-                cloned_last_term
-                    .as_deref()
-                    .expect("INVARIANT: a term was added"),
-            );
-            term_attribute.copy_buffer(&chars, 0, chars.len());
+            let chars = cloned_last_term
+                .as_deref()
+                .expect("INVARIANT: a term was added");
+            term_attribute.copy_buffer(chars, 0, chars.len());
             unique_terms.clear();
             self.unique_terms = Some(unique_terms);
             return Ok(true);
@@ -167,8 +163,8 @@ impl FingerprintFilterLogic {
             }
             sb.extend_from_slice(item);
         }
-        let chars = utf16_to_term_chars(&sb);
-        term_attribute.copy_buffer(&chars, 0, chars.len());
+        let chars: &[u16] = &sb;
+        term_attribute.copy_buffer(chars, 0, chars.len());
         unique_terms.clear();
         self.unique_terms = Some(unique_terms);
         Ok(true)

@@ -26,14 +26,11 @@ use rucene::analysis::{
 use rucene::error::Result;
 use rucene::util::attribute::{AttributeSource, CapturedState};
 
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
-
 /// The body of [`PatternCaptureGroupTokenFilter`]: what Lucene's
 /// `PatternCaptureGroupTokenFilter` adds to `TokenFilter`.
 ///
 /// Java's `CharsRefBuilder spare` holds the current token as UTF-16 units,
-/// which the matchers search; a capture copied into the term has its
-/// unpaired surrogates turned into U+FFFD (`jdk::character::utf16_to_term_chars`).
+/// which the matchers search; a capture is copied into the term.
 #[derive(Debug)]
 pub struct PatternCaptureGroupTokenFilterLogic {
     state: Option<CapturedState>,
@@ -47,11 +44,11 @@ pub struct PatternCaptureGroupTokenFilterLogic {
 
 /// Sets the term to `units`.
 fn set_term(source: &AttributeSource, units: &[u16]) {
-    let chars = utf16_to_term_chars(units);
+    let chars: &[u16] = units;
     source
         .get_attribute_interface_mut::<dyn CharTermAttribute>()
         .expect("INVARIANT: the constructor added the CharTermAttribute")
-        .copy_buffer(&chars, 0, chars.len());
+        .copy_buffer(chars, 0, chars.len());
 }
 
 impl PatternCaptureGroupTokenFilterLogic {
@@ -133,7 +130,7 @@ impl TokenFilterLogic for PatternCaptureGroupTokenFilterLogic {
             let term = source
                 .get_attribute_interface::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            chars_to_utf16(&term.buffer()[..term.length()])
+            term.buffer()[..term.length()].to_vec()
         };
         self.state = source.capture_state();
 

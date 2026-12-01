@@ -29,7 +29,7 @@ use rucene::analysis::{
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::{AttributeFactory, AttributeSource};
 
-use crate::jdk::character::{char_count, code_point_at, to_term_char};
+use crate::jdk::character::{char_count, code_point_at, to_chars_into};
 
 /// `CharTokenizer.DEFAULT_MAX_WORD_LEN`.
 pub const DEFAULT_MAX_WORD_LEN: i32 = 255;
@@ -50,12 +50,6 @@ pub trait CharTokenizerLogic: Debug + Send + Sync {
 
 /// The body of [`CharTokenizer`]: what Lucene's `CharTokenizer` adds to
 /// `Tokenizer`, over the subclass's [`CharTokenizerLogic`].
-///
-/// Offsets, the token length limit and `maxTokenLen` count UTF-16 units, as
-/// Java's `char`s do; the term buffer holds `char`s (see `rucene`'s
-/// `CharTermAttribute`), one per code point, and a lone surrogate of the
-/// input, which Java copies into the term as it is, is stored as U+FFFD
-/// ([`to_term_char`]).
 #[derive(Debug)]
 pub struct CharTokenizerAdapter<T: CharTokenizerLogic> {
     logic: T,
@@ -187,10 +181,7 @@ impl<T: CharTokenizerLogic> CharTokenizerAdapter<T> {
         term_att: &mut A,
         input: &mut dyn CharReader,
     ) -> Result<Option<(i32, i32)>> {
-        // `length` counts UTF-16 units, as Java's term length does;
-        // `term_len` counts the `char`s written into the term buffer.
-        let mut length: i32 = 0;
-        let mut term_len: usize = 0;
+        let mut length: usize = 0;
         let mut start: i32 = -1; // this variable is always initialized
         let mut end: i32 = -1;
         let mut buffer_len = term_att.buffer().len();
@@ -229,19 +220,17 @@ impl<T: CharTokenizerLogic> CharTokenizerAdapter<T> {
                     debug_assert!(start == -1);
                     start = self.offset + self.buffer_index as i32 - char_count as i32;
                     end = start;
-                } else if term_len >= buffer_len - 1 {
+                } else if length >= buffer_len - 1 {
                     // supplementary could run out of bounds?
                     // make sure a supplementary fits in the buffer
-                    buffer_len = term_att.resize_buffer(2 + term_len).len();
+                    buffer_len = term_att.resize_buffer(2 + length).len();
                 }
                 end += char_count as i32;
                 // buffer it, normalized
-                term_att.buffer_mut()[term_len] = to_term_char(c);
-                term_len += 1;
-                length += char_count as i32;
+                length += to_chars_into(c, term_att.buffer_mut(), length);
                 // buffer overflow! make sure to check for >= surrogate
                 // pair could break == test
-                if length >= self.max_token_len {
+                if length as i32 >= self.max_token_len {
                     break;
                 }
             } else if length > 0 {
@@ -250,7 +239,7 @@ impl<T: CharTokenizerLogic> CharTokenizerAdapter<T> {
             }
         }
 
-        term_att.set_length(term_len);
+        term_att.set_length(length);
         debug_assert!(start != -1);
         let corrected_start = Tokenizer::<Self>::correct_offset_of(Some(&*input), start);
         self.final_offset = Tokenizer::<Self>::correct_offset_of(Some(&*input), end);

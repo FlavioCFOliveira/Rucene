@@ -36,6 +36,29 @@ impl BaseShape {
 
     /// The context, which the caller requires to be non-null (Java would
     /// throw `NullPointerException` dereferencing it).
+    /// `ctx.isGeo()`, read without a reference-count round trip.
+    ///
+    /// # Panics
+    ///
+    /// When the context is `null` (Java's `NullPointerException`).
+    #[inline]
+    pub fn is_geo(&self) -> bool {
+        self.with_ctx(SpatialContext::is_geo)
+    }
+
+    /// Runs `f` on the context, lent as Java reads its `ctx` field.
+    ///
+    /// # Panics
+    ///
+    /// When the context is `null` (Java's `NullPointerException`).
+    #[inline]
+    pub fn with_ctx<R>(&self, f: impl FnOnce(&SpatialContext) -> R) -> R {
+        self.ctx
+            .as_ref()
+            .expect("java.lang.NullPointerException: the shape's context is null")
+            .with(f)
+    }
+
     pub fn ctx(&self) -> Arc<SpatialContext> {
         self.get_context()
             .expect("java.lang.NullPointerException: the shape's context is null")

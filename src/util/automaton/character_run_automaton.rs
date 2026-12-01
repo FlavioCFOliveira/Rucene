@@ -38,17 +38,23 @@ impl CharacterRunAutomaton {
         self.inner.is_accept(p)
     }
 
-    /// Returns true if the given code point slice is accepted by this automaton.
+    /// Returns true if the UTF-16 units `s[offset..offset + length]` are
+    /// accepted by this automaton.
     ///
-    /// This is the counterpart of Lucene's `run(char[], int, int)`; Rust `char`
-    /// values are already whole code points, so no surrogate pairing is needed.
-    pub fn run_chars(&self, s: &[char], offset: usize, length: usize) -> bool {
+    /// Equivalent to `CharacterRunAutomaton.run(char[], int, int)`
+    /// (`CharacterRunAutomaton.java:42-50`): one step per code point, read
+    /// with `Character.codePointAt(s, i, l)`.
+    pub fn run_chars(&self, s: &[u16], offset: usize, length: usize) -> bool {
         let mut p = 0i32;
-        for &c in &s[offset..offset + length] {
-            p = self.inner.step(p, c as i32);
+        let l = offset + length;
+        let mut i = offset;
+        while i < l {
+            let cp = crate::analysis::character_utils::code_point_at(s, i, l);
+            p = self.inner.step(p, cp);
             if p == -1 {
                 return false;
             }
+            i += crate::analysis::character_utils::char_count(cp);
         }
         self.inner.is_accept(p)
     }

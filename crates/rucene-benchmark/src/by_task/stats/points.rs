@@ -20,21 +20,30 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::by_task::stats::task_stats::{TaskStats, TaskStatsRef};
+use crate::by_task::stats::task_stats::{StatsChunk, TaskStats, TaskStatsRef, STATS_CHUNK};
 use crate::by_task::tasks::perf_task::PerfTask;
 use crate::by_task::utils::config::Config;
 use crate::jdk;
 
 #[derive(Default)]
 struct State {
-    /// stat points ordered by their start time.
-    points: Vec<TaskStatsRef>,
+    /// stat points ordered by their start time: the first `len` slots of
+    /// `chunks`, in order.
+    chunks: Vec<Arc<StatsChunk>>,
     next_task_run_num: i32,
     current_stats: Option<TaskStatsRef>,
 }
 
 /// Equivalent to `org.apache.lucene.benchmark.byTask.stats.Points`: test run
 /// data points collected as the test proceeds.
+///
+/// PERF (harness): Java allocates one `TaskStats` per task run and keeps it in
+/// `points` (`Points.java:55-60`); the JVM bump-allocates it in a TLAB and
+/// moves the survivors out of the way of the indexing heap. One heap block
+/// per run here interleaves millions of retained records with the indexing
+/// chain's allocations (a run per `AddDoc`), and the indexing cost grows with
+/// them. The records are therefore stored contiguously, `STATS_CHUNK` to a
+/// block: the same records, kept for the same reports.
 #[derive(Default)]
 pub struct Points {
     state: Mutex<State>,
@@ -49,7 +58,16 @@ impl Points {
     /// `taskStats()`: the current task stats. the actual task stats are
     /// returned, so caller should not modify this task stats.
     pub fn task_stats(&self) -> Vec<TaskStatsRef> {
-        jdk::lock(&self.state).points.clone()
+        let s = jdk::lock(&self.state);
+        let mut points = Vec::new();
+        for chunk in &s.chunks {
+            let len = jdk::lock(&chunk.stats).len();
+            points.extend((0..len).map(|slot| TaskStatsRef {
+                chunk: Arc::clone(chunk),
+                slot,
+            }));
+        }
+        points
     }
 
     /// `markTaskStart(PerfTask task, int round)`: mark that a task is
@@ -58,9 +76,29 @@ impl Points {
         let mut s = jdk::lock(&self.state);
         let run_num = s.next_task_run_num;
         s.next_task_run_num += 1;
-        let stats = Arc::new(Mutex::new(TaskStats::new(task, run_num, round)));
-        s.current_stats = Some(Arc::clone(&stats));
-        s.points.push(Arc::clone(&stats));
+        let stats = TaskStats::new(task, run_num, round);
+        let open = s
+            .chunks
+            .last()
+            .filter(|chunk| jdk::lock(&chunk.stats).len() < STATS_CHUNK)
+            .cloned();
+        let chunk = match open {
+            Some(chunk) => chunk,
+            None => {
+                let chunk = Arc::new(StatsChunk {
+                    stats: Mutex::new(Vec::with_capacity(STATS_CHUNK)),
+                });
+                s.chunks.push(Arc::clone(&chunk));
+                chunk
+            }
+        };
+        let slot = {
+            let mut records = jdk::lock(&chunk.stats);
+            records.push(stats);
+            records.len() - 1
+        };
+        let stats = TaskStatsRef { chunk, slot };
+        s.current_stats = Some(stats.clone());
         stats
     }
 
@@ -72,15 +110,16 @@ impl Points {
     /// `markTaskEnd(TaskStats stats, int count)`: mark the end of a task.
     pub fn mark_task_end(&self, stats: &TaskStatsRef, count: i32) {
         let s = jdk::lock(&self.state);
-        let mut stats = jdk::lock(stats);
+        let mut stats = stats.lock();
         let num_parallel_tasks = s.next_task_run_num - 1 - stats.get_task_run_num();
         // note: if the stats were cleared, might be that this stats object is
         // no longer in points, but this is just ok.
         stats.mark_end(num_parallel_tasks, count);
     }
 
-    /// `clearData()`: clear all data, prepare for more tests.
+    /// `clearData()`: clear all data, prepare for more tests. The next
+    /// record starts a new block, so the cleared ones never reappear.
     pub fn clear_data(&self) {
-        jdk::lock(&self.state).points.clear();
+        jdk::lock(&self.state).chunks.clear();
     }
 }

@@ -24,7 +24,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
 use rucene::error::{LuceneError, Result};
-use rucene_analysis_common::jdk::io::{CodingErrorAction, InputStreamReader};
 
 use crate::by_task::feeds::content_items_source::{ContentItemsSource, ContentItemsSourceBase};
 use crate::by_task::feeds::content_source::ContentSource;
@@ -151,7 +150,8 @@ impl Shared {
 /// a time.
 struct Parser {
     shared: Arc<Shared>,
-    contents: Vec<u16>,
+    /// `contents`, the `StringBuilder` of the element text.
+    contents: String,
     title: Option<String>,
     body: Option<String>,
     time: Option<String>,
@@ -205,12 +205,10 @@ impl Parser {
                 // null means fileIS was closed on us
                 // To work around a bug in XERCES (XERCESJ-1257), we assume the XML is always UTF8, so
                 // we simply provide reader.
-                let char_reader = InputStreamReader::with_action(
-                    Box::new(SharedInputStream(Arc::clone(local))) as Box<dyn Read + Send>,
-                    CodingErrorAction::Report,
-                );
-                let mut char_reader = ReadCharsAdapter(Mutex::new(char_reader));
-                if let Err(e) = reader.parse(&mut char_reader, self) {
+                // `SaxParser::parse` applies `IOUtils.getDecodingReader(localFileIS,
+                // StandardCharsets.UTF_8)` itself, decoding the bytes once.
+                let mut input = SharedInputStream(Arc::clone(local));
+                if let Err(e) = reader.parse(&mut input, self) {
                     if e.is_io_exception() {
                         let is = jdk::lock(&self.shared.is);
                         if !same_stream(&local_file_is, &is) {
@@ -239,34 +237,36 @@ impl Parser {
     }
 }
 
-/// An `InputStreamReader` as the `Reader` the SAX input source reads.
-struct ReadCharsAdapter(Mutex<InputStreamReader<Box<dyn Read + Send>>>);
-
-impl std::fmt::Debug for ReadCharsAdapter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("InputStreamReader")
+/// `s.substring(0, Math.min(max_units, s.length()))` over the UTF-16 units of
+/// `s`; a surrogate pair cut by the end becomes U+FFFD (its lone high
+/// surrogate).
+fn utf16_prefix(s: &str, max_units: usize) -> String {
+    let mut prefix = String::new();
+    let mut units = 0;
+    for c in s.chars() {
+        let len = c.len_utf16();
+        if units + len > max_units {
+            if units < max_units {
+                prefix.push(char::REPLACEMENT_CHARACTER);
+            }
+            break;
+        }
+        prefix.push(c);
+        units += len;
     }
-}
-
-impl rucene::analysis::CharReader for ReadCharsAdapter {
-    fn read(&mut self, cbuf: &mut [u16]) -> Result<usize> {
-        jdk::lock(&self.0).read_units(cbuf)
-    }
-
-    fn close(&mut self) -> Result<()> {
-        jdk::lock(&self.0).close_stream()
-    }
+    prefix
 }
 
 impl DefaultHandler for Parser {
-    fn characters(&mut self, ch: &[u16], start: usize, length: usize) -> Result<()> {
-        self.contents.extend_from_slice(&ch[start..start + length]);
+    fn characters(&mut self, text: &str) -> Result<()> {
+        self.contents.push_str(text);
         Ok(())
     }
 
     fn end_element(&mut self, _namespace: &str, _simple: &str, qualified: &str) -> Result<()> {
         let elem_type = get_element_type(qualified);
-        let contents = String::from_utf16_lossy(&self.contents);
+        // `contents.toString()`, taken only where Java takes it.
+        let contents = || self.contents.clone();
         match elem_type {
             t if t == PAGE as i64 => {
                 // the body must be null and we either are keeping image docs or the
@@ -301,26 +301,26 @@ impl DefaultHandler for Parser {
                 }
             }
             t if t == BODY as i64 => {
+                let body = contents();
                 // workaround that startswith doesn't have an ignore case option, get at least 20 chars.
-                let n = 10.min(self.contents.len());
-                let starts_with = String::from_utf16_lossy(&self.contents[..n]).to_lowercase();
+                let starts_with = utf16_prefix(&body, 10).to_lowercase();
                 self.body = if starts_with.starts_with("#redirect") {
                     None
                 } else {
-                    Some(contents)
+                    Some(body)
                 };
             }
             t if t == DATE as i64 => {
-                self.time = Some(Parser::time(&contents)?);
+                self.time = Some(Parser::time(&contents())?);
             }
             t if t == TITLE as i64 => {
-                self.title = Some(contents);
+                self.title = Some(contents());
             }
             t if t == ID as i64 => {
                 // the doc id is the first one in the page.  All other ids after that one can be ignored
                 // according to the schema
                 if self.id.is_none() {
-                    self.id = Some(contents);
+                    self.id = Some(contents());
                 }
             }
             _ => {
@@ -421,7 +421,7 @@ impl EnwikiContentSource {
                 .spawn(move || {
                     let mut parser = Parser {
                         shared: Arc::clone(&thread_shared),
-                        contents: Vec::new(),
+                        contents: String::new(),
                         title: None,
                         body: None,
                         time: None,

@@ -101,6 +101,9 @@ impl BytesRefIterator for CellToBytesRefIterator {
         } else {
             cell.get_token_bytes_no_leaf(Some(reuse))
         };
-        Ok(Some(self.bytes_ref.clone()))
+        // PERF: Java returns its reused `BytesRef`; the owned value handed
+        // out here is moved instead of copied (the next call then reads into
+        // a fresh buffer, as the copy needed one).
+        Ok(Some(std::mem::take(&mut self.bytes_ref)))
     }
 }

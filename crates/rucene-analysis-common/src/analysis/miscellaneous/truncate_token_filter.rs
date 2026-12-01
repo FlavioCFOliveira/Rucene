@@ -23,9 +23,7 @@ use rucene::analysis::{
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::AttributeSource;
 
-use crate::jdk::character::{
-    chars_to_utf16, is_high_surrogate, is_low_surrogate, utf16_to_term_chars,
-};
+use crate::jdk::character::{is_high_surrogate, is_low_surrogate};
 
 /// The body of [`TruncateTokenFilter`]: what Lucene's `TruncateTokenFilter`
 /// adds to `TokenFilter`.
@@ -37,12 +35,6 @@ pub struct TruncateTokenFilterLogic {
 
 impl TokenFilterLogic for TruncateTokenFilterLogic {
     /// Equivalent to the final `TruncateTokenFilter.incrementToken()`.
-    ///
-    /// Java's lengths count the UTF-16 units of the term, which the filter
-    /// computes here. **Divergence from Lucene 10.5.0.** Truncating after
-    /// `chars` (Java's `truncateAfterChars`) can cut a surrogate pair, leaving
-    /// a lone high surrogate in Java's buffer; it becomes U+FFFD here (see
-    /// `jdk::character::utf16_to_term_chars`).
     fn increment_token(
         &mut self,
         source: &mut AttributeSource,
@@ -62,8 +54,8 @@ impl TokenFilterLogic for TruncateTokenFilterLogic {
         let mut term_attribute = source
             .get_attribute_interface_mut::<dyn CharTermAttribute>()
             .expect("INVARIANT: the constructor added the CharTermAttribute");
-        let arr = chars_to_utf16(&term_attribute.buffer()[..term_attribute.length()]);
-        let len = arr.len();
+        let len = term_attribute.length();
+        let arr = term_attribute.buffer();
         let truncate_after = self.truncate_after as usize;
         if len <= truncate_after {
             // the term is short enough, so we do not need to modify it
@@ -95,8 +87,8 @@ impl TokenFilterLogic for TruncateTokenFilterLogic {
             Some(truncate_after)
         };
         if let Some(new_length) = new_length {
-            let chars = utf16_to_term_chars(&arr[..new_length]);
-            term_attribute.copy_buffer(&chars, 0, chars.len());
+            // `termAttribute.setLength(...)`
+            term_attribute.set_length(new_length);
         }
         Ok(true)
     }

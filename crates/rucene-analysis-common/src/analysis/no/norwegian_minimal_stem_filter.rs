@@ -26,7 +26,6 @@ use rucene::util::attribute::AttributeSource;
 
 use super::norwegian_light_stemmer::BOKMAAL;
 use super::norwegian_minimal_stemmer::NorwegianMinimalStemmer;
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
 
 /// The body of [`NorwegianMinimalStemFilter`]: what Lucene's
 /// `NorwegianMinimalStemFilter` adds to `TokenFilter`.
@@ -54,11 +53,9 @@ impl TokenFilterLogic for NorwegianMinimalStemFilterLogic {
                 let mut term_att = source
                     .get_attribute_interface_mut::<dyn CharTermAttribute>()
                     .expect("INVARIANT: the constructor added the CharTermAttribute");
-                let mut buffer = chars_to_utf16(&term_att.buffer()[..term_att.length()]);
-                let length = buffer.len();
-                let newlen = self.stemmer.stem(&mut buffer, length);
-                let chars = utf16_to_term_chars(&buffer[..newlen]);
-                term_att.copy_buffer(&chars, 0, chars.len());
+                let length = term_att.length();
+                let newlen = self.stemmer.stem(term_att.buffer_mut(), length);
+                term_att.set_length(newlen);
             }
             Ok(true)
         } else {

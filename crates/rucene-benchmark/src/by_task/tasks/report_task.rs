@@ -195,7 +195,7 @@ impl ReportTask {
     /// The `TaskStats` values of `points.taskStats()`, copied out of their
     /// locks.
     pub fn snapshot(task_stats: &[TaskStatsRef]) -> Vec<TaskStats> {
-        task_stats.iter().map(|s| jdk::lock(s).clone()).collect()
+        task_stats.iter().map(|s| s.lock().clone()).collect()
     }
 
     /// The aggregation loop the summing reports share: every ended stat

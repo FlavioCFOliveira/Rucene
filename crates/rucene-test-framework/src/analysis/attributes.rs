@@ -288,16 +288,12 @@ impl Att {
     /// `termAtt.toString()`: the term text.
     pub fn term_string(&self) -> String {
         let t = self.char_term();
-        t.buffer()[..t.length()].iter().collect()
+        t.term_string()
     }
 
     /// The UTF-16 length of the term, Java's `termAtt.length()`.
     pub fn term_length16(&self) -> i32 {
-        let t = self.char_term();
-        t.buffer()[..t.length()]
-            .iter()
-            .map(|c| c.len_utf16() as i32)
-            .sum()
+        self.char_term().length() as i32
     }
 
     /// `termAtt.setEmpty().append(s)`.

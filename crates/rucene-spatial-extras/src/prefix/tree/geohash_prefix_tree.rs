@@ -20,7 +20,7 @@
 
 use std::any::Any;
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use rucene::error::{LuceneError, Result};
 use rucene::util::BytesRef;
@@ -28,11 +28,12 @@ use spatial4j::context::spatial_context::SpatialContext;
 use spatial4j::io::geohash_utils::GeohashUtils;
 use spatial4j::shape::point::Point;
 use spatial4j::shape::shape::Shape;
+use spatial4j::shape::spatial_relation::SpatialRelation;
 
 use crate::prefix::tree::cell::{Cell, CellRef};
 use crate::prefix::tree::cell_can_prune::CellCanPrune;
 use crate::prefix::tree::cell_iterator::CellIterator;
-use crate::prefix::tree::legacy_cell::{self, LegacyCell, LegacyCellState};
+use crate::prefix::tree::legacy_cell::{self, CellShape, LegacyCell, LegacyCellState};
 use crate::prefix::tree::legacy_prefix_tree::{self, LegacyPrefixTree};
 use crate::prefix::tree::spatial_prefix_tree::{SpatialPrefixTree, SpatialPrefixTreeBase};
 use crate::prefix::tree::spatial_prefix_tree_factory::{
@@ -159,7 +160,7 @@ impl SpatialPrefixTree for GeohashPrefixTree {
     }
 
     fn get_world_cell(&self) -> CellRef {
-        GhCell::from_bytes(&self.me(), Vec::new(), 0, 0)
+        Box::new(GhCell::from_bytes(&self.me(), Vec::new(), 0, 0))
     }
 
     fn read_cell(&self, term: &BytesRef, scratch: Option<CellRef>) -> CellRef {
@@ -179,8 +180,9 @@ impl SpatialPrefixTree for GeohashPrefixTree {
     }
 }
 
-impl LegacyPrefixTree for GeohashPrefixTree {
-    fn get_cell(&self, p: &dyn Point, level: i32) -> CellRef {
+impl GeohashPrefixTree {
+    /// `getCell(Point p, int level)`, by value.
+    fn gh_cell(&self, p: &dyn Point, level: i32) -> GhCell {
         // args are lat,lon (y,x)
         GhCell::from_geohash(
             &self.me(),
@@ -189,73 +191,74 @@ impl LegacyPrefixTree for GeohashPrefixTree {
     }
 }
 
+impl LegacyPrefixTree for GeohashPrefixTree {
+    fn get_cell(&self, p: &dyn Point, level: i32) -> CellRef {
+        Box::new(self.gh_cell(p, level))
+    }
+}
+
 /// Equivalent to `org.apache.lucene.spatial.prefix.tree.GeohashPrefixTree.GhCell`
 /// (`private class GhCell extends LegacyCell`): a cell of a
 /// [`GeohashPrefixTree`].
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct GhCell {
     tree: Arc<GeohashPrefixTree>,
-    state: Mutex<LegacyCellState>,
+    state: LegacyCellState,
     /// `geohash`: cache; never has leaf byte, simply a geohash.
-    geohash: Mutex<Option<String>>,
+    geohash: OnceLock<String>,
 }
 
 impl GhCell {
     /// `GhCell(String geohash)`.
-    fn from_geohash(tree: &Arc<GeohashPrefixTree>, geohash: &str) -> CellRef {
+    fn from_geohash(tree: &Arc<GeohashPrefixTree>, geohash: &str) -> GhCell {
         let len = geohash.encode_utf16().count();
-        let cell = GhCell {
+        let mut cell = GhCell {
             tree: Arc::clone(tree),
-            state: Mutex::new(LegacyCellState::new(
-                GeohashPrefixTree::string_to_bytes_plus1(geohash),
-                0,
-                len,
-            )),
-            geohash: Mutex::new(Some(geohash.to_string())),
+            state: LegacyCellState::new(GeohashPrefixTree::string_to_bytes_plus1(geohash), 0, len),
+            geohash: OnceLock::from(geohash.to_string()),
         };
         cell.read_leaf_adjust();
         if cell.is_leaf() && cell.get_level() < cell.get_max_levels() {
             // we don't have a leaf byte at max levels (an opt)
             let units: Vec<u16> = geohash.encode_utf16().collect();
-            *cell.geohash.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(String::from_utf16_lossy(&units[..units.len() - 1]));
+            cell.geohash = OnceLock::from(String::from_utf16_lossy(&units[..units.len() - 1]));
         }
-        Arc::new(cell)
+        cell
     }
 
     /// `GhCell(byte[] bytes, int off, int len)`.
-    fn from_bytes(
-        tree: &Arc<GeohashPrefixTree>,
-        bytes: Vec<u8>,
-        off: usize,
-        len: usize,
-    ) -> CellRef {
-        let cell = GhCell {
+    fn from_bytes(tree: &Arc<GeohashPrefixTree>, bytes: Vec<u8>, off: usize, len: usize) -> GhCell {
+        let mut cell = GhCell {
             tree: Arc::clone(tree),
-            state: Mutex::new(LegacyCellState::new(bytes, off, len)),
-            geohash: Mutex::new(None),
+            state: LegacyCellState::new(bytes, off, len),
+            geohash: OnceLock::new(),
         };
         cell.read_leaf_adjust();
-        Arc::new(cell)
+        cell
     }
 
     /// `getGeohash()`.
+    /// The body of `getShape()`'s `GeohashUtils.decodeBoundary(getGeohash(),
+    /// getGrid().getSpatialContext())`.
+    ///
+    /// PERF (rmp #689, round 14): the rectangle is made by value for the
+    /// default shape factory and cached in the cell ([`CellShape`]).
+    fn make_shape(&self) -> CellShape {
+        GeohashUtils::decode_boundary_by_value(&self.get_geohash(), &self.tree.base.ctx)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .into()
+    }
+
     fn get_geohash(&self) -> String {
-        let cached = self
-            .geohash
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(geohash) = cached {
-            return geohash;
-        }
-        let token = self.get_token_bytes_no_leaf(None);
-        let geohash = token.utf8_to_string().unwrap_or_else(|_| {
-            String::from_utf8_lossy(&token.bytes[token.offset..token.offset + token.length])
-                .into_owned()
-        });
-        *self.geohash.lock().unwrap_or_else(|e| e.into_inner()) = Some(geohash.clone());
-        geohash
+        self.geohash
+            .get_or_init(|| {
+                let token = self.get_token_bytes_no_leaf(None);
+                token.utf8_to_string().unwrap_or_else(|_| {
+                    String::from_utf8_lossy(&token.bytes[token.offset..token.offset + token.length])
+                        .into_owned()
+                })
+            })
+            .clone()
     }
 }
 
@@ -266,24 +269,28 @@ impl fmt::Display for GhCell {
 }
 
 impl LegacyCell for GhCell {
-    fn state(&self) -> MutexGuard<'_, LegacyCellState> {
-        legacy_cell::lock(&self.state)
+    fn state(&self) -> &LegacyCellState {
+        &self.state
+    }
+
+    fn state_mut(&mut self) -> &mut LegacyCellState {
+        &mut self.state
     }
 
     fn get_max_levels(&self) -> i32 {
         self.tree.base.max_levels
     }
 
-    fn read_cell(&self, bytes: &BytesRef) {
+    fn read_cell(&mut self, bytes: &BytesRef) {
         legacy_cell::legacy_read_cell(self, bytes);
-        *self.geohash.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.geohash = OnceLock::new();
     }
 
-    fn get_sub_cell(&self, p: &dyn Point) -> CellRef {
-        self.tree.get_cell(p, self.get_level() + 1) // not performant!
+    fn get_sub_cell(&self, p: &dyn Point) -> GhCell {
+        self.tree.gh_cell(p, self.get_level() + 1) // not performant!
     }
 
-    fn get_sub_cells(&self) -> Vec<CellRef> {
+    fn get_sub_cells(&self) -> Vec<GhCell> {
         let hashes = GeohashUtils::get_sub_geohashes(&self.get_geohash()); // sorted
         hashes
             .iter()
@@ -310,18 +317,17 @@ impl Cell for GhCell {
     }
 
     fn get_level(&self) -> i32 {
-        self.state().b_len as i32
+        self.state.b_len as i32
     }
 
     fn get_shape(&self) -> Arc<dyn Shape> {
-        if let Some(shape) = &self.state().shape {
-            return Arc::clone(shape);
-        }
-        let shape: Arc<dyn Shape> =
-            GeohashUtils::decode_boundary(&self.get_geohash(), &self.tree.base.ctx)
-                .unwrap_or_else(|e| panic!("{e}"));
-        self.state().shape = Some(Arc::clone(&shape));
-        shape
+        self.state.shape_or_init(|| self.make_shape())
+    }
+
+    fn relate_shape(&self, other: &dyn Shape) -> SpatialRelation {
+        self.state
+            .shape_ref_or_init(|| self.make_shape())
+            .relate(other)
     }
 
     fn is_prefix_of(&self, c: &dyn Cell) -> bool {

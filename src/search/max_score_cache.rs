@@ -24,6 +24,13 @@ use crate::search::similarities::SimScorer;
 /// [`SimScorer::owned_bulk_sim_scorer`]; a scorer without a specialised bulk
 /// form falls back to the borrowing `as_bulk_sim_scorer` on each computation.
 /// The scores produced are identical.
+///
+/// PERF (rmp #691, F22-4-1): the methods are generic over the source and
+/// inlined, so a caller holding the core's block postings by its concrete
+/// type ([`TermScorer`](crate::search::TermScorer)) calls `getImpacts`,
+/// `numLevels` and `getDocIdUpTo` statically, as Java's JIT inlines these
+/// monomorphic calls (`MaxScoreCache.java:59-133`); a `dyn` source keeps the
+/// dynamic path.
 pub struct MaxScoreCache {
     scorer: Box<dyn SimScorer>,
     /// `MaxScoreCache.bulkScorer`; `None` when the scorer has no owned form.
@@ -71,9 +78,10 @@ impl MaxScoreCache {
     /// # Errors
     ///
     /// Propagates any I/O error raised while reading the impacts.
-    pub fn advance_shallow(
+    #[inline]
+    pub fn advance_shallow<S: ImpactsSource + ?Sized>(
         &mut self,
-        impacts_source: &mut dyn ImpactsSource,
+        impacts_source: &mut S,
         target: i32,
     ) -> Result<i32> {
         impacts_source.advance_shallow(target)?;
@@ -137,9 +145,10 @@ impl MaxScoreCache {
     /// # Errors
     ///
     /// Propagates any I/O error raised while reading the impacts.
-    pub fn get_max_score(
+    #[inline]
+    pub fn get_max_score<S: ImpactsSource + ?Sized>(
         &mut self,
-        impacts_source: &mut dyn ImpactsSource,
+        impacts_source: &mut S,
         up_to: i32,
     ) -> Result<f32> {
         let level = self.get_level(impacts_source, up_to)?;
@@ -153,7 +162,12 @@ impl MaxScoreCache {
     /// if there is no such level.
     ///
     /// Equivalent to the private `MaxScoreCache.getLevel(int)`.
-    fn get_level(&mut self, impacts_source: &mut dyn ImpactsSource, up_to: i32) -> Result<i32> {
+    #[inline]
+    fn get_level<S: ImpactsSource + ?Sized>(
+        &mut self,
+        impacts_source: &mut S,
+        up_to: i32,
+    ) -> Result<i32> {
         let impacts = impacts_source.get_impacts()?;
         let num_levels = impacts.num_levels();
         for level in 0..num_levels {
@@ -173,9 +187,10 @@ impl MaxScoreCache {
     /// # Errors
     ///
     /// Propagates any I/O error raised while reading the impacts.
-    pub fn get_max_score_for_level_zero(
+    #[inline]
+    pub fn get_max_score_for_level_zero<S: ImpactsSource + ?Sized>(
         &mut self,
-        impacts_source: &mut dyn ImpactsSource,
+        impacts_source: &mut S,
     ) -> Result<f32> {
         self.get_max_score_for_level(impacts_source, 0)
     }
@@ -183,9 +198,10 @@ impl MaxScoreCache {
     /// Returns the maximum score for the given level.
     ///
     /// Equivalent to the private `MaxScoreCache.getMaxScoreForLevel(int)`.
-    fn get_max_score_for_level(
+    #[inline]
+    fn get_max_score_for_level<S: ImpactsSource + ?Sized>(
         &mut self,
-        impacts_source: &mut dyn ImpactsSource,
+        impacts_source: &mut S,
         level: i32,
     ) -> Result<f32> {
         debug_assert!(level >= 0, "level must not be a negative integer");
@@ -205,9 +221,10 @@ impl MaxScoreCache {
     /// or `-1` if there is none.
     ///
     /// Equivalent to the private `MaxScoreCache.getSkipLevel(Impacts, float)`.
-    fn get_skip_level(
+    #[inline]
+    fn get_skip_level<S: ImpactsSource + ?Sized>(
         &mut self,
-        impacts_source: &mut dyn ImpactsSource,
+        impacts_source: &mut S,
         num_levels: i32,
         min_score: f32,
     ) -> Result<i32> {
@@ -227,9 +244,10 @@ impl MaxScoreCache {
     /// # Errors
     ///
     /// Propagates any I/O error raised while reading the impacts.
-    pub fn get_skip_up_to(
+    #[inline]
+    pub fn get_skip_up_to<S: ImpactsSource + ?Sized>(
         &mut self,
-        impacts_source: &mut dyn ImpactsSource,
+        impacts_source: &mut S,
         min_score: f32,
     ) -> Result<i32> {
         let num_levels = impacts_source.get_impacts()?.num_levels();

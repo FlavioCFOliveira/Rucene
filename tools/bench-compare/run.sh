@@ -5,7 +5,7 @@
 # of Lucene's `gradle run`) with both engines on the same dataset and prints
 # every report block side by side. See README.md.
 #
-# Usage: tools/bench-compare/run.sh [fetch|addindexes-input|lucene|rucene|compare|all] [ALG]
+# Usage: tools/bench-compare/run.sh [fetch|addindexes-input|enwiki-bz2|reuters-lines|input-index|lucene|rucene|compare|all] [ALG]
 #   (default: all; ALG defaults to $ALG, then micro-standard.alg; the ".alg"
 #   suffix is optional)
 set -euo pipefail
@@ -31,15 +31,67 @@ RUNS="$BENCH_HOME/runs"
 OUT_DIR="${OUT_DIR:-$RUNS/latest}" # run logs and the comparison table
 RUCENE_BUILD="${RUCENE_BUILD:-1}"  # 0: run the existing release binary
 
-# Last assignment of a property in the .alg (byTask Config: a later line wins),
-# or the given default.
+DATASETS="${DATASETS:-$BENCH_HOME/datasets}"  # downloaded external datasets
+INPUT_CAP="${INPUT_CAP:-3600}"     # kill cap of the one-off input builds (s)
+
+# Run-time property overrides, for the algorithms whose .alg names absolute
+# paths of its author's machine (/x/...) or a file Lucene does not ship. The
+# .alg stays Lucene's; the engines run a derived copy (see derive_alg).
+ALG_OVERRIDES=()
+case "$ALG_NAME" in
+  createLineFile.alg)
+    # /x/lucene/data/enwiki/enwiki-20110115-pages-articles.xml is not
+    # published by Lucene; the enwiki dump of getEnWiki is used instead.
+    ALG_OVERRIDES=(
+      "docs.file=temp/enwiki-20070527-pages-articles.xml"
+      "line.file.out=work/enwiki.out.txt"
+    ) ;;
+  basicNRT.alg)
+    # work.dir /x/lucene/wiki.5M (an existing index) -> work/wiki.lines, built
+    # by 'input-index'; docs /x/lucene/enwiki-20090306-lines-1k-fixed.txt ->
+    # getEnWikiRandomLines' file; queries.txt (not shipped by Lucene) ->
+    # Lucene's conf/query-terms.txt.
+    ALG_OVERRIDES=(
+      "work.dir=work/wiki.lines"
+      "docs.file=work/enwiki.random.lines.txt"
+      "file.query.maker.file=conf/query-terms.txt"
+    ) ;;
+esac
+
+# The .alg the engines run: Lucene's, or, with overrides, a copy holding the
+# override lines right after the last property line. byTask's Config reads
+# every line up to the last one holding '=' as properties (Config.java:66-101)
+# and a later assignment wins, so only the overridden keys change.
+RUN_ALG="$ALG"
+if [[ ${#ALG_OVERRIDES[@]} -gt 0 ]]; then
+  RUN_ALG="$OUT_DIR/$ALG_NAME"
+  mkdir -p "$OUT_DIR"
+  last="$(awk 'index($0, "=") > 1 {n = NR} END {print n + 0}' "$ALG")"
+  {
+    head -n "$last" "$ALG"
+    echo "# --- bench-compare run-time overrides (tools/bench-compare/run.sh) ---"
+    printf '%s\n' "${ALG_OVERRIDES[@]}"
+    tail -n "+$((last + 1))" "$ALG"
+  } >"$RUN_ALG"
+fi
+
+# Last assignment of a property in the run .alg (byTask Config: a later line
+# wins), or the given default.
 alg_prop() {
   local v
-  v="$(sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$ALG" | tail -1 | sed 's/[[:space:]]*$//')"
+  v="$(sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$RUN_ALG" | tail -1 | sed 's/[[:space:]]*$//')"
   echo "${v:-$2}"
 }
 # work.dir (PerfRunData, default "work"), relative to the cwd $BENCH_HOME.
 ALG_WORK="$BENCH_HOME/$(alg_prop 'work\.dir' work)"
+
+# Algorithms that read an index they do not build (highlighters-*: their
+# "Populate" runs 0 times; basicNRT: OpenIndex ... RollbackIndex). The index
+# is built once by Lucene ('input-index') and never wiped.
+case "$ALG_NAME" in
+  highlighters-postings.alg|highlighters-tv.alg|basicNRT.alg) INPUT_INDEX=1 ;;
+  *) INPUT_INDEX=0 ;;
+esac
 
 # getReuters (gradle/datasets/external-datasets.gradle:137-166).
 REUTERS_URL="https://kdd.ics.uci.edu/databases/reuters21578/reuters21578.tar.gz"
@@ -72,6 +124,19 @@ JARS=(
   org/apache/lucene/lucene-analysis-icu/10.5.0/lucene-analysis-icu-10.5.0.jar
   net/sourceforge/nekohtml/nekohtml/1.9.17/nekohtml-1.9.17.jar
   xerces/xercesImpl/2.12.2/xercesImpl-2.12.2.jar
+)
+
+# JDK 24+ lowered the JAXP entity limits (jdk.xml.maxGeneralEntitySizeLimit
+# and jdk.xml.totalEntitySizeLimit 100000, jdk.xml.entityExpansionLimit 2500,
+# $JAVA_HOME/conf/jaxp.properties). On JDK 25, EnwikiContentSource's SAX parser
+# thread dies with JAXP00010003 at line 195579 of the enwiki dump (after 1079
+# documents) and the source then ends, so Lucene would run a different
+# workload. Zero means no limit (the javadoc of these properties); Rucene's
+# SAX parser (src/jdk/sax.rs) applies no such limits.
+JAXP_LIMITS=(
+  -Djdk.xml.entityExpansionLimit=0
+  -Djdk.xml.totalEntitySizeLimit=0
+  -Djdk.xml.maxGeneralEntitySizeLimit=0
 )
 
 die() { echo "bench-compare: $*" >&2; exit 1; }
@@ -133,9 +198,116 @@ cmd_fetch() {
   [[ "$n" -eq "$EXPECTED_DOCS" ]] || die "expected $EXPECTED_DOCS extracted documents, found $n"
 }
 
+# Links the downloaded datasets where the .alg files read them, relative to
+# the cwd $BENCH_HOME (gradle's `run` uses lucene/benchmark as cwd and
+# external-datasets.gradle's dataDir "work"; the older algs still name the ant
+# layout temp/ and work/geonames, work/top100k-out). File symlinks are
+# followed by both engines (unlike a linked directory walked by collectFiles).
+link_dataset() { # <source in $DATASETS> <link relative to $BENCH_HOME>
+  local src="$DATASETS/$1" dst="$BENCH_HOME/$2"
+  [[ -e "$src" ]] || return 0
+  mkdir -p "$(dirname "$dst")"
+  ln -sfn "$src" "$dst"
+}
+cmd_layout() {
+  local w
+  # conf/query-terms.txt etc. resolve against the cwd, as under gradle.
+  ln -sfn "$LUCENE_SRC/lucene/benchmark/conf" "$BENCH_HOME/conf"
+  link_dataset enwiki-20070527-pages-articles.xml temp/enwiki-20070527-pages-articles.xml
+  link_dataset enwiki-20070527-pages-articles.xml.bz2 temp/enwiki-20070527-pages-articles.xml.bz2
+  link_dataset enwiki.random.lines.txt work/enwiki.random.lines.txt
+  link_dataset geonames_20130921_randomOrder_allCountries.txt work/geonames/allCountries.txt
+  for w in de en fr uk; do
+    link_dataset "top100k/top.$w.wikipedia.words.txt" "work/top100k-out/top.$w.wikipedia.words.txt"
+  done
+}
+
+# enwiki-20070527-pages-articles.xml.bz2: getEnWiki stores the .zst download
+# under the name <name>.bz2 and decompresses it, but StreamUtils picks the
+# BZip2 decoder by extension ("Stream is not in the BZip2 format" on the zstd
+# file). A real bzip2 file of the decompressed XML is made once, as a single
+# stream: commons-compress' CompressorStreamFactory does not decompress
+# concatenated streams by default.
+cmd_enwiki_bz2() {
+  local xml="$DATASETS/enwiki-20070527-pages-articles.xml"
+  [[ -f "$xml" ]] || die "missing $xml"
+  [[ ! -e "$xml.bz2" ]] || die "$xml.bz2 exists; remove it to rebuild"
+  bzip2 -9 -c "$xml" >"$xml.bz2.part"
+  mv "$xml.bz2.part" "$xml.bz2"
+}
+
+# work/reuters.lines.txt (indexLineFile.alg): built once by Lucene 10.5.0's
+# WriteLineDoc from the 21578 Reuters documents, as createLineFile.alg
+# describes. ReutersContentSource never ends (it ignores
+# content.source.forever), so the count is bounded to one pass.
+REUTERS_LINES="$WORK/reuters.lines.txt"
+cmd_reuters_lines() {
+  check_lucene_src
+  [[ -d "$REUTERS_OUT" ]] || die "dataset missing: run '$0 fetch' first"
+  [[ ! -e "$REUTERS_LINES" ]] || die "$REUTERS_LINES exists; remove it to rebuild"
+  mkdir -p "$TMPDIR" "$(run_dir)"
+  local alg="$TMPDIR/reuters-lines.alg"
+  cat >"$alg" <<ALG
+content.source=org.apache.lucene.benchmark.byTask.feeds.ReutersContentSource
+docs.dir=$REUTERS_OUT
+line.file.out=$REUTERS_LINES.part
+content.source.forever=false
+{ WriteLineDoc } : $EXPECTED_DOCS
+ALG
+  local out
+  out="$(run_dir)/reuters-lines.out"
+  echo "Building $REUTERS_LINES with Lucene 10.5.0 -> $out"
+  timed_run "$out" "$JAVA" -Xmx1g "${JAXP_LIMITS[@]}" -Djava.io.tmpdir="$TMPDIR" -cp "$(lucene_cp)" \
+    org.apache.lucene.benchmark.byTask.Benchmark "$alg" \
+    || { tail -20 "$out" >&2; die "line file build failed (log: $out)"; }
+  mv "$REUTERS_LINES.part" "$REUTERS_LINES"
+  cp "$alg" "$(run_dir)/reuters-lines.alg"
+}
+
+# Input index of the INPUT_INDEX algorithms, at <work.dir>/index, built once
+# by Lucene 10.5.0 with the algorithm's own properties: highlighters-*: their
+# own "Populate" block (4 parallel x 50000 docs from the .bz2 dump);
+# basicNRT: every document of its docs.file (its wiki.5M index is not
+# published; content.source.forever=false ends the pass).
+cmd_input_index() {
+  check_alg
+  [[ "$INPUT_INDEX" == 1 ]] || die "$ALG_NAME reads no input index"
+  check_dataset
+  [[ ! -e "$ALG_WORK/index" ]] || die "$ALG_WORK/index exists; remove it to rebuild"
+  mkdir -p "$TMPDIR" "$(run_dir)"
+  local alg="$(run_dir)/input-index.alg" last
+  last="$(awk 'index($0, "=") > 1 {n = NR} END {print n + 0}' "$RUN_ALG")"
+  {
+    head -n "$last" "$RUN_ALG"
+    case "$ALG_NAME" in
+      basicNRT.alg) printf '%s\n' 'ResetSystemErase' 'CreateIndex' '{ "MAddDocs" AddDoc } : *' 'CloseIndex' ;;
+      *) printf '%s\n' 'ResetSystemErase' '{ "Populate"' '  CreateIndex' \
+           '  [{ "MAddDocs" AddDoc > : 50000] : 4' '  CloseIndex' '}' ;;
+    esac
+    echo 'RepSumByName'
+  } >"$alg"
+  local out
+  out="$(run_dir)/input-index.out"
+  echo "Building $ALG_WORK/index with Lucene 10.5.0 -> $out"
+  KILL_CAP="$INPUT_CAP" timed_run "$out" "$JAVA" -Xmx1g "${JAXP_LIMITS[@]}" -Djava.io.tmpdir="$TMPDIR" -cp "$(lucene_cp)" \
+    org.apache.lucene.benchmark.byTask.Benchmark "$alg" \
+    || { tail -20 "$out" >&2; die "input index build failed (log: $out)"; }
+}
+
 check_dataset() {
   [[ -d "$REUTERS_OUT" ]] || die "dataset missing: run '$0 fetch' first"
   check_addindexes_input
+  cmd_layout
+  # Relative dataset files the run .alg reads.
+  local f
+  for f in $(sed -n -e 's/^[[:space:]]*\(docs\.file\|query\.file\)[[:space:]]*=[[:space:]]*//p' \
+               -e 's/.*SetProp(docs\.file,\([^)]*\)).*/\1/p' "$RUN_ALG" | sed 's/[[:space:]]*$//' | sort -u); do
+    [[ "$f" == /* || -e "$BENCH_HOME/$f" ]] || case "$f" in
+      work/reuters.lines.txt) die "missing $f: run '$0 reuters-lines' first" ;;
+      *.bz2) die "missing $f: run '$0 enwiki-bz2' first" ;;
+      *) die "missing dataset $BENCH_HOME/$f (expected under $DATASETS)" ;;
+    esac
+  done
   # Algorithms with docs.dir=reuters21578 (resolved against work.dir, as
   # ReutersContentSource does) read the same extracted reuters-out. A symlink
   # to the directory does not work: ContentSource.collectFiles walks with
@@ -157,10 +329,32 @@ check_dataset() {
   fi
 }
 
+check_input_index() {
+  if [[ "$INPUT_INDEX" == 1 ]]; then
+    [[ -d "$ALG_WORK/index" ]] || die "input index $ALG_WORK/index missing: run '$0 input-index $ALG_NAME' first"
+  fi
+}
+
 # Index and taxonomy directories of PerfRunData (work.dir/index, work.dir/taxo),
 # removed before each run.
 wipe_index() {
-  rm -rf "$ALG_WORK/index" "$ALG_WORK/taxo"
+  [[ "$INPUT_INDEX" == 1 ]] || rm -rf "$ALG_WORK/index" "$ALG_WORK/taxo"
+}
+
+# After an engine run: records size and SHA-256 of the line file the
+# algorithm wrote (line.file.out, relative to the cwd) in <log>.lineout, then
+# removes it and the index (disk: an enwiki line file is ~10 GB).
+post_run() { # <log>
+  local lf
+  lf="$(alg_prop 'line\.file\.out' '')"
+  if [[ -n "$lf" ]]; then
+    [[ "$lf" == /* ]] || lf="$BENCH_HOME/$lf"
+    if [[ -f "$lf" ]]; then
+      echo "$(stat -c %s "$lf") $(wc -l <"$lf") $(sha256sum "$lf" | cut -d' ' -f1)" >"$1.lineout"
+      rm -f "$lf"
+    fi
+  fi
+  [[ "${KEEP_INDEX:-0}" == 1 ]] || wipe_index
 }
 
 run_dir() {
@@ -218,7 +412,7 @@ ALG
   local out
   out="$(run_dir)/addindexes-input.out"
   echo "Building $ADDINDEXES_INPUT with Lucene 10.5.0 -> $out"
-  timed_run "$out" "$JAVA" -Xmx1g -Djava.io.tmpdir="$TMPDIR" -cp "$(lucene_cp)" \
+  timed_run "$out" "$JAVA" -Xmx1g "${JAXP_LIMITS[@]}" -Djava.io.tmpdir="$TMPDIR" -cp "$(lucene_cp)" \
     org.apache.lucene.benchmark.byTask.Benchmark "$alg" \
     || { tail -20 "$out" >&2; die "input index build failed (log: $out)"; }
   cp "$alg" "$(run_dir)/addIndexes-input.alg"
@@ -234,20 +428,24 @@ check_addindexes_input() {
 cmd_lucene() {
   check_alg
   check_dataset
+  check_input_index
   local cp
   cp="$(lucene_cp)"
   local out
   out="$(run_dir)/lucene.out"
   wipe_index
   echo "Running Lucene 10.5.0 ($("$JAVA" -version 2>&1 | head -1)) on $ALG_NAME -> $out"
-  timed_run "$out" "$JAVA" -Xmx1g -Djava.io.tmpdir="$TMPDIR" -cp "$cp" \
-    org.apache.lucene.benchmark.byTask.Benchmark "$ALG" \
-    || { tail -20 "$out" >&2; die "Lucene run failed (log: $out)"; }
+  local rc=0
+  timed_run "$out" "$JAVA" -Xmx1g "${JAXP_LIMITS[@]}" -Djava.io.tmpdir="$TMPDIR" -cp "$cp" \
+    org.apache.lucene.benchmark.byTask.Benchmark "$RUN_ALG" || rc=$?
+  post_run "$out"
+  [[ "$rc" == 0 ]] || { tail -20 "$out" >&2; die "Lucene run failed, status $rc (log: $out)"; }
 }
 
 cmd_rucene() {
   check_alg
   check_dataset
+  check_input_index
   mkdir -p "$TMPDIR"
   if [[ "$RUCENE_BUILD" != 0 ]]; then
     echo "Building rucene-benchmark (release) ..."
@@ -259,8 +457,10 @@ cmd_rucene() {
   out="$(run_dir)/rucene.out"
   wipe_index
   echo "Running Rucene ($bin) on $ALG_NAME -> $out"
-  timed_run "$out" "$bin" "$ALG" \
-    || { tail -20 "$out" >&2; die "Rucene run failed (log: $out)"; }
+  local rc=0
+  timed_run "$out" "$bin" "$RUN_ALG" || rc=$?
+  post_run "$out"
+  [[ "$rc" == 0 ]] || { tail -20 "$out" >&2; die "Rucene run failed, status $rc (log: $out)"; }
 }
 
 cmd_compare() {
@@ -272,6 +472,10 @@ cmd_compare() {
 case "${1:-all}" in
   fetch) cmd_fetch ;;
   addindexes-input) cmd_addindexes_input ;;
+  enwiki-bz2) cmd_enwiki_bz2 ;;
+  reuters-lines) cmd_reuters_lines ;;
+  input-index) cmd_input_index ;;
+  layout) cmd_layout ;;
   lucene) cmd_lucene ;;
   rucene) cmd_rucene ;;
   compare) cmd_compare ;;
@@ -281,5 +485,5 @@ case "${1:-all}" in
     cmd_rucene
     cmd_compare
     ;;
-  *) die "usage: $0 [fetch|addindexes-input|lucene|rucene|compare|all] [ALG]" ;;
+  *) die "usage: $0 [fetch|addindexes-input|enwiki-bz2|reuters-lines|input-index|layout|lucene|rucene|compare|all] [ALG]" ;;
 esac

@@ -28,16 +28,13 @@ use rucene::analysis::{
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::{AttributeFactory, AttributeSource};
 
-use crate::jdk::character::utf16_to_term_chars;
-
 /// The body of [`PatternTokenizer`]: what Lucene's `PatternTokenizer` adds
 /// to `Tokenizer`.
 ///
 /// Java's `StringBuilder str` holds the whole input as UTF-16 units; the
 /// matcher runs over it (see
 /// [`JavaMatcher`] for its
-/// declared limits). A token copies its units into the term, where an
-/// unpaired surrogate becomes U+FFFD (`jdk::character::utf16_to_term_chars`).
+/// declared limits). A token copies its units into the term.
 #[derive(Debug)]
 pub struct PatternTokenizerLogic {
     str: Vec<u16>,
@@ -50,11 +47,11 @@ pub struct PatternTokenizerLogic {
 
 /// Sets the term to the units `units` of the input.
 fn set_term(source: &AttributeSource, units: &[u16]) {
-    let chars = utf16_to_term_chars(units);
+    let chars: &[u16] = units;
     source
         .get_attribute_interface_mut::<dyn CharTermAttribute>()
         .expect("INVARIANT: the constructor added the CharTermAttribute")
-        .copy_buffer(&chars, 0, chars.len());
+        .copy_buffer(chars, 0, chars.len());
 }
 
 /// Sets the offsets of the token, corrected through `input`.

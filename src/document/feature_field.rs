@@ -1811,7 +1811,7 @@ mod tests {
         let term = source
             .get_attribute_interface::<dyn CharTermAttribute>()
             .unwrap();
-        let text: String = term.buffer()[..term.length()].iter().collect();
+        let text: String = term.term_string();
         assert_eq!(text, "pagerank");
         drop(term);
         let freq = source
@@ -1853,7 +1853,7 @@ mod tests {
         let term = source
             .get_attribute_interface::<dyn CharTermAttribute>()
             .unwrap();
-        let text: String = term.buffer()[..term.length()].iter().collect();
+        let text: String = term.term_string();
         assert_eq!(text, "popularity");
         drop(term);
         let freq = source

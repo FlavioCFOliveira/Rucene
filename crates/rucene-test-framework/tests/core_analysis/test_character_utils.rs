@@ -10,8 +10,8 @@ use std::sync::Arc;
 use randomizedtesting::jdk::reflect::Class;
 use randomizedtesting::junit::Assert;
 use rucene::analysis::character_utils::{
-    fill_buffer, new_character_buffer, to_chars, to_code_points, to_lower_case_utf16,
-    to_upper_case_utf16, CharacterBuffer,
+    fill_buffer, new_character_buffer, to_chars, to_code_points, to_lower_case, to_upper_case,
+    CharacterBuffer,
 };
 use rucene::analysis::StringCharReader;
 use rucene::error::Result;
@@ -39,9 +39,9 @@ fn test_lower_upper() -> Result<()> {
     // `CharacterUtils.toLowerCase(buffer.getBuffer(), 1, 3)`: the buffer is
     // borrowed by the call, so it is copied out and back.
     let mut chars: Vec<u16> = buffer.buffer().to_vec();
-    to_lower_case_utf16(&mut chars, 1, 3);
+    to_lower_case(&mut chars, 1, 3);
     Assert::assert_equals_str(None, Some("Abc"), Some(&string(&chars)));
-    to_upper_case_utf16(&mut chars, 1, 3);
+    to_upper_case(&mut chars, 1, 3);
     Assert::assert_equals_str(None, Some("ABC"), Some(&string(&chars)));
     Ok(())
 }

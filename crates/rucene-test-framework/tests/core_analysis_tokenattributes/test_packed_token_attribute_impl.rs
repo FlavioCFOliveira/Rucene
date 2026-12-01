@@ -31,7 +31,7 @@ use crate::lucene_core_shims::{lucene_class, t};
 fn test_clone() -> Result<()> {
     let mut t = PackedTokenAttributeImpl::new();
     t.set_offset(0, 5);
-    let content: Vec<char> = "hello".chars().collect();
+    let content: Vec<u16> = "hello".encode_utf16().collect();
     t.copy_buffer(&content, 0, 5);
     let buf = t.buffer().as_ptr();
     let copy = assert_clone_is_equal(&t);
@@ -49,7 +49,7 @@ fn test_copy_to() -> Result<()> {
 
     let mut t = PackedTokenAttributeImpl::new();
     t.set_offset(0, 5);
-    let content: Vec<char> = "hello".chars().collect();
+    let content: Vec<u16> = "hello".encode_utf16().collect();
     t.copy_buffer(&content, 0, 5);
     let buf = t.buffer().as_ptr();
     let copy = assert_copy_is_equal(&t);

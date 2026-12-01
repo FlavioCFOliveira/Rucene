@@ -33,17 +33,13 @@ pub const DEFAULT_DELIMITER: char = '|';
 /// `DelimitedTermFrequencyTokenFilter` adds to `TokenFilter`.
 #[derive(Debug)]
 pub struct DelimitedTermFrequencyTokenFilterLogic {
-    /// Java's `char delimiter`: a BMP character (`getChar` refuses any
-    /// other).
-    delimiter: char,
+    /// Java's `char delimiter`, a UTF-16 unit (`getChar` refuses a
+    /// character outside the BMP).
+    delimiter: u16,
 }
 
 impl TokenFilterLogic for DelimitedTermFrequencyTokenFilterLogic {
     /// Equivalent to `DelimitedTermFrequencyTokenFilter.incrementToken()`.
-    ///
-    /// Java compares each UTF-16 unit of the term with the delimiter, a BMP
-    /// character, so comparing the term's `char`s finds the same position;
-    /// the positions count `char`s here.
     fn increment_token(
         &mut self,
         source: &mut AttributeSource,
@@ -110,7 +106,12 @@ pub fn new_delimited_term_frequency_token_filter_with_delimiter(
     input: Box<dyn TokenStream>,
     delimiter: char,
 ) -> Result<DelimitedTermFrequencyTokenFilter> {
-    let mut filter = TokenFilter::new(input, DelimitedTermFrequencyTokenFilterLogic { delimiter });
+    let mut filter = TokenFilter::new(
+        input,
+        DelimitedTermFrequencyTokenFilterLogic {
+            delimiter: delimiter as u32 as u16,
+        },
+    );
     let source = filter.attribute_source_mut();
     source.add_attribute_interface::<dyn CharTermAttribute>()?;
     source.add_attribute_interface::<dyn TermFrequencyAttribute>()?;

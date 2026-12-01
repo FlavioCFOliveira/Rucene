@@ -47,6 +47,90 @@ pub struct ShapeFactoryImpl {
 }
 
 impl ShapeFactoryImpl {
+    /// `rect(double minX, double maxX, double minY, double maxY)`, returning
+    /// the rectangle by value ([`RectangleImpl::new_value`]).
+    ///
+    /// Internal (rmp #689): Java returns a new `RectangleImpl` object, which
+    /// the JVM allocates by a thread-local bump; the port's
+    /// [`rect`](ShapeFactory::rect) allocates an [`Arc`] per call. Callers
+    /// that hold the rectangle in place (a prefix-tree cell's cached shape)
+    /// take it by value through [`rect_by_value`](crate::shape::shape_factory::rect_by_value)
+    /// instead. Same checks, normalisation and errors as `rect`.
+    ///
+    /// # Errors
+    ///
+    /// The `InvalidShapeException` of `rect`.
+    #[doc(hidden)]
+    pub fn rect_value(
+        &self,
+        mut min_x: f64,
+        mut max_x: f64,
+        min_y: f64,
+        max_y: f64,
+    ) -> Result<RectangleImpl> {
+        // PERF (rmp #689): the context is upgraded once and moved into the
+        // rectangle, and its world bounds are lent; Java reads its `ctx` field
+        // and `getWorldBounds()` returns a reference. Each read here was a
+        // reference-count round trip, ~20 atomic read-modify-writes per
+        // rectangle.
+        let ctx = self.ctx();
+        let bounds = ctx.world_bounds_impl();
+        // Y
+        if min_y < bounds.get_min_y() || max_y > bounds.get_max_y() {
+            //NaN will pass
+            return Err(InvalidShapeException::error(format!(
+                "Y values [{} to {}] not in boundary {}",
+                double_to_string(min_y),
+                double_to_string(max_y),
+                bounds
+            )));
+        }
+        if min_y > max_y {
+            return Err(InvalidShapeException::error(format!(
+                "maxY must be >= minY: {} to {}",
+                double_to_string(min_y),
+                double_to_string(max_y)
+            )));
+        }
+        // X
+        if ctx.is_geo() {
+            Self::verify_x_in(&ctx, min_x)?;
+            Self::verify_x_in(&ctx, max_x)?;
+            //TODO consider removing this logic so that there is no normalization here
+            //if (minX != maxX) {   USUALLY TRUE, inline check below
+            //If an edge coincides with the dateline then don't make this rect cross it
+            if min_x == 180.0 && min_x != max_x {
+                min_x = -180.0;
+            } else if max_x == -180.0 && min_x != max_x {
+                max_x = 180.0;
+            }
+        } else {
+            if min_x < bounds.get_min_x() || max_x > bounds.get_max_x() {
+                //NaN will pass
+                return Err(InvalidShapeException::error(format!(
+                    "X values [{} to {}] not in boundary {}",
+                    double_to_string(min_x),
+                    double_to_string(max_x),
+                    bounds
+                )));
+            }
+            if min_x > max_x {
+                return Err(InvalidShapeException::error(format!(
+                    "maxX must be >= minX: {} to {}",
+                    double_to_string(min_x),
+                    double_to_string(max_x)
+                )));
+            }
+        }
+        Ok(RectangleImpl::new_value(
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+            Some(SpatialContextRef::Strong(ctx)),
+        ))
+    }
+
     /// `ShapeFactoryImpl(SpatialContext ctx, SpatialContextFactory factory)`.
     pub fn new(ctx: &Arc<SpatialContext>, factory: &dyn SpatialContextFactoryOps) -> Self {
         Self {
@@ -62,8 +146,34 @@ impl ShapeFactoryImpl {
             .expect("the SpatialContext of a ShapeFactoryImpl is alive")
     }
 
-    fn ctx_ref(&self) -> Option<SpatialContextRef> {
-        Some(SpatialContextRef::from(&self.ctx()))
+    /// `verifyX(x)` against `ctx`'s world bounds (`ShapeFactoryImpl.java`
+    /// `verifyX`), for callers that already hold the context.
+    fn verify_x_in(ctx: &SpatialContext, x: f64) -> Result<()> {
+        let bounds = ctx.world_bounds_impl();
+        if x < bounds.get_min_x() || x > bounds.get_max_x() {
+            //NaN will pass
+            return Err(InvalidShapeException::error(format!(
+                "Bad X value {} is not in boundary {}",
+                double_to_string(x),
+                bounds
+            )));
+        }
+        Ok(())
+    }
+
+    /// `verifyY(y)` against `ctx`'s world bounds (`ShapeFactoryImpl.java`
+    /// `verifyY`), for callers that already hold the context.
+    fn verify_y_in(ctx: &SpatialContext, y: f64) -> Result<()> {
+        let bounds = ctx.world_bounds_impl();
+        if y < bounds.get_min_y() || y > bounds.get_max_y() {
+            //NaN will pass
+            return Err(InvalidShapeException::error(format!(
+                "Bad Y value {} is not in boundary {}",
+                double_to_string(y),
+                bounds
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -97,29 +207,11 @@ impl ShapeFactory for ShapeFactoryImpl {
     }
 
     fn verify_x(&self, x: f64) -> Result<()> {
-        let bounds = self.ctx().get_world_bounds();
-        if x < bounds.get_min_x() || x > bounds.get_max_x() {
-            //NaN will pass
-            return Err(InvalidShapeException::error(format!(
-                "Bad X value {} is not in boundary {}",
-                double_to_string(x),
-                bounds
-            )));
-        }
-        Ok(())
+        Self::verify_x_in(&self.ctx(), x)
     }
 
     fn verify_y(&self, y: f64) -> Result<()> {
-        let bounds = self.ctx().get_world_bounds();
-        if y < bounds.get_min_y() || y > bounds.get_max_y() {
-            //NaN will pass
-            return Err(InvalidShapeException::error(format!(
-                "Bad Y value {} is not in boundary {}",
-                double_to_string(y),
-                bounds
-            )));
-        }
-        Ok(())
+        Self::verify_y_in(&self.ctx(), y)
     }
 
     fn verify_z(&self, _z: f64) -> Result<()> {
@@ -128,9 +220,13 @@ impl ShapeFactory for ShapeFactoryImpl {
     }
 
     fn point_xy(&self, x: f64, y: f64) -> Result<Arc<dyn Point>> {
-        self.verify_x(x)?;
-        self.verify_y(y)?;
-        Ok(PointImpl::new(x, y, self.ctx_ref()))
+        // PERF (rmp #689): the context is upgraded once per shape and moved
+        // into it, where `verifyX`, `verifyY` and the constructor each read
+        // Java's `ctx` field.
+        let ctx = self.ctx();
+        Self::verify_x_in(&ctx, x)?;
+        Self::verify_y_in(&ctx, y)?;
+        Ok(PointImpl::new(x, y, Some(SpatialContextRef::Strong(ctx))))
     }
 
     fn point_xyz(&self, x: f64, y: f64, _z: f64) -> Result<Arc<dyn Point>> {
@@ -150,69 +246,8 @@ impl ShapeFactory for ShapeFactoryImpl {
         )
     }
 
-    fn rect(
-        &self,
-        mut min_x: f64,
-        mut max_x: f64,
-        min_y: f64,
-        max_y: f64,
-    ) -> Result<Arc<dyn Rectangle>> {
-        let ctx = self.ctx();
-        let bounds = ctx.get_world_bounds();
-        // Y
-        if min_y < bounds.get_min_y() || max_y > bounds.get_max_y() {
-            //NaN will pass
-            return Err(InvalidShapeException::error(format!(
-                "Y values [{} to {}] not in boundary {}",
-                double_to_string(min_y),
-                double_to_string(max_y),
-                bounds
-            )));
-        }
-        if min_y > max_y {
-            return Err(InvalidShapeException::error(format!(
-                "maxY must be >= minY: {} to {}",
-                double_to_string(min_y),
-                double_to_string(max_y)
-            )));
-        }
-        // X
-        if ctx.is_geo() {
-            self.verify_x(min_x)?;
-            self.verify_x(max_x)?;
-            //TODO consider removing this logic so that there is no normalization here
-            //if (minX != maxX) {   USUALLY TRUE, inline check below
-            //If an edge coincides with the dateline then don't make this rect cross it
-            if min_x == 180.0 && min_x != max_x {
-                min_x = -180.0;
-            } else if max_x == -180.0 && min_x != max_x {
-                max_x = 180.0;
-            }
-        } else {
-            if min_x < bounds.get_min_x() || max_x > bounds.get_max_x() {
-                //NaN will pass
-                return Err(InvalidShapeException::error(format!(
-                    "X values [{} to {}] not in boundary {}",
-                    double_to_string(min_x),
-                    double_to_string(max_x),
-                    bounds
-                )));
-            }
-            if min_x > max_x {
-                return Err(InvalidShapeException::error(format!(
-                    "maxX must be >= minX: {} to {}",
-                    double_to_string(min_x),
-                    double_to_string(max_x)
-                )));
-            }
-        }
-        Ok(RectangleImpl::new(
-            min_x,
-            max_x,
-            min_y,
-            max_y,
-            self.ctx_ref(),
-        ))
+    fn rect(&self, min_x: f64, max_x: f64, min_y: f64, max_y: f64) -> Result<Arc<dyn Rectangle>> {
+        Ok(self.rect_value(min_x, max_x, min_y, max_y)?.into_shared())
     }
 
     fn circle(&self, x: f64, y: f64, distance: f64) -> Result<Arc<dyn Circle>> {
@@ -362,7 +397,7 @@ impl GeneralShapeMultiShapeBuilder {
     }
 
     fn factory(&self) -> Arc<dyn ShapeFactory> {
-        self.ctx.get_shape_factory()
+        Arc::clone(self.ctx.get_shape_factory())
     }
 
     fn build_collection(&mut self) -> Result<Arc<dyn Shape>> {

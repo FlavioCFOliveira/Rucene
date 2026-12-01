@@ -80,23 +80,23 @@ impl CollatedTermAttributeImpl {
 
     /// The inherited `CharTermAttributeImpl.toString()`: the term.
     fn term(&self) -> String {
-        self.inner.buffer()[..self.inner.length()].iter().collect()
+        self.inner.term_string()
     }
 }
 
 impl Attribute for CollatedTermAttributeImpl {}
 
 impl CharTermAttribute for CollatedTermAttributeImpl {
-    fn copy_buffer(&mut self, buffer: &[char], offset: usize, length: usize) {
+    fn copy_buffer(&mut self, buffer: &[u16], offset: usize, length: usize) {
         self.inner.copy_buffer(buffer, offset, length)
     }
-    fn buffer(&self) -> &[char] {
+    fn buffer(&self) -> &[u16] {
         self.inner.buffer()
     }
-    fn buffer_mut(&mut self) -> &mut [char] {
+    fn buffer_mut(&mut self) -> &mut [u16] {
         self.inner.buffer_mut()
     }
-    fn resize_buffer(&mut self, new_size: usize) -> &mut [char] {
+    fn resize_buffer(&mut self, new_size: usize) -> &mut [u16] {
         self.inner.resize_buffer(new_size)
     }
     fn set_length(&mut self, length: usize) {
@@ -108,7 +108,7 @@ impl CharTermAttribute for CollatedTermAttributeImpl {
     fn length(&self) -> usize {
         self.inner.length()
     }
-    fn char_at(&self, index: usize) -> char {
+    fn char_at(&self, index: usize) -> u16 {
         self.inner.char_at(index)
     }
     fn sub_sequence(&self, start: usize, end: usize) -> String {
@@ -120,7 +120,7 @@ impl CharTermAttribute for CollatedTermAttributeImpl {
     fn append_string_range(&mut self, s: Option<&str>, start: usize, end: usize) {
         self.inner.append_string_range(s, start, end)
     }
-    fn append_char(&mut self, c: char) {
+    fn append_char(&mut self, c: u16) {
         self.inner.append_char(c)
     }
     fn append_char_term_attribute(&mut self, term_att: Option<&dyn CharTermAttribute>) {
@@ -131,11 +131,12 @@ impl CharTermAttribute for CollatedTermAttributeImpl {
 impl TermToBytesRefAttribute for CollatedTermAttributeImpl {
     /// Equivalent to `CollatedTermAttributeImpl.getBytesRef()`:
     /// `collator.getCollationKey(toString()).toByteArray()`, offset 0, its
-    /// whole length.
+    /// whole length. The collator reads the term's UTF-16 units, the
+    /// `String` `toString()` holds, with no round trip through a Rust string.
     fn get_bytes_ref(&self) -> BytesRef {
         BytesRef::new(
             self.collator
-                .get_collation_key(&self.term())
+                .get_collation_key_units(&self.inner.buffer()[..self.inner.length()])
                 .to_byte_array(),
         )
     }

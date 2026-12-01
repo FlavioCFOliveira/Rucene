@@ -32,7 +32,7 @@ use crate::prefix::abstract_visiting_prefix_tree_query::{
     AbstractVisitingPrefixTreeQuery, VisitorHooks, VisitorTemplate,
 };
 use crate::prefix::prefix_tree_strategy::PrefixTreeStrategy;
-use crate::prefix::tree::cell::CellRef;
+use crate::prefix::tree::cell::Cell;
 
 /// Equivalent to `org.apache.lucene.spatial.prefix.PrefixTreeFacetCounter.FacetVisitor`
 /// (`public abstract static class FacetVisitor`): a callback/visitor of
@@ -46,7 +46,7 @@ pub trait FacetVisitor {
     /// at the target facet level. `count` is greater than zero. When
     /// `cell.isLeaf()` is true, the shapes of the documents are within the
     /// cell (or the facet level is too coarse).
-    fn visit(&mut self, cell: &CellRef, count: i32);
+    fn visit(&mut self, cell: &dyn Cell, count: i32);
 }
 
 /// Equivalent to `org.apache.lucene.spatial.prefix.PrefixTreeFacetCounter`
@@ -269,7 +269,7 @@ impl VisitorHooks for FacetHooks<'_, '_> {
         &mut self,
         t: &mut BaseTermsEnumTraverser,
         q: &AbstractVisitingPrefixTreeQuery,
-        cell: &CellRef,
+        cell: &dyn Cell,
     ) -> Result<bool> {
         // At facetLevel...
         if cell.get_level() == self.facet_level {
@@ -296,7 +296,7 @@ impl VisitorHooks for FacetHooks<'_, '_> {
         &mut self,
         t: &mut BaseTermsEnumTraverser,
         _q: &AbstractVisitingPrefixTreeQuery,
-        cell: &CellRef,
+        cell: &dyn Cell,
     ) -> Result<()> {
         let count = self.count_docs_at_this_term(t)?;
         if count > 0 {

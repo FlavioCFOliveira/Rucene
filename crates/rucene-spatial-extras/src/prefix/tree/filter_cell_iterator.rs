@@ -23,53 +23,63 @@ use std::sync::Arc;
 use spatial4j::shape::shape::Shape;
 use spatial4j::shape::spatial_relation::SpatialRelation;
 
-use crate::prefix::tree::cell::CellRef;
-use crate::prefix::tree::cell_iterator::{CellIterator, CellIteratorBase};
+use crate::prefix::tree::cell::Cell;
+use crate::prefix::tree::cell_iterator::{CellIterator, THIS_CELL_AFTER_NEXT};
 
 /// Equivalent to `org.apache.lucene.spatial.prefix.tree.FilterCellIterator`
 /// (package-private `class FilterCellIterator extends CellIterator`): a
 /// filtering iterator of cells. Does not include cells that are disjoint
 /// from the shape filter, and sets the shape relation of the cells it
 /// returns (a `WITHIN` cell becomes a leaf).
-pub(crate) struct FilterCellIterator {
-    base: CellIteratorBase,
-    base_iter: Box<dyn CellIterator>,
+///
+/// Java's `nextCell` and `thisCell` reference the cell `baseIter.next()`
+/// returned; here that cell stays lent by `base_iter`, and the two fields
+/// are flags.
+///
+/// PERF (rmp #689): generic over the base iterator, so the list of sub-cells
+/// a legacy cell filters is held inline and called statically; Java's
+/// `baseIter` is an `Iterator<Cell>`.
+pub(crate) struct FilterCellIterator<I: CellIterator = Box<dyn CellIterator>> {
+    base_iter: I,
     shape_filter: Option<Arc<dyn Shape>>,
+    next_cell: bool, // nextCell != null: base_iter's current cell is next
+    this_cell: bool, // thisCell != null: base_iter's current cell is this
 }
 
-impl FilterCellIterator {
+impl<I: CellIterator> FilterCellIterator<I> {
     /// `FilterCellIterator(Iterator<Cell> baseIter, Shape shapeFilter)`.
-    pub(crate) fn new(
-        base_iter: Box<dyn CellIterator>,
-        shape_filter: Option<Arc<dyn Shape>>,
-    ) -> Self {
+    pub(crate) fn new(base_iter: I, shape_filter: Option<Arc<dyn Shape>>) -> Self {
         Self {
-            base: CellIteratorBase::default(),
             base_iter,
             shape_filter,
+            next_cell: false,
+            this_cell: false,
         }
     }
 }
 
-impl CellIterator for FilterCellIterator {
+impl<I: CellIterator> CellIterator for FilterCellIterator<I> {
     fn has_next(&mut self) -> bool {
-        self.base.this_cell = None;
-        if self.base.next_cell.is_some() {
+        self.this_cell = false;
+        if self.next_cell {
             // calling hasNext twice in a row
             return true;
         }
         while self.base_iter.has_next() {
             let next_cell = self.base_iter.next();
-            self.base.next_cell = Some(Arc::clone(&next_cell));
             match &self.shape_filter {
-                None => return true,
+                None => {
+                    self.next_cell = true;
+                    return true;
+                }
                 Some(shape_filter) => {
-                    let rel = next_cell.get_shape().relate(&**shape_filter);
+                    let rel = next_cell.relate_shape(&**shape_filter);
                     if rel.intersects() {
                         next_cell.set_shape_rel(Some(rel));
                         if rel == SpatialRelation::Within {
                             next_cell.set_leaf();
                         }
+                        self.next_cell = true;
                         return true;
                     }
                 }
@@ -78,11 +88,18 @@ impl CellIterator for FilterCellIterator {
         false
     }
 
-    fn next(&mut self) -> CellRef {
-        crate::cell_iterator_next!(self, base)
+    fn next(&mut self) -> &dyn Cell {
+        // `CellIterator.next()`
+        if !self.next_cell && !self.has_next() {
+            panic!("java.util.NoSuchElementException");
+        }
+        self.this_cell = true;
+        self.next_cell = false;
+        self.base_iter.this_cell()
     }
 
-    fn this_cell(&self) -> CellRef {
-        self.base.this_cell()
+    fn this_cell(&self) -> &dyn Cell {
+        assert!(self.this_cell, "{THIS_CELL_AFTER_NEXT}");
+        self.base_iter.this_cell()
     }
 }

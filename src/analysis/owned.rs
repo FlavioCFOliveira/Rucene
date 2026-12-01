@@ -815,7 +815,7 @@ pub fn owned_and_shared_tokens(
             TermFrequencyAttribute as _, TypeAttribute as _,
         };
         tokens.push((
-            att.buffer()[..att.length()].iter().collect::<String>(),
+            att.term_string(),
             att.get_position_increment(),
             att.get_position_length(),
             att.start_offset(),
@@ -893,7 +893,7 @@ fn record(source: &AttributeSource) -> TokenRecord {
     let term = source
         .get_attribute_interface::<dyn CharTermAttribute>()
         .expect("a token stream has a term attribute");
-    let text: String = term.buffer()[..term.length()].iter().collect();
+    let text: String = term.term_string();
     drop(term);
     let pi = source
         .get_attribute_interface::<dyn PositionIncrementAttribute>()

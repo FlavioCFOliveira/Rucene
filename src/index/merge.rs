@@ -578,6 +578,11 @@ pub trait DocIDMergerSub {
     fn set_mapped_doc_id(&mut self, doc_id: i32);
 
     /// Advances to the next mapped document, skipping unmapped (deleted) docs.
+    // PERF (rmp #691, F22-2-2): forced inline, with the `Box<T>` forwarder
+    // and `MappingPostingsSub::next_doc`, so that the whole sub step lands
+    // in `DocIDMerger::next_sub`, as the JIT inlines `nextMappedDoc`
+    // (`DocIDMerger.java:57-69`).
+    #[inline(always)]
     fn next_mapped_doc(&mut self) -> Result<i32> {
         loop {
             let doc = self.next_doc()?;
@@ -591,6 +596,34 @@ pub trait DocIDMergerSub {
                 return Ok(mapped);
             }
         }
+    }
+}
+
+/// A boxed sub merges as the sub it holds: Java's subs are references.
+impl<T: DocIDMergerSub + ?Sized> DocIDMergerSub for Box<T> {
+    #[inline]
+    fn next_doc(&mut self) -> Result<i32> {
+        (**self).next_doc()
+    }
+
+    #[inline]
+    fn doc_map(&self) -> &DocMap {
+        (**self).doc_map()
+    }
+
+    #[inline]
+    fn mapped_doc_id(&self) -> i32 {
+        (**self).mapped_doc_id()
+    }
+
+    #[inline]
+    fn set_mapped_doc_id(&mut self, doc_id: i32) {
+        (**self).set_mapped_doc_id(doc_id);
+    }
+
+    #[inline(always)]
+    fn next_mapped_doc(&mut self) -> Result<i32> {
+        (**self).next_mapped_doc()
     }
 }
 

@@ -97,7 +97,7 @@ impl WKTReader {
 
     /// `shapeFactory`: `ctx.getShapeFactory()`.
     pub fn shape_factory(&self) -> Arc<dyn ShapeFactory> {
-        self.ctx().get_shape_factory()
+        Arc::clone(self.ctx().get_shape_factory())
     }
 
     /// `parse(String wktString)`.

@@ -35,7 +35,7 @@ use spatial4j::shape::spatial_relation::SpatialRelation;
 use crate::prefix::abstract_prefix_tree_query::{
     create_weight, AbstractPrefixTreeQuery, BaseTermsEnumTraverser, PrefixTreeQuery, TreeDocIdSet,
 };
-use crate::prefix::tree::cell::CellRef;
+use crate::prefix::tree::cell::{Cell, CellRef};
 use crate::prefix::tree::spatial_prefix_tree::SpatialPrefixTree;
 
 /// Equivalent to `org.apache.lucene.spatial.prefix.ContainsPrefixTreeQuery`
@@ -107,7 +107,7 @@ impl<'q> ContainsVisitor<'q> {
     /// algorithm; recursive. Returns null if finds none.
     fn visit(
         &mut self,
-        cell: &CellRef,
+        cell: &dyn Cell,
         accept_contains: Option<Rc<SmallDocSet>>,
     ) -> Result<Option<Rc<SmallDocSet>>> {
         if self.this_term.is_none() {
@@ -133,18 +133,18 @@ impl<'q> ContainsVisitor<'q> {
         let mut sub_cells = cell.get_next_level_cells(sub_cells_filter);
         while sub_cells.has_next() {
             let sub_cell = sub_cells.next();
-            if !self.seek(&sub_cell)? {
+            if !self.seek(sub_cell)? {
                 combined_sub_results = None;
             } else if sub_cell.get_level() == self.q.base.detail_level {
-                combined_sub_results = self.get_docs(&sub_cell, accept_contains.as_deref())?;
+                combined_sub_results = self.get_docs(sub_cell, accept_contains.as_deref())?;
             } else if !self.q.multi_overlapping_indexed_shapes
                 && sub_cell.get_shape_rel() == Some(SpatialRelation::Within)
             {
-                combined_sub_results = self.get_leaf_docs(&sub_cell, accept_contains.as_deref())?;
+                combined_sub_results = self.get_leaf_docs(sub_cell, accept_contains.as_deref())?;
             } else {
                 // OR the leaf docs with all child results
-                let leaf_docs = self.get_leaf_docs(&sub_cell, accept_contains.as_deref())?;
-                let sub_docs = self.visit(&sub_cell, accept_contains.clone())?; // recursion
+                let leaf_docs = self.get_leaf_docs(sub_cell, accept_contains.as_deref())?;
+                let sub_docs = self.visit(sub_cell, accept_contains.clone())?; // recursion
                 combined_sub_results = Self::union(leaf_docs, sub_docs);
             }
 
@@ -158,11 +158,11 @@ impl<'q> ContainsVisitor<'q> {
     }
 
     /// `seek(Cell cell)`.
-    fn seek(&mut self, cell: &CellRef) -> Result<bool> {
+    fn seek(&mut self, cell: &dyn Cell) -> Result<bool> {
         if self.this_term.is_none() {
             return Ok(false);
         }
-        let compare = self.indexed_cell().compare_to_no_leaf(&**cell);
+        let compare = self.indexed_cell().compare_to_no_leaf(cell);
         if compare > 0 {
             Ok(false) // leap-frog effect
         } else if compare == 0 {
@@ -182,8 +182,7 @@ impl<'q> ContainsVisitor<'q> {
             if seek_status == SeekStatus::FOUND {
                 return Ok(true);
             }
-            Ok(self.indexed_cell().is_leaf()
-                && self.indexed_cell().compare_to_no_leaf(&**cell) == 0)
+            Ok(self.indexed_cell().is_leaf() && self.indexed_cell().compare_to_no_leaf(cell) == 0)
         }
     }
 
@@ -191,10 +190,10 @@ impl<'q> ContainsVisitor<'q> {
     /// this cell.
     fn get_docs(
         &mut self,
-        cell: &CellRef,
+        cell: &dyn Cell,
         accept_contains: Option<&SmallDocSet>,
     ) -> Result<Option<Rc<SmallDocSet>>> {
-        debug_assert_eq!(self.indexed_cell().compare_to_no_leaf(&**cell), 0);
+        debug_assert_eq!(self.indexed_cell().compare_to_no_leaf(cell), 0);
         // called when we've reached detailLevel.
         if self.indexed_cell().is_leaf() {
             // only a leaf
@@ -207,8 +206,7 @@ impl<'q> ContainsVisitor<'q> {
                 return Ok(docs_at_prefix);
             }
             // collect leaf too
-            if self.indexed_cell().is_leaf() && self.indexed_cell().compare_to_no_leaf(&**cell) == 0
-            {
+            if self.indexed_cell().is_leaf() && self.indexed_cell().compare_to_no_leaf(cell) == 0 {
                 let docs_at_leaf = self.collect_docs(accept_contains)?;
                 self.next_term()?;
                 Ok(Self::union(docs_at_prefix, docs_at_leaf))
@@ -222,10 +220,10 @@ impl<'q> ContainsVisitor<'q> {
     /// of the given cell, `None` if there aren't any.
     fn get_leaf_docs(
         &mut self,
-        cell: &CellRef,
+        cell: &dyn Cell,
         accept_contains: Option<&SmallDocSet>,
     ) -> Result<Option<Rc<SmallDocSet>>> {
-        debug_assert_eq!(self.indexed_cell().compare_to_no_leaf(&**cell), 0);
+        debug_assert_eq!(self.indexed_cell().compare_to_no_leaf(cell), 0);
         // Advance past prefix if we're at a prefix; return null if no leaf
         if !self.indexed_cell().is_leaf()
             && (!self.next_term()?
@@ -479,7 +477,7 @@ impl PrefixTreeQuery for ContainsPrefixTreeQuery {
     fn get_doc_id_set(&self, context: &LeafReaderContext) -> Result<Option<TreeDocIdSet>> {
         let mut visitor = ContainsVisitor::new(self, context)?;
         let world = self.base.grid.get_world_cell();
-        let result = visitor.visit(&world, None)?;
+        let result = visitor.visit(&*world, None)?;
         Ok(result
             .map(|set| TreeDocIdSet::Small(Rc::try_unwrap(set).unwrap_or_else(|rc| (*rc).clone()))))
     }

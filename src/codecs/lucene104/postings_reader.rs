@@ -12,6 +12,7 @@ use crate::codecs::codec_util::{
     check_footer, check_footer_with_prior, check_index_header, checksum_entire_file,
     retrieve_checksum_expected_length,
 };
+use crate::codecs::compressing::MappedDataInput;
 use crate::codecs::lucene104::{
     for_util::{ForUtil, BLOCK_SIZE as FOR_BLOCK_SIZE},
     p_for_util::PForUtil,
@@ -19,7 +20,7 @@ use crate::codecs::lucene104::{
         DOC_CODEC, LEVEL1_NUM_DOCS, META_CODEC, PAY_CODEC, POS_CODEC, TERMS_CODEC, VERSION_CURRENT,
         VERSION_START,
     },
-    postings_util::read_v_int_block,
+    postings_util::{read_v_int_block, read_v_int_block_mapped},
 };
 use crate::codecs::postings::{ImpactsEnum, PostingsEnum, PostingsReaderBase};
 use crate::codecs::state::SegmentReadState;
@@ -59,7 +60,8 @@ static VECTORIZATION_PROVIDER: std::sync::LazyLock<
 
 /// `Lucene104PostingsReader.readVInt15`; package-private in Java, `pub` for
 /// the core tests.
-pub fn read_v_int15(in_: &mut dyn DataInput) -> Result<i32> {
+#[inline(always)]
+pub fn read_v_int15<I: DataInput + ?Sized>(in_: &mut I) -> Result<i32> {
     let s = in_.read_short()? as i32;
     if s >= 0 {
         Ok(s)
@@ -70,7 +72,8 @@ pub fn read_v_int15(in_: &mut dyn DataInput) -> Result<i32> {
 
 /// `Lucene104PostingsReader.readVLong15`; package-private in Java, `pub` for
 /// the core tests.
-pub fn read_v_long15(in_: &mut dyn DataInput) -> Result<i64> {
+#[inline(always)]
+pub fn read_v_long15<I: DataInput + ?Sized>(in_: &mut I) -> Result<i64> {
     let s = in_.read_short()? as i64;
     if s >= 0 {
         Ok(s)
@@ -141,33 +144,62 @@ pub fn read_impacts(
     Ok(())
 }
 
+/// `FixedBitSet.nextSetBit(int)` (`FixedBitSet.java:354-358, 413-434`): the
+/// first word is tested before any loop, as Java's `nextSetBitInRange`
+/// does; `None` stands for `NO_MORE_DOCS`.
+///
+/// Java asserts `0 <= from_index < numBits`; out of that range this answers
+/// `None` instead of indexing past the words. Ghost bits are clear in every
+/// set built here, so a set bit of a word is a real bit, as Java relies on;
+/// the loop past the first word keeps the length check.
+#[inline]
 fn next_set_bit(bits: &FixedBitSet, from_index: i32) -> Option<i32> {
-    let len = bits.length() as i32;
-    if from_index >= len {
-        return None;
-    }
-    let from_index = from_index.max(0) as usize;
     let words = bits.get_bits();
-    let num_words = words.len();
-    let mut word_index = from_index >> 6;
-    if word_index >= num_words {
-        return None;
+    let start = from_index.max(0) as usize;
+    let mut i = start >> 6;
+    // PERF: `long word = bits[i] >> start; if (word != 0) return start +
+    // numberOfTrailingZeros(word);` is the hot path of every UNARY `nextDoc`.
+    let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed) >> (start & 0x3f);
+    if word != 0 {
+        let candidate = start + word.trailing_zeros() as usize;
+        return (candidate < bits.length()).then_some(candidate as i32);
     }
-    let shift = from_index & 0x3f;
-    let mut word = words[word_index].load(std::sync::atomic::Ordering::Relaxed) & (!0u64 << shift);
-    while word == 0 {
-        word_index += 1;
-        if word_index >= num_words {
-            return None;
+    loop {
+        i += 1;
+        let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed);
+        if word != 0 {
+            let candidate = (i << 6) + word.trailing_zeros() as usize;
+            return (candidate < bits.length()).then_some(candidate as i32);
         }
-        word = words[word_index].load(std::sync::atomic::Ordering::Relaxed);
     }
-    let bit_index = word.trailing_zeros() as usize;
-    let candidate = (word_index << 6) + bit_index;
-    if candidate >= bits.length() {
-        return None;
+}
+
+/// `FixedBitSet.nextSetBit(int)` as `nextDoc` calls it
+/// (`FixedBitSet.java:354-358, 413-434`): `nextSetBitInRange(index,
+/// numBits)`, which skips the bound check on the result since the ghost bits
+/// are clear. `from_index` is at least 0 (Java asserts it); a negative one
+/// reads past the words and answers `None`, where Java throws.
+///
+/// PERF (rmp #689): the per-document UNARY path without the result bound
+/// check and clamp of [`next_set_bit`], which Java's `nextSetBit` does not
+/// make either.
+#[inline(always)]
+fn next_set_bit_unbounded(bits: &FixedBitSet, from_index: i32) -> Option<i32> {
+    let words = bits.get_bits();
+    let start = from_index as u32 as usize;
+    let mut i = start >> 6;
+    // `long word = bits[i] >> start; if (word != 0) return start + numberOfTrailingZeros(word);`
+    let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed) >> (start & 0x3f);
+    if word != 0 {
+        return Some((start + word.trailing_zeros() as usize) as i32);
     }
-    Some(candidate as i32)
+    loop {
+        i += 1;
+        let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed);
+        if word != 0 {
+            return Some(((i << 6) + word.trailing_zeros() as usize) as i32);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -699,6 +731,90 @@ fn input_of(util: &mut Option<PostingDecodingUtil>) -> Result<&mut (dyn IndexInp
         .ok_or_else(LuceneError::null_pointer)
 }
 
+/// The memory-mapped bytes of a decoder's input from its file pointer to its
+/// end, as a statically dispatched [`MappedDataInput`] over the input, when
+/// the input is memory-mapped in one segment
+/// ([`PostingDecodingUtil::mapped`]) and its arena is open; `None` otherwise.
+///
+/// **Internal deviation from Lucene 10.5.0, no observable difference**
+/// (rmp #691, F22-5-5): Java reads `posIn.readVInt()` and the group varints of
+/// `docIn` through calls the JIT inlines into plain loads; here each would be
+/// a dynamic call on the boxed input. The mapped input reads the same bytes at
+/// the same positions, hands any read it cannot serve to the input itself
+/// (which then raises what Java raises), and
+/// [`finish`](MappedDataInput::finish) leaves the input where Java's reads
+/// leave it.
+#[inline]
+fn mapped_input(util: &mut PostingDecodingUtil) -> Result<Option<MappedDataInput<'_>>> {
+    #[cfg(feature = "mmap")]
+    if util.mapped.as_ref().is_some_and(|s| s.is_alive()) {
+        let fp = util.r#in.file_pointer()?;
+        return Ok(mapped_input_at(util, fp));
+    }
+    #[cfg(not(feature = "mmap"))]
+    let _ = util;
+    Ok(None)
+}
+
+/// [`mapped_input`] when the caller already holds the input's file pointer
+/// `fp` (`refillPositions` reads `posIn.getFilePointer()` to choose the tail
+/// path).
+#[inline]
+fn mapped_input_at(util: &mut PostingDecodingUtil, fp: i64) -> Option<MappedDataInput<'_>> {
+    #[cfg(feature = "mmap")]
+    if let Some(segment) = util.mapped.as_ref().filter(|s| s.is_alive()) {
+        if let Some(bytes) = usize::try_from(fp)
+            .ok()
+            .and_then(|at| segment.bytes().get(at..))
+        {
+            return Some(MappedDataInput::new(bytes, fp, util.r#in.as_mut()));
+        }
+    }
+    #[cfg(not(feature = "mmap"))]
+    let _ = (util, fp);
+    None
+}
+
+/// The fewest positions a last position block must hold for
+/// `refillLastPositionBlock` to read it through [`mapped_input_at`].
+///
+/// PERF (rmp #691, F22-5-5): a cost bound, not a format bound — both paths
+/// read the same bytes to the same values. The mapped path makes one dynamic
+/// call per block (the closing `seek`), the direct path at least one
+/// `readVInt` per position, so the mapped path only pays from two positions
+/// on; a one-position tail (short documents) is read directly.
+const MAPPED_MIN_TAIL_POSITIONS: usize = 2;
+
+/// The fewest documents a remainder doc block must hold for `refillRemainder`
+/// to read it through [`mapped_input`].
+///
+/// PERF (rmp #691, F22-5-5): a cost bound, not a format bound, as
+/// [`MAPPED_MIN_TAIL_POSITIONS`]: the mapped path makes two dynamic calls per
+/// block (`getFilePointer` and the closing `seek`), the direct path at least
+/// one read per document.
+const MAPPED_MIN_TAIL_DOCS: usize = 3;
+
+/// An input that answers `getFilePointer()`: a boxed [`IndexInput`], or a
+/// [`MappedDataInput`] over one (see [`mapped_input`]).
+trait PositionedInput: DataInput {
+    /// `getFilePointer()`.
+    fn position(&self) -> Result<i64>;
+}
+
+impl PositionedInput for dyn IndexInput + '_ {
+    #[inline]
+    fn position(&self) -> Result<i64> {
+        self.file_pointer()
+    }
+}
+
+impl PositionedInput for MappedDataInput<'_> {
+    #[inline]
+    fn position(&self) -> Result<i64> {
+        self.file_pointer()
+    }
+}
+
 /// `docInUtil`, `posInUtil` or `payInUtil` of a [`BlockPostingsEnum`]. A
 /// `null` decoder dereferenced is the JVM's `NullPointerException`.
 #[inline]
@@ -937,6 +1053,7 @@ impl BlockPostingsEnum {
     /// `Lucene104PostingsReader.this.docIn` through the inner class's
     /// enclosing instance; the reader passes it, as it passes its identity to
     /// [`can_reuse`](Self::can_reuse).
+    #[inline(always)]
     fn reset(
         &mut self,
         term_state: &BlockTermState,
@@ -1135,16 +1252,36 @@ impl BlockPostingsEnum {
             self.doc_buffer_size = 1;
             debug_assert_eq!(self.freq_fp.get(), -1);
         } else {
-            let doc_in = input_of(self.doc_in_util.get_mut())?;
+            let doc_in_util = util_of(self.doc_in_util.get_mut())?;
             let count = self.doc_count_left as usize;
-            read_v_int_block(
-                doc_in,
-                &mut self.doc_buffer,
-                self.freq_buffer.get_mut(),
-                count,
-                self.index_has_freq,
-                self.needs_freq,
-            )?;
+            // PERF (rmp #691, F22-5-5): see `mapped_input`.
+            let mapped = if count >= MAPPED_MIN_TAIL_DOCS {
+                mapped_input(doc_in_util)?
+            } else {
+                None
+            };
+            match mapped {
+                Some(mut doc_in) => {
+                    let outcome = read_v_int_block_mapped(
+                        &mut doc_in,
+                        &mut self.doc_buffer,
+                        self.freq_buffer.get_mut(),
+                        count,
+                        self.index_has_freq,
+                        self.needs_freq,
+                    );
+                    let finished = doc_in.finish();
+                    outcome.and(finished)?;
+                }
+                None => read_v_int_block(
+                    doc_in_util.r#in.as_mut(),
+                    &mut self.doc_buffer,
+                    self.freq_buffer.get_mut(),
+                    count,
+                    self.index_has_freq,
+                    self.needs_freq,
+                )?,
+            }
             prefix_sum(&mut self.doc_buffer, count, self.prev_doc_id);
             self.doc_buffer[count] = NO_MORE_DOCS;
             self.freq_fp.set(-1);
@@ -1249,40 +1386,71 @@ impl BlockPostingsEnum {
         }
 
         if self.doc_count_left >= BS_I32 {
-            let doc_in = input_of(self.doc_in_util.get_mut())?;
-            doc_in.read_v_long()?; // level0NumBytes
-            let doc_delta = read_v_int15(doc_in)?;
-            self.level0_last_doc_id += doc_delta;
-            let block_length = read_v_long15(doc_in)?;
-            self.level0_doc_end_fp = doc_in.file_pointer()? + block_length;
-
-            if self.index_has_freq {
-                let num_impact_bytes = doc_in.read_v_int()? as usize;
-                if self.needs_impacts {
-                    doc_in.read_bytes(
-                        Some(&mut self.impacts.level0_serialized_impacts),
-                        0,
-                        num_impact_bytes,
-                    )?;
-                    self.impacts.level0_serialized_impacts_length = num_impact_bytes;
-                } else {
-                    doc_in.skip_bytes(num_impact_bytes as i64)?;
+            // PERF (rmp #691, F22-5-5): the level-0 skip entry is read through
+            // the mapped bytes of `docIn` when it has them (see
+            // `mapped_input`). The decoder is lent out of `self` for the
+            // reads, which write the other fields.
+            let mut doc_in_util = self
+                .doc_in_util
+                .get_mut()
+                .take()
+                .ok_or_else(LuceneError::null_pointer)?;
+            let outcome = match mapped_input(&mut doc_in_util) {
+                Ok(Some(mut doc_in)) => {
+                    let outcome = self.read_level0_skip_entry(&mut doc_in);
+                    let finished = doc_in.finish();
+                    outcome.and(finished)
                 }
-
-                if self.index_has_pos {
-                    self.level0_pos_end_fp += doc_in.read_v_long()?;
-                    self.level0_block_pos_upto = doc_in.read_byte()? as i32;
-                    if self.index_has_offsets_or_payloads {
-                        self.level0_pay_end_fp += doc_in.read_v_long()?;
-                        self.level0_block_pay_upto = doc_in.read_v_int()?;
-                    }
-                }
-            }
+                Ok(None) => self.read_level0_skip_entry(doc_in_util.r#in.as_mut()),
+                Err(error) => Err(error),
+            };
+            *self.doc_in_util.get_mut() = Some(doc_in_util);
+            outcome?;
             self.refill_full_block()
         } else {
             self.level0_last_doc_id = NO_MORE_DOCS;
             self.refill_remainder()
         }
+    }
+
+    /// The level-0 skip entry `doMoveToNextLevel0Block` reads from `docIn`
+    /// (`Lucene104PostingsReader.java:743-777`), over any input. Out of line:
+    /// one call per level-0 block, each read inside it static for the mapped
+    /// input.
+    #[inline(never)]
+    fn read_level0_skip_entry<I: PositionedInput + ?Sized>(
+        &mut self,
+        doc_in: &mut I,
+    ) -> Result<()> {
+        doc_in.read_v_long()?; // level0NumBytes
+        let doc_delta = read_v_int15(doc_in)?;
+        self.level0_last_doc_id += doc_delta;
+        let block_length = read_v_long15(doc_in)?;
+        self.level0_doc_end_fp = doc_in.position()? + block_length;
+
+        if self.index_has_freq {
+            let num_impact_bytes = doc_in.read_v_int()? as usize;
+            if self.needs_impacts {
+                doc_in.read_bytes(
+                    Some(&mut self.impacts.level0_serialized_impacts),
+                    0,
+                    num_impact_bytes,
+                )?;
+                self.impacts.level0_serialized_impacts_length = num_impact_bytes;
+            } else {
+                doc_in.skip_bytes(num_impact_bytes as i64)?;
+            }
+
+            if self.index_has_pos {
+                self.level0_pos_end_fp += doc_in.read_v_long()?;
+                self.level0_block_pos_upto = doc_in.read_byte()? as i32;
+                if self.index_has_offsets_or_payloads {
+                    self.level0_pay_end_fp += doc_in.read_v_long()?;
+                    self.level0_block_pay_upto = doc_in.read_v_int()?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn move_to_next_level0_block(&mut self) -> Result<()> {
@@ -1296,11 +1464,22 @@ impl BlockPostingsEnum {
             // (`Lucene104PostingsReader.java:780-786`): skip the rest of the
             // level-0 skip data in one seek.
             let doc_delta = {
-                let doc_in = input_of(self.doc_in_util.get_mut())?;
-                let level0_num_bytes = doc_in.read_v_long()?;
-                let level0_end = doc_in.file_pointer()? + level0_num_bytes;
-                let doc_delta = read_v_int15(&mut *doc_in)?;
-                doc_in.seek(level0_end)?;
+                let doc_in_util = util_of(self.doc_in_util.get_mut())?;
+                // PERF (rmp #691, F22-5-5): see `mapped_input`.
+                let (doc_delta, level0_end) = match mapped_input(doc_in_util)? {
+                    Some(mut doc_in) => {
+                        let level0_num_bytes = doc_in.read_v_long()?;
+                        let level0_end = doc_in.file_pointer()? + level0_num_bytes;
+                        (read_v_int15(&mut doc_in)?, level0_end)
+                    }
+                    None => {
+                        let doc_in = doc_in_util.r#in.as_mut();
+                        let level0_num_bytes = doc_in.read_v_long()?;
+                        let level0_end = doc_in.file_pointer()? + level0_num_bytes;
+                        (read_v_int15(doc_in)?, level0_end)
+                    }
+                };
+                doc_in_util.r#in.seek(level0_end)?;
                 doc_delta
             };
             self.level0_last_doc_id += doc_delta;
@@ -1496,12 +1675,49 @@ impl BlockPostingsEnum {
         Ok(())
     }
 
-    fn refill_last_position_block(&mut self) -> Result<()> {
+    /// `refillLastPositionBlock()`; `fp` is `posIn.getFilePointer()`, which
+    /// [`refill_positions`](Self::refill_positions) has just read.
+    fn refill_last_position_block(&mut self, fp: i64) -> Result<()> {
         let count = (self.total_term_freq % BS_I32 as i64) as usize;
+        self.payload_byte_upto = 0;
+        // PERF (rmp #691, F22-5-5): the tail is read through the mapped bytes
+        // of `posIn` when it has them (see `mapped_input`). The decoder is
+        // lent out of `self` for the loop, which writes the other fields.
+        let mut pos_in_util = self
+            .pos_in_util
+            .take()
+            .ok_or_else(LuceneError::null_pointer)?;
+        let mapped = if count >= MAPPED_MIN_TAIL_POSITIONS {
+            mapped_input_at(&mut pos_in_util, fp)
+        } else {
+            None
+        };
+        let outcome = match mapped {
+            Some(mut pos_in) => {
+                let outcome = self.read_last_position_block(&mut pos_in, count);
+                let finished = pos_in.finish();
+                outcome.and(finished)
+            }
+            None => self.read_last_position_block(pos_in_util.r#in.as_mut(), count),
+        };
+        self.pos_in_util = Some(pos_in_util);
+        outcome?;
+        self.payload_byte_upto = 0;
+        Ok(())
+    }
+
+    /// The loop of `refillLastPositionBlock`
+    /// (`Lucene104PostingsReader.java:1178-1215`) over `posIn`. Out of line:
+    /// one call per tail block, each read inside it static for the mapped
+    /// input.
+    #[inline(never)]
+    fn read_last_position_block<I: DataInput + ?Sized>(
+        &mut self,
+        pos_in: &mut I,
+        count: usize,
+    ) -> Result<()> {
         let mut payload_length = 0i32;
         let mut offset_length = 0i32;
-        self.payload_byte_upto = 0;
-        let pos_in = input_of(&mut self.pos_in_util)?;
         for i in 0..count {
             let code = pos_in.read_v_int()?;
             if self.index_has_payloads {
@@ -1545,7 +1761,6 @@ impl BlockPostingsEnum {
                 }
             }
         }
-        self.payload_byte_upto = 0;
         Ok(())
     }
 
@@ -1596,7 +1811,7 @@ impl BlockPostingsEnum {
     fn refill_positions(&mut self) -> Result<()> {
         let fp = input_of(&mut self.pos_in_util)?.file_pointer()?;
         if fp == self.last_pos_block_fp {
-            self.refill_last_position_block()
+            self.refill_last_position_block(fp)
         } else {
             self.pfor_util.as_mut().unwrap().decode(
                 util_of(&mut self.pos_in_util)?,
@@ -1703,25 +1918,19 @@ impl BlockPostingsEnum {
     }
 }
 
-impl DocIdSetIterator for BlockPostingsEnum {
-    /// The class identity `ScorerUtil.likelyImpactsEnum` compares with
-    /// `Lucene104PostingsFormat.getImpactsEnumImpl()` (`ScorerUtil.java:70`).
-    fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
-        Some(self)
-    }
-
-    fn doc_id(&self) -> i32 {
-        self.doc
-    }
-
-    fn next_doc(&mut self) -> Result<i32> {
+impl BlockPostingsEnum {
+    /// The block-boundary branch of `nextDoc`
+    /// (`Lucene104PostingsReader.java:901-908`), out of line.
+    /// The body of `nextDoc` (`Lucene104PostingsReader.java:900-923`),
+    /// forced inline into the one loop that calls it per document through
+    /// the concrete type (`TermScorer::next_doc_in_window`), as Java's JIT
+    /// inlines the monomorphic call; the block refill stays out of line.
+    /// Other callers keep `next_doc`, whose own inlining is left to the
+    /// compiler (forcing it everywhere cost the phrase matchers 3 % cycles).
+    #[inline(always)]
+    pub(crate) fn next_doc_inlined(&mut self) -> Result<i32> {
         if self.doc == self.level0_last_doc_id || self.needs_refilling {
-            if self.needs_refilling {
-                self.refill_docs()?;
-                self.needs_refilling = false;
-            } else {
-                self.move_to_next_level0_block()?;
-            }
+            self.next_doc_refill()?;
         }
 
         match self.encoding {
@@ -1732,7 +1941,8 @@ impl DocIdSetIterator for BlockPostingsEnum {
                 // Java only asserts that the bit set has a next document
                 // (`Lucene104PostingsReader.java:916`); without assertions it
                 // adds `NO_MORE_DOCS` to the base, as here.
-                let next = next_set_bit(&self.doc_bit_set, self.doc - self.doc_bit_set_base + 1);
+                let next =
+                    next_set_bit_unbounded(&self.doc_bit_set, self.doc - self.doc_bit_set_base + 1);
                 debug_assert!(next.is_some());
                 let next = next.unwrap_or(NO_MORE_DOCS);
                 self.doc = self.doc_bit_set_base.wrapping_add(next);
@@ -1743,13 +1953,41 @@ impl DocIdSetIterator for BlockPostingsEnum {
         Ok(self.doc)
     }
 
-    fn advance(&mut self, target: i32) -> Result<i32> {
-        if target > self.level0_last_doc_id || self.needs_refilling {
-            if target > self.level0_last_doc_id {
-                self.do_advance_shallow(target)?;
-            }
+    #[cold]
+    #[inline(never)]
+    fn next_doc_refill(&mut self) -> Result<()> {
+        if self.needs_refilling {
             self.refill_docs()?;
             self.needs_refilling = false;
+        } else {
+            self.move_to_next_level0_block()?;
+        }
+        Ok(())
+    }
+
+    /// The block-boundary branch of `advance`
+    /// (`Lucene104PostingsReader.java:927-934`), out of line.
+    #[cold]
+    #[inline(never)]
+    fn advance_refill(&mut self, target: i32) -> Result<()> {
+        if target > self.level0_last_doc_id {
+            self.do_advance_shallow(target)?;
+        }
+        self.refill_docs()?;
+        self.needs_refilling = false;
+        Ok(())
+    }
+
+    /// The body of `advance` (`Lucene104PostingsReader.java:926-968`),
+    /// forced inline into the conjunction loop that calls it per document
+    /// through the concrete type (`TermScorer::advance_static`), as Java's
+    /// JIT inlines the monomorphic call; the block refill stays out of line
+    /// (`advance_refill`). Other callers go through
+    /// [`DocIdSetIterator::advance`], which calls this.
+    #[inline(always)]
+    pub(crate) fn advance_inlined(&mut self, target: i32) -> Result<i32> {
+        if target > self.level0_last_doc_id || self.needs_refilling {
+            self.advance_refill(target)?;
         }
 
         match self.encoding {
@@ -1785,6 +2023,27 @@ impl DocIdSetIterator for BlockPostingsEnum {
         }
 
         Ok(self.doc)
+    }
+}
+
+impl DocIdSetIterator for BlockPostingsEnum {
+    /// The class identity `ScorerUtil.likelyImpactsEnum` compares with
+    /// `Lucene104PostingsFormat.getImpactsEnumImpl()` (`ScorerUtil.java:70`).
+    fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn doc_id(&self) -> i32 {
+        self.doc
+    }
+
+    #[inline]
+    fn next_doc(&mut self) -> Result<i32> {
+        self.next_doc_inlined()
+    }
+
+    fn advance(&mut self, target: i32) -> Result<i32> {
+        self.advance_inlined(target)
     }
 
     fn cost(&self) -> i64 {
@@ -2520,6 +2779,129 @@ mod tests {
 
         assert_eq!(it.next_doc().unwrap(), NO_MORE_DOCS);
         reader.close().expect("close succeeds");
+    }
+
+    /// rmp #691 (F22-5-5): over memory-mapped files the enum reads its
+    /// position tails, doc remainders (group varints) and level-0 skip
+    /// entries through the mapped bytes ([`mapped_input`]); every document,
+    /// frequency, position, offset and payload, and every `advance` target,
+    /// equals what the same postings read from heap files give, on both
+    /// sides of the cost bounds ([`MAPPED_MIN_TAIL_POSITIONS`],
+    /// [`MAPPED_MIN_TAIL_DOCS`]) and on the docs-and-freqs skip path.
+    #[cfg(feature = "mmap")]
+    #[test]
+    fn mapped_reads_match_heap_reads() {
+        use crate::store::mmap::MMapDirectory;
+        const PAYLOADS: [&[u8]; 3] = [b"a", b"payload", b"xyz"];
+        let field_infos = field_infos_with_positions();
+        let field_info = field_infos.field_info("body").unwrap();
+        // (documents, frequency cycle): 300 docs = two full blocks, two
+        // level-0 entries and a 44-doc remainder; 2 docs = a remainder under
+        // the bound; 130 / 129 docs of frequency one = position tails of two
+        // and of one position, with remainders of two and one doc.
+        let shapes: [(i32, &[i32]); 4] = [
+            (300, &[1, 2, 3, 1, 4]),
+            (2, &[1, 3]),
+            (130, &[1]),
+            (129, &[1]),
+        ];
+        for (num_docs, freq_cycle) in shapes {
+            let docs: Vec<i32> = (0..num_docs).map(|d| d * 3 + d % 2).collect();
+            let freqs: Vec<i32> = (0..num_docs as usize)
+                .map(|d| freq_cycle[d % freq_cycle.len()])
+                .collect();
+            let positions: TestPositions = freqs
+                .iter()
+                .enumerate()
+                .map(|(d, &f)| {
+                    (0..f)
+                        .map(|p| {
+                            let payload = ((d as i32 + p) % 4 != 0)
+                                .then(|| PAYLOADS[(d + p as usize) % PAYLOADS.len()]);
+                            (
+                                p * 3 + d as i32 % 5,
+                                payload,
+                                p * 10,
+                                p * 10 + 1 + d as i32 % 7,
+                            )
+                        })
+                        .collect()
+                })
+                .collect();
+            let postings = TestPostingsEnum::new(docs.clone(), freqs, positions);
+
+            let temp = tempfile::TempDir::new().unwrap();
+            let mapped_dir: Arc<dyn Directory> =
+                Arc::new(MMapDirectory::open(temp.path().canonicalize().unwrap()).unwrap());
+            let heap_dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
+            let (mapped, mapped_state) =
+                write_term_and_open_reader(&mapped_dir, &field_infos, field_info, &postings)
+                    .unwrap();
+            let (heap, heap_state) =
+                write_term_and_open_reader(&heap_dir, &field_infos, field_info, &postings).unwrap();
+
+            let trace = |reader: &Lucene104PostingsReader,
+                         state: &BlockTermState,
+                         flags: i32,
+                         targets: Option<&[i32]>,
+                         expect_mapped: bool|
+             -> Vec<String> {
+                let mut it = reader.postings(field_info, state, None, flags).unwrap();
+                let mut out = Vec::new();
+                let mut next_target = targets.map(|t| t.iter());
+                loop {
+                    let doc = match next_target.as_mut() {
+                        Some(t) => match t.next() {
+                            Some(&target) => it.advance(target).unwrap(),
+                            None => break,
+                        },
+                        None => it.next_doc().unwrap(),
+                    };
+                    if doc == NO_MORE_DOCS {
+                        break;
+                    }
+                    let freq = it.freq().unwrap();
+                    out.push(format!("doc {doc} freq {freq}"));
+                    if flags == crate::index::POSTINGS_ENUM_ALL {
+                        for _ in 0..freq {
+                            let pos = it.next_position().unwrap();
+                            out.push(format!(
+                                "  pos {pos} {}..{} {:?}",
+                                it.start_offset(),
+                                it.end_offset(),
+                                it.get_payload().unwrap()
+                            ));
+                        }
+                    }
+                }
+                // Positive control: the mapped bytes are there exactly for
+                // the memory-mapped files.
+                let e = it
+                    .as_any_mut()
+                    .and_then(|a| a.downcast_mut::<BlockPostingsEnum>())
+                    .unwrap();
+                if let Some(util) = e.pos_in_util.as_ref() {
+                    assert_eq!(util.mapped.is_some(), expect_mapped);
+                }
+                if let Some(util) = e.doc_in_util.get_mut().as_ref() {
+                    assert_eq!(util.mapped.is_some(), expect_mapped);
+                }
+                out
+            };
+            let targets: Vec<i32> = docs.iter().step_by(37).map(|d| d + 1).collect();
+            for (flags, t) in [
+                (crate::index::POSTINGS_ENUM_ALL, None),
+                (crate::index::POSTINGS_ENUM_FREQS, None),
+                (crate::index::POSTINGS_ENUM_ALL, Some(targets.as_slice())),
+            ] {
+                let m = trace(&mapped, &mapped_state, flags, t, true);
+                let h = trace(&heap, &heap_state, flags, t, false);
+                assert!(!m.is_empty(), "{num_docs} {flags}");
+                assert_eq!(m, h, "{num_docs} docs, flags {flags}, targets {t:?}");
+            }
+            mapped.close().unwrap();
+            heap.close().unwrap();
+        }
     }
 
     #[test]

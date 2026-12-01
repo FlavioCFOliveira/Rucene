@@ -27,7 +27,6 @@ use rucene::analysis::{
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::AttributeSource;
 
-use crate::jdk::character::{chars_to_utf16_into, utf16_to_term_chars_into};
 use crate::spi::snowball_stemmer_classes;
 use crate::tartarus::snowball::snowball_program::SnowballProgram;
 use crate::tartarus::snowball::snowball_stemmer::SnowballStemmer;
@@ -41,11 +40,9 @@ pub struct SnowballFilterLogic {
     term_att: AttributeHandle<dyn CharTermAttribute>,
     /// `private final KeywordAttribute keywordAttr = addAttribute(KeywordAttribute.class)`.
     keyword_attr: AttributeHandle<dyn KeywordAttribute>,
-    /// PERF: the UTF-16 buffer handed to the stemmer and taken back after
-    /// each token, and the stem's term `char`s: buffers reused across tokens
-    /// for the port-only conversions (rmp #679).
+    /// The buffer handed to the stemmer and taken back after each token,
+    /// reused across tokens.
     units: Vec<u16>,
-    chars: Vec<char>,
 }
 
 impl TokenFilterLogic for SnowballFilterLogic {
@@ -57,11 +54,9 @@ impl TokenFilterLogic for SnowballFilterLogic {
     /// to the stemmer (`setCurrent(termBuffer, length)`), which edits it in
     /// place, and copies the stemmer's buffer back only when the stemmer
     /// replaced it with a longer one; otherwise it just sets the new length.
-    /// `rucene`'s term buffer holds `char`s (see `CharTermAttribute`), not
-    /// UTF-16 units, so the stemmer works on the term's UTF-16 units and
-    /// the result is always copied back: the term is the same. A lone
-    /// surrogate the stemmer leaves (by deleting one unit of a surrogate
-    /// pair) becomes U+FFFD, the core's replacement for a lone surrogate.
+    /// The stemmer owns its buffer here (no shared array in Rust), so the
+    /// term's units are copied into it and the result is always copied back:
+    /// the term is the same.
     fn increment_token(
         &mut self,
         _source: &mut AttributeSource,
@@ -73,12 +68,7 @@ impl TokenFilterLogic for SnowballFilterLogic {
             let is_keyword = self.keyword_attr.borrow().is_keyword();
             if !is_keyword {
                 let mut term_att = self.term_att.borrow_mut();
-                stem_term(
-                    &mut *self.stemmer,
-                    &mut self.units,
-                    &mut self.chars,
-                    &mut *term_att,
-                );
+                stem_term(&mut *self.stemmer, &mut self.units, &mut *term_att);
             }
             Ok(true)
         } else {
@@ -94,19 +84,21 @@ impl TokenFilterLogic for SnowballFilterLogic {
 fn stem_term<A: CharTermAttribute + ?Sized>(
     stemmer: &mut dyn SnowballStemmer,
     units: &mut Vec<u16>,
-    chars: &mut Vec<char>,
     term_att: &mut A,
 ) {
+    // `stemmer.setCurrent(termAtt.buffer(), termAtt.length())`: Java hands
+    // the term's array to the stemmer; the stemmer owns its buffer here, so
+    // the term's units are copied into it.
     let mut term_buffer = std::mem::take(units);
-    chars_to_utf16_into(&term_att.buffer()[..term_att.length()], &mut term_buffer);
+    term_buffer.clear();
+    term_buffer.extend_from_slice(&term_att.buffer()[..term_att.length()]);
     let length = term_buffer.len() as i32;
     AsMut::<SnowballProgram>::as_mut(stemmer).set_current_buffer(term_buffer, length);
     stemmer.stem();
     let program = AsRef::<SnowballProgram>::as_ref(stemmer);
     let final_term = program.get_current_buffer();
     let new_length = program.get_current_buffer_length() as usize;
-    utf16_to_term_chars_into(&final_term[..new_length], chars);
-    term_att.copy_buffer(chars, 0, chars.len());
+    term_att.copy_buffer(final_term, 0, new_length);
     // The stemmer's buffer (the one handed over, or its longer replacement)
     // is kept for the next token.
     *units = AsMut::<SnowballProgram>::as_mut(stemmer).take_current_buffer();
@@ -119,7 +111,6 @@ fn stem_term<A: CharTermAttribute + ?Sized>(
 pub struct OwnedSnowballFilter {
     stemmer: Box<dyn SnowballStemmer>,
     units: Vec<u16>,
-    chars: Vec<char>,
 }
 
 impl OwnedSnowballFilter {
@@ -128,7 +119,6 @@ impl OwnedSnowballFilter {
         Self {
             stemmer,
             units: Vec::new(),
-            chars: Vec::new(),
         }
     }
 }
@@ -144,12 +134,7 @@ impl rucene::analysis::owned::OwnedTokenFilter for OwnedSnowballFilter {
             return Ok(false);
         }
         if !attrs.is_keyword() {
-            stem_term(
-                &mut *self.stemmer,
-                &mut self.units,
-                &mut self.chars,
-                &mut *attrs.term,
-            );
+            stem_term(&mut *self.stemmer, &mut self.units, &mut *attrs.term);
         }
         Ok(true)
     }
@@ -195,7 +180,6 @@ pub fn new_snowball_filter(
             term_att,
             keyword_attr,
             units: Vec::new(),
-            chars: Vec::new(),
         })
     })
 }

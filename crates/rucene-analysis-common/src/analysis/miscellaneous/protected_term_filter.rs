@@ -24,7 +24,6 @@ use rucene::util::attribute::AttributeSource;
 use super::conditional_token_filter::{
     new_conditional_token_filter, ConditionalTokenFilter, ConditionalTokenFilterLogic,
 };
-use crate::jdk::character::chars_to_utf16;
 
 /// The `shouldFilter()` of [`ProtectedTermFilter`].
 #[derive(Debug)]
@@ -48,8 +47,7 @@ impl ConditionalTokenFilterLogic for ProtectedTermFilterLogic {
         let term_att = source
             .get_attribute_interface::<dyn CharTermAttribute>()
             .expect("INVARIANT: the constructor added the CharTermAttribute");
-        let units = chars_to_utf16(&term_att.buffer()[..term_att.length()]);
-        let b = protected_terms.contains_chars(Some(&units), 0, units.len());
+        let b = protected_terms.contains_chars(Some(term_att.buffer()), 0, term_att.length());
         Ok(!b)
     }
 }

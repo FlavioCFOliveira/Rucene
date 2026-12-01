@@ -22,8 +22,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rucene::document::{
-    BinaryDocValuesField, Document, SortedNumericDocValuesField, SortedSetDocValuesField, Store,
-    StringField,
+    BinaryDocValuesField, Document, FieldName, SortedNumericDocValuesField,
+    SortedSetDocValuesField, Store, StringField,
 };
 use rucene::error::{LuceneError, Result};
 use rucene::index::IndexableField;
@@ -474,6 +474,9 @@ impl FacetsConfig {
         doc: &mut Document,
     ) -> Result<()> {
         for (index_field_name, fields) in by_field.iter() {
+            // PERF (rmp #689, F9-2): one shared name for every field added
+            // under this index field, as Java passes one `String`.
+            let name = FieldName::from(Arc::<str>::from(index_field_name.as_str()));
             let mut ordinals: Vec<i32> = Vec::new();
             for field in fields {
                 let facet_field = field
@@ -481,7 +484,18 @@ impl FacetsConfig {
                     .and_then(|a| a.downcast_ref::<FacetField>())
                     .expect("INVARIANT: collated as a FacetField");
                 let dim_config = self.get_dim_config(&facet_field.dim);
-                if facet_field.path.len() > 1 && !dim_config.hierarchical() {
+                // PERF (rmp #689, F9-2): the four plain fields Java reads
+                // (`FacetsConfig.java:371,386,396`), read under one lock.
+                let (hierarchical, multi_valued, require_dim_count, drill_down_terms_indexing) = {
+                    let f = dim_config.fields();
+                    (
+                        f.hierarchical,
+                        f.multi_valued,
+                        f.require_dim_count,
+                        f.drill_down_terms_indexing,
+                    )
+                };
+                if facet_field.path.len() > 1 && !hierarchical {
                     return Err(LuceneError::illegal_argument(format!(
                         "dimension \"{}\" is not hierarchical yet has {} components",
                         facet_field.dim,
@@ -496,9 +510,7 @@ impl FacetsConfig {
 
                 ordinals.push(ordinal);
 
-                if dim_config.multi_valued()
-                    && (dim_config.hierarchical() || dim_config.require_dim_count())
-                {
+                if multi_valued && (hierarchical || require_dim_count) {
                     // Add all parents too:
                     let mut parent = taxo_writer.get_parent(ordinal)?;
                     while parent > 0 {
@@ -506,14 +518,19 @@ impl FacetsConfig {
                         parent = taxo_writer.get_parent(parent)?;
                     }
 
-                    if !dim_config.require_dim_count() {
+                    if !require_dim_count {
                         // Remove last (dimension) ord:
                         ordinals.pop();
                     }
                 }
 
                 // Drill down:
-                self.index_drill_down_terms(doc, index_field_name, &dim_config, &facet_label)?;
+                Self::index_drill_down_terms_named(
+                    doc,
+                    &name,
+                    drill_down_terms_indexing,
+                    &facet_label,
+                )?;
             }
 
             // Dedupe ordinals and index as SortedNumericDocValues:
@@ -521,10 +538,7 @@ impl FacetsConfig {
             let mut prev = -1;
             for &ord in &ordinals {
                 if ord > prev {
-                    doc.add(SortedNumericDocValuesField::new(
-                        index_field_name.clone(),
-                        ord as i64,
-                    ));
+                    doc.add(SortedNumericDocValuesField::new(name.clone(), ord as i64));
                     prev = ord;
                 }
             }
@@ -541,19 +555,42 @@ impl FacetsConfig {
         dim_config: &DimConfig,
         facet_label: &FacetLabel,
     ) -> Result<()> {
-        if dim_config.drill_down_terms_indexing() != DrillDownTermsIndexing::NONE {
+        let name = FieldName::from(Arc::<str>::from(index_field_name));
+        Self::index_drill_down_terms_named(
+            doc,
+            &name,
+            dim_config.drill_down_terms_indexing(),
+            facet_label,
+        )
+    }
+
+    /// The body of [`index_drill_down_terms`](Self::index_drill_down_terms),
+    /// with the dimension's `drillDownTermsIndexing` read once and the index
+    /// field name shared by every field it adds.
+    ///
+    /// PERF (rmp #689, F9-2): Java passes one `indexFieldName` reference to
+    /// each `StringField` and reads the plain `drillDownTermsIndexing` field
+    /// (`FacetsConfig.java:419-447`); the port copied the name per field and
+    /// locked the `DimConfig` per read.
+    fn index_drill_down_terms_named(
+        doc: &mut Document,
+        index_field_name: &FieldName,
+        drill_down_terms_indexing: DrillDownTermsIndexing,
+        facet_label: &FacetLabel,
+    ) -> Result<()> {
+        if drill_down_terms_indexing != DrillDownTermsIndexing::NONE {
             // index full-path drill down term
             doc.add(StringField::new(
-                index_field_name.to_string(),
+                index_field_name.clone(),
                 Self::path_to_string_len(&facet_label.components, facet_label.length)?,
                 Store::NO,
             )?);
 
-            match dim_config.drill_down_terms_indexing() {
+            match drill_down_terms_indexing {
                 DrillDownTermsIndexing::NONE | DrillDownTermsIndexing::FULL_PATH_ONLY => {}
                 DrillDownTermsIndexing::DIMENSION_AND_FULL_PATH => {
                     doc.add(StringField::new(
-                        index_field_name.to_string(),
+                        index_field_name.clone(),
                         Self::path_to_string_len(&facet_label.components, 1)?,
                         Store::NO,
                     )?);
@@ -561,7 +598,7 @@ impl FacetsConfig {
                 DrillDownTermsIndexing::ALL_PATHS_NO_DIM => {
                     for i in 2..facet_label.length {
                         doc.add(StringField::new(
-                            index_field_name.to_string(),
+                            index_field_name.clone(),
                             Self::path_to_string_len(&facet_label.components, i)?,
                             Store::NO,
                         )?);
@@ -570,7 +607,7 @@ impl FacetsConfig {
                 DrillDownTermsIndexing::ALL => {
                     for i in 1..facet_label.length {
                         doc.add(StringField::new(
-                            index_field_name.to_string(),
+                            index_field_name.clone(),
                             Self::path_to_string_len(&facet_label.components, i)?,
                             Store::NO,
                         )?);

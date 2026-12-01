@@ -172,7 +172,6 @@ impl MemoryIndexOffsetStrategy {
                 Ok(KeepWordLogic {
                     char_att: AttributeHandle::add(source)?,
                     matcher,
-                    units: Vec::new(),
                 })
             },
         )?))
@@ -184,23 +183,13 @@ impl MemoryIndexOffsetStrategy {
 struct KeepWordLogic {
     char_att: AttributeHandle<dyn CharTermAttribute>,
     matcher: Arc<dyn CharArrayMatcher>,
-    /// The term's UTF-16 units, the `char[]` Java's `CharTermAttribute`
-    /// already holds.
-    ///
-    /// PERF (rmp #680): one buffer reused for every token, instead of a
-    /// `String` and a `Vec<u16>` allocated per token.
-    units: Vec<u16>,
 }
 
 impl FilteringTokenFilterLogic for KeepWordLogic {
     fn accept(&mut self, _source: &AttributeSource) -> Result<bool> {
+        // `matcher.match(charAtt.buffer(), 0, charAtt.length())`
         let att = self.char_att.borrow();
-        self.units.clear();
-        let mut pair = [0u16; 2];
-        for &ch in &att.buffer()[..att.length()] {
-            self.units.extend_from_slice(ch.encode_utf16(&mut pair));
-        }
-        Ok(self.matcher.match_chars(&self.units, 0, self.units.len()))
+        Ok(self.matcher.match_chars(att.buffer(), 0, att.length()))
     }
 }
 

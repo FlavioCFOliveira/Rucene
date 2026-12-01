@@ -746,7 +746,7 @@ fn da_assert_equals(s: &str, left: &dyn Analyzer, right: &dyn Analyzer) -> Resul
             .attribute_source()
             .get_attribute_interface::<dyn CharTermAttribute>()
             .unwrap();
-        a.buffer()[..a.length()].iter().collect()
+        a.term_string()
     };
     let pos = |ts: &dyn TokenStream| -> i32 {
         ts.attribute_source()
@@ -1158,7 +1158,7 @@ fn ttf_test_positons(stpf: &mut dyn TokenStream) -> Result<()> {
             .unwrap();
         ttf_log(&format!(
             "Token: {}: {} - {}",
-            term.buffer()[..term.length()].iter().collect::<String>(),
+            term.term_string(),
             type_att.type_value(),
             pos_incr_att.get_position_increment()
         ));

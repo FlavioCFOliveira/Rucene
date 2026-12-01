@@ -738,37 +738,6 @@ impl BytesRefBuilder {
         self.copy_bytes(encoded, 0, encoded.len());
     }
 
-    /// Copies the UTF-8 encoding of `text` into the buffer.
-    ///
-    /// Equivalent to `BytesRefBuilder.copyChars(char[], int, int)`
-    /// (`BytesRefBuilder.java:146-149`) for a term buffer of Unicode scalar
-    /// values, the port's `char[]`: `growNoCopy(UnicodeUtil.maxUTF8Length(len))`
-    /// for the text's UTF-16 length, then the encoded bytes. The result is
-    /// the one [`copy_chars`](Self::copy_chars) gives for the same text,
-    /// without first collecting it into a `String`.
-    pub fn copy_char_array(&mut self, text: &[char]) {
-        debug_assert!(self.inner.offset == 0);
-        // PERF: an all-ASCII term (UTF-16 length = text length) is one byte
-        // per char; same buffer growth and bytes as the general path below.
-        if text.iter().all(char::is_ascii) {
-            self.grow_no_copy(UnicodeUtil::max_utf8_length(text.len()));
-            for (out, &c) in self.inner.bytes.iter_mut().zip(text) {
-                *out = c as u8;
-            }
-            self.inner.offset = 0;
-            self.inner.length = text.len();
-            return;
-        }
-        let utf16_length: usize = text.iter().map(|c| c.len_utf16()).sum();
-        self.grow_no_copy(UnicodeUtil::max_utf8_length(utf16_length));
-        let mut length = 0;
-        for c in text {
-            length += c.encode_utf8(&mut self.inner.bytes[length..]).len();
-        }
-        self.inner.offset = 0;
-        self.inner.length = length;
-    }
-
     /// Copies the UTF-8 encoding of the UTF-16 units
     /// `text[offset..offset + length]` into the buffer.
     ///
@@ -1447,18 +1416,20 @@ impl GroupVIntUtil {
 
     /// Reads a single group of four varints from a [`DataInput`].
     ///
-    /// Equivalent to `GroupVIntUtil.readGroupVInt(DataInput, int[], int)`.
+    /// Equivalent to the fall-through path of
+    /// `GroupVIntUtil.readGroupVInt(DataInput, int[], int)`
+    /// (`GroupVIntUtil.java:92-96`).
     ///
-    /// Divergence: Lucene first tests, with `instanceof`, whether the input is
-    /// both a `RandomAccessInput` and an `IndexInput` and, when it is and four
-    /// whole ints remain, decodes the group branch-lessly through absolute
-    /// reads followed by a single `seek`. Rust has no `instanceof` over a
-    /// `&mut dyn DataInput`, so this port always takes Lucene's own
-    /// fall-through path. That path decodes the identical bytes to the
-    /// identical values — the branch-less form is a speed optimisation, not a
-    /// different encoding — so only the speed of this call differs, never its
-    /// result. See `GroupVIntUtil.java` lines 65-96 in Apache Lucene Core
-    /// 10.5.0.
+    /// Lucene first tests, with `instanceof`, whether the input is both a
+    /// `RandomAccessInput` and an `IndexInput` and, when it is and four whole
+    /// ints remain, decodes the group branch-lessly through absolute reads
+    /// followed by a single `seek` (`GroupVIntUtil.java:75-90`). That path is
+    /// `read_group_vint_absolute`, which the postings reader takes over the
+    /// mapped bytes of its memory-mapped inputs. **Divergence from Lucene 10.5.0, declared:** an input reached
+    /// only as a `&mut dyn DataInput` cannot be asked `instanceof`, so it
+    /// always takes this fall-through path. Both paths decode the identical
+    /// bytes to the identical values and leave the input at the same
+    /// position, so only the speed of the call differs, never its result.
     ///
     /// # Errors
     ///
@@ -1480,6 +1451,43 @@ impl GroupVIntUtil {
         dst[offset + 2] = Self::read_int_in_group_input(input, n3_minus1)?;
         dst[offset + 3] = Self::read_int_in_group_input(input, n4_minus1)?;
         Ok(())
+    }
+
+    /// The branch-less path of `GroupVIntUtil.readGroupVInt(DataInput, int[],
+    /// int)` (`GroupVIntUtil.java:75-90`): decodes the group whose `flag` was
+    /// read just before `pos` from `bytes`, the input's bytes from position
+    /// zero to its end, with one absolute little-endian `readInt` per value
+    /// masked to its length, and returns the position after the group (Java's
+    /// `iin.seek(pos)`).
+    ///
+    /// The caller has checked `bytes.len() - pos >= 4 * Integer.BYTES`, Java's
+    /// `iin.length() - pos >= 4 * Integer.BYTES`.
+    #[inline(always)]
+    pub(crate) fn read_group_vint_absolute(
+        bytes: &[u8],
+        mut pos: usize,
+        flag: u8,
+        dst: &mut [i32],
+        offset: usize,
+    ) -> usize {
+        const INT_MASKS: [u32; 4] = [0xFF, 0xFFFF, 0xFF_FFFF, !0];
+        let flag = flag as usize;
+        let n = [
+            flag >> 6,
+            (flag >> 4) & 0x03,
+            (flag >> 2) & 0x03,
+            flag & 0x03,
+        ];
+        let dst = &mut dst[offset..offset + 4];
+        for (d, n_minus1) in dst.iter_mut().zip(n) {
+            let word = bytes
+                .get(pos..pos + 4)
+                .and_then(|w| <[u8; 4]>::try_from(w).ok())
+                .map_or(0, u32::from_le_bytes);
+            *d = (word & INT_MASKS[n_minus1]) as i32;
+            pos += 1 + n_minus1;
+        }
+        pos
     }
 
     /// Reads all the group varints of `dst[0..limit]` into an `i64` array.
@@ -2132,7 +2140,7 @@ impl ArrayUtil {
     /// out-of-range radix, an empty slice, a non-digit character, or a value that
     /// does not fit in an `i32`.
     pub fn parse_int_radix(
-        chars: &[char],
+        chars: &[u16],
         mut offset: usize,
         mut len: usize,
         radix: u32,
@@ -2146,7 +2154,7 @@ impl ArrayUtil {
             return Err(number_format_exception(Some("chars length is 0")));
         }
         let mut i = 0usize;
-        let negative = chars[offset] == '-';
+        let negative = chars[offset] == u16::from(b'-');
         if negative {
             i += 1;
             if i == len {
@@ -2167,7 +2175,7 @@ impl ArrayUtil {
     /// # Errors
     ///
     /// As [`parse_int_radix`](Self::parse_int_radix).
-    pub fn parse_int(chars: &[char], offset: usize, len: usize) -> Result<i32, LuceneError> {
+    pub fn parse_int(chars: &[u16], offset: usize, len: usize) -> Result<i32, LuceneError> {
         Self::parse_int_radix(chars, offset, len, 10)
     }
 
@@ -2177,7 +2185,7 @@ impl ArrayUtil {
     /// is representable; the same trick is reproduced here, which is why the
     /// arithmetic is checked against `i32::MIN` rather than `i32::MAX`.
     fn parse(
-        chars: &[char],
+        chars: &[u16],
         offset: usize,
         len: usize,
         radix: u32,
@@ -2187,7 +2195,9 @@ impl ArrayUtil {
         let max = i32::MIN / radix as i32;
         let mut result: i32 = 0;
         for i in 0..len {
-            let digit = match java_character_digit(chars[i + offset], radix) {
+            // `Character.digit(char, int)`: a surrogate unit is never a digit.
+            let unit = char::from_u32(u32::from(chars[i + offset]));
+            let digit = match unit.and_then(|c| java_character_digit(c, radix)) {
                 Some(d) => d as i32,
                 None => return Err(unparsable()),
             };
@@ -2215,8 +2225,9 @@ impl ArrayUtil {
     /// Returns the hash Lucene computes over `array[start..end]`.
     ///
     /// Equivalent to `ArrayUtil.hashCode(char[], int, int)`: a `31 * h + c` fold
-    /// walked from the end towards the start.
-    pub fn hash_code(array: &[char], start: usize, end: usize) -> i32 {
+    /// over Java `char`s (UTF-16 code units), walked from the end towards the
+    /// start.
+    pub fn hash_code(array: &[u16], start: usize, end: usize) -> i32 {
         let mut code: i32 = 0;
         for i in (start..end).rev() {
             code = code.wrapping_mul(31).wrapping_add(array[i] as i32);
@@ -6240,15 +6251,15 @@ mod tests {
     /// and radix 1 throws `NumberFormatException: null`.
     #[test]
     fn array_util_parse_int_reads_digits_as_character_digit_does() {
-        let arabic: Vec<char> = "\u{0661}\u{0662}".chars().collect();
-        let fullwidth: Vec<char> = "\u{FF17}\u{FF46}".chars().collect();
+        let arabic: Vec<u16> = "\u{0661}\u{0662}".encode_utf16().collect();
+        let fullwidth: Vec<u16> = "\u{FF17}\u{FF46}".encode_utf16().collect();
         assert_eq!(super::ArrayUtil::parse_int(&arabic, 0, 2).unwrap(), 12);
         assert_eq!(
             super::ArrayUtil::parse_int_radix(&fullwidth, 0, 2, 16).unwrap(),
             127
         );
         assert!(
-            matches!(super::ArrayUtil::parse_int_radix(&['1'], 0, 1, 1), Err(ref __lerr) if matches!(&__lerr.kind, super::LuceneErrorKind::Unchecked { class, message: None, .. } if *class == "java.lang.NumberFormatException"))
+            matches!(super::ArrayUtil::parse_int_radix(&[u16::from(b'1')], 0, 1, 1), Err(ref __lerr) if matches!(&__lerr.kind, super::LuceneErrorKind::Unchecked { class, message: None, .. } if *class == "java.lang.NumberFormatException"))
         );
     }
 
@@ -6836,8 +6847,10 @@ mod tests {
     /// the Java oracle prints `12` for `parseInt({'x','1','2'}, 1, 2)`.
     #[test]
     fn parse_int_reads_the_given_range() {
-        assert_eq!(ArrayUtil::parse_int(&['x', '1', '2'], 1, 2).unwrap(), 12);
-        assert_eq!(ArrayUtil::parse_int(&['-', '7', 'z'], 0, 2).unwrap(), -7);
+        let x12: Vec<u16> = "x12".encode_utf16().collect();
+        let m7z: Vec<u16> = "-7z".encode_utf16().collect();
+        assert_eq!(ArrayUtil::parse_int(&x12, 1, 2).unwrap(), 12);
+        assert_eq!(ArrayUtil::parse_int(&m7z, 0, 2).unwrap(), -7);
     }
 
     /// `NumericUtils.subtract`/`add` throw `IllegalArgumentException` with

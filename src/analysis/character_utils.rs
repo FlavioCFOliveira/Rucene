@@ -3,16 +3,12 @@
 //! These helpers provide case folding, code-point conversion, and reader
 //! buffering utilities used by tokenizers and token filters.
 //!
-//! The case-folding helpers work on `char` buffers, Unicode scalar values,
-//! one slot per code point, where Java's work on `char[]`, UTF-16 code
-//! units; they apply Java's per-code-point rules to one slot at a time.
-//! [`CharacterBuffer`], [`fill`], [`to_code_points`], [`to_chars`] and
-//! [`to_lower_case_utf16`] hold UTF-16 code units (`u16`), as Java's `char[]`
-//! does, and [`CharReader`] hands out UTF-16 units, as Java's `Reader` does.
+//! Every helper works on UTF-16 code units (`u16`), as Java's `char[]` does,
+//! and [`CharReader`] hands out UTF-16 units, as Java's `Reader` does.
 
 #![deny(unsafe_code)]
 
-use crate::analysis::{CharReader, CharTermAttribute};
+use crate::analysis::CharReader;
 use crate::error::{LuceneError, Result};
 
 /// A reusable character buffer used with [`fill`].
@@ -81,90 +77,36 @@ pub fn new_character_buffer(buffer_size: usize) -> Result<CharacterBuffer> {
     Ok(CharacterBuffer::new(vec![0u16; buffer_size], 0, 0))
 }
 
-/// Writes into `out` (cleared first) the UTF-16 code units of `term`, a
-/// term buffer of `char`s: what Java's `char[]` term buffer holds for the
-/// same term.
-///
-/// The bridge between this port's `char` term buffer and the UTF-16 units a
-/// Java consumer of `termAtt.buffer()` reads (a `CharArraySet` key, a
-/// `Matcher` input, a stemmer's `char[]`). `out` is meant to be kept across
-/// tokens, so that no token allocates.
-#[inline]
-pub fn term_to_utf16(term: &[char], out: &mut Vec<u16>) {
-    out.clear();
-    // PERF: a term of the Basic Multilingual Plane only (the common case) is
-    // one unit per character, written by a length-known extend.
-    if term.iter().all(|&c| (c as u32) < 0x1_0000) {
-        out.extend(term.iter().map(|&c| c as u16));
-        return;
-    }
-    out.reserve(term.len() + 1);
-    for &c in term {
-        let code_point = c as u32;
-        if code_point < 0x1_0000 {
-            out.push(code_point as u16);
-        } else {
-            let offset = code_point - 0x1_0000;
-            out.push(0xD800 | (offset >> 10) as u16);
-            out.push(0xDC00 | (offset & 0x3FF) as u16);
-        }
-    }
-}
-
-/// Sets the term of `term_att` to the UTF-16 code units `units`, decoded to
-/// `char`s; a lone surrogate, which a `char` cannot hold, becomes U+FFFD.
-///
-/// The inverse of [`term_to_utf16`]: Java's `termAtt.copyBuffer(units, 0,
-/// units.length)` (or an in-place edit followed by `setLength`). The buffer
-/// is sized for `units.len()`, as Java's `copyBuffer` sizes it, and the
-/// units are decoded straight into it.
-#[inline]
-pub fn set_term_utf16(term_att: &mut dyn CharTermAttribute, units: &[u16]) {
-    let buffer = term_att.resize_buffer(units.len());
-    let mut length = 0;
-    for c in char::decode_utf16(units.iter().copied()) {
-        buffer[length] = c.unwrap_or(char::REPLACEMENT_CHARACTER);
-        length += 1;
-    }
-    term_att.set_length(length);
-}
-
-/// Lowercases each code point in `buffer[offset..limit]`, in place.
-///
-/// Equivalent to `CharacterUtils.toLowerCase(char[], int, int)`
-/// (`CharacterUtils.java:53-61`), which replaces every code point with
-/// `Character.toLowerCase(int)` of it: Unicode's *simple* lowercase mapping,
-/// one code point for one, so U+0130 becomes `i` and U+1E9E becomes U+00DF
-/// (Rust's [`char::to_lowercase`] applies the full mapping instead, which
-/// turns U+0130 into two characters). The mapping is
-/// [`case_folding::to_lower_case`](crate::util::automaton::case_folding::to_lower_case),
-/// generated from the JDK.
-pub fn to_lower_case(buffer: &mut [char], offset: usize, limit: usize) {
-    debug_assert!(buffer.len() >= limit);
-    debug_assert!(offset <= buffer.len());
-    for c in &mut buffer[offset..limit] {
-        *c = simple_case(*c, crate::util::automaton::case_folding::to_lower_case);
-    }
-}
-
 /// Lowercases each code point in the UTF-16 units `buffer[offset..limit]`,
 /// in place.
 ///
 /// Equivalent to `CharacterUtils.toLowerCase(char[], int, int)`
-/// (`CharacterUtils.java:53-61`) over Java's `char[]`, UTF-16 code units:
-/// `i += Character.toChars(Character.toLowerCase(Character.codePointAt(buffer,
-/// i, limit)), buffer, i)`, so a lone surrogate is lower-cased as a code point
-/// of its own (it maps to itself). [`to_lower_case`] is the same operation
-/// over a `char` buffer.
-pub fn to_lower_case_utf16(buffer: &mut [u16], offset: usize, limit: usize) {
+/// (`CharacterUtils.java:53-61`): `i += Character.toChars(
+/// Character.toLowerCase(Character.codePointAt(buffer, i, limit)), buffer,
+/// i)`, Unicode's *simple* lowercase mapping, one code point for one, so
+/// U+0130 becomes `i` and U+1E9E becomes U+00DF; a lone surrogate is a code
+/// point of its own (it maps to itself). The mapping is
+/// [`case_folding::to_lower_case`](crate::util::automaton::case_folding::to_lower_case),
+/// generated from the JDK.
+// PERF (rmp #691, F22-5-1): forced inline into `LowerCaseFilter`'s per-token
+// step, as the JIT inlines `CharacterUtils.toLowerCase`.
+#[inline(always)]
+pub fn to_lower_case(buffer: &mut [u16], offset: usize, limit: usize) {
     debug_assert!(buffer.len() >= limit);
     debug_assert!(offset <= buffer.len());
     let mut i = offset;
     while i < limit {
+        let unit = buffer[i];
+        // PERF: an ASCII unit is its own code point, and its lowercase is
+        // one ASCII unit: the same unit Java's loop writes.
+        if unit < 0x80 {
+            buffer[i] = u16::from((unit as u8).to_ascii_lowercase());
+            i += 1;
+            continue;
+        }
         let lower =
             crate::util::automaton::case_folding::to_lower_case(code_point_at(buffer, i, limit));
-        i += to_chars(&[lower], 0, 1, buffer, i)
-            .expect("INVARIANT: Character.toLowerCase maps a code point to a code point");
+        i += put_code_point(lower, buffer, i);
     }
 }
 
@@ -172,18 +114,32 @@ pub fn to_lower_case_utf16(buffer: &mut [u16], offset: usize, limit: usize) {
 /// in place.
 ///
 /// Equivalent to `CharacterUtils.toUpperCase(char[], int, int)`
-/// (`CharacterUtils.java:71-79`) over Java's `char[]`, with
-/// `Character.toUpperCase(int)`, the simple mapping. [`to_upper_case`] is the
-/// same operation over a `char` buffer.
-pub fn to_upper_case_utf16(buffer: &mut [u16], offset: usize, limit: usize) {
+/// (`CharacterUtils.java:71-79`), with `Character.toUpperCase(int)`, the
+/// simple mapping: U+00DF stays U+00DF.
+pub fn to_upper_case(buffer: &mut [u16], offset: usize, limit: usize) {
     debug_assert!(buffer.len() >= limit);
     debug_assert!(offset <= buffer.len());
     let mut i = offset;
     while i < limit {
         let upper =
             crate::util::automaton::case_folding::to_upper_case(code_point_at(buffer, i, limit));
-        i += to_chars(&[upper], 0, 1, buffer, i)
-            .expect("INVARIANT: Character.toUpperCase maps a code point to a code point");
+        i += put_code_point(upper, buffer, i);
+    }
+}
+
+/// `Character.toChars(int codePoint, char[] dst, int dstIndex)` for a code
+/// point a simple case mapping produced: writes its UTF-16 units at `index`
+/// and returns their number.
+#[inline]
+fn put_code_point(code_point: i32, dst: &mut [u16], index: usize) -> usize {
+    if code_point < 0x1_0000 {
+        dst[index] = code_point as u16;
+        1
+    } else {
+        let offset = (code_point - 0x1_0000) as u32;
+        dst[index] = 0xD800 | (offset >> 10) as u16;
+        dst[index + 1] = 0xDC00 | (offset & 0x3FF) as u16;
+        2
     }
 }
 
@@ -225,26 +181,6 @@ pub fn char_count(code_point: i32) -> usize {
 /// U+FFFD here. Every well-formed sequence renders as Java's.
 pub fn utf16_to_string(units: &[u16]) -> String {
     String::from_utf16_lossy(units)
-}
-
-/// Uppercases each code point in `buffer[offset..limit]`, in place.
-///
-/// Equivalent to `CharacterUtils.toUpperCase(char[], int, int)`
-/// (`CharacterUtils.java:71-79`), with `Character.toUpperCase(int)`, the
-/// simple uppercase mapping: U+00DF stays U+00DF, where Rust's
-/// [`char::to_uppercase`] gives `SS`.
-pub fn to_upper_case(buffer: &mut [char], offset: usize, limit: usize) {
-    debug_assert!(buffer.len() >= limit);
-    debug_assert!(offset <= buffer.len());
-    for c in &mut buffer[offset..limit] {
-        *c = simple_case(*c, crate::util::automaton::case_folding::to_upper_case);
-    }
-}
-
-/// Applies a simple (one code point for one) case mapping to `c`.
-fn simple_case(c: char, map: fn(i32) -> i32) -> char {
-    char::from_u32(map(c as i32) as u32)
-        .expect("INVARIANT: a simple case mapping maps a scalar value to a scalar value")
 }
 
 /// `Character.isHighSurrogate(char)`.
@@ -433,35 +369,7 @@ pub fn fill_buffer(buffer: &mut CharacterBuffer, reader: &mut dyn CharReader) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::CharTermAttributeImpl;
     use crate::error::LuceneErrorKind;
-
-    /// `term_to_utf16` is `char::encode_utf16` of every character, and
-    /// `set_term_utf16` decodes it back, a lone surrogate becoming U+FFFD.
-    #[test]
-    fn term_utf16_round_trip() {
-        let term: Vec<char> = "aç\u{FFFF}\u{10000}\u{10FFFF}z".chars().collect();
-        let mut units = vec![7u16; 3];
-        term_to_utf16(&term, &mut units);
-        let expected: Vec<u16> = term.iter().collect::<String>().encode_utf16().collect();
-        assert_eq!(units, expected);
-
-        let mut att = CharTermAttributeImpl::new();
-        att.copy_buffer(&['x'; 40], 0, 40);
-        set_term_utf16(&mut att, &units);
-        assert_eq!(&att.buffer()[..att.length()], &term[..]);
-
-        set_term_utf16(&mut att, &[0x61, 0xD800, 0x62, 0xDC00]);
-        assert_eq!(
-            &att.buffer()[..att.length()],
-            &['a', '\u{FFFD}', 'b', '\u{FFFD}']
-        );
-
-        term_to_utf16(&[], &mut units);
-        assert!(units.is_empty());
-        set_term_utf16(&mut att, &[]);
-        assert_eq!(att.length(), 0);
-    }
 
     #[test]
     fn new_character_buffer_rejects_small_size() {
@@ -472,25 +380,25 @@ mod tests {
 
     #[test]
     fn to_lower_case_ascii() {
-        let mut buf: Vec<char> = "HELLO WORLD".chars().collect();
+        let mut buf: Vec<u16> = "HELLO WORLD".encode_utf16().collect();
         let len = buf.len();
         to_lower_case(&mut buf, 0, len);
-        assert_eq!(buf.iter().collect::<String>(), "hello world");
+        assert_eq!(String::from_utf16_lossy(&buf), "hello world");
     }
 
     #[test]
     fn to_upper_case_ascii() {
-        let mut buf: Vec<char> = "hello world".chars().collect();
+        let mut buf: Vec<u16> = "hello world".encode_utf16().collect();
         let len = buf.len();
         to_upper_case(&mut buf, 0, len);
-        assert_eq!(buf.iter().collect::<String>(), "HELLO WORLD");
+        assert_eq!(String::from_utf16_lossy(&buf), "HELLO WORLD");
     }
 
     #[test]
     fn to_lower_case_preserves_buffer_tail() {
-        let mut buf: Vec<char> = "AbCdefG".chars().collect();
+        let mut buf: Vec<u16> = "AbCdefG".encode_utf16().collect();
         to_lower_case(&mut buf, 1, 4);
-        assert_eq!(buf.iter().collect::<String>(), "AbcdefG");
+        assert_eq!(String::from_utf16_lossy(&buf), "AbcdefG");
     }
 
     /// `MiscOracle` O3 (`oracle/h2/MiscOracle.java`): Java's
@@ -498,23 +406,22 @@ mod tests {
     /// mappings, one code point for one.
     #[test]
     fn case_mappings_are_javas_simple_mappings() {
-        let mut lower: Vec<char> =
-            "\u{130}STANBUL \u{3A3}\u{391}\u{3A3} \u{1E9E} \u{10400} \u{1C5}"
-                .chars()
-                .collect();
+        let mut lower: Vec<u16> = "\u{130}STANBUL \u{3A3}\u{391}\u{3A3} \u{1E9E} \u{10400} \u{1C5}"
+            .encode_utf16()
+            .collect();
         let len = lower.len();
         to_lower_case(&mut lower, 0, len);
         assert_eq!(
-            lower.iter().collect::<String>(),
+            String::from_utf16_lossy(&lower),
             "istanbul \u{3C3}\u{3B1}\u{3C3} \u{DF} \u{10428} \u{1C6}"
         );
-        let mut upper: Vec<char> = "stra\u{DF}e \u{1C6} \u{149} \u{10428} \u{B5} \u{131}"
-            .chars()
+        let mut upper: Vec<u16> = "stra\u{DF}e \u{1C6} \u{149} \u{10428} \u{B5} \u{131}"
+            .encode_utf16()
             .collect();
         let len = upper.len();
         to_upper_case(&mut upper, 0, len);
         assert_eq!(
-            upper.iter().collect::<String>(),
+            String::from_utf16_lossy(&upper),
             "STRA\u{DF}E \u{1C4} \u{149} \u{10400} \u{39C} I"
         );
     }

@@ -1650,10 +1650,7 @@ impl TokenFilterLogic for LowerCaseFilterMockLogic {
                     .get_attribute_interface_mut::<dyn CharTermAttribute>()
                     .expect("termAtt");
                 // `termAtt.toString().toLowerCase(Locale.ROOT)`
-                let term: String = term_att.buffer()[..term_att.length()]
-                    .iter()
-                    .collect::<String>()
-                    .to_lowercase();
+                let term: String = term_att.term_string().to_lowercase();
                 term_att.set_empty();
                 term_att.append_string(Some(&term));
             }
@@ -1897,10 +1894,23 @@ fn lf_test_illegal_arguments() -> Result<()> {
     Ok(())
 }
 
+/// `LengthFilter` counts UTF-16 units, as Java's `termAtt.length()` does: a
+/// supplementary character is 2 (Java oracle: `new LengthFilter(ts, 2, 3)`
+/// over `"\uD801\uDC00 a \uD801\uDC00b"` keeps `"\uD801\uDC00"` and
+/// `"\uD801\uDC00b"`, drops `"a"`), and a 1..1 filter drops the
+/// supplementary character.
+fn lf_test_counts_utf16_units() -> Result<()> {
+    let mut filter = new_length_filter(boxed(ws("\u{10400} a \u{10400}b")?), 2, 3)?;
+    B::assert_token_stream_contents(&mut filter, &["\u{10400}", "\u{10400}b"])?;
+    let mut filter = new_length_filter(boxed(ws("\u{10400} a")?), 1, 1)?;
+    B::assert_token_stream_contents(&mut filter, &["a"])
+}
+
 fn length_filter_class() -> Arc<Class> {
     btstc_class("org.apache.lucene.analysis.miscellaneous.TestLengthFilter")
         .method(t("testFilterWithPosIncr", lf_test_filter_with_pos_incr))
         .method(t("testEmptyTerm", lf_test_empty_term))
+        .method(t("testCountsUtf16Units", lf_test_counts_utf16_units))
         .method(t_iae("testIllegalArguments", lf_test_illegal_arguments))
         .build()
 }
@@ -3127,9 +3137,9 @@ fn trim_filter_factory_class() -> Arc<Class> {
 // -----------------------------------------------------------------------------
 
 /// The last expected term of the char-truncating tests:
-/// `"1234" + "😃".charAt(0)`, a lone high surrogate, which `rucene`'s
-/// `CharTermAttribute` (it holds `char`s) carries as U+FFFD — the
-/// divergence declared on `TruncateTokenFilter` and on
+/// `"1234" + "😃".charAt(0)`, a lone high surrogate, which the term buffer
+/// keeps and the term's Rust `String` (the form the assertions compare)
+/// renders as U+FFFD, the `String` divergence declared on
 /// `rucene::analysis::CharTermAttribute`.
 const CUT_PAIR: &str = "1234\u{FFFD}";
 

@@ -35,6 +35,10 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mapfile -t sources < <(find "$here/src" -name '*.java' | sort)
 java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -cp "$lucene_cp" -d "$work/classes" "${sources[@]}"
+# The shadow ConcurrentMergeScheduler (Lucene 10.5.0's, with the merge delay of
+# BaseFormatSuitesOracle.MERGE_DELAYS_MS), on BaseFormatSuitesOracle's class path alone.
+mapfile -t shadow < <(find "$here/shadow" -name '*.java' | sort)
+java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -cp "$lucene_cp" -d "$work/shadow" "${shadow[@]}"
 # randomized-runner's own test classes (SelfTestsOracle runs them).
 rt_src="${RANDOMIZEDTESTING_SRC:-}"
 if [ -n "$rt_src" ]; then
@@ -56,6 +60,9 @@ grep -v '^#' "$here/oracles.txt" | while read -r main extra; do
   extra="${extra//@RANDOMIZEDTESTING_SRC@/$rt_src}"
   main_cp="$cp"
   case "$main" in org.apache.lucene.*) main_cp="$lucene_cp" ;; esac
+  if [ "$main" = org.apache.lucene.tests.index.BaseFormatSuitesOracle ]; then
+    main_cp="$work/shadow:$main_cp"
+  fi
   # --add-opens: ZigguratOracle reads RandomSupport.DoubleZigguratTables,
   # TimeZoneOracle the transition table of sun.util.calendar.ZoneInfo.
   # shellcheck disable=SC2086 # `extra` holds the further arguments.

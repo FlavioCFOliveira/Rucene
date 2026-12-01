@@ -150,6 +150,22 @@ pub trait DocIdSetIterator {
     fn disi_as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         None
     }
+
+    /// The owning form of [`disi_as_any_mut`](Self::disi_as_any_mut).
+    ///
+    /// **This has no counterpart in Lucene 10.5.0.** It is a devirtualisation
+    /// hook (rmp #689), the norms counterpart of
+    /// [`PostingsEnum::into_any`](crate::index::PostingsEnum::into_any):
+    /// Java's JIT inlines the monomorphic `norms.advanceExact(doc)` and
+    /// `norms.longValue()` calls of `TermScorer.score()`
+    /// (`TermScorer.java:119-127`), which this port can only do by holding
+    /// the concrete norms iterator. The default answers `None` and drops the
+    /// iterator, so a caller asks only after `disi_as_any_mut` named the
+    /// type; only the core's norms iterators override it, with `Some(self)`.
+    #[doc(hidden)]
+    fn disi_into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
 }
 
 /// An empty [`DocIdSetIterator`] instance.

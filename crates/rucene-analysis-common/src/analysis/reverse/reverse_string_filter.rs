@@ -22,8 +22,6 @@ use rucene::analysis::{CharTermAttribute, TokenFilter, TokenFilterLogic, TokenSt
 use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 
-use crate::jdk::character::{chars_to_utf16, utf16_to_term_chars};
-
 /// Equivalent to the private `ReverseStringFilter.NOMARKER`.
 const NOMARKER: u16 = 0xFFFF;
 
@@ -50,9 +48,6 @@ pub const RTL_DIRECTION_MARKER: u16 = 0x200F;
 /// The body of [`ReverseStringFilter`]: what Lucene's `ReverseStringFilter`
 /// adds to `TokenFilter`.
 ///
-/// The term is reversed as UTF-16 units, as Java reverses its `char[]`, and
-/// decoded back into the term; an unpaired surrogate the reversal leaves (a
-/// surrogate marker) becomes U+FFFD (`jdk::character::utf16_to_term_chars`).
 #[derive(Debug)]
 pub struct ReverseStringFilterLogic {
     marker: u16,
@@ -70,7 +65,7 @@ impl TokenFilterLogic for ReverseStringFilterLogic {
                 let term = source
                     .get_attribute_interface::<dyn CharTermAttribute>()
                     .expect("INVARIANT: the constructor added the CharTermAttribute");
-                chars_to_utf16(&term.buffer()[..term.length()])
+                term.buffer()[..term.length()].to_vec()
             };
             let mut len = buffer.len();
             if self.marker != NOMARKER {
@@ -78,11 +73,11 @@ impl TokenFilterLogic for ReverseStringFilterLogic {
                 buffer.push(self.marker);
             }
             reverse_range(&mut buffer, 0, len);
-            let chars = utf16_to_term_chars(&buffer[..len]);
+            let chars: &[u16] = &buffer[..len];
             source
                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute")
-                .copy_buffer(&chars, 0, chars.len());
+                .copy_buffer(chars, 0, chars.len());
             Ok(true)
         } else {
             Ok(false)

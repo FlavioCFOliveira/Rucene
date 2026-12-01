@@ -221,7 +221,7 @@ impl TestBBoxStrategy {
     /// `testIntersectsBugDatelineEdge()`.
     fn test_intersects_bug_dateline_edge(&mut self) -> Result<()> {
         self.setup_geo()?;
-        let sf = self.fx.ctx().get_shape_factory();
+        let sf = Arc::clone(self.fx.ctx().get_shape_factory());
         self.test_operation(
             sf.rect(160.0, 180.0, -10.0, 10.0)?,
             SpatialOperation::Intersects,
@@ -233,7 +233,7 @@ impl TestBBoxStrategy {
     /// `testIntersectsWorldDatelineEdge()`.
     fn test_intersects_world_dateline_edge(&mut self) -> Result<()> {
         self.setup_geo()?;
-        let sf = self.fx.ctx().get_shape_factory();
+        let sf = Arc::clone(self.fx.ctx().get_shape_factory());
         self.test_operation(
             sf.rect(-180.0, 180.0, -10.0, 10.0)?,
             SpatialOperation::Intersects,
@@ -245,7 +245,7 @@ impl TestBBoxStrategy {
     /// `testWithinBugDatelineEdge()`.
     fn test_within_bug_dateline_edge(&mut self) -> Result<()> {
         self.setup_geo()?;
-        let sf = self.fx.ctx().get_shape_factory();
+        let sf = Arc::clone(self.fx.ctx().get_shape_factory());
         self.test_operation(
             sf.rect(180.0, 180.0, -10.0, 10.0)?,
             SpatialOperation::IsWithin,
@@ -257,7 +257,7 @@ impl TestBBoxStrategy {
     /// `testContainsBugDatelineEdge()`.
     fn test_contains_bug_dateline_edge(&mut self) -> Result<()> {
         self.setup_geo()?;
-        let sf = self.fx.ctx().get_shape_factory();
+        let sf = Arc::clone(self.fx.ctx().get_shape_factory());
         self.test_operation(
             sf.rect(-180.0, -150.0, -10.0, 10.0)?,
             SpatialOperation::Contains,
@@ -269,7 +269,7 @@ impl TestBBoxStrategy {
     /// `testWorldContainsXDL()`.
     fn test_world_contains_xdl(&mut self) -> Result<()> {
         self.setup_geo()?;
-        let sf = self.fx.ctx().get_shape_factory();
+        let sf = Arc::clone(self.fx.ctx().get_shape_factory());
         self.test_operation(
             sf.rect(-180.0, 180.0, -10.0, 10.0)?,
             SpatialOperation::Contains,
@@ -288,7 +288,7 @@ impl TestBBoxStrategy {
 
         // both on dateline but expressed using opposite signs
         self.setup_geo()?;
-        let sf = self.fx.ctx().get_shape_factory();
+        let sf = Arc::clone(self.fx.ctx().get_shape_factory());
         let indexed_shape: Arc<dyn Rectangle> = sf.rect(180.0, 180.0, -10.0, 10.0)?;
         let query_shape: Arc<dyn Rectangle> = sf.rect(-180.0, -180.0, -20.0, 20.0)?;
         let operation = SpatialOperation::IsWithin;

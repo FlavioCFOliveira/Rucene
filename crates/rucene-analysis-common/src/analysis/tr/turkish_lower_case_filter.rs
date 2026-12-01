@@ -23,9 +23,7 @@ use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
 use rucene::util::automaton::case_folding;
 
-use crate::jdk::character::{
-    char_count, chars_to_utf16, code_point_at, get_type, utf16_to_term_chars, NON_SPACING_MARK,
-};
+use crate::jdk::character::{char_count, code_point_at, get_type, NON_SPACING_MARK};
 
 const LATIN_CAPITAL_LETTER_I: i32 = 0x0049;
 const LATIN_SMALL_LETTER_I: u16 = 0x0069;
@@ -103,7 +101,7 @@ impl TokenFilterLogic for TurkishLowerCaseFilterLogic {
             let mut term_att = source
                 .get_attribute_interface_mut::<dyn CharTermAttribute>()
                 .expect("INVARIANT: the constructor added the CharTermAttribute");
-            let mut buffer = chars_to_utf16(&term_att.buffer()[..term_att.length()]);
+            let mut buffer = term_att.buffer()[..term_att.length()].to_vec();
             let mut length = buffer.len();
             let mut i = 0;
             while i < length {
@@ -141,8 +139,8 @@ impl TokenFilterLogic for TurkishLowerCaseFilterLogic {
                 i += to_chars(case_folding::to_lower_case(ch), &mut buffer, i);
             }
 
-            let chars = utf16_to_term_chars(&buffer[..length]);
-            term_att.copy_buffer(&chars, 0, chars.len());
+            let chars: &[u16] = &buffer[..length];
+            term_att.copy_buffer(chars, 0, chars.len());
             Ok(true)
         } else {
             Ok(false)

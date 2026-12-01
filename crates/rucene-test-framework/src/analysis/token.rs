@@ -139,16 +139,16 @@ impl Token {
 impl Attribute for Token {}
 
 impl CharTermAttribute for Token {
-    fn copy_buffer(&mut self, buffer: &[char], offset: usize, length: usize) {
+    fn copy_buffer(&mut self, buffer: &[u16], offset: usize, length: usize) {
         self.packed.copy_buffer(buffer, offset, length)
     }
-    fn buffer(&self) -> &[char] {
+    fn buffer(&self) -> &[u16] {
         self.packed.buffer()
     }
-    fn buffer_mut(&mut self) -> &mut [char] {
+    fn buffer_mut(&mut self) -> &mut [u16] {
         self.packed.buffer_mut()
     }
-    fn resize_buffer(&mut self, new_size: usize) -> &mut [char] {
+    fn resize_buffer(&mut self, new_size: usize) -> &mut [u16] {
         self.packed.resize_buffer(new_size)
     }
     fn set_length(&mut self, length: usize) {
@@ -160,7 +160,7 @@ impl CharTermAttribute for Token {
     fn length(&self) -> usize {
         self.packed.length()
     }
-    fn char_at(&self, index: usize) -> char {
+    fn char_at(&self, index: usize) -> u16 {
         self.packed.char_at(index)
     }
     fn sub_sequence(&self, start: usize, end: usize) -> String {
@@ -172,7 +172,7 @@ impl CharTermAttribute for Token {
     fn append_string_range(&mut self, s: Option<&str>, start: usize, end: usize) {
         self.packed.append_string_range(s, start, end)
     }
-    fn append_char(&mut self, c: char) {
+    fn append_char(&mut self, c: u16) {
         self.packed.append_char(c)
     }
     fn append_char_term_attribute(&mut self, term_att: Option<&dyn CharTermAttribute>) {
@@ -498,7 +498,7 @@ mod tests {
             ),
             "{message}"
         );
-        let term: String = target.buffer()[..target.length()].iter().collect();
+        let term: String = target.term_string();
         assert_eq!(term, "abc");
     }
 }
