@@ -32,17 +32,99 @@ impl ReusableStringReader {
         let value = value.as_ref();
         self.chars.clear();
         // PERF: an ASCII string is one unit per byte, written by a
-        // length-known extend; `encode_utf16` otherwise.
+        // length-known extend; `utf8_to_utf16` otherwise.
         if value.is_ascii() {
             self.chars.extend(value.bytes().map(u16::from));
         } else {
-            // A UTF-8 string never has more UTF-16 units than bytes.
-            self.chars.reserve(value.len());
-            self.chars.extend(value.encode_utf16());
+            utf8_to_utf16(value, &mut self.chars);
         }
         self.size = self.chars.len();
         self.pos = 0;
     }
+}
+
+/// The mask of the high bit of each byte of a little-endian `u64` word.
+const NON_ASCII_MASK: u64 = 0x8080_8080_8080_8080;
+
+/// Replaces the contents of `out` with the UTF-16 code units of `value`: the
+/// units `str::encode_utf16` yields, in the same order.
+///
+/// **Internal deviation from Lucene 10.5.0, no observable difference.** Java's
+/// `ReusableStringReader` reads a `String`, which is already UTF-16; the port
+/// holds Rust's UTF-8 `str` and must transcode it, which Lucene never does.
+///
+/// PERF (rmp #691, F22-1-3): `Vec::extend(str::encode_utf16())` pays a
+/// capacity check and a push per unit (`EncodeUtf16` is not `TrustedLen`).
+/// Here the buffer is sized once to the byte length (a UTF-8 string never has
+/// more UTF-16 units than bytes), ASCII runs are found eight bytes at a time
+/// and widened by a plain copy loop, and every other scalar is decoded from
+/// its UTF-8 lead byte; the buffer is then cut to the units written.
+fn utf8_to_utf16(value: &str, out: &mut Vec<u16>) {
+    let bytes = value.as_bytes();
+    out.clear();
+    out.resize(bytes.len(), 0);
+    let units = out.as_mut_slice();
+    let mut i = 0;
+    let mut o = 0;
+    while i < bytes.len() {
+        let run = ascii_prefix_len(&bytes[i..]);
+        if run > 0 {
+            for (unit, &byte) in units[o..o + run].iter_mut().zip(&bytes[i..i + run]) {
+                *unit = u16::from(byte);
+            }
+            i += run;
+            o += run;
+            if i == bytes.len() {
+                break;
+            }
+        }
+        // `value` is valid UTF-8, so the lead byte announces exactly the
+        // continuation bytes that follow it.
+        let lead = u32::from(bytes[i]);
+        if lead < 0xE0 {
+            // Two bytes: U+0080..U+07FF.
+            units[o] = (((lead & 0x1F) << 6) | (u32::from(bytes[i + 1]) & 0x3F)) as u16;
+            i += 2;
+            o += 1;
+        } else if lead < 0xF0 {
+            // Three bytes: U+0800..U+FFFF, one unit.
+            units[o] = (((lead & 0x0F) << 12)
+                | ((u32::from(bytes[i + 1]) & 0x3F) << 6)
+                | (u32::from(bytes[i + 2]) & 0x3F)) as u16;
+            i += 3;
+            o += 1;
+        } else {
+            // Four bytes: U+10000..U+10FFFF, a surrogate pair.
+            let scalar = (((lead & 0x07) << 18)
+                | ((u32::from(bytes[i + 1]) & 0x3F) << 12)
+                | ((u32::from(bytes[i + 2]) & 0x3F) << 6)
+                | (u32::from(bytes[i + 3]) & 0x3F))
+                - 0x1_0000;
+            units[o] = (0xD800 | (scalar >> 10)) as u16;
+            units[o + 1] = (0xDC00 | (scalar & 0x3FF)) as u16;
+            i += 4;
+            o += 2;
+        }
+    }
+    out.truncate(o);
+}
+
+/// The number of leading ASCII bytes of `bytes`, tested eight at a time.
+#[inline]
+fn ascii_prefix_len(bytes: &[u8]) -> usize {
+    let (words, rest) = bytes.as_chunks::<8>();
+    let mut len = 0;
+    for word in words {
+        let high = u64::from_le_bytes(*word) & NON_ASCII_MASK;
+        if high != 0 {
+            return len + (high.trailing_zeros() / 8) as usize;
+        }
+        len += 8;
+    }
+    len + rest
+        .iter()
+        .position(|byte| !byte.is_ascii())
+        .unwrap_or(rest.len())
 }
 
 impl CharReader for ReusableStringReader {
@@ -86,6 +168,40 @@ mod tests {
             }
             assert_eq!(out, value.encode_utf16().collect::<Vec<u16>>());
         }
+    }
+
+    /// `utf8_to_utf16` yields exactly the units of `str::encode_utf16` for
+    /// ASCII, 2-, 3- and 4-byte scalars (surrogate pairs), the boundary
+    /// scalars of each width, and mixed strings whose ASCII runs straddle the
+    /// eight-byte words in every alignment; a reused buffer holding longer
+    /// contents is fully replaced.
+    #[test]
+    fn utf8_to_utf16_matches_encode_utf16() {
+        let mut cases: Vec<String> = [
+            "",
+            "plain ascii, longer than one eight-byte word",
+            "\u{7f}\u{80}\u{7ff}\u{800}\u{ffff}\u{10000}\u{10ffff}",
+            "\u{e9}\u{e7}\u{f1}\u{df}\u{3a9}\u{416}",
+            "\u{4e2d}\u{6587}\u{d55c}\u{20ac}\u{fffd}\u{e000}",
+            "\u{1F600}\u{1D11E}\u{20000}\u{1F1F5}\u{1F1F9}",
+            "Lisboa \u{e9} a capital de Portugal \u{1F1F5}\u{1F1F9}; \u{4e2d}\u{6587} ok",
+            "\u{1F600}abcdefgh\u{e9}abcdefghijklmnop\u{4e2d}a\u{10ffff}",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        for shift in 0..16 {
+            let pad = "x".repeat(shift);
+            cases.push(format!("{pad}\u{e9}{pad}\u{1F600}{pad}\u{800}{pad}"));
+        }
+        let mut out = vec![0xABCD_u16; 256];
+        for value in &cases {
+            utf8_to_utf16(value, &mut out);
+            assert_eq!(out, value.encode_utf16().collect::<Vec<u16>>(), "{value:?}");
+        }
+        let all: String = (0..=0x10FFFF_u32).filter_map(char::from_u32).collect();
+        utf8_to_utf16(&all, &mut out);
+        assert!(out.iter().copied().eq(all.encode_utf16()));
     }
 
     #[test]

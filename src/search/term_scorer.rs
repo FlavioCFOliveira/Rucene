@@ -460,11 +460,21 @@ impl Scorer for TermScorer {
     }
 
     fn advance_shallow(&mut self, target: i32) -> Result<i32> {
+        // PERF (rmp #691, F22-4-1): the core's block postings reach the cache
+        // by their concrete type, so its impacts calls devirtualise, as in
+        // the JIT-inlined window loop (`BlockMaxConjunctionBulkScorer.java:95-105`).
+        if let Iteration::ImpactsBlock(source, cache) = &mut self.iteration {
+            return cache.advance_shallow(&mut **source, target);
+        }
         let (source, cache) = self.iteration.split();
         cache.advance_shallow(source, target)
     }
 
     fn get_max_score(&mut self, up_to: i32) -> Result<f32> {
+        // PERF (rmp #691, F22-4-1): see `advance_shallow`.
+        if let Iteration::ImpactsBlock(source, cache) = &mut self.iteration {
+            return cache.get_max_score(&mut **source, up_to);
+        }
         let (source, cache) = self.iteration.split();
         cache.get_max_score(source, up_to)
     }

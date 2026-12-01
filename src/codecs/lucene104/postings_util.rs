@@ -3,6 +3,7 @@
 //! Port of `org.apache.lucene.codecs.lucene104.PostingsUtil`. Reads and writes
 //! blocks of doc ids (and optionally frequencies) using group-varint encoding.
 
+use crate::codecs::compressing::MappedDataInput;
 use crate::error::Result;
 use crate::store::{DataInput, DataOutput};
 use crate::util::GroupVIntUtil;
@@ -20,6 +21,51 @@ pub fn read_v_int_block(
     decode_freq: bool,
 ) -> Result<()> {
     GroupVIntUtil::read_group_vints_input(doc_in, doc_buffer, num)?;
+    read_freqs(
+        doc_in,
+        doc_buffer,
+        freq_buffer,
+        num,
+        index_has_freq,
+        decode_freq,
+    )
+}
+
+/// [`read_v_int_block`] over the memory-mapped bytes of `docIn`, statically
+/// dispatched, with Lucene's branch-less group decoding
+/// ([`MappedDataInput::read_group_vints`]): the same bytes, values and final
+/// position (rmp #691, F22-5-5).
+#[inline]
+pub(crate) fn read_v_int_block_mapped(
+    doc_in: &mut MappedDataInput<'_>,
+    doc_buffer: &mut [i32],
+    freq_buffer: &mut [i32],
+    num: usize,
+    index_has_freq: bool,
+    decode_freq: bool,
+) -> Result<()> {
+    doc_in.read_group_vints(doc_buffer, num)?;
+    read_freqs(
+        doc_in,
+        doc_buffer,
+        freq_buffer,
+        num,
+        index_has_freq,
+        decode_freq,
+    )
+}
+
+/// The frequency part of `PostingsUtil.readVIntBlock`, after the group
+/// varints.
+#[inline(always)]
+fn read_freqs<I: DataInput + ?Sized>(
+    doc_in: &mut I,
+    doc_buffer: &mut [i32],
+    freq_buffer: &mut [i32],
+    num: usize,
+    index_has_freq: bool,
+    decode_freq: bool,
+) -> Result<()> {
     if index_has_freq && decode_freq {
         for i in 0..num {
             let mut freq = doc_buffer[i] & 0x01;
