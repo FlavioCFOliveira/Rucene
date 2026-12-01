@@ -38,6 +38,19 @@ pub struct PostingDecodingUtil {
     /// the whole input, present when the decoder is the memory-segment form.
     #[cfg(feature = "mmap")]
     pub(crate) memory_segment: Option<crate::store::MemorySegment>,
+    /// The mapped bytes of the whole input, read once when the decoder is
+    /// built (`MemorySegmentAccessInput.segmentSliceOrNull(0, length)`), for
+    /// either form; `None` when the input is not memory-mapped in one segment.
+    ///
+    /// **Internal deviation from Lucene 10.5.0, no observable difference**
+    /// (rmp #691, F22-5-5): Java's postings reader reads its tails, group
+    /// varints and skip entries through `posIn`/`docIn` calls the JIT inlines;
+    /// the port reads the same bytes at the same positions from here,
+    /// statically dispatched, and hands every read the bytes cannot serve to
+    /// the input itself. It plays no part in which form the decoder is, nor in
+    /// [`split_ints`](Self::split_ints).
+    #[cfg(feature = "mmap")]
+    pub(crate) mapped: Option<crate::store::MemorySegment>,
 }
 
 impl std::fmt::Debug for PostingDecodingUtil {
@@ -57,10 +70,19 @@ impl PostingDecodingUtil {
     ///
     /// Equivalent to the protected `PostingDecodingUtil(IndexInput)`.
     pub fn new(input: Box<dyn IndexInput>) -> Self {
+        #[cfg(feature = "mmap")]
+        let mapped = input.as_memory_segment_access_input().and_then(|access| {
+            access
+                .segment_slice_or_null(0, input.length())
+                .ok()
+                .flatten()
+        });
         Self {
             r#in: input,
             #[cfg(feature = "mmap")]
             memory_segment: None,
+            #[cfg(feature = "mmap")]
+            mapped,
         }
     }
 
