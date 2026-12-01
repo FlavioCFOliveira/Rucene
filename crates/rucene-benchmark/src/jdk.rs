@@ -465,7 +465,7 @@ fn add_heap_bytes(delta: isize) {
 /// locked read-modify-write per allocation and per release (about 32 per
 /// indexed document, rmp #689 round 5), where Java's `totalMemory()` costs
 /// the allocations nothing; the counters are per thread instead (see
-/// [`HEAP_SLOTS_BYTES`]), so an allocation pays a plain add.
+/// `HEAP_SLOTS_BYTES`), so an allocation pays a plain add.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CountingAllocator;
 

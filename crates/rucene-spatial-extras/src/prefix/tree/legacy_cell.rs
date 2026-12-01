@@ -127,7 +127,7 @@ impl std::fmt::Debug for CellBytes {
 /// ([`LegacyCell::read_cell`]).
 ///
 /// A clone is a copy with the same field values (see
-/// [`Cell::clone_cell`](crate::prefix::tree::cell::Cell::clone_cell)).
+/// [`Cell::clone_cell`]).
 #[derive(Debug, Default)]
 pub struct LegacyCellState {
     /// `bytes`: generally bigger to potentially hold a leaf. A copy of the
@@ -159,7 +159,7 @@ pub struct LegacyCellState {
 /// [`rect_by_value`](spatial4j::shape::shape_factory::rect_by_value)), and the
 /// relate path ([`Cell::relate_shape`]) lends it, with no allocation per cell.
 /// `getShape()` must return a shared [`Arc`]: the first call moves an equal
-/// copy into [`LegacyCellState::shared`], which is the cell's shape from then
+/// copy into `LegacyCellState::shared`, which is the cell's shape from then
 /// on, so every `getShape()` returns the same object, as Java's cache does.
 /// A clone of the cell copies a by-value rectangle (Java has no cell copies;
 /// see [`Cell::clone_cell`]). Any other shape (another factory's) is
