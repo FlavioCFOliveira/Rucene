@@ -23,7 +23,7 @@ the documentation of the item concerned.
 
 ## Status
 
-* **Version 0.3.0, pre-1.0.** The public API still changes between minor
+* **Version 0.3.0.** The public API still changes between minor
   releases: 0.2.0 and 0.3.0 both contain breaking changes, listed with their
   migration in [`CHANGELOG.md`](CHANGELOG.md).
 * **Not on crates.io.** The crate name `rucene` is taken there by another
