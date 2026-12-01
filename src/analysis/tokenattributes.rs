@@ -276,6 +276,10 @@ impl Default for CharTermAttributeImpl {
 impl Attribute for CharTermAttributeImpl {}
 
 impl CharTermAttribute for CharTermAttributeImpl {
+    // PERF (rmp #691, F22-5-1): forced inline into the standard tokenizer's
+    // per-token step (`StandardTokenizerImpl.getText` -> `copyBuffer`), as
+    // the JIT inlines it.
+    #[inline(always)]
     fn copy_buffer(&mut self, buffer: &[u16], offset: usize, length: usize) {
         assert!(
             offset + length <= buffer.len(),
@@ -1257,6 +1261,8 @@ impl PackedTokenAttributeImpl {
 impl Attribute for PackedTokenAttributeImpl {}
 
 impl CharTermAttribute for PackedTokenAttributeImpl {
+    // PERF (rmp #691, F22-5-1): see `CharTermAttributeImpl::copy_buffer`.
+    #[inline(always)]
     fn copy_buffer(&mut self, buffer: &[u16], offset: usize, length: usize) {
         self.term.copy_buffer(buffer, offset, length);
     }

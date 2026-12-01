@@ -1347,6 +1347,17 @@ pub(crate) struct DenseNormsIterator {
     max_doc: i32,
     doc: i32,
     slice: RefCell<NormsSlice>,
+    /// The bytes of `slice` in memory ([`values_segment_of`]).
+    ///
+    /// **Internal deviation from Lucene 10.5.0, no observable difference**
+    /// (rmp #691, F22-5-3), as [`SparseNormsIterator`]'s `values`: Java's
+    /// `longValue()` reads `slice.readByte(doc)` (or the `readShort`/
+    /// `readInt`/`readLong` of its `bytesPerNorm`;
+    /// `Lucene90NormsProducer.java:394-431`), which the JIT inlines into a
+    /// plain load; here it reads the same bytes at the same position, and any
+    /// read the bytes cannot serve goes through `slice`, which raises exactly
+    /// what Java raises.
+    values: Option<MemorySegment>,
     bytes_per_norm: i8,
 }
 
@@ -1362,10 +1373,12 @@ impl fmt::Debug for DenseNormsIterator {
 
 impl DenseNormsIterator {
     fn new(max_doc: i32, slice: NormsSlice, bytes_per_norm: i8) -> Self {
+        let values = values_segment_of(&slice);
         Self {
             max_doc,
             doc: -1,
             slice: RefCell::new(slice),
+            values,
             bytes_per_norm,
         }
     }
@@ -1415,6 +1428,7 @@ impl DocIdSetIterator for DenseNormsIterator {
 
 impl DocValuesIterator for DenseNormsIterator {
     /// `this.doc = target; return true;`.
+    #[inline]
     fn advance_exact(&mut self, target: i32) -> Result<bool> {
         self.doc = target;
         Ok(true)
@@ -1424,7 +1438,14 @@ impl DocValuesIterator for DenseNormsIterator {
 impl NumericDocValues for DenseNormsIterator {
     /// Reads the norm of `doc`, wherever the iterator stands; the slice
     /// rejects a position it does not hold, as in Java.
+    #[inline]
     fn long_value(&self) -> Result<i64> {
+        // PERF (rmp #691, F22-5-3): see `values`.
+        if let Some(values) = self.values.as_ref().filter(|s| s.is_alive()) {
+            if let Some(value) = norm_in_bytes(values.bytes(), self.doc, self.bytes_per_norm) {
+                return Ok(value);
+            }
+        }
         self.slice
             .borrow_mut()
             .read_norm_at(self.doc, self.bytes_per_norm)

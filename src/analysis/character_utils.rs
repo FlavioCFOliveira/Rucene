@@ -88,7 +88,9 @@ pub fn new_character_buffer(buffer_size: usize) -> Result<CharacterBuffer> {
 /// point of its own (it maps to itself). The mapping is
 /// [`case_folding::to_lower_case`](crate::util::automaton::case_folding::to_lower_case),
 /// generated from the JDK.
-#[inline]
+// PERF (rmp #691, F22-5-1): forced inline into `LowerCaseFilter`'s per-token
+// step, as the JIT inlines `CharacterUtils.toLowerCase`.
+#[inline(always)]
 pub fn to_lower_case(buffer: &mut [u16], offset: usize, limit: usize) {
     debug_assert!(buffer.len() >= limit);
     debug_assert!(offset <= buffer.len());

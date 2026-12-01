@@ -390,6 +390,10 @@ impl PushPostingsWriterBase for Lucene104PostingsWriter {
         Ok(())
     }
 
+    // PERF (rmp #691, F22-5-2): forced inline into the postings push loop
+    // (`PushPostingsWriterBase.writeTerm`), as the JIT inlines `startDoc`;
+    // the block flush and the error constructions stay out of line.
+    #[inline(always)]
     fn start_doc(&mut self, doc_id: i32, term_doc_freq: i32) -> Result<()> {
         if self.doc_buffer_upto == BLOCK_SIZE {
             self.flush_doc_block(false)?;
@@ -399,13 +403,7 @@ impl PushPostingsWriterBase for Lucene104PostingsWriter {
         let doc_delta = doc_id - self.last_doc_id;
         if doc_id < 0 || doc_delta <= 0 {
             // `Lucene104PostingsWriter.java:268-271`.
-            return Err(LuceneError::corrupt_index(
-                format!(
-                    "docs out of order ({doc_id} <= {last_doc_id} )",
-                    last_doc_id = self.last_doc_id
-                ),
-                self.doc_out.to_java_string(),
-            ));
+            return Err(self.docs_out_of_order(doc_id));
         }
 
         let idx = self.doc_buffer_upto as usize;
@@ -423,11 +421,7 @@ impl PushPostingsWriterBase for Lucene104PostingsWriter {
             let norm = if self.field_has_norms {
                 // `norms.advanceExact(docID)` on a `null` iterator: the JVM's
                 // `NullPointerException`.
-                let norms = self.norms.as_mut().ok_or_else(|| {
-                    LuceneError::null_pointer_with_message(
-                        "Cannot invoke \"org.apache.lucene.index.NumericDocValues.advanceExact(int)\" because \"this.norms\" is null",
-                    )
-                })?;
+                let norms = self.norms.as_mut().ok_or_else(null_norms)?;
                 if norms.advance_exact(doc_id)? {
                     let norm = norms.long_value()?;
                     debug_assert!(norm != 0, "{doc_id}");
@@ -448,6 +442,8 @@ impl PushPostingsWriterBase for Lucene104PostingsWriter {
         Ok(())
     }
 
+    // PERF (rmp #691, F22-5-2): see `start_doc`.
+    #[inline(always)]
     fn add_position(
         &mut self,
         position: i32,
@@ -456,19 +452,8 @@ impl PushPostingsWriterBase for Lucene104PostingsWriter {
         end_offset: i32,
     ) -> Result<()> {
         // `Lucene104PostingsWriter.java:306-317`.
-        if position > MAX_POSITION {
-            return Err(LuceneError::corrupt_index(
-                format!(
-                    "position={position} is too large (> IndexWriter.MAX_POSITION={MAX_POSITION})"
-                ),
-                self.doc_out.to_java_string(),
-            ));
-        }
-        if position < 0 {
-            return Err(LuceneError::corrupt_index(
-                format!("position={position} is < 0"),
-                self.doc_out.to_java_string(),
-            ));
+        if !(0..=MAX_POSITION).contains(&position) {
+            return Err(self.bad_position(position));
         }
 
         let idx = self.pos_buffer_upto as usize;
@@ -512,6 +497,7 @@ impl PushPostingsWriterBase for Lucene104PostingsWriter {
         Ok(())
     }
 
+    #[inline(always)]
     fn finish_doc(&mut self) -> Result<()> {
         self.doc_buffer_upto += 1;
         self.doc_count += 1;
@@ -660,7 +646,58 @@ impl PushPostingsWriterBase for Lucene104PostingsWriter {
     }
 }
 
+/// `norms.advanceExact(docID)` on a `null` iterator in `startDoc`: the JVM's
+/// `NullPointerException`.
+///
+/// PERF (rmp #691, F22-5-2): out of line and cold, so the inlined per-document
+/// step carries no error construction.
+#[cold]
+#[inline(never)]
+fn null_norms() -> LuceneError {
+    LuceneError::null_pointer_with_message(
+        "Cannot invoke \"org.apache.lucene.index.NumericDocValues.advanceExact(int)\" because \"this.norms\" is null",
+    )
+}
+
 impl Lucene104PostingsWriter {
+    /// `startDoc`'s `CorruptIndexException("docs out of order (" + docID +
+    /// " <= " + lastDocID + " )", docOut)` (`Lucene104PostingsWriter.java:268-271`).
+    #[cold]
+    #[inline(never)]
+    fn docs_out_of_order(&self, doc_id: i32) -> LuceneError {
+        LuceneError::corrupt_index(
+            format!(
+                "docs out of order ({doc_id} <= {last_doc_id} )",
+                last_doc_id = self.last_doc_id
+            ),
+            self.doc_out.to_java_string(),
+        )
+    }
+
+    /// `addPosition`'s two `CorruptIndexException`s
+    /// (`Lucene104PostingsWriter.java:306-317`): too large first, as Java
+    /// tests it first.
+    #[cold]
+    #[inline(never)]
+    fn bad_position(&self, position: i32) -> LuceneError {
+        if position > MAX_POSITION {
+            LuceneError::corrupt_index(
+                format!(
+                    "position={position} is too large (> IndexWriter.MAX_POSITION={MAX_POSITION})"
+                ),
+                self.doc_out.to_java_string(),
+            )
+        } else {
+            LuceneError::corrupt_index(
+                format!("position={position} is < 0"),
+                self.doc_out.to_java_string(),
+            )
+        }
+    }
+
+    // PERF (rmp #691, F22-5-2): kept out of line under the inlined
+    // `add_position`.
+    #[inline(never)]
     fn flush_pos_block(&mut self) -> Result<()> {
         let pos_out = self.pos_out.as_mut().expect("pos output must exist");
         self.pfor_util
@@ -740,6 +777,9 @@ impl Lucene104PostingsWriter {
         Ok(())
     }
 
+    // PERF (rmp #691, F22-5-2): kept out of line under the inlined
+    // `start_doc`.
+    #[inline(never)]
     fn flush_doc_block(&mut self, finish_term: bool) -> Result<()> {
         debug_assert!(self.doc_buffer_upto != 0);
         let write_freqs = self.push_state.write_freqs;

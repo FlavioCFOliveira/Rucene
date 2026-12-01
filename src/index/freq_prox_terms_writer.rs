@@ -1655,6 +1655,10 @@ impl FreqProxTermsWriterPerField {
     /// Writes the proximity entry of the current token.
     ///
     /// Equivalent to `FreqProxTermsWriterPerField.writeProx(int, int)`.
+    // PERF (rmp #691, F22-5-6): forced inline into `new_term`/`add_term`, as
+    // the JIT inlines `writeProx` into `newTerm`/`addTerm`; the payload entry
+    // is written out of line.
+    #[inline(always)]
     fn write_prox(
         &mut self,
         pool: &mut ByteBlockPool,
@@ -1666,12 +1670,7 @@ impl FreqProxTermsWriterPerField {
     ) -> Result<()> {
         match token.payload {
             Some(payload) if !payload.is_empty() => {
-                self.base
-                    .write_v_int(pool, int_pool, term_id, 1, (prox_code << 1) | 1)?;
-                self.base
-                    .write_v_int(pool, int_pool, term_id, 1, payload.len() as i32)?;
-                self.base.write_bytes(pool, int_pool, term_id, 1, payload)?;
-                self.saw_payloads = true;
+                self.write_prox_payload(pool, int_pool, term_id, prox_code, payload)?;
             }
             _ => {
                 self.base
@@ -1679,6 +1678,27 @@ impl FreqProxTermsWriterPerField {
             }
         }
         self.base.postings[term_id as usize].last_position = field_state.position();
+        Ok(())
+    }
+
+    /// `writeProx`'s entry for a token with a non-empty payload
+    /// (`FreqProxTermsWriterPerField.java:89-93`).
+    #[cold]
+    #[inline(never)]
+    fn write_prox_payload(
+        &mut self,
+        pool: &mut ByteBlockPool,
+        int_pool: &mut IntBlockPool,
+        term_id: i32,
+        prox_code: i32,
+        payload: &[u8],
+    ) -> Result<()> {
+        self.base
+            .write_v_int(pool, int_pool, term_id, 1, (prox_code << 1) | 1)?;
+        self.base
+            .write_v_int(pool, int_pool, term_id, 1, payload.len() as i32)?;
+        self.base.write_bytes(pool, int_pool, term_id, 1, payload)?;
+        self.saw_payloads = true;
         Ok(())
     }
 
@@ -1708,6 +1728,10 @@ impl FreqProxTermsWriterPerField {
     /// Records the first occurrence of a term since the last flush.
     ///
     /// Equivalent to `FreqProxTermsWriterPerField.newTerm(int, int)`.
+    // PERF (rmp #691, F22-5-6): forced inline into the per-token
+    // `add_classified`, as the JIT inlines `newTerm` into
+    // `TermsHashPerField.add`.
+    #[inline(always)]
     fn new_term(
         &mut self,
         pool: &mut ByteBlockPool,
@@ -1744,6 +1768,8 @@ impl FreqProxTermsWriterPerField {
     /// Records a repeat occurrence of an already-seen term.
     ///
     /// Equivalent to `FreqProxTermsWriterPerField.addTerm(int, int)`.
+    // PERF (rmp #691, F22-5-6): see `new_term`.
+    #[inline(always)]
     fn add_term(
         &mut self,
         pool: &mut ByteBlockPool,
@@ -2467,6 +2493,20 @@ impl FreqProxPostingsEnum {
         }
     }
 
+    /// The payload of the current position: `payload.setLength(posReader.readVInt())`
+    /// and its bytes (`FreqProxFields.java:503-508`).
+    #[cold]
+    #[inline(never)]
+    fn read_payload(&mut self) -> Result<()> {
+        self.has_payload = true;
+        let length = self.pos_reader.read_v_int(&self.field.pool)? as usize;
+        self.payload.clear();
+        self.payload.resize(length, 0);
+        let pool = Arc::clone(&self.field.pool);
+        self.pos_reader.read_bytes(&pool, &mut self.payload);
+        Ok(())
+    }
+
     /// Equivalent to `FreqProxPostingsEnum.reset(int)`
     /// (`FreqProxFields.java:433-440`): the position, offsets and payload of
     /// the previous term stay until the first document moves them, as in
@@ -2486,6 +2526,9 @@ impl DocIdSetIterator for FreqProxPostingsEnum {
         self.doc_id
     }
 
+    // PERF (rmp #691, F22-5-2): forced inline into the flush's postings push
+    // loop, as the JIT inlines the monomorphic `FreqProxPostingsEnum.nextDoc`.
+    #[inline(always)]
     fn next_doc(&mut self) -> Result<i32> {
         if self.doc_id == -1 {
             self.doc_id = 0;
@@ -2553,18 +2596,16 @@ impl PostingsEnum for FreqProxPostingsEnum {
         Ok(self.freq)
     }
 
+    // PERF (rmp #691, F22-5-2): see `next_doc`; the payload read is out of
+    // line.
+    #[inline(always)]
     fn next_position(&mut self) -> Result<i32> {
         debug_assert!(self.positions_left > 0);
         self.positions_left -= 1;
         let code = self.pos_reader.read_v_int(&self.field.pool)?;
         self.position += ((code as u32) >> 1) as i32;
         if code & 1 != 0 {
-            self.has_payload = true;
-            let length = self.pos_reader.read_v_int(&self.field.pool)? as usize;
-            self.payload.clear();
-            self.payload.resize(length, 0);
-            let pool = Arc::clone(&self.field.pool);
-            self.pos_reader.read_bytes(&pool, &mut self.payload);
+            self.read_payload()?;
         } else {
             self.has_payload = false;
         }

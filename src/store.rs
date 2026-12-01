@@ -9153,6 +9153,14 @@ impl ByteBuffersDataOutput {
     }
 }
 
+/// `DataOutput.writeVLong`'s `IllegalArgumentException("cannot write
+/// negative vLong (got: " + i + ")")`, the trait default's message.
+#[cold]
+#[inline(never)]
+fn negative_v_long(i: i64) -> LuceneError {
+    LuceneError::illegal_argument(format!("cannot write negative vLong (got: {i})"))
+}
+
 impl Default for ByteBuffersDataOutput {
     fn default() -> Self {
         Self::new()
@@ -9172,6 +9180,44 @@ impl DataOutput for ByteBuffersDataOutput {
         }
         self.current.push(b);
         Ok(())
+    }
+
+    /// The inherited final `DataOutput.writeVInt(int)` (`DataOutput.java:198-204`),
+    /// the trait's default body.
+    ///
+    /// PERF (rmp #691, F22-5-10): restated here only to be inlined into the
+    /// block-tree writer's and the postings writer's per-term encoding, as
+    /// the JIT inlines the inherited method; the bytes written are the same.
+    #[inline]
+    fn write_v_int(&mut self, mut i: i32) -> Result<()> {
+        while (i & !0x7F) != 0 {
+            self.write_byte((0x80 | (i & 0x7F)) as u8)?;
+            i = ((i as u32) >> 7) as i32;
+        }
+        self.write_byte(i as u8)
+    }
+
+    /// The inherited final `DataOutput.writeVLong(long)`
+    /// (`DataOutput.java:236-241`), the trait's default body, its failure
+    /// built out of line; see [`write_v_int`](Self::write_v_int).
+    #[inline]
+    fn write_v_long(&mut self, i: i64) -> Result<()> {
+        if i < 0 {
+            return Err(negative_v_long(i));
+        }
+        self.write_signed_v_long(i)
+    }
+
+    /// The inherited private `DataOutput.writeSignedVLong(long)`
+    /// (`DataOutput.java:244-250`), the trait's default body; see
+    /// [`write_v_int`](Self::write_v_int).
+    #[inline]
+    fn write_signed_v_long(&mut self, mut i: i64) -> Result<()> {
+        while (i & !0x7F_i64) != 0 {
+            self.write_byte((0x80 | (i & 0x7F_i64)) as u8)?;
+            i = (i as u64 >> 7) as i64;
+        }
+        self.write_byte(i as u8)
     }
 
     /// Equivalent to `ByteBuffersDataOutput.writeBytes(byte[], int, int)`
