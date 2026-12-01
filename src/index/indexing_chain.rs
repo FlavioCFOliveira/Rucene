@@ -2871,6 +2871,8 @@ impl DefaultIndexingChain {
     ///   `onAbortingException(th)` and rethrown unchanged (`catch (Throwable th)
     ///   { onAbortingException(th); throw th; }`), so the segment is aborted
     ///   and the writer closes on it as its tragedy.
+    #[cold]
+    #[inline(never)]
     fn catch_terms_hash_add_error(
         info_stream: &dyn InfoStream,
         aborting_error: &mut Option<LuceneError>,
@@ -3054,7 +3056,11 @@ impl DefaultIndexingChain {
     /// the postings and term vectors. Shared by the shared-chain loop and the
     /// owned chain ([`OwnedTokenChain`]).
     #[allow(clippy::too_many_arguments)]
-    #[inline]
+    // PERF (rmp #691, F22-4-2): forced into the token loop, as Java runs this
+    // body inline in `invertTokenStream` (`IndexingChain.java:1914-2002`); the
+    // `#[inline]` hint was not taken, so every token paid a call that saved
+    // six registers. The errors are built in cold functions.
+    #[inline(always)]
     fn invert_one_token(
         info_stream: &dyn InfoStream,
         terms_writer: &mut FreqProxTermsWriter,
@@ -3074,31 +3080,15 @@ impl DefaultIndexingChain {
         // "position overflowed" branch reports (`IndexingChain.java:1924-1946`).
         state.position = state.position.wrapping_add(position_increment);
         if state.position < state.last_position {
-            return Err(LuceneError::illegal_argument(if position_increment == 0 {
-                format!(
-                    "first position increment must be > 0 (got 0) for field '{}'",
-                    field.name()
-                )
-            } else if position_increment < 0 {
-                format!(
-                    "position increment must be >= 0 (got {position_increment}) for field '{}'",
-                    field.name()
-                )
-            } else {
-                format!(
-                    "position overflowed Integer.MAX_VALUE (got posIncr={position_increment} lastPosition={} position={}) for field '{}'",
-                    state.last_position,
-                    state.position,
-                    field.name()
-                )
-            }));
+            return Err(Self::position_increment_error(
+                field,
+                position_increment,
+                state.last_position,
+                state.position,
+            ));
         }
         if state.position > MAX_POSITION {
-            return Err(LuceneError::illegal_argument(format!(
-                "position {} is too large for field '{}': max allowed position is {MAX_POSITION}",
-                state.position,
-                field.name()
-            )));
+            return Err(Self::position_too_large_error(field, state.position));
         }
         state.last_position = state.position;
         if position_increment == 0 {
@@ -3108,11 +3098,12 @@ impl DefaultIndexingChain {
         let start_offset = state.offset.wrapping_add(token.start_offset);
         let end_offset = state.offset.wrapping_add(token.end_offset);
         if start_offset < state.last_start_offset || end_offset < start_offset {
-            return Err(LuceneError::illegal_argument(format!(
-                "startOffset must be non-negative, and endOffset must be >= startOffset, and offsets must not go backwards startOffset={start_offset},endOffset={end_offset},lastStartOffset={} for field '{}'",
+            return Err(Self::offsets_error(
+                field,
+                start_offset,
+                end_offset,
                 state.last_start_offset,
-                field.name()
-            )));
+            ));
         }
         state.last_start_offset = start_offset;
 
@@ -3120,12 +3111,10 @@ impl DefaultIndexingChain {
         // `Math.addExact` throws `ArithmeticException("integer
         // overflow")`, rethrown with that cause
         // (`IndexingChain.java:1980-1991`).
-        state.length = state.length.checked_add(counted).ok_or_else(|| {
-            LuceneError::illegal_argument_with_cause(
-                format!("too many tokens for field \"{}\"", field.name()),
-                Arc::new(LuceneError::integer_overflow()),
-            )
-        })?;
+        let Some(length) = state.length.checked_add(counted) else {
+            return Err(Self::too_many_tokens_error(field));
+        };
+        state.length = length;
 
         let inverted = InvertedToken {
             start_offset: token.start_offset,
@@ -3151,12 +3140,9 @@ impl DefaultIndexingChain {
         } else {
             &[]
         };
-        let added = token
-            .has_term
-            .then_some(())
-            .ok_or_else(|| TermsHashAddError::Other(LuceneError::null_pointer()))
-            .and_then(|_| {
-                writer.add_classified(
+        let added = if token.has_term {
+            writer
+                .add_classified(
                     pool,
                     int_pool,
                     &mut per_field.invert_state,
@@ -3164,11 +3150,13 @@ impl DefaultIndexingChain {
                     doc_id,
                     &inverted,
                 )
-            })
-            .and_then(|text_start| {
-                Self::add_to_vectors(term_vectors, per_field, text_start, &inverted)
-                    .map_err(TermsHashAddError::Other)
-            });
+                .and_then(|text_start| {
+                    Self::add_to_vectors(term_vectors, per_field, text_start, &inverted)
+                        .map_err(TermsHashAddError::Other)
+                })
+        } else {
+            Err(TermsHashAddError::Other(LuceneError::null_pointer()))
+        };
         if let Err(error) = added {
             return Err(Self::catch_terms_hash_add_error(
                 info_stream,
@@ -3179,6 +3167,72 @@ impl DefaultIndexingChain {
             ));
         }
         Ok(())
+    }
+
+    /// The position-increment failures of `invertTokenStream`
+    /// (`IndexingChain.java:1924-1946`).
+    #[cold]
+    #[inline(never)]
+    fn position_increment_error(
+        field: &dyn IndexableField,
+        position_increment: i32,
+        last_position: i32,
+        position: i32,
+    ) -> LuceneError {
+        LuceneError::illegal_argument(if position_increment == 0 {
+            format!(
+                "first position increment must be > 0 (got 0) for field '{}'",
+                field.name()
+            )
+        } else if position_increment < 0 {
+            format!(
+                "position increment must be >= 0 (got {position_increment}) for field '{}'",
+                field.name()
+            )
+        } else {
+            format!(
+                "position overflowed Integer.MAX_VALUE (got posIncr={position_increment} lastPosition={last_position} position={position}) for field '{}'",
+                field.name()
+            )
+        })
+    }
+
+    /// The `position > IndexWriter.MAX_POSITION` failure of
+    /// `invertTokenStream` (`IndexingChain.java:1948-1956`).
+    #[cold]
+    #[inline(never)]
+    fn position_too_large_error(field: &dyn IndexableField, position: i32) -> LuceneError {
+        LuceneError::illegal_argument(format!(
+            "position {position} is too large for field '{}': max allowed position is {MAX_POSITION}",
+            field.name()
+        ))
+    }
+
+    /// The offsets failure of `invertTokenStream`
+    /// (`IndexingChain.java:1964-1977`).
+    #[cold]
+    #[inline(never)]
+    fn offsets_error(
+        field: &dyn IndexableField,
+        start_offset: i32,
+        end_offset: i32,
+        last_start_offset: i32,
+    ) -> LuceneError {
+        LuceneError::illegal_argument(format!(
+            "startOffset must be non-negative, and endOffset must be >= startOffset, and offsets must not go backwards startOffset={start_offset},endOffset={end_offset},lastStartOffset={last_start_offset} for field '{}'",
+            field.name()
+        ))
+    }
+
+    /// The `Math.addExact` overflow of `invertTokenStream`
+    /// (`IndexingChain.java:1980-1991`).
+    #[cold]
+    #[inline(never)]
+    fn too_many_tokens_error(field: &dyn IndexableField) -> LuceneError {
+        LuceneError::illegal_argument_with_cause(
+            format!("too many tokens for field \"{}\"", field.name()),
+            Arc::new(LuceneError::integer_overflow()),
+        )
     }
 
     /// Inverts a field through its token stream.

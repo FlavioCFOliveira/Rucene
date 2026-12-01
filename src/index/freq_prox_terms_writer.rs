@@ -1578,6 +1578,12 @@ impl FreqProxTermsWriterPerField {
     ///
     /// The failures of [`Self::add`], the duplicate term as
     /// [`TermsHashAddError::DuplicateTerm`].
+    // PERF (rmp #691, F22-4-2): inlined into the per-token loop of
+    // `IndexingChain`, as `TermsHashPerField.add` is one call of Java's
+    // `invertTokenStream` loop body (`IndexingChain.java:1914-2002`); the
+    // success path stays in registers and the duplicate-term message is built
+    // in a cold function.
+    #[inline(always)]
     pub(crate) fn add_classified(
         &mut self,
         pool: &mut ByteBlockPool,
@@ -1591,33 +1597,41 @@ impl FreqProxTermsWriterPerField {
         if slot.is_new {
             self.new_term(pool, int_pool, field_state, slot.term_id, doc_id, token)?;
         } else {
-            match self.add_term(pool, int_pool, field_state, slot.term_id, doc_id, token) {
-                Err(TermsHashAddError::DuplicateTerm(ref __lerr))
-                    if let LuceneErrorKind::IllegalState { message, cause } = &__lerr.kind =>
-                {
-                    // `BytesRef.utf8ToString()` decodes with
-                    // `UnicodeUtil.UTF8toUTF16`, which never rejects a byte.
-                    let mut utf16 = vec![0u16; term_bytes.len()];
-                    let length = crate::util::unicode_util::UnicodeUtil::utf8_to_utf16(
-                        term_bytes,
-                        0,
-                        term_bytes.len(),
-                        &mut utf16,
-                    );
-                    return Err(TermsHashAddError::DuplicateTerm(LuceneError::from(
-                        LuceneErrorKind::IllegalState {
-                            message: format!(
-                                "{message} '{}'",
-                                String::from_utf16_lossy(&utf16[..length])
-                            ),
-                            cause: cause.clone(),
-                        },
-                    )));
-                }
-                other => other?,
+            if let Err(error) =
+                self.add_term(pool, int_pool, field_state, slot.term_id, doc_id, token)
+            {
+                return Err(Self::with_duplicate_term(error, term_bytes));
             }
         }
         Ok(self.base.text_start(slot.term_id))
+    }
+
+    /// The failure of `addTerm` as `TermsHashPerField.add` rethrows it: a
+    /// duplicate term with the term appended to its message
+    /// (`TermsHashPerField.java:199-204`), any other failure unchanged.
+    #[cold]
+    #[inline(never)]
+    fn with_duplicate_term(error: TermsHashAddError, term_bytes: &[u8]) -> TermsHashAddError {
+        match error {
+            TermsHashAddError::DuplicateTerm(ref __lerr)
+                if let LuceneErrorKind::IllegalState { message, cause } = &__lerr.kind =>
+            {
+                // `BytesRef.utf8ToString()` decodes with
+                // `UnicodeUtil.UTF8toUTF16`, which never rejects a byte.
+                let mut utf16 = vec![0u16; term_bytes.len()];
+                let length = crate::util::unicode_util::UnicodeUtil::utf8_to_utf16(
+                    term_bytes,
+                    0,
+                    term_bytes.len(),
+                    &mut utf16,
+                );
+                TermsHashAddError::DuplicateTerm(LuceneError::from(LuceneErrorKind::IllegalState {
+                    message: format!("{message} '{}'", String::from_utf16_lossy(&utf16[..length])),
+                    cause: cause.clone(),
+                }))
+            }
+            other => other,
+        }
     }
 
     /// Returns the frequency to record for the current token.
