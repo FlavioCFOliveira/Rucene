@@ -1,19 +1,133 @@
 # Rucene
 
-Rucene is a port of **Apache Lucene Core** to Rust.
-This port targets **Apache Lucene Core 10.5.0** exclusively.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![MSRV: 1.100](https://img.shields.io/badge/rustc-1.100%2B-orange.svg)](Cargo.toml)
+[![Release: v0.3.0](https://img.shields.io/badge/release-v0.3.0-green.svg)](https://github.com/FlavioCFOliveira/Rucene/releases/tag/v0.3.0)
 
-## Crate Library (Rust)
+Rucene is a Rust port of **Apache Lucene Core 10.5.0**, the full-text search
+library. It reproduces Lucene's modules, behaviour and contracts in Rust, and
+reads and writes index files in Lucene 10.5.0's formats. It targets Lucene
+10.5.0 exclusively.
 
-This project is a Cargo workspace of Rust library crates. The root package,
-`rucene`, ports Lucene Core (`lucene/core`).
-
-## Port parity
+## Goals
 
 The project aims at parity with Apache Lucene Core 10.5.0 along two dimensions:
 
-1. **Functional parity** — the same functionality and the same modular organization, in a different language.
-2. **Index compatibility** — reading and writing index files that are compatible with Apache Lucene Core 10.5.0.
+1. **Functional parity**: the same functionality and the same modular
+   organization, in a different language.
+2. **Index compatibility**: reading and writing index files that are
+   compatible with Apache Lucene Core 10.5.0.
+
+Where the port cannot reproduce Lucene exactly, the divergence is declared in
+the documentation of the item concerned.
+
+## Status
+
+* **Version 0.3.0, pre-1.0.** The public API still changes between minor
+  releases: 0.2.0 and 0.3.0 both contain breaking changes, listed with their
+  migration in [`CHANGELOG.md`](CHANGELOG.md).
+* **Not on crates.io.** The crate name `rucene` is taken there by another
+  project; use the Git repository (see [Installation](#installation)).
+* **Verified against Lucene by tests**: portability tests and Java-oracle
+  tests run Lucene 10.5.0 and compare its results and index files with
+  Rucene's (see [Building and testing](#building-and-testing)).
+* **Known limitations** of each release are listed in
+  [`CHANGELOG.md`](CHANGELOG.md) and in the [release notes](docs/releases/).
+
+## Installation
+
+Add the crate as a Git dependency, pinned to a release tag:
+
+```toml
+[dependencies]
+rucene = { git = "https://github.com/FlavioCFOliveira/Rucene", tag = "v0.3.0" }
+```
+
+Rucene requires Rust 1.100 or later. The default features are `std` and
+`mmap` (see [Features](#features)).
+
+## Quick start
+
+Index two documents in a directory on disk, then search them with a term
+query:
+
+```rust
+use std::sync::Arc;
+
+use rucene::document::{Document, Store, TextField};
+use rucene::index::directory_reader;
+use rucene::index::index_writer::IndexWriter;
+use rucene::index::index_writer_config::IndexWriterConfig;
+use rucene::index::{IndexReader, Term};
+use rucene::search::{IndexSearcher, TermQuery};
+use rucene::store::{Directory, FSDirectory};
+use rucene::util::BytesRef;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Open (or create) an index directory on disk.
+    std::fs::create_dir_all("example-index")?;
+    let directory: Arc<dyn Directory> =
+        Arc::new(FSDirectory::open(std::path::Path::new("example-index"))?);
+
+    // Index two documents. `IndexWriterConfig::new()` uses StandardAnalyzer,
+    // as Lucene's no-argument constructor does.
+    let writer = IndexWriter::new(Arc::clone(&directory), IndexWriterConfig::new())?;
+    for text in ["Rucene is a Rust port of Apache Lucene", "Lucene is a search library"] {
+        let mut doc = Document::new();
+        doc.add(TextField::new("body", text.to_owned(), Store::YES)?);
+        writer.add_document(&doc)?;
+    }
+    writer.commit()?;
+    writer.close()?;
+
+    // Search: StandardAnalyzer lower-cases terms, so query the term "rust".
+    let reader = directory_reader::open(directory)?;
+    let searcher = IndexSearcher::new(reader as Arc<dyn IndexReader>)?;
+    let query = Arc::new(TermQuery::new(Term::new("body", BytesRef::new(b"rust".to_vec()))));
+    let top = searcher.search(query, 10)?;
+    println!("total hits: {}", top.total_hits.value());
+
+    let stored = searcher.stored_fields()?;
+    for hit in &top.score_docs {
+        let doc = stored.document(hit.doc)?;
+        println!("{:.3}  {}", hit.score, doc.get("body").unwrap_or_default());
+    }
+    Ok(())
+}
+```
+
+The API follows Lucene's names and module layout (`IndexWriter`,
+`IndexSearcher`, `TermQuery`, …), so Lucene's documentation applies. The
+index this example writes uses the `Lucene104` codec, and Lucene 10.5.0's
+`CheckIndex` reads it without problems. Two complete command-line examples
+are in the workspace: `crates/rucene-cli-example` and `crates/rucene-cli-base`.
+
+## Index compatibility
+
+Rucene writes Lucene 10.5.0's default codec (`Lucene104`) and its file
+formats, headers, checksums and file names. The portability tests read
+indexes written by Lucene 10.5.0 and have Lucene read indexes written by
+Rucene (for example `tests/portability/index_interop.rs`). Rucene reads only
+the formats that Lucene 10.5.0's `lucene/core` and `lucene/codecs` write;
+formats that only Lucene's `backward-codecs` module reads are not supported. The
+`BEST_COMPRESSION` stored-fields mode is byte-identical to Lucene's only with
+the `zlib-c` feature (see [Features](#features)). The details are in
+[`specs/compatibility.md`](specs/compatibility.md).
+
+## Performance
+
+Rucene is compared with Lucene 10.5.0 on Lucene's own benchmark: the
+`byTask` algorithms of `lucene/benchmark/conf`, run unchanged by both engines
+through [`tools/bench-compare`](tools/bench-compare/README.md). At commit
+`f22e657a` (release 0.3.0), all 28 algorithms with a comparable total ran in
+less wall time in Rucene than in Lucene 10.5.0 on JDK 25, with a total time
+ratio of 0.733, on one AMD Ryzen 9 5900HX host. Method, per-algorithm figures
+and caveats: [release notes 0.3.0](docs/releases/0.3.0.md#performance-compared-with-lucene).
+
+## Crate library (Rust)
+
+This project is a Cargo workspace of Rust library crates. The root package,
+`rucene`, ports Lucene Core (`lucene/core`).
 
 ## Project structure
 
@@ -41,13 +155,16 @@ The project aims at parity with Apache Lucene Core 10.5.0 along two dimensions:
   - `rucene-cli-example` — not a Lucene module: the `rucene-cli` example, which indexes and searches the USGS earthquake catalog;
   - `rucene-cli-base` — not a Lucene module: the `rucene-base` example, one index per Portal BASE (Portuguese public procurement) entity with pt-PT accent-insensitive search.
 - `tests/` — integration tests, portability tests (`tests/portability/`), fuzz tests (`tests/fuzz/`), and the Java oracle harness (`tests/fixtures/java-codec-harness/`).
+- `docs/releases/` — release notes, one file per version.
 - `specs/` — specifications: overview, architecture, compatibility, security, testing, workflow, and one file per module (`specs/modules/`).
 - `tools/` — development tooling, not part of any crate:
   - `tools/kgsync/` — the fast, differential synchronisation of the project Knowledge Graph from the Rust and Java ASTs (see `tools/kgsync/README.md`);
+  - `tools/bench-compare/` — runs one Lucene benchmark algorithm on Lucene 10.5.0 and on Rucene and compares the reports (see `tools/bench-compare/README.md`);
+  - `tools/test/` — the test-suite runner `run_suite.sh` and its stall watchdog;
   - `tools/gen/` — code generators (DFA tables, JDK collator and time-zone data) and the test-translation guide `J2R_GUIDE.md`.
 - `knowledge-model.md` — the label and predicate model of the project Knowledge Graph.
 
-## Getting started
+## Building and testing
 
 Prerequisites: Rust 1.100 or later (`rust-version` of every workspace crate).
 On x86-64 Linux, `.cargo/config.toml` builds for `target-cpu=x86-64-v3`, so the
@@ -62,6 +179,12 @@ cargo test --workspace                        # tests of every workspace crate
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features
 ```
+
+The full suite, as the release gates run it, is
+`tools/test/run_suite.sh <out-dir>`: `cargo-nextest` runs every test of the
+workspace in parallel, each test process memory-capped, with a stall
+watchdog, and `cargo test -p randomizedtesting` runs beside it (see the
+script's header for its requirements).
 
 The root `Cargo.toml` declares no `default-members`, so `cargo build` and
 `cargo test` without `--workspace` cover only the `rucene` package.
@@ -183,7 +306,33 @@ They fail, rather than skip, when a requirement is missing:
   `$HOME/.m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar`
   and `lucene-analysis-common-10.5.0.jar` beside it.
 
+## Documentation
+
+* [`CHANGELOG.md`](CHANGELOG.md): every change, with its evidence.
+* [`docs/releases/`](docs/releases/): release notes, with test evidence and
+  benchmark results.
+* [`specs/`](specs/): the project's specifications.
+* API documentation: `cargo doc --no-deps --open`. Public items name their
+  Lucene equivalent where one exists; the Lucene 10.5.0 documentation
+  describes the behaviour they reproduce.
+
+## License
+
+Rucene is licensed under the [MIT License](LICENSE). It contains code
+translated from Apache Lucene and from other third-party projects, and
+resources copied from them; their attributions are in [`NOTICE`](NOTICE), and
+the Apache License 2.0 text is in [`licenses/Apache-2.0.txt`](licenses/Apache-2.0.txt).
+The ICU4J port carries the Unicode License V3
+([`crates/icu4j/LICENSE`](crates/icu4j/LICENSE)).
+
+## Acknowledgements
+
+Rucene is a translation of [Apache Lucene](https://lucene.apache.org/), by
+the Apache Software Foundation and the Lucene contributors. Its design,
+algorithms, file formats and tests are Lucene's.
+
 ## Reference
 
 - Apache Lucene 10.5.0 source: <https://github.com/apache/lucene/tree/releases/lucene/10.5.0/lucene/core>
+- Apache Lucene 10.5.0 documentation: <https://lucene.apache.org/core/10_5_0/index.html>
 - Apache Lucene 10.5.0 Javadoc: <https://lucene.apache.org/core/10_5_0/core/index.html>
