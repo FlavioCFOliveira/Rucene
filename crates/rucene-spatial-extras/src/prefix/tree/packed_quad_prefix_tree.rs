@@ -344,11 +344,10 @@ impl SpatialPrefixTree for PackedQuadPrefixTree {
         Box::new(PackedQuadCell::build(&self.me(), 0x0))
     }
 
-    /// `readCell(BytesRef term, Cell scratch)`.
-    ///
-    /// **Divergence from Lucene 10.5.0.** As
-    /// `legacy_prefix_tree::legacy_read_cell`: a scratch cell still
-    /// referenced elsewhere is left as it is and a new world cell is read.
+    /// `readCell(BytesRef term, Cell scratch)`: reads `term` into the owned
+    /// `scratch` in place, or into a new world cell when there is none, and
+    /// returns that cell, as Java does. A scratch cell that is not a
+    /// `PackedQuadCell` panics with Java's `ClassCastException`.
     fn read_cell(&self, term: &BytesRef, scratch: Option<CellRef>) -> CellRef {
         let mut cell = scratch.unwrap_or_else(|| self.get_world_cell());
         let exclusive = &mut *cell;
