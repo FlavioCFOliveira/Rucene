@@ -250,11 +250,19 @@ pub trait BaseDocIdSetTestCase: Send + Sync + 'static {
                 max_doc.min(1 << TestUtil::next_int(&*random, 0, pow)),
             );
             let set = crate::util::base_bit_set_test_case::random_set(max_doc, num_docs);
-            let copy = self.copy_of(&set, max_doc)?;
-            let actual_bytes = self.ram_bytes_used(&copy, max_doc)?;
-            let expected_bytes = copy.ram_bytes_used();
-            Assert::assert_equals(expected_bytes, actual_bytes);
+            self.assert_ram_bytes_used(&set, max_doc)?;
         }
+        Ok(())
+    }
+
+    /// `assertRamBytesUsed(BitSet set, int length)` (`protected`): asserts
+    /// that `DocIdSet.ramBytesUsed()` of a copy of the given bit set matches
+    /// its measured heap usage.
+    fn assert_ram_bytes_used(&self, set: &JavaBitSet, length: i32) -> Result<()> {
+        let copy = self.copy_of(set, length)?;
+        let actual_bytes = self.ram_bytes_used(&copy, length)?;
+        let expected_bytes = copy.ram_bytes_used();
+        Assert::assert_equals(expected_bytes, actual_bytes);
         Ok(())
     }
 
@@ -263,13 +271,18 @@ pub trait BaseDocIdSetTestCase: Send + Sync + 'static {
     /// that might be shared across instances.
     fn ram_bytes_used(&self, set: &Self::T, length: i32) -> Result<i64> {
         let o1 = self.copy_of(&JavaBitSet::with_capacity(length as usize), length)?;
+        let mut full = JavaBitSet::with_capacity(length as usize);
+        full.set_range(0, length as usize);
+        let o2 = self.copy_of(&full, length)?;
         let bytes1 = RamUsageTester::ram_used(&Dummy {
             o1: Some(&o1),
-            o2: Some(set),
+            o2: Some(&o2),
+            o3: Some(set),
         });
         let bytes2 = RamUsageTester::ram_used(&Dummy {
             o1: Some(&o1),
-            o2: None,
+            o2: Some(&o2),
+            o3: None,
         });
         Ok(bytes1 - bytes2)
     }
@@ -445,10 +458,11 @@ pub fn base_assert_equals_sets(
     Ok(())
 }
 
-/// `Dummy` (`private static class`): two `Object` fields.
+/// `Dummy` (`private static class`): three `Object` fields.
 struct Dummy<'a> {
     o1: Option<&'a dyn RamObject>,
     o2: Option<&'a dyn RamObject>,
+    o3: Option<&'a dyn RamObject>,
 }
 
 impl RamObject for Dummy<'_> {
@@ -461,8 +475,9 @@ impl RamObject for Dummy<'_> {
             aligned_shallow_size: aligned_shallow_instance_size(&[
                 RamUsageEstimator::NUM_BYTES_OBJECT_REF,
                 RamUsageEstimator::NUM_BYTES_OBJECT_REF,
+                RamUsageEstimator::NUM_BYTES_OBJECT_REF,
             ]),
-            fields: vec![("o1", self.o1), ("o2", self.o2)],
+            fields: vec![("o1", self.o1), ("o2", self.o2), ("o3", self.o3)],
         }
     }
 }

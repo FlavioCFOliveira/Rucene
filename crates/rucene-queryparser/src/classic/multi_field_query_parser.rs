@@ -31,7 +31,7 @@ use rucene::search::{Occur, Query};
 use rucene::util::query_builder::{QueryBuilder, QueryBuilderOps};
 
 use super::query_parser::{self, QueryParser, QueryParserOps};
-use super::query_parser_base::{self as base, QueryParserBase, QueryParserBaseOps};
+use super::query_parser_base::{self as base, QueryParserBase, QueryParserBaseOps, OR_OPERATOR};
 use super::query_parser_constants::QueryParserConstants;
 use crate::charstream::char_stream::CharStream;
 
@@ -284,6 +284,150 @@ fn is_not_empty(q: &Arc<dyn Query>) -> bool {
     }
 }
 
+/// The protected member of Java's `MultiFieldQueryParser` that
+/// [`get_field_query`] calls on `this`, provided for every type that embeds a
+/// [`MultiFieldQueryParser`], so that a type standing for a Java subclass can
+/// override it.
+pub trait MultiFieldQueryParserOps: QueryParserOps {
+    /// The state of the parser.
+    fn multi_field_query_parser(&self) -> &MultiFieldQueryParser;
+
+    /// The state of the parser, for writing.
+    fn multi_field_query_parser_mut(&mut self) -> &mut MultiFieldQueryParser;
+
+    /// Combines the per-position field-disjunction groups [`get_field_query`]
+    /// builds when a single call is analyzed into more than one term (e.g.
+    /// because the query text reached the method as one grammar-level token:
+    /// an escaped separator with no real whitespace, decompounding, CJK
+    /// segmentation, synonym expansion, ...).
+    ///
+    /// Unlike [`MultiFieldQueryParser::get_multi_field_query`], which combines
+    /// field alternatives for a single term and always uses
+    /// [`Occur::SHOULD`], this honors the default operator, since every term
+    /// position must be satisfied under `AND_OPERATOR`, matching this class's
+    /// documented "all the query's terms must appear" contract regardless of
+    /// how the terms reached this method.
+    ///
+    /// Equivalent to the protected `getMultiTermPositionQuery(List<Query>)`.
+    ///
+    /// # Errors
+    ///
+    /// The `TooManyClauses` of the boolean query builder.
+    fn get_multi_term_position_query(
+        &mut self,
+        mut position_groups: Vec<Arc<dyn Query>>,
+    ) -> Result<Option<Arc<dyn Query>>> {
+        if position_groups.len() <= 1 {
+            return Ok(position_groups.pop());
+        }
+        let occur = if self.get_default_operator() == OR_OPERATOR {
+            Occur::SHOULD
+        } else {
+            Occur::MUST
+        };
+        let mut builder = self.new_boolean_query();
+        for group in position_groups {
+            builder.add(group, occur)?;
+        }
+        Ok(Some(Arc::new(builder.build())))
+    }
+}
+
+impl MultiFieldQueryParserOps for MultiFieldQueryParser {
+    fn multi_field_query_parser(&self) -> &MultiFieldQueryParser {
+        self
+    }
+
+    fn multi_field_query_parser_mut(&mut self) -> &mut MultiFieldQueryParser {
+        self
+    }
+}
+
+/// `MultiFieldQueryParser.getFieldQuery(String, String, boolean)`: the body of
+/// [`QueryParserBaseOps::get_field_query`] for the multi-field parser.
+///
+/// # Errors
+///
+/// As [`QueryParserBaseOps::get_field_query`].
+pub fn get_field_query<P: MultiFieldQueryParserOps + ?Sized>(
+    this: &mut P,
+    field: Option<&str>,
+    query_text: &str,
+    quoted: bool,
+) -> Result<Option<Arc<dyn Query>>> {
+    let Some(field) = field else {
+        let mut clauses: Vec<Arc<dyn Query>> = Vec::new();
+        let mut field_queries: Vec<Option<Arc<dyn Query>>> =
+            Vec::with_capacity(this.multi_field_query_parser().fields.len());
+        let mut max_terms = 0usize;
+        for i in 0..this.multi_field_query_parser().fields.len() {
+            let f = this.multi_field_query_parser().fields[i].clone();
+            let q = base::get_field_query(this, Some(&f), query_text, quoted)?;
+            if let Some(q) = &q {
+                if let Some(bq) = q.as_any().downcast_ref::<BooleanQuery>() {
+                    max_terms = max_terms.max(bq.clauses().len());
+                } else {
+                    max_terms = max_terms.max(1);
+                }
+            }
+            field_queries.push(q);
+        }
+        for term_num in 0..max_terms {
+            let mut term_clauses: Vec<Arc<dyn Query>> = Vec::new();
+            for (i, field_query) in field_queries.iter().enumerate() {
+                if let Some(field_query) = field_query {
+                    let mut q: Option<Arc<dyn Query>> = None;
+                    if let Some(bq) = field_query.as_any().downcast_ref::<BooleanQuery>() {
+                        let nested_clauses = bq.clauses();
+                        if term_num < nested_clauses.len() {
+                            q = Some(Arc::clone(nested_clauses[term_num].query()));
+                        }
+                    } else if term_num == 0 {
+                        // e.g. TermQuery-s
+                        q = Some(Arc::clone(field_query));
+                    }
+                    if let Some(mut q) = q {
+                        let parser = this.multi_field_query_parser();
+                        if let Some(boost) = parser.boost_of(&parser.fields[i]) {
+                            // Get the boost from the map and apply them
+                            q = Arc::new(BoostQuery::new(q, boost)?);
+                        }
+                        term_clauses.push(q);
+                    }
+                }
+            }
+            if max_terms > 1 {
+                if !term_clauses.is_empty() {
+                    let mut builder = this.new_boolean_query();
+                    for term_clause in term_clauses {
+                        builder.add(term_clause, Occur::SHOULD)?;
+                    }
+                    clauses.push(Arc::new(builder.build()));
+                }
+            } else {
+                clauses.extend(term_clauses);
+            }
+        }
+        if clauses.is_empty() {
+            // happens for stopwords
+            return Ok(None);
+        }
+        // When `max_terms > 1`, `clauses` holds one group per analyzed term
+        // position (each group itself a SHOULD-combined field disjunction for
+        // that position) rather than one entry per field for a single term.
+        // These positions must be combined according to the default operator
+        // (e.g. all of them required under AND_OPERATOR), unlike field
+        // alternatives, which always stay SHOULD via `getMultiFieldQuery`.
+        return if max_terms > 1 {
+            this.get_multi_term_position_query(clauses)
+        } else {
+            this.multi_field_query_parser_mut()
+                .get_multi_field_query(clauses.into_iter().map(Some).collect())
+        };
+    };
+    base::get_field_query(this, Some(field), query_text, quoted)
+}
+
 impl QueryParserConstants for MultiFieldQueryParser {}
 
 impl QueryBuilderOps for MultiFieldQueryParser {
@@ -365,65 +509,7 @@ impl QueryParserBaseOps for MultiFieldQueryParser {
         query_text: &str,
         quoted: bool,
     ) -> Result<Option<Arc<dyn Query>>> {
-        let Some(field) = field else {
-            let mut clauses: Vec<Arc<dyn Query>> = Vec::new();
-            let mut field_queries: Vec<Option<Arc<dyn Query>>> =
-                Vec::with_capacity(self.fields.len());
-            let mut max_terms = 0usize;
-            for i in 0..self.fields.len() {
-                let f = self.fields[i].clone();
-                let q = base::get_field_query(self, Some(&f), query_text, quoted)?;
-                if let Some(q) = &q {
-                    if let Some(bq) = q.as_any().downcast_ref::<BooleanQuery>() {
-                        max_terms = max_terms.max(bq.clauses().len());
-                    } else {
-                        max_terms = max_terms.max(1);
-                    }
-                }
-                field_queries.push(q);
-            }
-            for term_num in 0..max_terms {
-                let mut term_clauses: Vec<Arc<dyn Query>> = Vec::new();
-                for (i, field_query) in field_queries.iter().enumerate() {
-                    if let Some(field_query) = field_query {
-                        let mut q: Option<Arc<dyn Query>> = None;
-                        if let Some(bq) = field_query.as_any().downcast_ref::<BooleanQuery>() {
-                            let nested_clauses = bq.clauses();
-                            if term_num < nested_clauses.len() {
-                                q = Some(Arc::clone(nested_clauses[term_num].query()));
-                            }
-                        } else if term_num == 0 {
-                            // e.g. TermQuery-s
-                            q = Some(Arc::clone(field_query));
-                        }
-                        if let Some(mut q) = q {
-                            if let Some(boost) = self.boost_of(&self.fields[i]) {
-                                // Get the boost from the map and apply them
-                                q = Arc::new(BoostQuery::new(q, boost)?);
-                            }
-                            term_clauses.push(q);
-                        }
-                    }
-                }
-                if max_terms > 1 {
-                    if !term_clauses.is_empty() {
-                        let mut builder = self.new_boolean_query();
-                        for term_clause in term_clauses {
-                            builder.add(term_clause, Occur::SHOULD)?;
-                        }
-                        clauses.push(Arc::new(builder.build()));
-                    }
-                } else {
-                    clauses.extend(term_clauses);
-                }
-            }
-            if clauses.is_empty() {
-                // happens for stopwords
-                return Ok(None);
-            }
-            return self.get_multi_field_query(clauses.into_iter().map(Some).collect());
-        };
-        base::get_field_query(self, Some(field), query_text, quoted)
+        get_field_query(self, field, query_text, quoted)
     }
 
     fn get_fuzzy_query(

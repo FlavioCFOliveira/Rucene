@@ -580,11 +580,10 @@ impl TaxonomyReader for DirectoryTaxonomyReader {
                 indexes_missing_from_cache.push(i);
             }
         }
-        // all ordinals found in cache: Java tests
-        // `indexesMissingFromCache.length == 0`, the length of an array
-        // allocated with `Math.min(10, categoryPaths.length)` (at least 2
-        // here) slots, so the early return never happens and the terms are
-        // always resolved.
+        // all ordinals found in cache
+        if indexes_missing_from_cache.is_empty() {
+            return Ok(result);
+        }
 
         // sort the terms to get sequential access to the terms
         let mut missing: Vec<(usize, BytesRef)> =

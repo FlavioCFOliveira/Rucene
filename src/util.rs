@@ -3121,24 +3121,36 @@ pub enum SizedObject<'a> {
     String(&'a str),
     /// A `boolean[]`, sized by `RamUsageEstimator.sizeOf(boolean[])`.
     BoolArray(&'a [bool]),
+    /// A boxed `Boolean`, sized by `RamUsageEstimator.BOOLEAN_SIZE`.
+    Boolean(bool),
     /// A `byte[]`, sized by `RamUsageEstimator.sizeOf(byte[])`.
     ByteArray(&'a [u8]),
+    /// A boxed `Byte`, sized by `RamUsageEstimator.BYTE_SIZE`.
+    Byte(i8),
     /// A `char[]`, sized by `RamUsageEstimator.sizeOf(char[])`.
     CharArray(&'a [u16]),
+    /// A boxed `Character`, sized by `RamUsageEstimator.CHARACTER_SIZE`.
+    Character(u16),
     /// A `double[]`, sized by `RamUsageEstimator.sizeOf(double[])`.
     DoubleArray(&'a [f64]),
+    /// A boxed `Double`, sized by `RamUsageEstimator.DOUBLE_SIZE`.
+    Double(f64),
     /// A `float[]`, sized by `RamUsageEstimator.sizeOf(float[])`.
     FloatArray(&'a [f32]),
+    /// A boxed `Float`, sized by `RamUsageEstimator.FLOAT_SIZE`.
+    Float(f32),
     /// An `int[]`, sized by `RamUsageEstimator.sizeOf(int[])`.
     IntArray(&'a [i32]),
-    /// A boxed `Integer`, sized by `RamUsageEstimator.sizeOf(Integer)`.
+    /// A boxed `Integer`, sized by `RamUsageEstimator.INTEGER_SIZE`.
     Integer(i32),
-    /// A boxed `Long`, sized by `RamUsageEstimator.sizeOf(Long)`.
+    /// A boxed `Long`, sized by `RamUsageEstimator.LONG_SIZE`.
     Long(i64),
     /// A `long[]`, sized by `RamUsageEstimator.sizeOf(long[])`.
     LongArray(&'a [i64]),
     /// A `short[]`, sized by `RamUsageEstimator.sizeOf(short[])`.
     ShortArray(&'a [i16]),
+    /// A boxed `Short`, sized by `RamUsageEstimator.SHORT_SIZE`.
+    Short(i16),
     /// A `String[]`, sized by `RamUsageEstimator.sizeOf(String[])`.
     StringArray(&'a [Option<&'a str>]),
     /// A `Query`, sized by `RamUsageEstimator.sizeOf(Query, long)`.
@@ -3163,15 +3175,21 @@ impl Debug for SizedObject<'_> {
             Self::Accountable(_) => f.write_str("Accountable"),
             Self::String(s) => f.debug_tuple("String").field(s).finish(),
             Self::BoolArray(arr) => f.debug_tuple("BoolArray").field(&arr.len()).finish(),
+            Self::Boolean(v) => f.debug_tuple("Boolean").field(v).finish(),
             Self::ByteArray(arr) => f.debug_tuple("ByteArray").field(&arr.len()).finish(),
+            Self::Byte(v) => f.debug_tuple("Byte").field(v).finish(),
             Self::CharArray(arr) => f.debug_tuple("CharArray").field(&arr.len()).finish(),
+            Self::Character(v) => f.debug_tuple("Character").field(v).finish(),
             Self::DoubleArray(arr) => f.debug_tuple("DoubleArray").field(&arr.len()).finish(),
+            Self::Double(v) => f.debug_tuple("Double").field(v).finish(),
             Self::FloatArray(arr) => f.debug_tuple("FloatArray").field(&arr.len()).finish(),
+            Self::Float(v) => f.debug_tuple("Float").field(v).finish(),
             Self::IntArray(arr) => f.debug_tuple("IntArray").field(&arr.len()).finish(),
             Self::Integer(v) => f.debug_tuple("Integer").field(v).finish(),
             Self::Long(v) => f.debug_tuple("Long").field(v).finish(),
             Self::LongArray(arr) => f.debug_tuple("LongArray").field(&arr.len()).finish(),
             Self::ShortArray(arr) => f.debug_tuple("ShortArray").field(&arr.len()).finish(),
+            Self::Short(v) => f.debug_tuple("Short").field(v).finish(),
             Self::StringArray(arr) => f.debug_tuple("StringArray").field(&arr.len()).finish(),
             Self::Query(q) => f.debug_tuple("Query").field(q).finish(),
             Self::Map(_) => f.write_str("Map"),
@@ -3258,8 +3276,8 @@ impl crate::search::QueryVisitor for RamUsageQueryVisitor {
             }
         }
         // `if (terms != null)`: a slice is never `null`.
-        let accountables: Vec<&dyn Accountable> =
-            terms.iter().map(|t| t as &dyn Accountable).collect();
+        let accountables: Vec<Option<&dyn Accountable>> =
+            terms.iter().map(|t| Some(t as &dyn Accountable)).collect();
         self.total += RamUsageEstimator::size_of_accountables(&accountables);
     }
 
@@ -3402,6 +3420,34 @@ impl RamUsageEstimator {
         Self::NUM_BYTES_OBJECT_HEADER + Self::NUM_BYTES_OBJECT_REF + 1 + 4 + 1,
     );
 
+    /// Shallow size of a `Boolean` instance.
+    ///
+    /// Equivalent to the package-private `RamUsageEstimator.BOOLEAN_SIZE`,
+    /// `shallowSizeOfInstance(Boolean.class)`: the object header and the `boolean
+    /// value` field, aligned.
+    pub const BOOLEAN_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 1);
+
+    /// Shallow size of a `Byte` instance.
+    ///
+    /// Equivalent to the package-private `RamUsageEstimator.BYTE_SIZE`,
+    /// `shallowSizeOfInstance(Byte.class)`: the object header and the `byte
+    /// value` field, aligned.
+    pub const BYTE_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 1);
+
+    /// Shallow size of a `Character` instance.
+    ///
+    /// Equivalent to the package-private `RamUsageEstimator.CHARACTER_SIZE`,
+    /// `shallowSizeOfInstance(Character.class)`: the object header and the `char
+    /// value` field, aligned.
+    pub const CHARACTER_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 2);
+
+    /// Shallow size of a `Short` instance.
+    ///
+    /// Equivalent to the package-private `RamUsageEstimator.SHORT_SIZE`,
+    /// `shallowSizeOfInstance(Short.class)`: the object header and the `short
+    /// value` field, aligned.
+    pub const SHORT_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 2);
+
     /// Shallow size of an `Integer` instance.
     ///
     /// Equivalent to the package-private `RamUsageEstimator.INTEGER_SIZE`,
@@ -3409,12 +3455,26 @@ impl RamUsageEstimator {
     /// value` field, aligned.
     pub const INTEGER_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 4);
 
+    /// Shallow size of a `Float` instance.
+    ///
+    /// Equivalent to the package-private `RamUsageEstimator.FLOAT_SIZE`,
+    /// `shallowSizeOfInstance(Float.class)`: the object header and the `float
+    /// value` field, aligned.
+    pub const FLOAT_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 4);
+
     /// Shallow size of a `Long` instance.
     ///
     /// Equivalent to the package-private `RamUsageEstimator.LONG_SIZE`,
     /// `shallowSizeOfInstance(Long.class)`: the object header and the `long
     /// value` field, aligned.
     pub const LONG_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 8);
+
+    /// Shallow size of a `Double` instance.
+    ///
+    /// Equivalent to the package-private `RamUsageEstimator.DOUBLE_SIZE`,
+    /// `shallowSizeOfInstance(Double.class)`: the object header and the `double
+    /// value` field, aligned.
+    pub const DOUBLE_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 8);
 
     /// Returns the shallow size of an `Integer`, ignoring the `IntegerCache`.
     ///
@@ -3488,20 +3548,21 @@ impl RamUsageEstimator {
         size
     }
 
-    /// Returns the memory an [`Accountable`] reports.
+    /// Returns the memory an [`Accountable`] reports, or 0 for `None`, which
+    /// stands for Java's `null`.
     ///
     /// Equivalent to `RamUsageEstimator.sizeOf(Accountable)`.
-    pub fn size_of_accountable(accountable: &dyn Accountable) -> i64 {
-        accountable.ram_bytes_used()
+    pub fn size_of_accountable(accountable: Option<&dyn Accountable>) -> i64 {
+        accountable.map_or(0, Accountable::ram_bytes_used)
     }
 
-    /// Returns the shallow size of the slice plus the memory each element
-    /// reports.
+    /// Returns the shallow size of the slice plus the memory each non-`null`
+    /// element reports (`None` stands for Java's `null`).
     ///
     /// Equivalent to `RamUsageEstimator.sizeOf(Accountable[])`.
-    pub fn size_of_accountables(accountables: &[&dyn Accountable]) -> i64 {
+    pub fn size_of_accountables(accountables: &[Option<&dyn Accountable>]) -> i64 {
         let mut size = Self::shallow_size_of(accountables);
-        for accountable in accountables {
+        for accountable in accountables.iter().flatten() {
             size += accountable.ram_bytes_used();
         }
         size
@@ -3763,15 +3824,21 @@ impl RamUsageEstimator {
             Some(SizedObject::Accountable(accountable)) => accountable.ram_bytes_used(),
             Some(SizedObject::String(s)) => Self::size_of_string(s),
             Some(SizedObject::BoolArray(arr)) => Self::size_of_bool(arr),
+            Some(SizedObject::Boolean(_)) => Self::BOOLEAN_SIZE,
             Some(SizedObject::ByteArray(arr)) => Self::size_of(arr),
+            Some(SizedObject::Byte(_)) => Self::BYTE_SIZE,
             Some(SizedObject::CharArray(arr)) => Self::size_of_char(arr),
+            Some(SizedObject::Character(_)) => Self::CHARACTER_SIZE,
             Some(SizedObject::DoubleArray(arr)) => Self::size_of_double(arr),
+            Some(SizedObject::Double(_)) => Self::DOUBLE_SIZE,
             Some(SizedObject::FloatArray(arr)) => Self::size_of_float(arr),
+            Some(SizedObject::Float(_)) => Self::FLOAT_SIZE,
             Some(SizedObject::IntArray(arr)) => Self::size_of_int(arr),
-            Some(SizedObject::Integer(v)) => Self::size_of_integer(v),
-            Some(SizedObject::Long(v)) => Self::size_of_long_object(v),
+            Some(SizedObject::Integer(_)) => Self::INTEGER_SIZE,
+            Some(SizedObject::Long(_)) => Self::LONG_SIZE,
             Some(SizedObject::LongArray(arr)) => Self::size_of_long(arr),
             Some(SizedObject::ShortArray(arr)) => Self::size_of_short(arr),
+            Some(SizedObject::Short(_)) => Self::SHORT_SIZE,
             Some(SizedObject::StringArray(arr)) => Self::size_of_string_array(arr),
             Some(SizedObject::Query(q)) => Self::size_of_query_with_def_size(q, def_size),
             Some(SizedObject::Map(map)) => {

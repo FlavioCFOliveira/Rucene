@@ -19,7 +19,8 @@
 //! `org.apache.lucene.queries.spans`.
 
 use std::any::Any;
-use std::sync::Arc;
+use std::cmp::Ordering;
+use std::sync::{Arc, LazyLock};
 
 use rucene::error::{LuceneError, Result};
 use rucene::index::{Term, TermStates};
@@ -36,6 +37,7 @@ use rucene::search::top_terms_rewrite::{
 };
 use rucene::search::weight::Weight;
 use rucene::util::java_collections::java_identity_hash_code_stand_in;
+use rucene::util::{ArrayUtil, PriorityQueue, PriorityQueueComparator};
 
 use crate::spans::span_or_query::SpanOrQuery;
 use crate::spans::span_query::{accept_field, SpanQuery};
@@ -95,6 +97,10 @@ impl SpanMultiTermQueryWrapper {
 
     /// Expert: sets the rewrite method. This only makes sense to be a span
     /// rewrite method.
+    ///
+    /// Two methods limit the number of terms the query expands to:
+    /// [`TopTermsSpanBooleanQueryRewrite`] keeps the top terms by boost, and
+    /// [`FrequentTermsSpanBooleanQueryRewrite`] the most frequent ones.
     ///
     /// Equivalent to the final
     /// `SpanMultiTermQueryWrapper.setRewriteMethod(SpanRewriteMethod)`.
@@ -471,5 +477,335 @@ impl RewriteMethod for TopTermsSpanBooleanQueryRewrite {
     /// `31 * delegate.hashCode()`.
     fn method_hash(&self) -> i32 {
         31i32.wrapping_mul(self.delegate.method_hash())
+    }
+}
+
+/// A collected term paired with its [`TermStates`], used for ranking.
+///
+/// Equivalent to the final static nested class
+/// `org.apache.lucene.queries.spans.SpanMultiTermQueryWrapper.FrequentTermsSpanBooleanQueryRewrite.ScoreTerm`.
+///
+/// `TermStates::doc_freq` and `TermStates::total_term_freq` return a `Result`
+/// where Java throws, and a comparison cannot return one, so both statistics
+/// are read when the term is collected and kept beside the states.
+#[derive(Debug, Clone)]
+pub struct ScoreTerm {
+    /// The public final `term` field.
+    pub term: Term,
+    /// The public final `termState` field.
+    pub term_state: Arc<TermStates>,
+    doc_freq: i32,
+    total_term_freq: i64,
+}
+
+impl ScoreTerm {
+    /// Equivalent to `ScoreTerm(Term, TermStates)`.
+    ///
+    /// # Errors
+    ///
+    /// The `IllegalStateException` of states built without statistics.
+    pub fn new(term: Term, term_state: Arc<TermStates>) -> Result<Self> {
+        let doc_freq = term_state.doc_freq()?;
+        let total_term_freq = term_state.total_term_freq()?;
+        Ok(Self {
+            term,
+            term_state,
+            doc_freq,
+            total_term_freq,
+        })
+    }
+
+    /// `termState.docFreq()`: the document frequency over all segments.
+    pub fn doc_freq(&self) -> i32 {
+        self.doc_freq
+    }
+
+    /// `termState.totalTermFreq()`: the total term frequency over all
+    /// segments.
+    pub fn total_term_freq(&self) -> i64 {
+        self.total_term_freq
+    }
+}
+
+/// An order of [`ScoreTerm`]s, by which
+/// [`FrequentTermsSpanBooleanQueryRewrite`] ranks the terms: the lowest term
+/// is dropped first.
+///
+/// Equivalent to the `Comparator<ScoreTerm>` of Java. As for a Java comparator
+/// that does not override `equals`, two orders are equal when they are the
+/// same object: the same [`Arc`].
+pub trait ScoreTermOrder: Send + Sync + std::fmt::Debug {
+    /// Equivalent to `Comparator.compare(ScoreTerm, ScoreTerm)`.
+    fn compare(&self, a: &ScoreTerm, b: &ScoreTerm) -> Ordering;
+
+    /// Equivalent to `Comparator.hashCode()`, an identity hash code in Java:
+    /// see [`java_identity_hash_code_stand_in`].
+    fn hash_code(&self) -> i32 {
+        java_identity_hash_code_stand_in(std::any::type_name::<Self>())
+    }
+}
+
+/// The class behind `FrequentTermsSpanBooleanQueryRewrite.DF_ORDER`.
+#[derive(Debug)]
+struct DfOrder;
+
+impl ScoreTermOrder for DfOrder {
+    fn compare(&self, a: &ScoreTerm, b: &ScoreTerm) -> Ordering {
+        a.doc_freq.cmp(&b.doc_freq)
+    }
+
+    fn hash_code(&self) -> i32 {
+        java_identity_hash_code_stand_in(
+            "org.apache.lucene.queries.spans.SpanMultiTermQueryWrapper$FrequentTermsSpanBooleanQueryRewrite.DF_ORDER",
+        )
+    }
+}
+
+/// The class behind `FrequentTermsSpanBooleanQueryRewrite.DF_THEN_TTF_ORDER`.
+#[derive(Debug)]
+struct DfThenTtfOrder;
+
+impl ScoreTermOrder for DfThenTtfOrder {
+    fn compare(&self, a: &ScoreTerm, b: &ScoreTerm) -> Ordering {
+        a.doc_freq
+            .cmp(&b.doc_freq)
+            .then_with(|| a.total_term_freq.cmp(&b.total_term_freq))
+    }
+
+    fn hash_code(&self) -> i32 {
+        java_identity_hash_code_stand_in(
+            "org.apache.lucene.queries.spans.SpanMultiTermQueryWrapper$FrequentTermsSpanBooleanQueryRewrite.DF_THEN_TTF_ORDER",
+        )
+    }
+}
+
+static DF_ORDER: LazyLock<Arc<dyn ScoreTermOrder>> = LazyLock::new(|| Arc::new(DfOrder));
+static DF_THEN_TTF_ORDER: LazyLock<Arc<dyn ScoreTermOrder>> =
+    LazyLock::new(|| Arc::new(DfThenTtfOrder));
+
+/// `lessThan(a, b)` of the anonymous `PriorityQueue<ScoreTerm>` of
+/// `FrequentTermsSpanBooleanQueryRewrite`: `order.compare(a, b) < 0`.
+struct ScoreTermLessThan(Arc<dyn ScoreTermOrder>);
+
+impl PriorityQueueComparator<ScoreTerm> for ScoreTermLessThan {
+    fn less_than(&self, a: &ScoreTerm, b: &ScoreTerm) -> bool {
+        self.0.compare(a, b).is_lt()
+    }
+}
+
+/// The top-level builder of [`FrequentTermsSpanBooleanQueryRewrite`]: a queue
+/// of the terms kept so far, built into a [`SpanOrQuery`].
+///
+/// Equivalent to the `addClause(PriorityQueue<ScoreTerm>, Term, int, float,
+/// TermStates)` and `build(PriorityQueue<ScoreTerm>)` overrides of the
+/// anonymous delegate.
+struct FrequentTermsBuilder {
+    queue: PriorityQueue<ScoreTerm, ScoreTermLessThan>,
+}
+
+impl TopLevelBuilder for FrequentTermsBuilder {
+    fn add_clause(
+        &mut self,
+        term: Term,
+        _doc_count: i32,
+        _boost: f32,
+        states: Option<Arc<TermStates>>,
+    ) -> Result<()> {
+        // `null` states fail in the order's `st.termState.docFreq()`.
+        let states = states.ok_or_else(LuceneError::null_pointer)?;
+        self.queue
+            .insert_with_overflow(ScoreTerm::new(term, states)?);
+        Ok(())
+    }
+
+    fn build(mut self: Box<Self>) -> Result<Arc<dyn Query>> {
+        let mut result: Vec<Arc<dyn SpanQuery>> = Vec::with_capacity(self.queue.size());
+        while let Some(st) = self.queue.pop() {
+            result.push(Arc::new(SpanTermQuery::with_term_states(
+                st.term,
+                Some(st.term_state),
+            )));
+        }
+        Ok(Arc::new(SpanOrQuery::new(result)?))
+    }
+}
+
+/// The delegate of [`FrequentTermsSpanBooleanQueryRewrite`].
+///
+/// Equivalent to the anonymous `ScoringRewrite<PriorityQueue<ScoreTerm>>` held
+/// by its private `delegate` field.
+///
+/// This is built on [`ScoringRewrite`] rather than [`TopTermsRewrite`] because
+/// `TopTermsRewrite` caps terms while collecting them per segment, which
+/// requires a ranking key that is stable across segments (such as boost).
+/// Document and total term frequencies are only per-segment during collection,
+/// so instead `ScoringRewrite` first collects every matching term, aggregating
+/// [`TermStates`] across all segments, and this rewrite then retains the
+/// `max_size` most frequent using those aggregated statistics.
+#[derive(Debug, Clone)]
+struct FrequentTermsSpanDelegate {
+    max_size: i32,
+    order: Arc<dyn ScoreTermOrder>,
+}
+
+impl TermCollectingRewrite for FrequentTermsSpanDelegate {
+    /// Fails with the `IllegalArgumentException` of `PriorityQueue(int)` when
+    /// `max_size` is negative or too large.
+    fn get_top_level_builder(&self) -> Result<Box<dyn TopLevelBuilder>> {
+        let max_size = usize::try_from(self.max_size).map_err(|_| {
+            LuceneError::illegal_argument(format!(
+                "maxSize must be >= 0 and < {}; got: {}",
+                ArrayUtil::MAX_ARRAY_LENGTH,
+                self.max_size
+            ))
+        })?;
+        Ok(Box::new(FrequentTermsBuilder {
+            queue: PriorityQueue::new(max_size, ScoreTermLessThan(Arc::clone(&self.order)))?,
+        }))
+    }
+}
+
+impl ScoringRewrite for FrequentTermsSpanDelegate {
+    fn check_max_clause_count(&self, _count: usize) -> Result<()> {
+        // no-op: the priority queue already bounds the number of retained terms
+        Ok(())
+    }
+}
+
+impl RewriteMethod for FrequentTermsSpanDelegate {
+    fn rewrite(
+        &self,
+        index_searcher: &IndexSearcher,
+        query: Arc<dyn MultiTermQuery>,
+    ) -> Result<Arc<dyn Query>> {
+        scoring_rewrite(self, index_searcher, &*query)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn method_eq(&self, other: &dyn RewriteMethod) -> bool {
+        match other.as_any().downcast_ref::<FrequentTermsSpanDelegate>() {
+            Some(other) => {
+                self.max_size == other.max_size && Arc::ptr_eq(&self.order, &other.order)
+            }
+            None => false,
+        }
+    }
+
+    fn method_hash(&self) -> i32 {
+        31i32
+            .wrapping_mul(31i32.wrapping_add(self.max_size))
+            .wrapping_add(self.order.hash_code())
+    }
+}
+
+/// A rewrite method that translates each term into a [`SpanTermQuery`] within
+/// a [`SpanOrQuery`], but retains only the most frequent terms so it will not
+/// overflow the boolean max clause count.
+///
+/// Unlike [`TopTermsSpanBooleanQueryRewrite`], which keeps the top terms by
+/// boost, this method ranks terms by their index statistics — document
+/// frequency, optionally breaking ties by total term frequency — and keeps the
+/// `max_size` most frequent ones. The clauses are in the order the queue gives
+/// them, the least frequent first.
+///
+/// Equivalent to the final static nested class
+/// `org.apache.lucene.queries.spans.SpanMultiTermQueryWrapper.FrequentTermsSpanBooleanQueryRewrite`.
+#[derive(Debug, Clone)]
+pub struct FrequentTermsSpanBooleanQueryRewrite {
+    delegate: FrequentTermsSpanDelegate,
+}
+
+impl FrequentTermsSpanBooleanQueryRewrite {
+    /// Ranks terms by document frequency; the least frequent term is dropped
+    /// first.
+    ///
+    /// Equivalent to the constant
+    /// `FrequentTermsSpanBooleanQueryRewrite.DF_ORDER`: every call returns the
+    /// same object.
+    pub fn df_order() -> Arc<dyn ScoreTermOrder> {
+        Arc::clone(&DF_ORDER)
+    }
+
+    /// Ranks terms by document frequency, breaking ties by total term
+    /// frequency.
+    ///
+    /// Equivalent to the constant
+    /// `FrequentTermsSpanBooleanQueryRewrite.DF_THEN_TTF_ORDER`: every call
+    /// returns the same object.
+    pub fn df_then_ttf_order() -> Arc<dyn ScoreTermOrder> {
+        Arc::clone(&DF_THEN_TTF_ORDER)
+    }
+
+    /// Creates a rewrite that keeps at most `max_size` terms, ranked by
+    /// [`df_order`](Self::df_order).
+    ///
+    /// Equivalent to `FrequentTermsSpanBooleanQueryRewrite(int)`.
+    pub fn new(max_size: i32) -> Self {
+        Self::with_order(max_size, Self::df_order())
+    }
+
+    /// Creates a rewrite that keeps at most `max_size` terms, ranked by
+    /// `order`.
+    ///
+    /// Equivalent to
+    /// `FrequentTermsSpanBooleanQueryRewrite(int, Comparator<ScoreTerm>)`. As
+    /// in Java, a size the priority queue does not accept fails when the query
+    /// is rewritten, not here.
+    pub fn with_order(max_size: i32, order: Arc<dyn ScoreTermOrder>) -> Self {
+        Self {
+            delegate: FrequentTermsSpanDelegate { max_size, order },
+        }
+    }
+
+    /// Returns the maximum number of terms retained by this rewrite.
+    ///
+    /// Equivalent to `FrequentTermsSpanBooleanQueryRewrite.getMaxSize()`.
+    pub fn get_max_size(&self) -> i32 {
+        self.delegate.max_size
+    }
+}
+
+impl SpanRewriteMethod for FrequentTermsSpanBooleanQueryRewrite {
+    fn rewrite_span(
+        &self,
+        index_searcher: &IndexSearcher,
+        query: Arc<dyn MultiTermQuery>,
+    ) -> Result<Arc<dyn SpanQuery>> {
+        to_span_query(self.delegate.rewrite(index_searcher, query)?)
+    }
+}
+
+impl RewriteMethod for FrequentTermsSpanBooleanQueryRewrite {
+    fn rewrite(
+        &self,
+        index_searcher: &IndexSearcher,
+        query: Arc<dyn MultiTermQuery>,
+    ) -> Result<Arc<dyn Query>> {
+        Ok(self.rewrite_span(index_searcher, query)?)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    /// Equivalent to `FrequentTermsSpanBooleanQueryRewrite.equals(Object)`: the
+    /// same class, size and order.
+    fn method_eq(&self, other: &dyn RewriteMethod) -> bool {
+        match other
+            .as_any()
+            .downcast_ref::<FrequentTermsSpanBooleanQueryRewrite>()
+        {
+            Some(other) => self.delegate.method_eq(&other.delegate),
+            None => false,
+        }
+    }
+
+    /// Equivalent to `FrequentTermsSpanBooleanQueryRewrite.hashCode()`,
+    /// `31 * (31 + maxSize) + order.hashCode()`.
+    fn method_hash(&self) -> i32 {
+        self.delegate.method_hash()
     }
 }

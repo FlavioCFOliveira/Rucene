@@ -1,7 +1,7 @@
 # tools/translate
 
 Mechanical translators and JDK-data generators for the port of
-`lucene/analysis/common` and `lucene/queryparser` (Lucene 10.5.0). Each is deterministic; its output is
+`lucene/analysis/common` (Lucene 10.5.0) and `lucene/queryparser` (Lucene 10.6.1). Each is deterministic; its output is
 the committed file, and rerunning it must leave that file unchanged.
 
 * `ascii_folding_filter.py` — translates the `switch` of
@@ -144,9 +144,11 @@ the committed file, and rerunning it must leave that file unchanged.
   casts and fields the grammar actions use are described per profile. The translator accepts
   only the Java those files use and fails, naming the file and line, on any other construct;
   the output is formatted by `rustfmt`. Rerun:
-  `python3 tools/translate/javacc_java_to_rust.py [/tmp/lucene1050]` (`--check` compares instead
+  `python3 tools/translate/javacc_java_to_rust.py [/tmp/lucene1061]` (`--check` compares instead
   of writing, `--only classic|surround|standard` limits the run to one parser, `--hashes` prints
-  the pins).
+  the pins). Do not overwrite the `standard` output: the committed files hold three hand edits the
+  tool does not produce (`to_java_string` in `parse_exception.rs`; `pub(crate)` on
+  `top_level_query` and `re_init` in `standard_syntax_parser.rs`).
 * `JdkFormatData.java` — writes `crates/rucene-queryparser/src/jdk/format_data.bin` (zlib), the
   JDK 25 locale data the queryparser's `java.text` emulation reads (`DateFormat.getDateInstance`,
   `NumberFormat`, `Calendar`): the CLDR resolution metadata, the display names and

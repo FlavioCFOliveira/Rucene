@@ -92,6 +92,7 @@ use rucene_queries::function::valuesource::sum_total_term_freq_value_source::Sum
 use rucene_queries::function::valuesource::term_freq_value_source::TermFreqValueSource;
 use rucene_queries::function::valuesource::tf_value_source::TFValueSource;
 use rucene_queries::function::valuesource::total_term_freq_value_source::TotalTermFreqValueSource;
+#[allow(deprecated)]
 use rucene_queries::function::valuesource::vector_value_source::VectorValueSource;
 
 use crate::query_oracle::{
@@ -358,6 +359,7 @@ pub fn registry() -> Registry {
         }))
     });
     type MultiCtor = fn(Vec<Arc<dyn ValueSource>>) -> Arc<dyn ValueSource>;
+    #[allow(deprecated)]
     let multi: [(&str, MultiCtor); 6] = [
         ("MaxFloatFunction", |v| Arc::new(MaxFloatFunction::new(v))),
         ("MinFloatFunction", |v| Arc::new(MinFloatFunction::new(v))),

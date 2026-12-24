@@ -19,6 +19,7 @@
 //! `org.apache.lucene.queries.spans`.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::{Arc, Weak};
 
 use rucene::error::{LuceneError, Result};
@@ -33,7 +34,7 @@ use rucene::search::query::Query;
 use rucene::search::scorer::Scorer;
 use rucene::search::scorer_supplier::ScorerSupplier;
 use rucene::search::sim_scorer_source::{similarity_simple_name, SharedSimScorer, SimScorerSource};
-use rucene::search::similarities::{Explanation, Similarity, TermStatistics};
+use rucene::search::similarities::{CollectionStatistics, Explanation, Similarity, TermStatistics};
 use rucene::search::term_query::TermQuery;
 use rucene::search::weight::{DefaultScorerSupplier, Weight};
 use rucene::util::java_fmt::float_to_string;
@@ -216,8 +217,7 @@ impl SpanWeightBase {
     /// # Errors
     ///
     /// Propagates any I/O error raised while reading the statistics, and the
-    /// `NullPointerException` Java raises when terms exist but the field has
-    /// no collection statistics.
+    /// validation errors of the statistics.
     pub fn new(
         query: Arc<dyn SpanQuery>,
         searcher: &IndexSearcher,
@@ -266,20 +266,30 @@ impl SpanWeightBase {
                 )?);
             }
         }
-        let collection_stats = searcher.collection_statistics(field)?;
-        if !term_stats.is_empty() {
-            // `similarity.scorer(boost, collectionStats, ...)` on a `null`
-            // `collectionStats` dereferences it.
-            let collection_stats = collection_stats.ok_or_else(LuceneError::null_pointer)?;
-            Ok(Some(Arc::new(SimScorerSource::new(
-                Arc::clone(similarity),
-                boost,
-                collection_stats,
-                term_stats,
-            ))))
-        } else {
-            Ok(None) // no terms at all exist, we won't use similarity
+        if term_stats.is_empty() {
+            return Ok(None); // no terms at all exist, we won't use similarity
         }
+        let collection_stats = match searcher.collection_statistics(field)? {
+            Some(collection_stats) => collection_stats,
+            // the query field and term fields can be different (see
+            // FieldMaskingSpanQuery); if the query field has no indexed
+            // documents then the stats will be missing. Use the stats of the
+            // fields the terms come from, as the query field stands in for
+            // those.
+            None => match coll_stats_from_term_fields(field, searcher, term_states)? {
+                Some(collection_stats) => collection_stats,
+                // searcher overrides can return no stats for the term fields
+                // too, so calculate some stats that are roughly right from the
+                // term stats
+                None => coll_stats_from_terms(field, searcher, &term_stats)?,
+            },
+        };
+        Ok(Some(Arc::new(SimScorerSource::new(
+            Arc::clone(similarity),
+            boost,
+            collection_stats,
+            term_stats,
+        ))))
     }
 
     /// Installs the weak handle on the weight that owns this state; see the
@@ -323,6 +333,64 @@ impl SpanWeightBase {
             )
         })
     }
+}
+
+/// The collection statistics of `field` taken from the fields its terms come
+/// from: the maximum of each statistic over the distinct fields of the terms
+/// that have documents, or `None` when none of them has statistics.
+///
+/// Equivalent to the private static
+/// `SpanWeight.collStatsFromTermFields(String, IndexSearcher, Map<Term, TermStates>)`.
+fn coll_stats_from_term_fields(
+    field: &str,
+    searcher: &IndexSearcher,
+    term_states: &TermStatesMap,
+) -> Result<Option<CollectionStatistics>> {
+    let mut max_doc = 0;
+    let mut doc_count = 0;
+    let mut sum_total_term_freq = 0;
+    let mut sum_doc_freq = 0;
+    let mut term_fields = HashSet::new();
+    for (term, ts) in term_states {
+        // process each field once, if it actually has docs
+        if ts.doc_freq()? > 0 && term_fields.insert(term.field()) {
+            if let Some(stats) = searcher.collection_statistics(term.field())? {
+                max_doc = max_doc.max(stats.max_doc());
+                doc_count = doc_count.max(stats.doc_count());
+                sum_total_term_freq = sum_total_term_freq.max(stats.sum_total_term_freq());
+                sum_doc_freq = sum_doc_freq.max(stats.sum_doc_freq());
+            }
+        }
+    }
+    if doc_count == 0 {
+        return Ok(None);
+    }
+    CollectionStatistics::new(field, max_doc, doc_count, sum_total_term_freq, sum_doc_freq)
+        .map(Some)
+}
+
+/// The collection statistics of `field` estimated from the statistics of its
+/// terms.
+///
+/// Equivalent to the private static
+/// `SpanWeight.collStatsFromTerms(String, IndexSearcher, TermStatistics[])`.
+fn coll_stats_from_terms(
+    field: &str,
+    searcher: &IndexSearcher,
+    term_stats: &[TermStatistics],
+) -> Result<CollectionStatistics> {
+    let mut doc_count = 0i64;
+    let mut sum_doc_freq = 0i64;
+    let mut sum_total_term_freq = 0i64;
+    for ts in term_stats {
+        doc_count = doc_count.max(ts.doc_freq());
+        sum_doc_freq = sum_doc_freq.wrapping_add(ts.doc_freq());
+        sum_total_term_freq = sum_total_term_freq.wrapping_add(ts.total_term_freq());
+    }
+    // term stats might be overridden, so need to make sure the doc count is
+    // within the index reader docs
+    let max_doc = i64::from(searcher.get_index_reader().max_doc()).max(doc_count);
+    CollectionStatistics::new(field, max_doc, doc_count, sum_total_term_freq, sum_doc_freq)
 }
 
 /// Builds a span weight through [`Arc::new_cyclic`], handing `build` the weak
