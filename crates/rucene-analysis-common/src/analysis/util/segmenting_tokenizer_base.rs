@@ -41,8 +41,9 @@ pub trait SegmentingTokenizerBaseLogic: Debug + Send + Sync {
     ///
     /// Equivalent to the abstract `setNextSentence(int, int)`. Java's
     /// subclass reads the protected `buffer` field; here it is `buffer`,
-    /// the base's buffer of UTF-16 units.
-    fn set_next_sentence(&mut self, buffer: &[u16], sentence_start: i32, sentence_end: i32);
+    /// the base's buffer of UTF-16 units, shared so that a `CharArrayIterator`
+    /// can keep the reference as Java's does.
+    fn set_next_sentence(&mut self, buffer: &Arc<[u16]>, sentence_start: i32, sentence_end: i32);
 
     /// Returns true if another word is available.
     ///
@@ -95,7 +96,7 @@ pub trait SegmentingTokenizerBaseLogic: Debug + Send + Sync {
 pub struct SegmentingTokenizerBaseAdapter<T: SegmentingTokenizerBaseLogic> {
     logic: T,
     /// The protected `buffer`, UTF-16 units.
-    buffer: Vec<u16>,
+    buffer: Arc<[u16]>,
     /// true length of text in the buffer
     length: i32,
     /// length in buffer that can be evaluated safely, up to a safe end point
@@ -138,7 +139,7 @@ impl<T: SegmentingTokenizerBaseLogic> SegmentingTokenizerBaseAdapter<T> {
     fn with_buffer(iterator: Box<dyn BreakIterator>, logic: T, buffer: Vec<u16>) -> Self {
         Self {
             logic,
-            buffer,
+            buffer: Arc::from(buffer),
             length: 0,
             usable_length: 0,
             offset: 0,
@@ -187,17 +188,16 @@ impl<T: SegmentingTokenizerBaseLogic> SegmentingTokenizerBaseAdapter<T> {
     fn refill(&mut self, input: &mut dyn CharReader) -> Result<()> {
         self.offset += self.usable_length;
         let leftover = self.length - self.usable_length;
-        self.buffer.copy_within(
+        // Java writes into the array its iterators still reference; here a
+        // buffer an iterator shares is replaced by a copy first, once per
+        // refill (see `CharArrayIterator`)
+        let buffer = Arc::make_mut(&mut self.buffer);
+        buffer.copy_within(
             self.usable_length as usize..(self.usable_length + leftover) as usize,
             0,
         );
-        let requested = self.buffer.len() as i32 - leftover;
-        let returned = read(
-            input,
-            &mut self.buffer,
-            leftover as usize,
-            requested as usize,
-        )?;
+        let requested = buffer.len() as i32 - leftover;
+        let returned = read(input, buffer, leftover as usize, requested as usize)?;
         self.length = if returned < 0 {
             leftover
         } else {
@@ -217,7 +217,7 @@ impl<T: SegmentingTokenizerBaseLogic> SegmentingTokenizerBaseAdapter<T> {
         }
 
         self.wrapper
-            .set_text(&self.buffer, 0, self.usable_length.max(0));
+            .set_shared_text(Arc::clone(&self.buffer), 0, self.usable_length.max(0));
         self.iterator.set_text(Box::new(self.wrapper.clone()));
         Ok(())
     }
@@ -339,7 +339,7 @@ impl<T: SegmentingTokenizerBaseLogic> TokenizerLogic for SegmentingTokenizerBase
     /// Equivalent to `SegmentingTokenizerBase.reset()`; `Tokenizer::reset`
     /// has run `super.reset()`, and the subclass's reset follows.
     fn reset(&mut self, source: &mut AttributeSource, _reader: &mut dyn CharReader) -> Result<()> {
-        self.wrapper.set_text(&self.buffer, 0, 0);
+        self.wrapper.set_shared_text(Arc::clone(&self.buffer), 0, 0);
         self.iterator.set_text(Box::new(self.wrapper.clone()));
         self.length = 0;
         self.usable_length = 0;

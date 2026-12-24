@@ -25,7 +25,7 @@ use rucene::util::{CharsRef, IntsRef, IntsRefBuilder};
 
 use super::dictionary::{Dictionary, HIDDEN_FLAG};
 use super::flag_enumerator::FlagEnumerator;
-use super::flyweight_entry::{FlyweightEntry, LowerCaseRoot};
+use super::flyweight_entry::{CharSequence, FlyweightEntry};
 use super::generating_suggester::GeneratingSuggester;
 use super::word_case::WordCase;
 use crate::jdk::character::is_upper_case;
@@ -227,14 +227,16 @@ impl WordStorage {
         debug_assert!(min_length <= max_length);
         let max_length = (self.max_entry_length as i64).min(i64::from(max_length)) as i32;
         let mut entry = MyFlyweightEntry {
-            chars: vec![0; max_length.max(0) as usize],
-            offset: 0,
-            length: 0,
+            chars: FoldedChars {
+                chars: vec![0; max_length.max(0) as usize],
+                offset: 0,
+                length: 0,
+                alternate_casing: self.alternate_casing,
+            },
             word_data: &self.word_data,
             data_pos: 0,
             forms: Vec::new(),
             has_custom_morph_data: self.has_custom_morph_data,
-            alternate_casing: self.alternate_casing,
         };
         let mut input = ByteArrayDataInput::new(&self.word_data);
         for &entry_code in &self.hash_table {
@@ -243,7 +245,7 @@ impl WordStorage {
             while pos != 0 {
                 let mut word_start = max_length as i64 - 1;
                 input.set_position(pos as usize);
-                entry.chars[word_start as usize] = read_vint(&mut input) as u16;
+                entry.chars.chars[word_start as usize] = read_vint(&mut input) as u16;
                 let mut prev_pos = pos - read_vint(&mut input);
                 let last = !has_collision(mask);
                 let might_match = (!suggestible_only || has_suggestible_entries(mask))
@@ -257,12 +259,12 @@ impl WordStorage {
                     while prev_pos != 0 && word_start > 0 {
                         input.set_position(prev_pos as usize);
                         word_start -= 1;
-                        entry.chars[word_start as usize] = read_vint(&mut input) as u16;
+                        entry.chars.chars[word_start as usize] = read_vint(&mut input) as u16;
                         prev_pos -= read_vint(&mut input);
                     }
                     if prev_pos == 0 {
-                        entry.offset = word_start as usize;
-                        entry.length = (max_length as i64 - word_start) as usize;
+                        entry.chars.offset = word_start as usize;
+                        entry.chars.length = (max_length as i64 - word_start) as usize;
                         processor(&mut entry)?;
                     }
                 }
@@ -569,18 +571,37 @@ fn has_flag(flags: &[u16], flag: u16) -> bool {
 /// The entry [`WordStorage::process_all_words`] passes to its processor.
 ///
 /// Equivalent to `org.apache.lucene.analysis.hunspell.WordStorage$MyFlyweightEntry`:
-/// `chars[offset..offset + length]` is the reused `CharsRef`, and the forms
-/// are read from `word_data` at `data_pos`.
+/// `chars` is the reused `CharsRef` with its `lower` view, and the forms are
+/// read from `word_data` at `data_pos`.
 #[derive(Debug)]
 pub(crate) struct MyFlyweightEntry<'a> {
-    chars: Vec<u16>,
-    offset: usize,
-    length: usize,
+    chars: FoldedChars,
     word_data: &'a [u8],
     data_pos: usize,
     forms: Vec<i32>,
     has_custom_morph_data: bool,
+}
+
+/// The `CharsRef chars` of [`MyFlyweightEntry`], `chars[offset..offset +
+/// length]`. As a [`CharSequence`] it is the entry's `lower`, the anonymous
+/// class over `chars` that folds each unit as it is read.
+#[derive(Debug)]
+struct FoldedChars {
+    chars: Vec<u16>,
+    offset: usize,
+    length: usize,
+    /// `Dictionary.alternateCasing`, which `caseFold(char)` reads.
     alternate_casing: bool,
+}
+
+impl CharSequence for FoldedChars {
+    fn length(&self) -> usize {
+        self.length
+    }
+
+    fn char_at(&self, index: usize) -> u16 {
+        Dictionary::case_fold_with(self.alternate_casing, self.chars[index + self.offset])
+    }
 }
 
 impl FlyweightEntry for MyFlyweightEntry<'_> {
@@ -590,14 +611,12 @@ impl FlyweightEntry for MyFlyweightEntry<'_> {
     }
 
     fn root(&self) -> &[u16] {
-        &self.chars[self.offset..self.offset + self.length]
+        let chars = &self.chars;
+        &chars.chars[chars.offset..chars.offset + chars.length]
     }
 
-    fn lower_case_root(&self) -> LowerCaseRoot<'_> {
-        LowerCaseRoot::Folded {
-            chars: self.root(),
-            alternate_casing: self.alternate_casing,
-        }
+    fn lower_case_root(&self) -> &dyn CharSequence {
+        &self.chars
     }
 
     fn forms(&mut self) -> &[i32] {

@@ -173,6 +173,26 @@ run); such rows are marked `(!)`.
 * The script fails if the `.alg` differs from Lucene's
   `lucene/benchmark/conf/<alg>`.
 
+## hunspell-load.sh
+
+Loads a Hunspell dictionary with two builds of the `benchmark` executable and
+compares them (rmp #751). byTask loads the dictionary of an `AnalyzerFactory`
+while it parses the algorithm, which no report covers, so the script times whole
+processes that declare `LOADS` factories and subtracts the start-up time.
+
+```sh
+# one binary per commit; line tables name the inlined frames for `allocs`
+CARGO_PROFILE_RELEASE_DEBUG=line-tables-only rucene-cargo build --release -j 6 -p rucene-benchmark --bin benchmark
+tools/bench-compare/hunspell-load.sh time   BASE_BIN HEAD_BIN   # Q1, median, Q3 per load
+tools/bench-compare/hunspell-load.sh allocs BASE_BIN HEAD_BIN   # heap allocations (heaptrack)
+```
+
+`time` runs both builds interleaved, `RUNS` (15) times after a discarded round,
+with `LOADS` (20) loads each. `allocs` counts the calls to allocation functions
+of one load, per dictionary line and below `unescape_entry`. `DICT` (default
+`/usr/share/hunspell/en_US.dic`) and `AFF` choose the dictionary; the logs go to
+`OUT_DIR` (default `$BENCH_HOME/runs/hunspell-load`).
+
 ## Locations (outside git)
 
 | Variable | Default |

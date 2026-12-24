@@ -18,8 +18,6 @@
 //! The mutable entry the dictionary is enumerated with, ported from
 //! `org.apache.lucene.analysis.hunspell.FlyweightEntry`.
 
-use super::dictionary::Dictionary;
-
 /// Java's `CharSequence`, as the package reads one: a length and the unit at
 /// an index.
 pub trait CharSequence {
@@ -28,6 +26,12 @@ pub trait CharSequence {
 
     /// Equivalent to `charAt(int)`.
     fn char_at(&self, index: usize) -> u16;
+
+    /// Appends the units to `sb`: `StringBuilder.append(CharSequence)`, one
+    /// virtual call for the whole sequence instead of one per unit.
+    fn append_to(&self, sb: &mut Vec<u16>) {
+        sb.extend((0..self.length()).map(|i| self.char_at(i)));
+    }
 }
 
 impl CharSequence for [u16] {
@@ -40,7 +44,8 @@ impl CharSequence for [u16] {
     }
 }
 
-impl CharSequence for Vec<u16> {
+/// A `CharsRef` over units held elsewhere.
+impl CharSequence for &[u16] {
     fn length(&self) -> usize {
         self.len()
     }
@@ -48,40 +53,19 @@ impl CharSequence for Vec<u16> {
     fn char_at(&self, index: usize) -> u16 {
         self[index]
     }
+
+    fn append_to(&self, sb: &mut Vec<u16>) {
+        sb.extend_from_slice(self);
+    }
 }
 
-/// What [`FlyweightEntry::lower_case_root`] returns: the root's units, or a
-/// view folding each unit of the root with `Dictionary.caseFold` as it is
-/// read (the anonymous `CharSequence` of `WordStorage.MyFlyweightEntry`).
-#[derive(Debug, Clone, Copy)]
-pub enum LowerCaseRoot<'a> {
-    /// A root already lower-cased.
-    Plain(&'a [u16]),
-    /// A root folded unit by unit, with the dictionary's alternate casing
-    /// flag.
-    Folded {
-        /// The root.
-        chars: &'a [u16],
-        /// `Dictionary.alternateCasing`.
-        alternate_casing: bool,
-    },
-}
-
-impl CharSequence for LowerCaseRoot<'_> {
+impl CharSequence for Vec<u16> {
     fn length(&self) -> usize {
-        match self {
-            Self::Plain(chars) | Self::Folded { chars, .. } => chars.len(),
-        }
+        self.len()
     }
 
     fn char_at(&self, index: usize) -> u16 {
-        match self {
-            Self::Plain(chars) => chars[index],
-            Self::Folded {
-                chars,
-                alternate_casing,
-            } => Dictionary::case_fold_with(*alternate_casing, chars[index]),
-        }
+        self[index]
     }
 }
 
@@ -103,8 +87,10 @@ pub trait FlyweightEntry {
 
     /// The lower-case dictionary root.
     ///
-    /// Equivalent to `lowerCaseRoot()`.
-    fn lower_case_root(&self) -> LowerCaseRoot<'_>;
+    /// Equivalent to `lowerCaseRoot()`, which returns a `CharSequence`: the
+    /// units of the lower-case root, or a view that folds each unit of the
+    /// root as it is read.
+    fn lower_case_root(&self) -> &dyn CharSequence;
 
     /// Encoded form data for this entry.
     ///

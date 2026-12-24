@@ -69,16 +69,16 @@ impl Suggestion {
 
     /// The raw suggestion before output conversion and case adjustment.
     ///
-    /// Equivalent to `getRaw()`.
-    pub fn get_raw(&self) -> String {
-        to_rust_string(&self.raw)
+    /// Equivalent to `getRaw()`; the UTF-16 units of the Java `String`.
+    pub fn get_raw(&self) -> &[u16] {
+        &self.raw
     }
 
     /// The final spell-check suggestions produced from this raw suggestion.
     ///
-    /// Equivalent to `getResult()`.
-    pub fn get_result(&self) -> Vec<String> {
-        self.result.iter().map(|s| to_rust_string(s)).collect()
+    /// Equivalent to `getResult()`; the UTF-16 units of the Java `String`s.
+    pub fn get_result(&self) -> &[Vec<u16>] {
+        &self.result
     }
 }
 

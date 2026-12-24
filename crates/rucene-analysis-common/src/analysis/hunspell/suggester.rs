@@ -107,9 +107,7 @@ pub struct Suggester {
     use_suggestible_entry_cache: bool,
     fragment_checker: Arc<dyn FragmentChecker>,
     proceed_past_rep: bool,
-    /// The custom suggester; `None` for the default, which calls
-    /// [`GeneratingSuggester`] on the words' UTF-16 units directly.
-    suggester: Option<Arc<dyn DictionarySuggester>>,
+    suggester: Arc<dyn DictionarySuggester>,
 }
 
 impl Clone for Suggester {
@@ -122,7 +120,7 @@ impl Clone for Suggester {
             use_suggestible_entry_cache: self.use_suggestible_entry_cache,
             fragment_checker: Arc::clone(&self.fragment_checker),
             proceed_past_rep: self.proceed_past_rep,
-            suggester: self.suggester.clone(),
+            suggester: Arc::clone(&self.suggester),
         }
     }
 }
@@ -136,7 +134,6 @@ impl std::fmt::Debug for Suggester {
                 &self.use_suggestible_entry_cache,
             )
             .field("proceed_past_rep", &self.proceed_past_rep)
-            .field("custom_suggester", &self.suggester.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -151,7 +148,7 @@ impl Suggester {
             use_suggestible_entry_cache: false,
             fragment_checker: everything_possible(),
             proceed_past_rep: false,
-            suggester: None,
+            suggester: Arc::new(default_dictionary_suggester),
         }
     }
 
@@ -213,7 +210,7 @@ impl Suggester {
         dictionary_suggester: Arc<dyn DictionarySuggester>,
     ) -> Suggester {
         Self {
-            suggester: Some(dictionary_suggester),
+            suggester: dictionary_suggester,
             ..self.clone()
         }
     }
@@ -238,8 +235,13 @@ impl Suggester {
     }
 
     /// [`suggest_no_timeout`](Self::suggest_no_timeout) of a word given as
-    /// UTF-16 units.
-    fn suggest_no_timeout_units(
+    /// UTF-16 units, with the suggestions as UTF-16 units: a lone surrogate
+    /// survives, as in a Java `String`.
+    ///
+    /// # Errors
+    ///
+    /// As [`suggest_no_timeout`](Self::suggest_no_timeout).
+    pub fn suggest_no_timeout_units(
         &self,
         word: &[u16],
         check_canceled: CheckCanceled,
@@ -269,17 +271,31 @@ impl Suggester {
         time_limit_ms: i64,
         check_canceled: CheckCanceled,
     ) -> Result<Vec<String>> {
-        let word = units(word);
+        self.suggest_with_timeout_units(&units(word), time_limit_ms, check_canceled)
+            .map(|suggestions| suggestions.iter().map(|s| to_rust_string(s)).collect())
+    }
+
+    /// [`suggest_with_timeout`](Self::suggest_with_timeout) of a word given as
+    /// UTF-16 units, with the suggestions as UTF-16 units.
+    ///
+    /// # Errors
+    ///
+    /// As [`suggest_with_timeout`](Self::suggest_with_timeout).
+    pub fn suggest_with_timeout_units(
+        &self,
+        word: &[u16],
+        time_limit_ms: i64,
+        check_canceled: CheckCanceled,
+    ) -> Result<Vec<Vec<u16>>> {
         let suggestions = Arc::new(Mutex::new(SuggestionSet::default()));
         let check_time = check_time_limit(
-            &word,
+            word,
             Arc::clone(&suggestions),
             time_limit_ms,
             check_canceled,
         );
         let handled = handle_custom_timeout_exception(check_time, Arc::clone(&suggestions));
-        self.suggest(&word, suggestions, handled)
-            .map(|suggestions| suggestions.iter().map(|s| to_rust_string(s)).collect())
+        self.suggest(word, suggestions, handled)
     }
 
     /// Equivalent to `suggest(String, LinkedHashSet<Suggestion>, Runnable)`.
@@ -332,25 +348,13 @@ impl Suggester {
             let cache = self.get_suggestible_entry_cache(&check_canceled)?;
             let previous = lock(&suggestions).to_vec();
             let lower_case = self.dictionary.to_lower_case(&word);
-            let generated = match &self.suggester {
-                None => GeneratingSuggester::new(&suggestion_speller, cache).suggest(
-                    &lower_case,
-                    word_case,
-                    &previous,
-                )?,
-                Some(suggester) => suggester
-                    .suggest(
-                        &suggestion_speller,
-                        cache,
-                        &to_rust_string(&lower_case),
-                        word_case,
-                        &previous,
-                    )?
-                    .iter()
-                    .map(|raw| units(raw))
-                    .collect(),
-            };
-            for raw in generated {
+            for raw in self.suggester.suggest(
+                &suggestion_speller,
+                cache,
+                &lower_case,
+                word_case,
+                &previous,
+            )? {
                 let suggestion = Suggestion::new(raw, &word, word_case, &suggestion_speller)?;
                 lock(&suggestions).add(suggestion);
             }
@@ -427,6 +431,18 @@ impl Suggester {
         }
         Ok(result)
     }
+}
+
+/// The lambda `Suggester(Dictionary)` sets as its `suggester`: the scan of the
+/// whole dictionary for similar entries and affixed forms.
+fn default_dictionary_suggester(
+    speller: &Hunspell,
+    entry_cache: Option<&SuggestibleEntryCache>,
+    word: &[u16],
+    original_case: WordCase,
+    prev_suggestions: &[Suggestion],
+) -> Result<Vec<Vec<u16>>> {
+    GeneratingSuggester::new(speller, entry_cache).suggest(word, original_case, prev_suggestions)
 }
 
 /// Locks the shared suggestion set.

@@ -95,9 +95,10 @@ pub struct ThaiTokenizerLogic {
 }
 
 impl ThaiTokenizerLogic {
-    /// Points the wrapper and the word breaker at the sentence.
-    fn set_sentence_text(&mut self, buffer: &[u16]) {
-        self.wrapper.set_text(
+    /// Points the wrapper and the word breaker at the sentence of `buffer`,
+    /// whose reference they keep.
+    fn set_sentence_text(&mut self, buffer: Arc<[u16]>) {
+        self.wrapper.set_shared_text(
             buffer,
             self.sentence_start,
             self.sentence_end - self.sentence_start,
@@ -127,10 +128,10 @@ impl SegmentingTokenizerBaseLogic for ThaiTokenizerLogic {
     }
 
     /// Equivalent to `ThaiTokenizer.setNextSentence(int, int)`.
-    fn set_next_sentence(&mut self, buffer: &[u16], sentence_start: i32, sentence_end: i32) {
+    fn set_next_sentence(&mut self, buffer: &Arc<[u16]>, sentence_start: i32, sentence_end: i32) {
         self.sentence_start = sentence_start;
         self.sentence_end = sentence_end;
-        self.set_sentence_text(buffer);
+        self.set_sentence_text(Arc::clone(buffer));
     }
 
     /// Equivalent to `ThaiTokenizer.incrementWord()`.
@@ -206,6 +207,8 @@ impl SegmentingTokenizerBaseLogic for ThaiTokenizerLogic {
 
         if reanchor {
             self.sentence_start += end;
+            // the wrapper already references `buffer`: only its region moves
+            let buffer = Arc::clone(self.wrapper.get_text());
             self.set_sentence_text(buffer);
         }
 

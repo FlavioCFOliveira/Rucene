@@ -30,7 +30,9 @@ use super::word_case::WordCase;
 ///
 /// Equivalent to `org.apache.lucene.analysis.hunspell.DictionarySuggester`. It
 /// is a functional interface in Java, so every closure of the method's
-/// signature implements it.
+/// signature implements it. The words are UTF-16 units, as Java's `String`s
+/// are, so that a lone surrogate passes through unchanged;
+/// [`Hunspell::spell_units`] checks such a word.
 pub trait DictionarySuggester: Send + Sync {
     /// Returns the raw suggestions to add.
     ///
@@ -53,10 +55,10 @@ pub trait DictionarySuggester: Send + Sync {
         &self,
         hunspell: &Hunspell,
         suggestible_entry_cache: Option<&SuggestibleEntryCache>,
-        lower_case: &str,
+        lower_case: &[u16],
         word_case: WordCase,
         suggestions: &[Suggestion],
-    ) -> Result<Vec<String>>;
+    ) -> Result<Vec<Vec<u16>>>;
 }
 
 impl<F> DictionarySuggester for F
@@ -64,10 +66,10 @@ where
     F: Fn(
             &Hunspell,
             Option<&SuggestibleEntryCache>,
-            &str,
+            &[u16],
             WordCase,
             &[Suggestion],
-        ) -> Result<Vec<String>>
+        ) -> Result<Vec<Vec<u16>>>
         + Send
         + Sync,
 {
@@ -75,10 +77,10 @@ where
         &self,
         hunspell: &Hunspell,
         suggestible_entry_cache: Option<&SuggestibleEntryCache>,
-        lower_case: &str,
+        lower_case: &[u16],
         word_case: WordCase,
         suggestions: &[Suggestion],
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<Vec<u16>>> {
         self(
             hunspell,
             suggestible_entry_cache,

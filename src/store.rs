@@ -9355,6 +9355,17 @@ impl DataOutput for ByteBuffersDataOutput {
     /// `org.apache.lucene.store.ByteBuffersDataOutput#writeString`.
     fn write_string(&mut self, v: &str) -> Result<()> {
         let byte_len = v.len();
+        // Fast path for short strings: the VInt length prefix is guaranteed to
+        // be 1 byte. Java bounds the unknown byte count by `charCount * 3` and
+        // backfills the length; here the byte count is known, and it is never
+        // below the char count the limit applies to.
+        if byte_len <= crate::util::unicode_util::MAX_CHARS_FOR_1_BYTE_VINT
+            && self.current.capacity() - self.current.len() > byte_len
+        {
+            self.current.push(byte_len as u8);
+            self.current.extend_from_slice(v.as_bytes());
+            return Ok(());
+        }
         self.write_v_int(byte_len as i32)?;
         if self.current.capacity() - self.current.len() >= byte_len {
             self.current.extend_from_slice(v.as_bytes());

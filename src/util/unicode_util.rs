@@ -37,6 +37,11 @@ pub const UNI_REPLACEMENT_CHAR: u32 = 0xFFFD;
 ///
 /// `UnicodeUtil.MAX_UTF8_BYTES_PER_CHAR`.
 pub const MAX_UTF8_BYTES_PER_CHAR: usize = 3;
+/// Maximum number of UTF-16 code units for which a string's UTF-8 byte count is
+/// guaranteed to need only a 1-byte VInt.
+///
+/// `UnicodeUtil.MAX_CHARS_FOR_1_BYTE_VINT`.
+pub const MAX_CHARS_FOR_1_BYTE_VINT: usize = 127 / MAX_UTF8_BYTES_PER_CHAR;
 
 /// Highest code point in the Basic Multilingual Plane.
 const UNI_MAX_BMP: u32 = 0x0000_FFFF;

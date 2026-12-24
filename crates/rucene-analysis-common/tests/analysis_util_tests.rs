@@ -516,7 +516,7 @@ struct WholeSentenceTokenizer {
 }
 
 impl SegmentingTokenizerBaseLogic for WholeSentenceTokenizer {
-    fn set_next_sentence(&mut self, _buffer: &[u16], sentence_start: i32, sentence_end: i32) {
+    fn set_next_sentence(&mut self, _buffer: &Arc<[u16]>, sentence_start: i32, sentence_end: i32) {
         self.sentence_start = sentence_start;
         self.sentence_end = sentence_end;
         self.has_sentence = true;
@@ -565,7 +565,7 @@ struct SentenceAndWordTokenizer {
 }
 
 impl SegmentingTokenizerBaseLogic for SentenceAndWordTokenizer {
-    fn set_next_sentence(&mut self, _buffer: &[u16], sentence_start: i32, sentence_end: i32) {
+    fn set_next_sentence(&mut self, _buffer: &Arc<[u16]>, sentence_start: i32, sentence_end: i32) {
         self.word_start = sentence_start;
         self.word_end = sentence_start;
         self.sentence_start = sentence_start;

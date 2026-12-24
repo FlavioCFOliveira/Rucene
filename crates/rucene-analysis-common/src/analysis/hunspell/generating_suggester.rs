@@ -275,6 +275,9 @@ impl<'a> GeneratingSuggester<'a> {
         let mut automaton = TrigramAutomaton::new(word)?;
 
         let form_step = self.dictionary.form_step();
+        // PERF: the lower-case root is read once into a reused buffer, so that
+        // scoring makes no virtual call per unit
+        let mut lower_case_root: Vec<u16> = Vec::new();
         self.process_suggestible_words(
             1.max(word.len() as i32 - MAX_ROOT_LENGTH_DIFF),
             word.len() as i32 + MAX_ROOT_LENGTH_DIFF,
@@ -283,7 +286,9 @@ impl<'a> GeneratingSuggester<'a> {
                     return Ok(());
                 }
 
-                let mut sc = automaton.ngram_score(&entry.lower_case_root());
+                lower_case_root.clear();
+                entry.lower_case_root().append_to(&mut lower_case_root);
+                let mut sc = automaton.ngram_score(&lower_case_root);
                 if sc == 0 {
                     return Ok(()); // no common characters at all, don't suggest this root
                 }
