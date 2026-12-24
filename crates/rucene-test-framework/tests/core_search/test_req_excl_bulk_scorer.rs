@@ -127,16 +127,22 @@ fn do_test_random(two_phase: bool) -> Result<()> {
     let excl: Box<dyn DocIdSet> = excl_builder.build()?;
 
     let req_bulk_scorer = Box::new(ReqBulkScorer {
-        iterator: req.iterator()?,
+        iterator: req.iterator()?.expect("a non-null iterator"),
     });
 
     let mut req_excl = if two_phase {
         ReqExclBulkScorer::from_two_phase(
             req_bulk_scorer,
-            Box::new(RandomTwoPhaseView::new(random(), excl.iterator()?)),
+            Box::new(RandomTwoPhaseView::new(
+                random(),
+                excl.iterator()?.expect("a non-null iterator"),
+            )),
         )
     } else {
-        ReqExclBulkScorer::from_iterator(req_bulk_scorer, excl.iterator()?)
+        ReqExclBulkScorer::from_iterator(
+            req_bulk_scorer,
+            excl.iterator()?.expect("a non-null iterator"),
+        )
     };
     let mut actual_matches = FixedBitSet::new(max_doc as usize);
     if random().next_boolean() {
@@ -170,9 +176,9 @@ fn do_test_random(two_phase: bool) -> Result<()> {
     }
 
     let mut expected_matches = FixedBitSet::new(max_doc as usize);
-    expected_matches.or(&mut *req.iterator()?)?;
+    expected_matches.or(&mut *req.iterator()?.expect("a non-null iterator"))?;
     let mut excluded_set = FixedBitSet::new(max_doc as usize);
-    excluded_set.or(&mut *excl.iterator()?)?;
+    excluded_set.or(&mut *excl.iterator()?.expect("a non-null iterator"))?;
     expected_matches.and_not(&excluded_set);
 
     assert_array_equals(&words(&expected_matches), &words(&actual_matches));

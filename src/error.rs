@@ -104,7 +104,9 @@ pub enum LuceneErrorKind {
     #[error("{0}")]
     IndexNotFound(String),
 
-    /// A requested document, field, or term was not found.
+    /// A file or resource was not found.
+    ///
+    /// Equivalent to `java.io.FileNotFoundException`.
     #[error("not found: {0}")]
     NotFound(String),
 
@@ -816,11 +818,12 @@ impl LuceneErrorKind {
     /// The simple name of the Java exception class this error stands for, what
     /// `getClass().getSimpleName()` prints.
     ///
-    /// **Divergence from Lucene 10.5.0.** [`LuceneErrorKind::IndexFormatNotSupported`],
-    /// [`LuceneErrorKind::NotFound`], [`LuceneErrorKind::ResourceLimit`],
-    /// [`LuceneErrorKind::Cancelled`] and [`LuceneErrorKind::Other`] are this port's
-    /// own variants, each standing for several Java classes, so no single
-    /// Java name exists for them; they report the variant's name.
+    /// [`LuceneErrorKind::IndexFormatNotSupported`],
+    /// [`LuceneErrorKind::ResourceLimit`],
+    /// [`LuceneErrorKind::Cancelled`] and [`LuceneErrorKind::Other`] stand for
+    /// no Java class and report the variant's name: a site that raises what
+    /// Lucene raises builds the Java class, with [`LuceneError::unchecked`]
+    /// when no variant stands for it.
     pub fn java_simple_name(&self) -> &'static str {
         match self {
             Self::Io(_) => "IOException",
@@ -846,7 +849,7 @@ impl LuceneErrorKind {
             Self::AssertionError(_) => "AssertionError",
             Self::ThreadInterrupted(_) => "ThreadInterruptedException",
             Self::IndexFormatNotSupported(_) => "IndexFormatNotSupported",
-            Self::NotFound(_) => "NotFound",
+            Self::NotFound(_) => "FileNotFoundException",
             Self::ResourceLimit(_) => "ResourceLimit",
             Self::TooManyClauses(_) => "TooManyClauses",
             Self::TooManyNestedClauses(_) => "TooManyNestedClauses",
@@ -1053,6 +1056,7 @@ impl LuceneErrorKind {
             Self::IndexNotFound(m) => {
                 format!("org.apache.lucene.index.IndexNotFoundException: {m}")
             }
+            Self::NotFound(m) => format!("java.io.FileNotFoundException: {m}"),
             Self::LockObtainFailed { message, .. } => {
                 format!("org.apache.lucene.store.LockObtainFailedException: {message}")
             }

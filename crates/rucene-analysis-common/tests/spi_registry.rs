@@ -35,7 +35,7 @@
 
 mod analysis_oracle;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
 
 use analysis_oracle::{ensure_spi, java_errors, run_java};
@@ -50,12 +50,13 @@ use rucene::analysis::standard::StandardTokenizerLogic;
 use rucene::analysis::{CharReader, TokenStream, Tokenizer};
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::AttributeFactory;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ClassLoader, ServiceProvider};
 use rucene_analysis_common::spi;
 
 /// `Unknown parameters: …` when a stub is given more than
 /// `luceneMatchVersion`.
-fn no_unknown(args: &HashMap<String, String>) -> Result<()> {
+fn no_unknown(args: &JavaHashMap<String>) -> Result<()> {
     if args.is_empty() {
         Ok(())
     } else {
@@ -237,8 +238,8 @@ fn reload_stubs() {
     reload_token_filters(stub_class_loader()).expect("reload the token filters");
 }
 
-fn version_args() -> HashMap<String, String> {
-    HashMap::from([("luceneMatchVersion".to_string(), "10.5.0".to_string())])
+fn version_args() -> JavaHashMap<String> {
+    JavaHashMap::from_iter([("luceneMatchVersion".to_string(), "10.5.0".to_string())])
 }
 
 /// The stubs are found through every entry point, by any letter case.

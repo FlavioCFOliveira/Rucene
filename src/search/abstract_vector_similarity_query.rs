@@ -672,6 +672,12 @@ impl Scorable for VectorSimilarityScorer {
 }
 
 impl Scorer for VectorSimilarityScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.AbstractVectorSimilarityQuery$VectorSimilarityScorerSupplier$3",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.iterator.doc_id()
     }

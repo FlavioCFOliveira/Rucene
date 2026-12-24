@@ -16,7 +16,7 @@ use std::sync::Arc;
 use randomizedtesting::jdk::format::format;
 use randomizedtesting::jdk::reflect::{Class, Value};
 use randomizedtesting::junit::Assert;
-use rucene::analysis::factories::AbstractAnalysisFactory;
+use rucene::analysis::java_regex::JavaPattern;
 use rucene::analysis::tokenattributes::{CharTermAttribute, CharTermAttributeImpl};
 use rucene::error::Result;
 use rucene::util::attribute::AttributeImpl;
@@ -44,17 +44,10 @@ fn char_buffer_wrap(array: &str, offset: usize, length: usize) -> String {
 }
 
 /// `Pattern.matches(regex, input)`: `Pattern.compile(regex).matcher(input).matches()`.
-///
-/// **Divergence from Lucene 10.5.0.** Rust has no `java.util.regex`. The
-/// pattern is compiled by Rucene's port of Java's pattern dialect (the one
-/// `AbstractAnalysisFactory.getPattern` uses), and `matches()`, a match of the
-/// whole input, is a search of `\A(?:regex)\z`.
 fn pattern_matches(regex: &str, input: &str) -> Result<bool> {
-    let mut args = HashMap::from([("pattern".to_string(), format!("\\A(?:{regex})\\z"))]);
-    let pattern = AbstractAnalysisFactory::get_pattern(&mut args, "pattern", "Pattern")?;
-    pattern
-        .is_match(input)
-        .map_err(|e| rucene::error::LuceneError::illegal_state(e.to_string()))
+    let pattern = JavaPattern::compile(regex, 0)
+        .map_err(|e| rucene::error::LuceneError::illegal_argument(e.to_string()))?;
+    Ok(pattern.matches(input))
 }
 
 fn test_resize() -> Result<()> {

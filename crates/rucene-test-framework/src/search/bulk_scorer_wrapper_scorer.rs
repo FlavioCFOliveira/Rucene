@@ -129,6 +129,12 @@ impl Scorable for BulkScorerWrapperScorer {
 }
 
 impl Scorer for BulkScorerWrapperScorer {
+    fn scorer_to_string(&self) -> String {
+        rucene::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.tests.search.BulkScorerWrapperScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.doc
     }

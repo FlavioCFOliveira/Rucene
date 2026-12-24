@@ -247,14 +247,9 @@ impl RandomGen {
     fn new(random: Arc<dyn Random>) -> Self {
         // **Divergence from Lucene 10.5.0.** Java's calendar resolves the
         // local fields with the full `GregorianCalendar` machinery; this
-        // computes the same instant from the default zone's offsets. Before
-        // the class rule set a default zone, UTC stands for the platform's.
+        // computes the same instant from the default zone's offsets.
         let zone = LuceneTestCase::get_default_time_zone();
-        let offset = |utc: i64| -> i64 {
-            zone.as_ref()
-                .map(|z| i64::from(z.zone_info().get_offset(utc)))
-                .unwrap_or(0)
-        };
+        let offset = |utc: i64| -> i64 { i64::from(zone.zone_info().get_offset(utc)) };
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)

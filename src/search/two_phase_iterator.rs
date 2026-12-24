@@ -25,6 +25,14 @@ use crate::util::{BitSet, FixedBitSet};
 /// [`approximation_ref`](Self::approximation_ref) beside the exclusive-borrow
 /// [`approximation`](Self::approximation). Both must return the same object.
 pub trait TwoPhaseIterator {
+    /// This object's `toString()`: `java.lang.Object.toString()` for every
+    /// two-phase iterator of Lucene Core, none of which declares one. The
+    /// default names the Rust type (see
+    /// [`java_object_to_string_stand_in`](crate::index::index_reader::java_object_to_string_stand_in)).
+    fn two_phase_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(std::any::type_name::<Self>())
+    }
+
     /// Returns the approximation for iteration.
     ///
     /// Equivalent to `TwoPhaseIterator.approximation()`. The returned iterator
@@ -218,6 +226,10 @@ pub(crate) fn default_apply_mask<T: TwoPhaseIterator + ?Sized>(
 }
 
 impl<T: TwoPhaseIterator + ?Sized> TwoPhaseIterator for Box<T> {
+    fn two_phase_to_string(&self) -> String {
+        (**self).two_phase_to_string()
+    }
+
     fn approximation(&mut self) -> &mut dyn DocIdSetIterator {
         (**self).approximation()
     }

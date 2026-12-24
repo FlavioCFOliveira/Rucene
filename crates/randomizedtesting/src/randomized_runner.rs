@@ -72,7 +72,7 @@ use crate::test_method_provider::{JUnit4MethodProvider, TestMethodProvider};
 use crate::thread_leak_control::ThreadLeakControl;
 use crate::threads::Threads;
 use crate::trace_formatting::TraceFormatting;
-use crate::validation::Validation;
+use crate::validation::{returns_assignable_to, Validation};
 
 /// `AUGMENTED_SEED_PACKAGE`: the fake package of the stack frame the runner
 /// adds to a test's exception to carry the seeds.
@@ -1607,7 +1607,7 @@ impl RandomizedRunner {
         }
         for factory in &factory_methods {
             Validation::check_method(factory).is_static().is_public();
-            if !is_iterable(factory.raw_return_type()) {
+            if !returns_assignable_to(factory, "java.lang.Iterable") {
                 exception::runtime(format!(
                     "@ParametersFactory annotated methods must be public, static and returning \
                      Iterable<Object[]>:{}",
@@ -1910,22 +1910,6 @@ impl RandomizedRunner {
 /// `ParametersFactory.class.toString()`.
 const PARAMETERS_FACTORY_CLASS: &str =
     "interface com.carrotsearch.randomizedtesting.annotations.ParametersFactory";
-
-/// `Iterable.class.isAssignableFrom(returnType)` for a factory method
-/// (`RandomizedRunner.java:1511`), by the erased type's name: the same
-/// declared-name limit as `Validation.hasReturnType` (see
-/// [`crate::validation`]).
-fn is_iterable(raw_return_type: &str) -> bool {
-    matches!(
-        raw_return_type,
-        "java.lang.Iterable"
-            | "java.util.Collection"
-            | "java.util.List"
-            | "java.util.ArrayList"
-            | "java.util.Set"
-            | "java.util.LinkedList"
-    )
-}
 
 /// `seedFromAnnot(element, randomSeed)`.
 fn seed_from_annot(seed: &Seed, random_seed: i64) -> Vec<i64> {

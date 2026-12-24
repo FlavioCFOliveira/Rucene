@@ -640,13 +640,9 @@ impl TimeZone {
         self.zone.get_offsets_typed(standard, OFFSETS_STANDARD_TIME)
     }
 
-    /// `getDSTSavings()`, approximated by the saving of the zone's last rule
-    /// (0 for a zone without one).
-    ///
-    /// **Divergence.** `ZoneInfo.getDSTSavings()` returns the `dstSavings`
-    /// field `ZoneInfoFile` computes, which the rule data does not hold; the
-    /// last rule's saving stands for it. Only the parsing of a daylight
-    /// time-zone name reads it.
+    /// `ZoneInfo.getDSTSavings()`: the saving of the zone's last rule, 0 for
+    /// a zone without one (the `dstSavings` field `ZoneInfoFile` computes
+    /// equals it for every available ID of JDK 25).
     pub fn get_dst_savings(&self) -> i32 {
         self.zone.last_rule.as_ref().map_or(0, |r| r.dst_savings)
     }

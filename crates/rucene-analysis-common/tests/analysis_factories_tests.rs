@@ -39,7 +39,6 @@
 
 mod support;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use randomizedtesting::jdk::reflect::Class;
@@ -52,6 +51,7 @@ use rucene::analysis::{Analyzer, TokenStream};
 use rucene::error::Result;
 use rucene::util::atomic_ref_cell::AtomicRefCell;
 use rucene::util::extra::Version;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::ResourceLoaderAware;
 use rucene_test_framework::analysis::mock_analyzer::BoxedStream;
 use rucene_test_framework::analysis::mock_tokenizer::MockTokenizer;
@@ -152,7 +152,7 @@ fn initialize<T: ?Sized>(
     factory_clazz: &AnalysisFactoryClass<T>,
     as_aware: fn(&mut T) -> Option<&mut dyn ResourceLoaderAware>,
 ) -> Option<Arc<T>> {
-    let mut args: HashMap<String, String> = HashMap::new();
+    let mut args: JavaHashMap<String> = JavaHashMap::new();
     args.insert("luceneMatchVersion".into(), Version::LATEST.to_string());
     let ctor = match factory_clazz.get_constructor() {
         Ok(ctor) => ctor,

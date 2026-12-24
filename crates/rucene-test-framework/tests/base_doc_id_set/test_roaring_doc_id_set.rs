@@ -128,10 +128,8 @@ fn test_random_doc_id_run_end() -> Result<()> {
         let bs = random_bit_set(max_doc, random.next_float());
         // bs.isEmpty()
         if bs.cardinality() == 0 {
-            // assertNull(copyOf(bs, maxDoc).iterator()): Java's null iterator
-            // of an empty set (see the binding's `iterator_is_null`).
-            let set = copy_of(&bs, max_doc)?;
-            Assert::assert_true(TestRoaringDocIdSet.iterator_is_null(&set));
+            // assertNull(copyOf(bs, maxDoc).iterator())
+            Assert::assert_true(copy_of(&bs, max_doc)?.iterator()?.is_none());
             continue;
         }
         let set = copy_of(&bs, max_doc)?;
@@ -289,7 +287,7 @@ fn test_into_bit_set_when_exhausted() -> Result<()> {
     let set = builder.build();
 
     // Exhaust via nextDoc, then intoBitSet must be a no-op.
-    let mut it = set.iterator()?;
+    let mut it = set.iterator()?.expect("a non-empty set");
     while it.next_doc()? != NO_MORE_DOCS {}
     let mut bit_set = FixedBitSet::new(max_doc as usize);
     it.into_bit_set(max_doc, &mut bit_set, 0)?;
@@ -297,7 +295,7 @@ fn test_into_bit_set_when_exhausted() -> Result<()> {
     Assert::assert_true(bit_set.scan_is_empty());
 
     // Exhaust via advance past the last block.
-    let mut it = set.iterator()?;
+    let mut it = set.iterator()?.expect("a non-empty set");
     Assert::assert_equals(NO_MORE_DOCS, it.advance(max_doc)?);
     let mut bit_set = FixedBitSet::new(max_doc as usize);
     it.into_bit_set(max_doc, &mut bit_set, 0)?;

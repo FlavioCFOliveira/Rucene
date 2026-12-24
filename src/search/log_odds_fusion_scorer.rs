@@ -274,6 +274,12 @@ impl Scorable for LogOddsFusionScorer {
 }
 
 impl Scorer for LogOddsFusionScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.LogOddsFusionScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.base.doc_id()
     }

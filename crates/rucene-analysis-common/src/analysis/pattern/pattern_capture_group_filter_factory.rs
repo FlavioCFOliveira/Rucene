@@ -18,7 +18,6 @@
 //! Factory for `PatternCaptureGroupTokenFilter`, ported from
 //! `org.apache.lucene.analysis.pattern.PatternCaptureGroupFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -27,6 +26,7 @@ use rucene::analysis::factories::{
 use rucene::analysis::java_regex::JavaPattern;
 use rucene::analysis::TokenStream;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::pattern_capture_group_token_filter::new_pattern_capture_group_token_filter;
 
@@ -63,10 +63,10 @@ impl PatternCaptureGroupFilterFactory {
     /// # Errors
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] and
-    /// [`AbstractAnalysisFactory::get_java_pattern`] return.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    /// [`AbstractAnalysisFactory::get_pattern`] return.
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
-        let pattern = AbstractAnalysisFactory::get_java_pattern(
+        let pattern = AbstractAnalysisFactory::get_pattern(
             args,
             "pattern",
             "PatternCaptureGroupFilterFactory",
@@ -113,7 +113,7 @@ impl PatternCaptureGroupFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

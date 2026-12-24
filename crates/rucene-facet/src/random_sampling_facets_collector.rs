@@ -187,7 +187,8 @@ impl SamplingState {
         let mut it = docs
             .bits
             .iterator()
-            .map_err(LuceneError::runtime_exception)?;
+            .map_err(LuceneError::runtime_exception)?
+            .ok_or_else(LuceneError::null_pointer)?;
         let mut doc = it.next_doc().map_err(LuceneError::runtime_exception)?;
         while doc != NO_MORE_DOCS {
             if counter == random_index {

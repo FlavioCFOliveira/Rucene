@@ -32,7 +32,7 @@
 
 mod support;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use randomizedtesting::jdk::reflect::Class;
@@ -40,6 +40,7 @@ use randomizedtesting::junit::Assert;
 use rucene::analysis::{CharFilter, CharReader, StringCharReader, TokenStream};
 use rucene::error::{LuceneError, Result};
 use rucene::index::index_writer::MAX_TERM_LENGTH;
+use rucene::util::java_collections::JavaHashMap;
 use rucene_analysis_common::analysis::charfilter::html_strip_char_filter::HTMLStripCharFilter;
 use rucene_analysis_common::analysis::charfilter::mapping_char_filter::MappingCharFilter;
 use rucene_analysis_common::analysis::charfilter::mapping_char_filter_factory::MappingCharFilterFactory;
@@ -1284,9 +1285,9 @@ fn mcf_test_random_maps2() -> Result<()> {
         let end_letter =
             char::from_u32(TestUtil::next_int(&*random, 'b' as i32, 'z' as i32) as u32)
                 .expect("a letter");
-        // Java's `HashMap<String, String>`, iterated for the greedy match
+        // Java's `JavaHashMap<String>`, iterated for the greedy match
         // only (the longest match wins, so its order is not observable).
-        let mut map: HashMap<String, String> = HashMap::new();
+        let mut map: JavaHashMap<String> = JavaHashMap::new();
         let mut builder = NormalizeCharMapBuilder::new();
         let num_mappings = LuceneTestCase::at_least(5);
         if *VERBOSE {
@@ -1328,7 +1329,7 @@ fn mcf_test_random_maps2() -> Result<()> {
             while char_idx < content.len() {
                 let mut match_len: i32 = -1;
                 let mut match_repl: Option<Vec<u16>> = None;
-                for (k, v) in &map {
+                for (k, v) in map.iter() {
                     let m = utf16(k);
                     if char_idx + m.len() <= content.len()
                         && content[char_idx..char_idx + m.len()] == m[..]

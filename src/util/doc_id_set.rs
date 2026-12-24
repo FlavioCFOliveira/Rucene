@@ -119,11 +119,11 @@ impl Accountable for BitDocIdSet {
 }
 
 impl DocIdSet for BitDocIdSet {
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        Ok(Box::new(BitSetIterator::new(
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+        Ok(Some(Box::new(BitSetIterator::new(
             Arc::clone(&self.set),
             self.cost,
-        )?))
+        )?)))
     }
 
     /// The wrapped set, as `BitDocIdSet.bits()` (`BitDocIdSet.java:60-64`)
@@ -227,11 +227,11 @@ impl Accountable for IntArrayDocIdSet {
 }
 
 impl DocIdSet for IntArrayDocIdSet {
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        Ok(Box::new(IntArrayDocIdSetIterator::new(
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+        Ok(Some(Box::new(IntArrayDocIdSetIterator::new(
             Arc::clone(&self.docs),
             self.length,
-        )))
+        ))))
     }
 
     fn doc_id_set_as_any(&self) -> Option<&dyn std::any::Any> {
@@ -378,23 +378,34 @@ impl DocIdSet for NotDocIdSet {
         }
     }
 
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        Ok(Box::new(NotDocIdSetIterator {
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+        Ok(Some(Box::new(NotDocIdSetIterator {
             inner: self.inner.iterator()?,
             max_doc: self.max_doc,
             next_skipped_doc: -1,
             doc: -1,
-        }))
+        })))
     }
 }
 
 /// The iterator of [`NotDocIdSet`], Lucene's anonymous
 /// `AbstractDocIdSetIterator`.
 struct NotDocIdSetIterator {
-    inner: Box<dyn DocIdSetIterator>,
+    /// The wrapped set's iterator, `None` when that set returned `null`: as
+    /// in Java, moving onto it then raises `NullPointerException`.
+    inner: Option<Box<dyn DocIdSetIterator>>,
     max_doc: i32,
     next_skipped_doc: i32,
     doc: i32,
+}
+
+impl NotDocIdSetIterator {
+    fn inner(&mut self) -> Result<&mut dyn DocIdSetIterator> {
+        match &mut self.inner {
+            Some(inner) => Ok(&mut **inner),
+            None => Err(LuceneError::null_pointer()),
+        }
+    }
 }
 
 impl DocIdSetIterator for NotDocIdSetIterator {
@@ -409,7 +420,8 @@ impl DocIdSetIterator for NotDocIdSetIterator {
     fn advance(&mut self, target: i32) -> Result<i32> {
         self.doc = target;
         if self.doc > self.next_skipped_doc {
-            self.next_skipped_doc = self.inner.advance(self.doc)?;
+            let doc = self.doc;
+            self.next_skipped_doc = self.inner()?.advance(doc)?;
         }
         loop {
             if self.doc >= self.max_doc {
@@ -421,7 +433,7 @@ impl DocIdSetIterator for NotDocIdSetIterator {
                 return Ok(self.doc);
             }
             self.doc += 1;
-            self.next_skipped_doc = self.inner.next_doc()?;
+            self.next_skipped_doc = self.inner()?.next_doc()?;
         }
     }
 

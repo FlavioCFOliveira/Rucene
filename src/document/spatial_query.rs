@@ -1102,7 +1102,12 @@ impl SpatialQuery {
             let mut sparse = self.get_sparse_visitor(visitor, &mut builder);
             values.intersect(&mut sparse)?;
         }
-        Ok(Some(builder.build()?.iterator()?))
+        Ok(Some(
+            builder
+                .build()?
+                .iterator()?
+                .ok_or_else(LuceneError::null_pointer)?,
+        ))
     }
 
     /// Equivalent to `RelationScorerSupplier.getDenseScorer(...)`, used for

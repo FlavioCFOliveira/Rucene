@@ -18,7 +18,6 @@
 //! Factory for `CJKWidthFilter`, ported from
 //! `org.apache.lucene.analysis.cjk.CJKWidthFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -26,6 +25,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::TokenStream;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::cjk_width_filter::new_cjk_width_filter;
 use crate::spi::check_unknown_parameters;
@@ -63,7 +63,7 @@ impl CJKWidthFilterFactory {
     /// What `AbstractAnalysisFactory` raises, and
     /// `IllegalArgumentException("Unknown parameters: ...")` for arguments
     /// left over.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         check_unknown_parameters(args)?;
         Ok(Self { base })
@@ -94,7 +94,7 @@ impl CJKWidthFilterFactory {
         )
     }
 
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

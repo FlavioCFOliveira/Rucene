@@ -103,6 +103,12 @@ impl Scorable for DisjunctionSumScorer {
 }
 
 impl Scorer for DisjunctionSumScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.DisjunctionSumScorer",
+        )
+    }
+
     /// This scorer answers with itself: Java tests `instanceof DisjunctionSumScorer`.
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)

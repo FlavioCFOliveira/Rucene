@@ -967,7 +967,10 @@ impl NumericComparator {
                     };
                     point_values.intersect(&mut visitor)?;
                 }
-                let new_iterator = result.build()?.iterator()?;
+                let new_iterator = result
+                    .build()?
+                    .iterator()?
+                    .ok_or_else(LuceneError::null_pointer)?;
                 *iterator_cost = new_iterator.cost();
                 builder.common.competitive_iterator.update(new_iterator);
                 update_skip_interval(&mut builder.common, try_update_fail_count, true);

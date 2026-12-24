@@ -254,7 +254,10 @@ impl RewriteInner for BitSetRewrite {
         }
 
         Ok(WeightOrDocIdSetIterator::Iterator(
-            builder.build()?.iterator()?,
+            builder
+                .build()?
+                .iterator()?
+                .ok_or_else(crate::error::LuceneError::null_pointer)?,
         ))
     }
 }

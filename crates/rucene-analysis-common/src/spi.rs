@@ -43,7 +43,6 @@
 //! line in the private `services` list, at the position its class has in its
 //! Java service file.
 
-use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
 use rucene::analysis::factories::{
@@ -470,53 +469,13 @@ pub fn class_loader() -> &'static Arc<ClassLoader> {
 /// The check every factory constructor of the module ends with, `if
 /// (!args.isEmpty()) throw new IllegalArgumentException("Unknown parameters: "
 /// + args)`.
-///
-/// **Divergence from Lucene 10.5.0.** Java prints the caller's `HashMap`, in
-/// that map's iteration order. The leftovers are rendered here in the order
-/// of a `java.util.HashMap` holding them alone, filled in key order: the same
-/// order whenever the caller's map had the default capacity and no two
-/// leftover keys share a bucket (as `rucene`'s `StandardTokenizerFactory`
-/// renders them).
-pub(crate) fn check_unknown_parameters(args: &HashMap<String, String>) -> Result<()> {
+pub(crate) fn check_unknown_parameters(args: &JavaHashMap<String>) -> Result<()> {
     if args.is_empty() {
         return Ok(());
     }
     Err(LuceneError::illegal_argument(format!(
-        "Unknown parameters: {}",
-        java_map_to_string(args)
+        "Unknown parameters: {args}"
     )))
-}
-
-/// The factory's argument map as a `java.util.HashMap` holding it alone,
-/// filled in key order: the order [`check_unknown_parameters`] declares.
-fn java_hash_map(args: &HashMap<String, String>) -> JavaHashMap<String> {
-    let mut leftovers: Vec<(&String, &String)> = args.iter().collect();
-    leftovers.sort();
-    let mut map = JavaHashMap::new();
-    for (key, value) in leftovers {
-        map.insert(key.clone(), value.clone());
-    }
-    map
-}
-
-/// The `toString()` of the factory's argument map, `{key=value, ...}`, in
-/// the order [`check_unknown_parameters`] declares.
-pub(crate) fn java_map_to_string(args: &HashMap<String, String>) -> String {
-    let rendered = java_hash_map(args)
-        .iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("{{{rendered}}}")
-}
-
-/// The keys of the factory's argument map in the iteration order of
-/// `args.keySet()`, as [`check_unknown_parameters`] declares it.
-pub(crate) fn java_map_keys(args: &HashMap<String, String>) -> Vec<String> {
-    java_hash_map(args)
-        .iter()
-        .map(|(key, _)| key.clone())
-        .collect()
 }
 
 /// The constructor `(boolean dedup, boolean expand, Analyzer analyzer)` a
@@ -978,7 +937,7 @@ pub fn payload_encoder_classes() -> &'static RwLock<ClassRegistry<Arc<dyn Payloa
 /// `CustomAnalyzer.Builder.when(Class, Map)` calls through
 /// `AnalysisSPILoader.newFactoryClassInstance`.
 pub type ConditionalTokenFilterFactoryConstructor =
-    fn(&mut HashMap<String, String>) -> Result<Box<dyn ConditionalTokenFilterFactorySubclass>>;
+    fn(&mut JavaHashMap<String>) -> Result<Box<dyn ConditionalTokenFilterFactorySubclass>>;
 
 /// The token filter factory classes that extend
 /// `ConditionalTokenFilterFactory`, keyed by binary name, each standing for

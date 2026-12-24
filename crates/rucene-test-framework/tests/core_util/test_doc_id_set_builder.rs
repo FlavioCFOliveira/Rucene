@@ -55,15 +55,21 @@ fn assert_doc_id_sets_equal(d1: Option<&dyn DocIdSet>, d2: Option<&dyn DocIdSet>
     match (d1, d2) {
         (None, d2) => {
             if let Some(d2) = d2 {
-                assert_equals(&NO_MORE_DOCS, &d2.iterator()?.next_doc()?);
+                assert_equals(
+                    &NO_MORE_DOCS,
+                    &d2.iterator()?.expect("a non-null iterator").next_doc()?,
+                );
             }
         }
         (Some(d1), None) => {
-            assert_equals(&NO_MORE_DOCS, &d1.iterator()?.next_doc()?);
+            assert_equals(
+                &NO_MORE_DOCS,
+                &d1.iterator()?.expect("a non-null iterator").next_doc()?,
+            );
         }
         (Some(d1), Some(d2)) => {
-            let mut i1 = d1.iterator()?;
-            let mut i2 = d2.iterator()?;
+            let mut i1 = d1.iterator()?.expect("a non-null iterator");
+            let mut i2 = d2.iterator()?.expect("a non-null iterator");
             let mut doc = i1.next_doc()?;
             while doc != NO_MORE_DOCS {
                 assert_equals(&doc, &i2.next_doc()?);
@@ -94,7 +100,7 @@ fn test_sparse() -> Result<()> {
             r#ref.set(doc as usize);
             doc += base_inc + random().next_int_bound(10000);
         }
-        builder.add(&mut *b.build().iterator()?)?;
+        builder.add(&mut *b.build().iterator()?.expect("a non-null iterator"))?;
     }
     let result = builder.build()?;
     Assert::assert_true(is_instance::<IntArrayDocIdSet>(&*result));
@@ -114,7 +120,7 @@ fn test_dense() -> Result<()> {
             r#ref.set(doc as usize);
             doc += 1 + random().next_int_bound(100);
         }
-        builder.add(&mut *b.build().iterator()?)?;
+        builder.add(&mut *b.build().iterator()?.expect("a non-null iterator"))?;
     }
     let result = builder.build()?;
     Assert::assert_true(is_instance::<BitDocIdSet>(&*result));
@@ -240,7 +246,7 @@ fn test_leverage_stats() -> Result<()> {
     }
     let mut set = builder.build()?;
     Assert::assert_true(is_instance::<BitDocIdSet>(&*set));
-    assert_equals(&2, &set.iterator()?.cost());
+    assert_equals(&2, &set.iterator()?.expect("a non-null iterator").cost());
 
     // multi-valued points
     values = DummyPointValues::new(42, 63);
@@ -254,7 +260,7 @@ fn test_leverage_stats() -> Result<()> {
     }
     set = builder.build()?;
     Assert::assert_true(is_instance::<BitDocIdSet>(&*set));
-    assert_equals(&1, &set.iterator()?.cost()); // it thinks the same doc was added twice
+    assert_equals(&1, &set.iterator()?.expect("a non-null iterator").cost()); // it thinks the same doc was added twice
 
     // incomplete stats
     values = DummyPointValues::new(42, -1);
@@ -279,7 +285,7 @@ fn test_leverage_stats() -> Result<()> {
     }
     set = builder.build()?;
     Assert::assert_true(is_instance::<BitDocIdSet>(&*set));
-    assert_equals(&2, &set.iterator()?.cost());
+    assert_equals(&2, &set.iterator()?.expect("a non-null iterator").cost());
 
     // multi-valued terms
     terms = DummyTerms::new(42, 63);
@@ -293,7 +299,7 @@ fn test_leverage_stats() -> Result<()> {
     }
     set = builder.build()?;
     Assert::assert_true(is_instance::<BitDocIdSet>(&*set));
-    assert_equals(&1, &set.iterator()?.cost()); // it thinks the same doc was added twice
+    assert_equals(&1, &set.iterator()?.expect("a non-null iterator").cost()); // it thinks the same doc was added twice
 
     // incomplete stats
     terms = DummyTerms::new(42, -1);
@@ -317,7 +323,10 @@ fn test_cost_is_correct_after_bitset_upgrade() -> Result<()> {
     }
     let result = builder.build()?;
     Assert::assert_true(is_instance::<BitDocIdSet>(&*result));
-    assert_equals(&(1000000i64 >> 6), &result.iterator()?.cost());
+    assert_equals(
+        &(1000000i64 >> 6),
+        &result.iterator()?.expect("a non-null iterator").cost(),
+    );
     Ok(())
 }
 

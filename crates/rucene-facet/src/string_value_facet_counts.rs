@@ -313,7 +313,11 @@ impl StringValueFacetCounts {
         // Data structure to count. If we have no hits, we use the liveDocs:
         debug_assert!(hits.is_some() || live_docs.is_some());
         let mut bits = match hits {
-            Some(hits) => Some(hits.bits.iterator()?),
+            Some(hits) => Some(
+                hits.bits
+                    .iterator()?
+                    .ok_or_else(rucene::error::LuceneError::null_pointer)?,
+            ),
             None => None,
         };
 

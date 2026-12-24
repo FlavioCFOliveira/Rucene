@@ -904,6 +904,12 @@ impl Scorable for CombinedFieldScorer {
 }
 
 impl Scorer for CombinedFieldScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.CombinedFieldQuery$CombinedFieldScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.iterator.doc_id()
     }

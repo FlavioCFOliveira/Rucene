@@ -576,7 +576,10 @@ impl ScorerSupplier for PointInSetScorerSupplier {
     fn get(&mut self, _lead_cost: i64) -> Result<Box<dyn Scorer>> {
         self.cost.raise()?;
         let (result, _) = self.build(false)?;
-        let iterator = result.build()?.iterator()?;
+        let iterator = result
+            .build()?
+            .iterator()?
+            .ok_or_else(LuceneError::null_pointer)?;
         Ok(Box::new(ConstantScoreScorer::from_iterator(
             self.score,
             self.score_mode,

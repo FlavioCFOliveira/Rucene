@@ -17,7 +17,8 @@ use std::fmt;
 
 use crate::error::{LuceneError, Result};
 
-use super::{JavaPattern, Precheck};
+use super::engine::State;
+use super::{Fast, JavaPattern, Precheck};
 
 /// Whether the UTF-16 units of `needle` occur in `haystack`.
 fn contains_units(haystack: &[u16], needle: &str) -> bool {
@@ -26,6 +27,18 @@ fn contains_units(haystack: &[u16], needle: &str) -> bool {
         || haystack
             .windows(needle.len())
             .any(|window| window == needle)
+}
+
+/// The UTF-16 index whose character starts at byte `byte` of the haystack (a
+/// match bound is always one), by the matcher's `byte_of_unit`, empty for an
+/// ASCII input.
+fn unit_of_byte(byte_of_unit: &[usize], byte: usize) -> i32 {
+    if byte_of_unit.is_empty() {
+        return byte as i32;
+    }
+    byte_of_unit
+        .binary_search(&byte)
+        .expect("INVARIANT: a match bound is a character boundary") as i32
 }
 
 /// The class of the exceptions `start`, `end` and `group` throw for a group
@@ -37,46 +50,45 @@ const INDEX_OUT_OF_BOUNDS: &str = "java.lang.IndexOutOfBoundsException";
 /// Equivalent to `java.util.regex.Matcher`, for the methods the analysis
 /// classes call. Indices are UTF-16 indices into the input, as Java's are.
 ///
-/// **Divergences from JDK 25**, beyond those of the compiled pattern
-/// (declared on
-/// [`AbstractAnalysisFactory::get_pattern`](crate::analysis::factories::AbstractAnalysisFactory::get_pattern)):
-///
-/// * **Unpaired surrogates.** The engine runs over a Rust string, which
-///   cannot hold an unpaired surrogate: each one is searched as U+FFFD, one
-///   UTF-16 unit as the surrogate is, so indices are unchanged. A pattern
-///   that matches an unpaired surrogate in Java (`.`, `[^a]`, `\uD800`) sees
-///   U+FFFD here instead; the text a method copies out of the input
-///   (`appendReplacement`, `appendTail`, `group`) is the input's own units.
-/// * **A search that starts inside a surrogate pair.** Java's `find()`
-///   resumes one unit after an empty match, which is the low half of a pair
-///   when the match was just before a supplementary character, and can
-///   match there. A Rust string has no such position: the search starts at
-///   the next character, as Java does for a pattern holding a supplementary
-///   character (its `StartS` node skips the low half).
+/// The input is matched unit by unit, so an unpaired surrogate is a character
+/// of its own and a search may start inside a surrogate pair, wherever Java's
+/// may. A pattern whose meaning `fancy-regex` shares (see the
+/// [module documentation](super)) is run by it over an input without
+/// surrogates, and by the units engine over any other.
 pub struct JavaMatcher {
     pattern: JavaPattern,
     /// The input, Java's `text`.
     text: Vec<u16>,
-    /// The input as the engine sees it, unpaired surrogates as U+FFFD.
+    /// Whether `fancy-regex` matches this input: the pattern has a
+    /// translation and the input no surrogate.
+    fast: bool,
+    /// The input as `fancy-regex` reads it, when `fast`.
     haystack: String,
-    /// For each UTF-16 index of the input, and its length, the byte offset
-    /// in `haystack` that starts it; the low half of a surrogate pair maps
-    /// one byte into its character, so the offsets are strictly increasing
-    /// and a character boundary is never such a position. Left empty when
-    /// the input is ASCII (`ascii`), where the offset is the index itself.
+    /// For each index of the input, and its length, the byte offset in
+    /// `haystack` that starts it. Left empty when the input is ASCII
+    /// (`ascii`), where the offset is the index itself, or not `fast`.
     byte_of_unit: Vec<usize>,
     /// Whether every unit of the input is below U+0080, so that the
     /// haystack's bytes are the input's units, one for one.
     ascii: bool,
-    /// The bounds of the groups of the last match, `-1` when unset, Java's
-    /// `groups`.
-    groups: Vec<i32>,
-    /// The start of the last match, `-1` when there is none, Java's `first`.
-    first: i32,
-    /// The end of the last match, Java's `last`.
-    last: i32,
+    /// Java's `groups`, `first`, `last` and what else a match writes.
+    state: State,
+    /// The last operation, when `fancy-regex` answered it without a match.
+    /// Java's `last` then holds the end of the last sub-pattern that matched,
+    /// from where a further `find()` goes on; it is computed only for that
+    /// call (see [`settle`](Self::settle)).
+    unsettled: Option<Failed>,
     /// Java's `lastAppendPosition`.
     last_append_position: i32,
+}
+
+/// A failed operation of [`JavaMatcher`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failed {
+    /// `search(int)`, from this index.
+    Search(usize),
+    /// `matches()`.
+    Matches,
 }
 
 impl fmt::Debug for JavaMatcher {
@@ -99,12 +111,12 @@ impl JavaMatcher {
         let mut matcher = Self {
             pattern,
             text: Vec::new(),
+            fast: false,
             haystack: String::new(),
             byte_of_unit: Vec::new(),
             ascii: true,
-            groups: vec![-1; (group_count + 1) * 2],
-            first: -1,
-            last: 0,
+            state: State::new(group_count),
+            unsettled: None,
             last_append_position: 0,
         };
         matcher.set_text(input);
@@ -112,12 +124,18 @@ impl JavaMatcher {
         matcher
     }
 
-    /// Installs `input` as the text, with its engine view.
+    /// Installs `input` as the text, with the view of it `fancy-regex` reads
+    /// when it is to match it.
     fn set_text(&mut self, input: &[u16]) {
         self.text.clear();
         self.text.extend_from_slice(input);
         self.haystack.clear();
         self.byte_of_unit.clear();
+        self.fast =
+            self.pattern.fast.is_some() && !input.iter().any(|&unit| unit & 0xF800 == 0xD800);
+        if !self.fast {
+            return;
+        }
         // PERF: an ASCII input (every token after `ASCIIFoldingFilter`) is
         // its own haystack, and its unit and byte offsets coincide, so no
         // offset table is built.
@@ -127,41 +145,13 @@ impl JavaMatcher {
                 .extend(input.iter().map(|&unit| char::from(unit as u8)));
             return;
         }
-        let mut i = 0;
-        while i < input.len() {
-            let unit = input[i];
-            let byte = self.haystack.len();
-            if (0xD800..0xDC00).contains(&unit)
-                && i + 1 < input.len()
-                && (0xDC00..0xE000).contains(&input[i + 1])
-            {
-                let code_point = 0x10000
-                    + ((u32::from(unit) - 0xD800) << 10)
-                    + (u32::from(input[i + 1]) - 0xDC00);
-                self.haystack
-                    .push(char::from_u32(code_point).expect("INVARIANT: a surrogate pair decodes"));
-                self.byte_of_unit.push(byte);
-                self.byte_of_unit.push(byte + 1);
-                i += 2;
-            } else {
-                self.haystack
-                    .push(char::from_u32(u32::from(unit)).unwrap_or(char::REPLACEMENT_CHARACTER));
-                self.byte_of_unit.push(byte);
-                i += 1;
-            }
+        for &unit in input {
+            self.byte_of_unit.push(self.haystack.len());
+            self.haystack.push(
+                char::from_u32(u32::from(unit)).expect("INVARIANT: the input has no surrogate"),
+            );
         }
         self.byte_of_unit.push(self.haystack.len());
-    }
-
-    /// The UTF-16 index whose character starts at byte `byte` of the
-    /// haystack (a match bound is always one).
-    fn unit_of_byte(&self, byte: usize) -> i32 {
-        if self.ascii {
-            return byte as i32;
-        }
-        self.byte_of_unit
-            .binary_search(&byte)
-            .expect("INVARIANT: a match bound is a character boundary") as i32
     }
 
     /// The byte offset in the haystack that starts UTF-16 index `unit` (or
@@ -189,9 +179,8 @@ impl JavaMatcher {
     ///
     /// Equivalent to `Matcher.reset()`.
     pub fn reset(&mut self) -> &mut Self {
-        self.first = -1;
-        self.last = 0;
-        self.groups.fill(-1);
+        self.state.reset();
+        self.unsettled = None;
         self.last_append_position = 0;
         self
     }
@@ -210,7 +199,7 @@ impl JavaMatcher {
     /// matcher's input is built. The matcher's state is not changed.
     ///
     /// The answer is the pattern's literal pre-check (see
-    /// `JavaPattern::may_match_from`): when every match must contain one
+    /// `Fast::may_match_from`): when every match must contain one
     /// string, `find` from the start of the input fails unless `input` holds
     /// that string. Any other pattern may match.
     ///
@@ -218,7 +207,7 @@ impl JavaMatcher {
     /// place, so a failing `reset` and `find` build nothing; this lets a
     /// caller skip the port's input build in the same case.
     pub fn may_find_in_chars(&self, input: &[u16]) -> bool {
-        match self.pattern.precheck() {
+        match self.pattern.fast.as_ref().and_then(Fast::precheck) {
             // A match of the literal is a run of its UTF-16 units in `input`.
             Some(Precheck::Literal(literal)) => contains_units(input, literal),
             _ => true,
@@ -239,16 +228,32 @@ impl JavaMatcher {
     ///
     /// Equivalent to `Matcher.find()`.
     pub fn find(&mut self) -> bool {
-        let mut next_search_index = self.last;
-        if next_search_index == self.first {
+        self.settle();
+        let mut next_search_index = self.state.last;
+        if next_search_index == self.state.first {
             next_search_index += 1;
         }
         // If next search starts beyond region then it fails
         if next_search_index > self.text.len() as i32 {
-            self.groups.fill(-1);
+            self.state.groups.fill(-1);
             return false;
         }
-        self.search(next_search_index)
+        self.search(next_search_index.max(0) as usize)
+    }
+
+    /// Gives `last` the value Java's matcher has after an operation that
+    /// `fancy-regex` answered without a match, by running that operation
+    /// again on the units engine.
+    fn settle(&mut self) {
+        let Some(failed) = self.unsettled.take() else {
+            return;
+        };
+        let program = &self.pattern.program;
+        let matched = match failed {
+            Failed::Search(from) => self.state.search(program, &self.text, from),
+            Failed::Matches => self.state.match_whole(program, &self.text),
+        };
+        debug_assert!(!matched, "the two engines disagree on {:?}", self.pattern);
     }
 
     /// Attempts to match the entire input against the pattern; on success
@@ -260,71 +265,73 @@ impl JavaMatcher {
     /// leaves no match, a successful one sets `first`, `last` and the
     /// groups.
     pub fn matches(&mut self) -> bool {
-        self.first = 0;
-        self.groups.fill(-1);
-        let captures = self
-            .pattern
+        let fast = match &self.pattern.fast {
+            Some(fast) if self.fast => fast,
+            _ => {
+                return self.state.match_whole(&self.pattern.program, &self.text);
+            }
+        };
+        let captures = fast
             .whole_regex()
             .captures(self.haystack.as_str())
             .expect("INVARIANT: the engine has no backtracking limit");
+        let matched = Self::answer(&mut self.state, &self.byte_of_unit, captures.as_ref());
+        self.unsettled = (!matched).then_some(Failed::Matches);
+        matched
+    }
+
+    /// Writes what `fancy-regex` answered as Java's matcher records it.
+    fn answer(
+        state: &mut State,
+        byte_of_unit: &[usize],
+        captures: Option<&fancy_regex::Captures<'_, str>>,
+    ) -> bool {
         let Some(captures) = captures else {
-            self.first = -1;
+            state.groups.fill(-1);
+            state.first = -1;
             return false;
         };
-        for group in 0..=self.group_count() {
-            if let Some(m) = captures.get(group) {
-                let (start, end) = (self.unit_of_byte(m.start()), self.unit_of_byte(m.end()));
-                self.groups[group * 2] = start;
-                self.groups[group * 2 + 1] = end;
-            }
+        for (group, bounds) in state.groups.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let (start, end) = captures.get(group).map_or((-1, -1), |m| {
+                (
+                    unit_of_byte(byte_of_unit, m.start()),
+                    unit_of_byte(byte_of_unit, m.end()),
+                )
+            });
+            *bounds = [start, end];
         }
-        self.first = self.groups[0];
-        self.last = self.groups[1];
+        state.first = state.groups[0];
+        state.last = state.groups[1];
         true
     }
 
     /// Equivalent to the package-private `Matcher.search(int)`: an unanchored
     /// search from `from`.
-    fn search(&mut self, from: i32) -> bool {
-        let mut from = from.max(0) as usize;
-        // See the type's documentation: a search does not start inside a
-        // surrogate pair.
-        while from < self.text.len() && !self.haystack.is_char_boundary(self.byte_of_unit(from)) {
-            from += 1;
-        }
-        self.first = from as i32;
-        self.groups.fill(-1);
+    fn search(&mut self, from: usize) -> bool {
+        let fast = match &self.pattern.fast {
+            Some(fast) if self.fast => fast,
+            _ => {
+                return self.state.search(&self.pattern.program, &self.text, from);
+            }
+        };
         let pos = self.byte_of_unit(from);
         // PERF: a necessary condition, checked by the plain automaton before
-        // the backtracking engine runs (see `JavaPattern::may_match_from`).
-        if !self.pattern.may_match_from(self.haystack.as_str(), pos) {
-            self.first = -1;
-            return false;
-        }
-        let captures = self
-            .pattern
-            .find_regex()
-            .captures_from_pos(self.haystack.as_str(), pos)
-            .expect("INVARIANT: the engine has no backtracking limit");
-        let Some(captures) = captures else {
-            self.first = -1;
-            return false;
+        // the backtracking engine runs (see `Fast::may_match_from`).
+        let captures = if fast.may_match_from(self.haystack.as_str(), pos) {
+            fast.find_regex()
+                .captures_from_pos(self.haystack.as_str(), pos)
+                .expect("INVARIANT: the engine has no backtracking limit")
+        } else {
+            None
         };
-        for group in 0..=self.group_count() {
-            if let Some(m) = captures.get(group) {
-                let (start, end) = (self.unit_of_byte(m.start()), self.unit_of_byte(m.end()));
-                self.groups[group * 2] = start;
-                self.groups[group * 2 + 1] = end;
-            }
-        }
-        self.first = self.groups[0];
-        self.last = self.groups[1];
-        true
+        let matched = Self::answer(&mut self.state, &self.byte_of_unit, captures.as_ref());
+        self.unsettled = (!matched).then_some(Failed::Search(from));
+        matched
     }
 
     /// `Matcher.hasMatch()`: whether the last match operation succeeded.
     pub fn has_match(&self) -> bool {
-        self.first >= 0
+        self.state.first >= 0
     }
 
     /// The private `checkMatch()`.
@@ -354,7 +361,7 @@ impl JavaMatcher {
     /// `IllegalStateException` "No match found" when there is no match.
     pub fn start(&self) -> Result<i32> {
         self.check_match()?;
-        Ok(self.first)
+        Ok(self.state.first)
     }
 
     /// The start index of the subsequence captured by `group` during the
@@ -370,7 +377,7 @@ impl JavaMatcher {
     pub fn start_group(&self, group: i32) -> Result<i32> {
         self.check_match()?;
         self.check_group(group)?;
-        Ok(self.groups[group as usize * 2])
+        Ok(self.state.groups[group as usize * 2])
     }
 
     /// The offset after the last character matched, `Matcher.end()`.
@@ -380,7 +387,7 @@ impl JavaMatcher {
     /// As [`start`](Self::start).
     pub fn end(&self) -> Result<i32> {
         self.check_match()?;
-        Ok(self.last)
+        Ok(self.state.last)
     }
 
     /// The offset after the last character of the subsequence captured by
@@ -395,7 +402,7 @@ impl JavaMatcher {
     pub fn end_group(&self, group: i32) -> Result<i32> {
         self.check_match()?;
         self.check_group(group)?;
-        Ok(self.groups[group as usize * 2 + 1])
+        Ok(self.state.groups[group as usize * 2 + 1])
     }
 
     /// The input subsequence captured by `group` during the previous match,
@@ -410,8 +417,8 @@ impl JavaMatcher {
         self.check_match()?;
         self.check_group(group)?;
         let (start, end) = (
-            self.groups[group as usize * 2],
-            self.groups[group as usize * 2 + 1],
+            self.state.groups[group as usize * 2],
+            self.state.groups[group as usize * 2 + 1],
         );
         if start == -1 || end == -1 {
             return Ok(None);
@@ -419,14 +426,30 @@ impl JavaMatcher {
         Ok(Some(self.text[start as usize..end as usize].to_vec()))
     }
 
+    /// The text of every group of the last match, for a caller that knows
+    /// there is one; an unpaired surrogate reads as U+FFFD.
+    pub(crate) fn group_texts(&self) -> Vec<Option<String>> {
+        self.state
+            .groups
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|bounds| {
+                (bounds[0] >= 0).then(|| {
+                    String::from_utf16_lossy(&self.text[bounds[0] as usize..bounds[1] as usize])
+                })
+            })
+            .collect()
+    }
+
     /// The start of the last match, for a caller that knows there is one.
     pub(crate) fn match_start(&self) -> usize {
-        self.first as usize
+        self.state.first as usize
     }
 
     /// The end of the last match, for a caller that knows there is one.
     pub(crate) fn match_end(&self) -> usize {
-        self.last as usize
+        self.state.last as usize
     }
 
     /// Implements a non-terminal append-and-replace step: appends the input
@@ -451,7 +474,9 @@ impl JavaMatcher {
         self.check_match()?;
         let cur_len = sb.len();
         // Append the intervening text
-        sb.extend_from_slice(&self.text[self.last_append_position as usize..self.first as usize]);
+        sb.extend_from_slice(
+            &self.text[self.last_append_position as usize..self.state.first as usize],
+        );
         // Append the match substitution
         if let Err(error) = self.append_expanded_replacement(sb, replacement) {
             if error.is_illegal_argument_exception() {
@@ -459,7 +484,7 @@ impl JavaMatcher {
             }
             return Err(error);
         }
-        self.last_append_position = self.last;
+        self.last_append_position = self.state.last;
         Ok(())
     }
 
@@ -629,7 +654,7 @@ impl JavaMatcher {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{JavaPattern, Precheck};
+    use super::super::{Fast, JavaPattern, Precheck};
     use super::JavaMatcher;
 
     /// The input fields (text, haystack, offset table, ASCII flag) and the
@@ -648,7 +673,12 @@ mod tests {
                 m.byte_of_unit.clone(),
                 m.ascii,
             ),
-            (m.groups.clone(), m.first, m.last, m.last_append_position),
+            (
+                m.state.groups.clone(),
+                m.state.first,
+                m.state.last,
+                m.last_append_position,
+            ),
         )
     }
 
@@ -683,14 +713,17 @@ mod tests {
         // Literal pre-checks (`oes`, `aes`, `ois`, `ab`), automaton
         // pre-checks (`a😀b`, whose supplementary character the translation
         // does not write as a literal, and the classes) and no pre-check (a
-        // back reference).
+        // back reference, which has no translation).
         let patterns = [
             "oes$", "aes$", "ois$", "ab", "a😀b", "(o)(e)?s", "[ab]c", r"(a)\1",
         ];
         let (mut rejected, mut literals) = (0, 0);
         for regex in patterns {
             let pattern = JavaPattern::compile(regex, 0).expect("valid pattern");
-            let literal = matches!(pattern.precheck(), Some(Precheck::Literal(_)));
+            let literal = matches!(
+                pattern.fast.as_ref().and_then(Fast::precheck),
+                Some(Precheck::Literal(_))
+            );
             literals += usize::from(literal);
             let mut m = pattern.matcher(&[]);
             for sample in samples {
@@ -701,9 +734,10 @@ mod tests {
                 if literal {
                     // Decided on the characters as the literal pre-check
                     // decides on the haystack.
+                    let fast = pattern.fast.as_ref().expect("a translation");
                     assert_eq!(
                         may,
-                        pattern.may_match_from(sample, 0),
+                        fast.may_match_from(sample, 0),
                         "{regex:?} over {sample:?}"
                     );
                 } else {

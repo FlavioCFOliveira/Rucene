@@ -18,7 +18,6 @@
 //! Factory for `SynonymGraphFilter`, ported from
 //! `org.apache.lucene.analysis.synonym.SynonymGraphFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -33,6 +32,7 @@ use rucene::error::{LuceneError, LuceneErrorKind, Result};
 use rucene::store::java_nio_file::io_exception_with_cause;
 use rucene::util::atomic_ref_cell::AtomicRefCell;
 use rucene::util::extra::PARSE_EXCEPTION;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ResourceLoader, ResourceLoaderAware};
 
 use super::synonym_graph_filter::new_synonym_graph_filter;
@@ -41,8 +41,7 @@ use crate::analysis::core::lower_case_filter::LowerCaseFilter;
 use crate::analysis::core::whitespace_tokenizer::new_whitespace_tokenizer;
 use crate::jdk::io::{CodingErrorAction, InputStreamReader, SyncInputStream};
 use crate::spi::{
-    analyzer_classes, check_unknown_parameters, java_map_keys, synonym_parser_classes,
-    tokenizer_factory_classes,
+    analyzer_classes, check_unknown_parameters, synonym_parser_classes, tokenizer_factory_classes,
 };
 
 /// The analyzer the synonym factories build when no `analyzer` is named:
@@ -116,7 +115,7 @@ pub(crate) struct SynonymFactoryBase {
     format: Option<String>,
     expand: bool,
     analyzer_name: Option<String>,
-    tok_args: HashMap<String, String>,
+    tok_args: JavaHashMap<String>,
     map: Option<Arc<SynonymMap>>,
     /// `getClass().getName()` of the anonymous analyzer of `inform`.
     analyzer_class_name: &'static str,
@@ -124,13 +123,8 @@ pub(crate) struct SynonymFactoryBase {
 
 impl SynonymFactoryBase {
     /// The factory constructor `(Map<String, String> args)`.
-    ///
-    /// The leftover arguments passed on to the tokenizer factory are read
-    /// in the order of a `java.util.HashMap` holding them alone, as
-    /// [`check_unknown_parameters`] renders them; Java iterates the
-    /// caller's map.
     pub(crate) fn new(
-        args: &mut HashMap<String, String>,
+        args: &mut JavaHashMap<String>,
         analyzer_class_name: &'static str,
     ) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
@@ -148,13 +142,14 @@ impl SynonymFactoryBase {
             )));
         }
 
-        let mut tok_args = HashMap::new();
+        let mut tok_args = JavaHashMap::new();
         if tokenizer_factory.is_some() {
             tok_args.insert(
                 "luceneMatchVersion".to_string(),
                 base.get_lucene_match_version().to_string(),
             );
-            for key in java_map_keys(args) {
+            let keys: Vec<String> = args.keys().cloned().collect();
+            for key in keys {
                 let value = args
                     .remove(&key)
                     .expect("INVARIANT: the key was read from the map");
@@ -373,7 +368,7 @@ impl SynonymGraphFilterFactory {
     /// `IllegalArgumentException` for a missing `synonyms` argument, for an
     /// `analyzer` given with a `tokenizerFactory`, and for a leftover
     /// argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         Ok(Self {
             inner: SynonymFactoryBase::new(
                 args,
@@ -430,7 +425,7 @@ impl SynonymGraphFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

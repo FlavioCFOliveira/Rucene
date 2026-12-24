@@ -812,6 +812,20 @@ impl<V: PartialEq, K: Borrow<str>> PartialEq for JavaHashMap<V, K> {
 
 impl<V: Eq, K: Borrow<str>> Eq for JavaHashMap<V, K> {}
 
+/// `AbstractMap.toString()`: `{key=value, ...}` in iteration order.
+impl<V: fmt::Display, K: fmt::Display + Borrow<str>> fmt::Display for JavaHashMap<V, K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("{")?;
+        for (i, (key, value)) in self.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{key}={value}")?;
+        }
+        f.write_str("}")
+    }
+}
+
 /// Formats like [`std::collections::HashMap`], but in Java's iteration order.
 impl<V: fmt::Debug, K: fmt::Debug + Borrow<str>> fmt::Debug for JavaHashMap<V, K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

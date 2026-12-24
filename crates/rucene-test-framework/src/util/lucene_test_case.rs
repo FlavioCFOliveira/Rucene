@@ -1765,18 +1765,17 @@ pub enum Concurrency {
 /// started from the creating thread's group, so that tasks run inside the
 /// test's randomized context as Java's do.
 ///
-/// **Divergence.** A task that panics does not end its worker: Java's pool
-/// lets the worker die, reports the exception to the thread's uncaught
-/// exception handler and replaces the worker. The tasks submitted by the
-/// port's `TaskExecutor` (wrapped as Java's `FutureTask`s) catch their own
-/// failures, so the difference is never reached through `newSearcher`.
+/// A task that panics ends its worker, as `ThreadPoolExecutor.runWorker`
+/// does for a task that throws: the worker is replaced
+/// (`processWorkerExit`), and the exception reaches the thread's uncaught
+/// exception handler.
 pub struct LuceneTestCaseExecutor {
     shared: Arc<ExecutorShared>,
     threads: usize,
-    thread_factory: rucene::util::NamedThreadFactory,
 }
 
 struct ExecutorShared {
+    thread_factory: rucene::util::NamedThreadFactory,
     state: std::sync::Mutex<ExecutorState>,
     /// Signalled when a task is queued or the pool shuts down.
     work_available: std::sync::Condvar,
@@ -1805,6 +1804,7 @@ impl LuceneTestCaseExecutor {
     pub fn new(threads: usize) -> LuceneTestCaseExecutor {
         LuceneTestCaseExecutor {
             shared: Arc::new(ExecutorShared {
+                thread_factory: rucene::util::NamedThreadFactory::new("LuceneTestCase"),
                 state: std::sync::Mutex::new(ExecutorState {
                     queue: std::collections::VecDeque::new(),
                     shutdown: false,
@@ -1815,7 +1815,6 @@ impl LuceneTestCaseExecutor {
                 terminated: std::sync::Condvar::new(),
             }),
             threads,
-            thread_factory: rucene::util::NamedThreadFactory::new("LuceneTestCase"),
         }
     }
 
@@ -1831,15 +1830,25 @@ impl LuceneTestCaseExecutor {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The worker loop: the first task, then queued tasks until the pool is
+    /// `addWorker(firstTask, core)`'s thread, started: the state counts it
+    /// already.
+    fn start_worker(shared: &Arc<ExecutorShared>, first: Option<rucene::search::Command>) {
+        let name = shared.thread_factory.next_thread_name();
+        let shared = Arc::clone(shared);
+        randomizedtesting::jdk::thread::Thread::new(name, move || Self::run_worker(shared, first))
+            .start();
+    }
+
+    /// `runWorker(w)`: the first task, then queued tasks until the pool is
     /// shut down and the queue is empty.
-    fn run_worker(shared: Arc<ExecutorShared>, first: rucene::search::Command) {
-        let mut task = Some(first);
+    fn run_worker(shared: Arc<ExecutorShared>, first: Option<rucene::search::Command>) {
+        let mut task = first;
         loop {
             if let Some(command) = task.take() {
-                // A panicking task does not end the worker: ThreadPoolExecutor
-                // replaces a worker whose task throws, which is equivalent here.
-                let _ = catch_unwind(AssertUnwindSafe(command));
+                if let Err(payload) = catch_unwind(AssertUnwindSafe(command)) {
+                    Self::process_worker_exit(&shared);
+                    std::panic::resume_unwind(payload);
+                }
             }
             let mut state = shared
                 .state
@@ -1862,6 +1871,26 @@ impl LuceneTestCaseExecutor {
             }
         }
     }
+
+    /// `processWorkerExit(w, true)`: the worker whose task threw is replaced,
+    /// unless the pool is shut down and has no task left.
+    fn process_worker_exit(shared: &Arc<ExecutorShared>) {
+        let replace = {
+            let mut state = shared
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let replace = !state.shutdown || !state.queue.is_empty();
+            if !replace {
+                state.live -= 1;
+                shared.terminated.notify_all();
+            }
+            replace
+        };
+        if replace {
+            Self::start_worker(shared, None);
+        }
+    }
 }
 
 impl rucene::search::Executor for LuceneTestCaseExecutor {
@@ -1882,12 +1911,7 @@ impl rucene::search::Executor for LuceneTestCaseExecutor {
             state.started += 1;
             state.live += 1;
             drop(state);
-            let shared = Arc::clone(&self.shared);
-            let name = self.thread_factory.next_thread_name();
-            randomizedtesting::jdk::thread::Thread::new(name, move || {
-                Self::run_worker(shared, command)
-            })
-            .start();
+            Self::start_worker(&self.shared, Some(command));
         } else {
             state.queue.push_back(command);
             drop(state);
@@ -2774,14 +2798,14 @@ impl LuceneTestCase {
     }
 
     /// `TimeZone.getDefault()`: the time zone `TestRuleSetupAndRestoreClassEnv`
-    /// set for the class.
-    ///
-    /// **Divergence.** A Rust process has no JVM default time zone: before
-    /// the rule set one, this is `None` where Java returns the platform's.
-    pub fn get_default_time_zone() -> Option<TimeZone> {
-        *DEFAULT_TIME_ZONE
+    /// set for the class, else the platform's.
+    pub fn get_default_time_zone() -> TimeZone {
+        let set = *DEFAULT_TIME_ZONE
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        set.unwrap_or_else(|| {
+            TimeZone::get_time_zone(rucene_analysis_common::jdk::time_zone::default_id())
+        })
     }
 
     /// `TimeZone.setDefault(timeZone)` (see
@@ -3357,11 +3381,11 @@ impl LuceneTestCase {
         let clazz = match CommandLineUtil::load_fs_directory_class(&fsdir_class) {
             Ok(clazz) => clazz,
             // TEST_DIRECTORY is not a sub-class of FSDirectory, so draw one at random
-            // (`CommandLineUtil.loadFSDirectoryClass`'s `ClassCastException`
-            // carries `Class.toString()`, `class <name>` or `interface <name>`).
             Err(ref __lerr)
-                if let rucene::error::LuceneErrorKind::Other(message) = &__lerr.kind
-                    && (message.starts_with("class ") || message.starts_with("interface ")) =>
+                if let rucene::error::LuceneErrorKind::Unchecked {
+                    class: "java.lang.ClassCastException",
+                    ..
+                } = &__lerr.kind =>
             {
                 fsdir_class = RandomPicks::random_from(&*random, &FS_DIRECTORIES).to_string();
                 CommandLineUtil::load_fs_directory_class(&fsdir_class)

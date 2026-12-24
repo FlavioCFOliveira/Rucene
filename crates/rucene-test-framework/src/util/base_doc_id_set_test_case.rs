@@ -22,13 +22,7 @@
 //! [`BaseDocIdSetTestCase`], whose associated type is Java's type parameter
 //! `T extends DocIdSet`.
 //!
-//! **Divergences** (declared, each confined to the member named):
-//! * `iterator() == null`: the port's `DocIdSet.iterator()` never returns
-//!   `null` (an empty set gives an exhausted iterator). Java's does for
-//!   some sets (`RoaringDocIdSet.java:392-397`, an empty set), and its
-//!   `null` branches of `assertEquals` and `testIntoBitSet` then draw no
-//!   randomness; [`BaseDocIdSetTestCase::iterator_is_null`] says when Java's
-//!   `iterator()` is `null`, and those branches are ported on it.
+//! **Divergence** (declared, confined to the member named):
 //! * `ramBytesUsed(DocIdSet, int)`: Java measures the copy with
 //!   `RamUsageTester`'s reflective walk; the port's walk reads the Java
 //!   layout each type describes through [`RamObject`]
@@ -151,16 +145,10 @@ pub trait BaseDocIdSetTestCase: Send + Sync + 'static {
     /// which has `length` bits.
     fn copy_of(&self, bs: &JavaBitSet, length: i32) -> Result<Self::T>;
 
-    /// Whether Java's `set.iterator()` returns `null` (see the module docs);
-    /// `false` unless the set's Java class can return `null`.
-    fn iterator_is_null(&self, _set: &Self::T) -> bool {
-        false
-    }
-
     /// `assertEquals(int numBits, BitSet ds1, T ds2)`: assert that the
     /// content of the `DocIdSet` is the same as the content of the `BitSet`.
     fn assert_equals_sets(&self, num_bits: i32, ds1: &JavaBitSet, ds2: &Self::T) -> Result<()> {
-        base_assert_equals_sets(num_bits, ds1, ds2, self.iterator_is_null(ds2))
+        base_assert_equals_sets(num_bits, ds1, ds2)
     }
 
     /// `testNoBit()`: test length=0.
@@ -299,10 +287,9 @@ pub trait BaseDocIdSetTestCase: Send + Sync + 'static {
             let from = TestUtil::next_int(&*LuceneTestCase::random(), 0, num_bits - 1);
             let to = TestUtil::next_int(&*LuceneTestCase::random(), from, num_bits + 5);
             let mut actual = FixedBitSet::new((to - from) as usize);
-            if self.iterator_is_null(&copy) {
+            let Some(mut it1) = copy.iterator()? else {
                 continue;
-            }
-            let mut it1 = copy.iterator()?;
+            };
             let from_doc = it1.advance(from)?;
             // No docs to set
             it1.into_bit_set(from, &mut actual, from)?;
@@ -311,7 +298,7 @@ pub trait BaseDocIdSetTestCase: Send + Sync + 'static {
             // Now actually set some bits
             it1.into_bit_set(to, &mut actual, from)?;
             let mut expected = FixedBitSet::new((to - from) as usize);
-            let mut it2 = copy.iterator()?;
+            let mut it2 = non_null(copy.iterator()?)?;
             let mut doc = it2.advance(from)?;
             while doc < to {
                 expected.set((doc - from) as usize);
@@ -340,7 +327,7 @@ pub trait BaseDocIdSetTestCase: Send + Sync + 'static {
         let to = TestUtil::next_int(&*LuceneTestCase::random(), 43, 256);
         let offset = TestUtil::next_int(&*LuceneTestCase::random(), 0, from);
         let mut dest1 = FixedBitSet::new((42 - offset + 1) as usize);
-        let mut it1 = copy.iterator()?;
+        let mut it1 = non_null(copy.iterator()?)?;
         it1.advance(from)?;
         // This call is legal, since all "set" bits are in the range
         it1.into_bit_set(to, &mut dest1, offset)?;
@@ -348,7 +335,7 @@ pub trait BaseDocIdSetTestCase: Send + Sync + 'static {
             Assert::assert_equals(offset + i == 20 || offset + i == 42, dest1.get(i as usize));
         }
         let mut dest2 = FixedBitSet::new((42 - offset) as usize);
-        let mut it2 = copy.iterator()?;
+        let mut it2 = non_null(copy.iterator()?)?;
         it2.advance(from)?;
         // This call is not legal, since there is one bit that is set beyond the end of the target bit
         // set
@@ -357,7 +344,7 @@ pub trait BaseDocIdSetTestCase: Send + Sync + 'static {
                 .map_err(|e| to_throwable(&e))
         });
         let mut dest3 = FixedBitSet::new((42 - offset + 1) as usize);
-        let mut it3 = copy.iterator()?;
+        let mut it3 = non_null(copy.iterator()?)?;
         it3.advance(from)?;
         // This call is not legal, since offset is greater than the current doc
         LuceneTestCase::expect_throws("java.lang.Throwable", || {
@@ -368,6 +355,12 @@ pub trait BaseDocIdSetTestCase: Send + Sync + 'static {
     }
 }
 
+/// The iterator Java uses without a `null` check: `null` raises
+/// `NullPointerException`.
+fn non_null(it: Option<Box<dyn DocIdSetIterator>>) -> Result<Box<dyn DocIdSetIterator>> {
+    it.ok_or_else(rucene::error::LuceneError::null_pointer)
+}
+
 /// The Java throwable a Rucene error stands for.
 fn to_throwable(e: &rucene::error::LuceneError) -> randomizedtesting::jdk::exception::Throwable {
     let (class, message) = crate::analysis::base_token_stream_test_case::java_class_and_message(e);
@@ -376,18 +369,10 @@ fn to_throwable(e: &rucene::error::LuceneError) -> randomizedtesting::jdk::excep
 
 /// `BaseDocIdSetTestCase.assertEquals(int, BitSet, T)`, the body an override
 /// calls as `super.assertEquals`.
-pub fn base_assert_equals_sets(
-    num_bits: i32,
-    ds1: &JavaBitSet,
-    ds2: &dyn DocIdSet,
-    iterator_is_null: bool,
-) -> Result<()> {
+pub fn base_assert_equals_sets(num_bits: i32, ds1: &JavaBitSet, ds2: &dyn DocIdSet) -> Result<()> {
     let random = LuceneTestCase::random();
     // nextDoc
-    if iterator_is_null {
-        Assert::assert_equals(-1, ds1.next_set_bit(0));
-    } else {
-        let mut it2 = ds2.iterator()?;
+    if let Some(mut it2) = ds2.iterator()? {
         Assert::assert_equals(-1, it2.doc_id());
         let mut doc = ds1.next_set_bit(0);
         while doc != -1 {
@@ -397,15 +382,12 @@ pub fn base_assert_equals_sets(
         }
         Assert::assert_equals(NO_MORE_DOCS, it2.next_doc()?);
         Assert::assert_equals(NO_MORE_DOCS, it2.doc_id());
+    } else {
+        Assert::assert_equals(-1, ds1.next_set_bit(0));
     }
 
     // nextDoc / advance
-    if iterator_is_null {
-        // `it2 = ds2.iterator()` is `null`: Java asserts and skips the loop
-        // without touching an iterator (`BaseDocIdSetTestCase.java:141-143`).
-        Assert::assert_equals(-1, ds1.next_set_bit(0));
-    } else {
-        let mut it2 = ds2.iterator()?;
+    if let Some(mut it2) = ds2.iterator()? {
         let mut doc = -1;
         while doc != NO_MORE_DOCS {
             if random.next_boolean() {
@@ -430,12 +412,14 @@ pub fn base_assert_equals_sets(
                 Assert::assert_equals(doc, it2.doc_id());
             }
         }
+    } else {
+        Assert::assert_equals(-1, ds1.next_set_bit(0));
     }
 
     // bits()
     if let Some(bits) = ds2.bits()? {
         // test consistency between bits and iterator
-        let mut it2 = ds2.iterator()?;
+        let mut it2 = non_null(ds2.iterator()?)?;
         let mut previous_doc = -1;
         let mut doc = it2.next_doc()?;
         loop {
@@ -647,7 +631,7 @@ impl<D: Accountable> Accountable for JavaShaped<D> {
 }
 
 impl<D: DocIdSet> DocIdSet for JavaShaped<D> {
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
         self.set.iterator()
     }
 

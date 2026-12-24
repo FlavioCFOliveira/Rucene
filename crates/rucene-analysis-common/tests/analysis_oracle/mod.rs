@@ -69,7 +69,6 @@
 pub mod jvm_fixture;
 
 use std::any::TypeId;
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -91,6 +90,7 @@ use rucene::analysis::tokenattributes::{
 };
 use rucene::analysis::{Analyzer, CharReader, StringCharReader, TokenStream};
 use rucene::error::{LuceneError, Result};
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ClasspathResourceLoader, ResourceLoader};
 use rucene::util::{AttributeSource, BytesRef};
 use rucene_analysis_common::analysis::custom::custom_analyzer::CustomAnalyzer;
@@ -260,7 +260,7 @@ impl Chain {
             Some(dir) => CustomAnalyzer::builder_with_config_dir(dir)?,
         };
         for (kind, name, params) in &self.elements {
-            let mut params: HashMap<String, String> = params.iter().cloned().collect();
+            let mut params: JavaHashMap<String> = params.iter().cloned().collect();
             match kind {
                 ElementKind::CharFilter => builder.add_char_filter_map(name, &mut params)?,
                 ElementKind::Tokenizer => builder.with_tokenizer_map(name, &mut params)?,
@@ -275,7 +275,7 @@ impl Chain {
         let loader = self.loader()?;
         let mut factories = Factories::default();
         for (kind, name, params) in &self.elements {
-            let mut params: HashMap<String, String> = params.iter().cloned().collect();
+            let mut params: JavaHashMap<String> = params.iter().cloned().collect();
             match kind {
                 ElementKind::CharFilter => {
                     let mut f = char_filter_for_name(name, &mut params)?;

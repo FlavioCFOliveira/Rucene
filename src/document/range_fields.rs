@@ -1565,7 +1565,10 @@ impl ScorerSupplier for RangeFieldIteratorSupplier {
             };
             self.values.intersect(&mut visitor)?;
         }
-        let iterator = result.build()?.iterator()?;
+        let iterator = result
+            .build()?
+            .iterator()?
+            .ok_or_else(LuceneError::null_pointer)?;
         Ok(Box::new(ConstantScoreScorer::from_iterator(
             self.score,
             self.score_mode,
@@ -2128,7 +2131,7 @@ mod tests {
                 visitor.visit_with_value(*doc, packed).unwrap();
             }
         }
-        let mut iterator = result.build().unwrap().iterator().unwrap();
+        let mut iterator = result.build().unwrap().iterator().unwrap().unwrap();
         let mut out = Vec::new();
         loop {
             let doc = iterator.next_doc().unwrap();

@@ -4502,7 +4502,7 @@ fn create_token_stream(
     with_rotation: bool,
 ) -> Result<Box<dyn TokenStream>> {
     let tokenizer = create_mock_shingle_tokenizer(shingle_size, Some(shingles))?;
-    let mut lshffargs = std::collections::HashMap::new();
+    let mut lshffargs = rucene::util::java_collections::JavaHashMap::new();
     lshffargs.insert("hashCount".to_string(), hash_count.to_string());
     lshffargs.insert("bucketCount".to_string(), bucket_count.to_string());
     lshffargs.insert("hashSetSize".to_string(), hash_set_size.to_string());

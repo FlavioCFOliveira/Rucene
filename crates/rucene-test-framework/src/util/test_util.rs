@@ -37,7 +37,7 @@ use randomizedtesting::jdk::random::Random;
 use randomizedtesting::jdk::system;
 use randomizedtesting::junit::Assert;
 use randomizedtesting::RandomizedTest;
-use rucene::analysis::factories::AbstractAnalysisFactory;
+use rucene::analysis::java_regex::JavaPattern;
 use rucene::codecs::per_field::{PerFieldDocValuesFormat, PerFieldPostingsFormat};
 use rucene::document::{
     BinaryDocValuesField, BinaryPoint, Document, Field, FieldType, IntField, KeywordField,
@@ -67,6 +67,7 @@ use rucene::store::{
 use rucene::util::attribute::AttributeImpl;
 use rucene::util::automaton::case_expansion;
 use rucene::util::java_collections::JavaHashMap;
+use rucene::util::unicode_util::UnicodeUtil;
 use rucene::util::BytesRef;
 use rucene_codecs::blocktreeords::BlockTreeOrdsPostingsFormat;
 
@@ -761,34 +762,26 @@ impl TestUtil {
     /// `randomPattern(random)`: a valid (compiling) regular expression with
     /// random stuff inside: the first `randomRegexpishString(random)` that
     /// `Pattern.compile` accepts and whose `replaceAll("_")` over
-    /// `"AB𠀀C"` is valid UTF-16 (LUCENE-4078).
-    ///
-    /// **Divergence.** Rust has no `java.util.regex.Pattern`. The port
-    /// compiles each candidate as core's
-    /// `AbstractAnalysisFactory::get_pattern` compiles a Java pattern (its
-    /// declared dialect limits apply) and returns the accepted pattern's
-    /// text, Java's `Pattern.pattern()`, for `get_pattern` to compile.
-    ///
-    /// Java's check runs `Matcher.find` over UTF-16 indexes: a pattern of
-    /// ASCII characters starts a match attempt at every `char` index,
-    /// including index 3 between the two surrogates, and an empty match
-    /// advances the next search by one `char`. Any match that starts at index
-    /// 3 splits the pair (an empty one inserts `_` between the surrogates,
-    /// another replaces the low one alone), so the replacement is invalid
-    /// exactly when the `find` sequence yields a match starting at 3. The port
-    /// replays that sequence (`java_find_splits_pair`); a Rust string cannot
-    /// hold the lone `\uDC00` an attempt at index 3 sees, so that attempt runs
-    /// on `"\u{E000}C"`: of the constructs `randomRegexpishString` writes
-    /// (letters, `.`, `?`, `{m,n}`, groups, `|`, and classes of ASCII
-    /// characters, never negated), only `.` matches either character, as it
-    /// matches the lone surrogate in Java.
+    /// `"AB𠀀C"` is valid UTF-16 (LUCENE-4078). The answer is the
+    /// accepted pattern's text, Java's `Pattern.pattern()`.
     pub fn random_pattern<R: Random + ?Sized>(random: &R) -> String {
+        let non_bmp_string: Vec<u16> = "AB\u{20000}C".encode_utf16().collect();
         loop {
             let pattern = Self::random_regexpish_string(random);
-            if compile_java_pattern(&pattern).is_some() && !java_find_splits_pair(&pattern) {
+            // Loop trying until we hit something that compiles.
+            let Ok(compiled) = JavaPattern::compile(&pattern, 0) else {
+                continue;
+            };
+            let replacement = compiled
+                .matcher(&non_bmp_string)
+                .replace_all("_")
+                .expect("INVARIANT: the replacement refers to no group");
+            // Make sure the result of applying the pattern to a string with
+            // extended unicode characters is a valid utf16 string. See
+            // LUCENE-4078 for discussion.
+            if UnicodeUtil::valid_utf16_string(&replacement, replacement.len()) {
                 return pattern;
             }
-            // Loop trying until we hit something that compiles.
         }
     }
 
@@ -2423,52 +2416,6 @@ fn lenient_utf8_to_utf16(utf8: &[u8]) -> Option<Vec<u16>> {
         }
     }
     Some(out)
-}
-
-/// Whether `java.util.regex.Pattern.compile(pattern)` accepts `pattern`, as
-/// core's `AbstractAnalysisFactory::get_pattern` translates and compiles it;
-/// the compiled pattern when it does.
-fn compile_java_pattern(pattern: &str) -> Option<impl Fn(&str) -> Option<usize>> {
-    let mut args = std::collections::HashMap::new();
-    args.insert("pattern".to_string(), pattern.to_string());
-    let regex = AbstractAnalysisFactory::get_pattern(&mut args, "pattern", "TestUtil").ok()?;
-    // The byte length of the leftmost match, if any, of a pattern anchored
-    // with `^`.
-    Some(move |text: &str| regex.find(text).ok().flatten().map(|m| m.end() - m.start()))
-}
-
-/// Whether `Pattern.compile(pattern).matcher("AB𠀀C").replaceAll(..)`
-/// finds a match that starts at UTF-16 index 3, between the surrogates (see
-/// [`TestUtil::random_pattern`]), for a `pattern` that compiles.
-fn java_find_splits_pair(pattern: &str) -> bool {
-    let anchored = compile_java_pattern(&format!("^(?:{pattern})"))
-        .expect("INVARIANT: a compiling pattern compiles inside an anchored group");
-    // The text from each UTF-16 index of "AB𠀀C" (5 units), with
-    // the lone low surrogate at index 3 as U+E000.
-    let suffixes = [
-        "AB\u{20000}C",
-        "B\u{20000}C",
-        "\u{20000}C",
-        "\u{E000}C",
-        "C",
-        "",
-    ];
-    // The UTF-16 length of the prefix of a suffix that a match covers.
-    let units = |index: usize, bytes: usize| suffixes[index][..bytes].encode_utf16().count();
-    let mut from = 0;
-    while from <= 5 {
-        // Matcher.search(from): the first index with a match.
-        let found = (from..=5).find_map(|i| anchored(suffixes[i]).map(|len| (i, units(i, len))));
-        match found {
-            None => return false,
-            Some((3, _)) => return true,
-            // Matcher.find(): the next search starts at the end of the
-            // match, one char further after an empty match.
-            Some((start, 0)) => from = start + 1,
-            Some((start, len)) => from = start + len,
-        }
-    }
-    false
 }
 
 /// `IndexFileNames.CODEC_FILE_PATTERN.matcher(file).matches()`, for

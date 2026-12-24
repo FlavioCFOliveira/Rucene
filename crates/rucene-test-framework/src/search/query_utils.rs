@@ -24,11 +24,7 @@
 //! `java.lang.RuntimeException` whose message is `e.toString()` and whose
 //! cause is `e`.
 //!
-//! **Divergences.**
-//!
-//! * The searcher arguments that Java allows to be `null` are `Option`s.
-//! * The `VERBOSE` diagnostic of `assertDocAndScore` prints the scorer as
-//!   `<scorer>`: Rust's [`Scorer`] has no string form.
+//! The searcher arguments that Java allows to be `null` are `Option`s.
 
 use std::any::Any;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
@@ -624,7 +620,7 @@ impl QueryUtils {
                 randomizedtesting::jdk::system::out_println(&format!(
                     "ERROR matching docs:\n\t{}doc={}, scorerDoc={}\n\t{}tscorer.more={}\n\t{}\
                      scorerScore={} scoreDiff={} maxDiff={}\n\t{}scorerScore2={} scorerDiff={}\
-                     \n\thitCollector.doc={} score={}\n\t Scorer=<scorer>\n\t Query={}  \
+                     \n\thitCollector.doc={} score={}\n\t Scorer={}\n\t Query={}  \
                      {}\n\t Searcher={:?}\n\t Order={}\n\t Op={}",
                     if doc != scorer_doc { "--> " } else { "" },
                     doc,
@@ -640,6 +636,7 @@ impl QueryUtils {
                     float_to_string(scorer_diff),
                     doc,
                     float_to_string(score),
+                    scorer.scorer_to_string(),
                     query_to_string(&**q),
                     q.java_class_name(),
                     s,

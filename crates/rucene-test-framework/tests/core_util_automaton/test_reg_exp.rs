@@ -1,12 +1,11 @@
 //! Port of `lucene/core/src/test/org/apache/lucene/util/automaton/TestRegExp.java`.
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use randomizedtesting::jdk::reflect::{Class, Method};
 use randomizedtesting::junit::Assert;
-use rucene::analysis::factories::AbstractAnalysisFactory;
+use rucene::analysis::java_regex::{JavaPattern, CASE_INSENSITIVE, UNICODE_CASE};
 use rucene::error::Result;
 use rucene::util::automaton::case_expansion;
 use rucene::util::automaton::{
@@ -435,24 +434,15 @@ fn check_random_expression(this: &Fields, doc_value: &str) -> String {
 /// `Pattern.compile(regexPattern)` or, when not `caseSensitive`,
 /// `Pattern.compile(regexPattern, Pattern.CASE_INSENSITIVE |
 /// Pattern.UNICODE_CASE)`: `pattern.matcher(docValue).matches()`.
-///
-/// The pattern is compiled by Rucene's port of `java.util.regex.Pattern`
-/// (`AbstractAnalysisFactory.getPattern`). The flags are spelled as the
-/// leading embedded flags `(?iu)`, which `Pattern` documents as
-/// equivalent, and `matches()` (the whole input) as the anchors
-/// `\A(?:…)\z` around the pattern.
 fn assert_matches_java_pattern(doc_value: &str, regex_pattern: &str, case_sensitive: bool) {
-    let flags = if case_sensitive { "" } else { "(?iu)" };
-    let mut args = HashMap::from([(
-        "pattern".to_string(),
-        format!("{flags}\\A(?:{regex_pattern})\\z"),
-    )]);
-    let pattern = unchecked(AbstractAnalysisFactory::get_pattern(
-        &mut args,
-        "pattern",
-        "TestRegExp",
-    ));
-    let matches = pattern.is_match(doc_value).unwrap_or(false);
+    let flags = if case_sensitive {
+        0
+    } else {
+        CASE_INSENSITIVE | UNICODE_CASE
+    };
+    let pattern = JavaPattern::compile(regex_pattern, flags)
+        .unwrap_or_else(|e| panic!("{regex_pattern}: {e}"));
+    let matches = pattern.matches(doc_value);
     if !matches {
         Assert::fail(&format!(
             "\nExpected: a string matching the pattern '{regex_pattern}'\n     but: was \"{doc_value}\""

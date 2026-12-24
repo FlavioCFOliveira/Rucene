@@ -18,7 +18,6 @@
 //! Factory for `ClassicFilter`, ported from
 //! `org.apache.lucene.analysis.classic.ClassicFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -26,6 +25,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::TokenStream;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::classic_filter::new_classic_filter;
 use crate::spi::check_unknown_parameters;
@@ -62,7 +62,7 @@ impl ClassicFilterFactory {
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] returns, and
     /// `IllegalArgumentException` for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         check_unknown_parameters(args)?;
         Ok(Self { base })
@@ -97,7 +97,7 @@ impl ClassicFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

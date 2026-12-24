@@ -45,7 +45,7 @@
 
 mod support;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -69,6 +69,7 @@ use rucene::search::NO_MORE_DOCS;
 use rucene::store::{ByteBuffersDirectory, Directory};
 use rucene::util::attribute::AttributeFactory;
 use rucene::util::extra::Version;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::ClasspathResourceLoader;
 use rucene::util::BytesRef;
 use rucene_analysis_common::analysis::charfilter::html_strip_char_filter_factory::HTMLStripCharFilterFactory;
@@ -1495,7 +1496,7 @@ fn cu_test_stop_words_from_classpath() -> Result<()> {
 }
 
 fn cu_test_stop_words_from_classpath_with_map() -> Result<()> {
-    let mut stop_config1: HashMap<String, String> = HashMap::new();
+    let mut stop_config1: JavaHashMap<String> = JavaHashMap::new();
     stop_config1.insert("ignoreCase".into(), "true".into());
     stop_config1.insert(
         "words".into(),
@@ -1712,7 +1713,7 @@ impl CharFilterFactory for DummyCharFilterFactory {
 }
 
 fn new_dummy_char_filter_factory(
-    args: &mut HashMap<String, String>,
+    args: &mut JavaHashMap<String>,
 ) -> Result<Arc<dyn CharFilterFactory>> {
     AbstractAnalysisFactory::new(args)?;
     Ok(Arc::new(DummyCharFilterFactory {
@@ -1721,7 +1722,7 @@ fn new_dummy_char_filter_factory(
 }
 
 fn new_dummy_multi_term_aware_char_filter_factory(
-    args: &mut HashMap<String, String>,
+    args: &mut JavaHashMap<String>,
 ) -> Result<Arc<dyn CharFilterFactory>> {
     AbstractAnalysisFactory::new(args)?;
     Ok(Arc::new(DummyCharFilterFactory {
@@ -1764,7 +1765,7 @@ impl TokenizerFactory for DummyTokenizerFactory {
 }
 
 fn new_dummy_tokenizer_factory(
-    args: &mut HashMap<String, String>,
+    args: &mut JavaHashMap<String>,
 ) -> Result<Arc<dyn TokenizerFactory>> {
     AbstractAnalysisFactory::new(args)?;
     Ok(Arc::new(DummyTokenizerFactory))
@@ -1800,7 +1801,7 @@ impl TokenFilterFactory for DummyTokenFilterFactory {
 
     fn normalize(&self, input: Box<dyn TokenStream>) -> Result<Box<dyn TokenStream>> {
         if self.multi_term_aware {
-            ASCIIFoldingFilterFactory::new(&mut HashMap::new())?.normalize(input)
+            ASCIIFoldingFilterFactory::new(&mut JavaHashMap::new())?.normalize(input)
         } else {
             Ok(input)
         }
@@ -1808,7 +1809,7 @@ impl TokenFilterFactory for DummyTokenFilterFactory {
 }
 
 fn new_dummy_token_filter_factory(
-    args: &mut HashMap<String, String>,
+    args: &mut JavaHashMap<String>,
 ) -> Result<Arc<dyn TokenFilterFactory>> {
     AbstractAnalysisFactory::new(args)?;
     Ok(Arc::new(DummyTokenFilterFactory {
@@ -1817,7 +1818,7 @@ fn new_dummy_token_filter_factory(
 }
 
 fn new_dummy_multi_term_aware_token_filter_factory(
-    args: &mut HashMap<String, String>,
+    args: &mut JavaHashMap<String>,
 ) -> Result<Arc<dyn TokenFilterFactory>> {
     AbstractAnalysisFactory::new(args)?;
     Ok(Arc::new(DummyTokenFilterFactory {
@@ -1860,7 +1861,7 @@ impl TokenFilterFactory for DummyVersionAwareTokenFilterFactory {
 }
 
 fn new_dummy_version_aware_token_filter_factory(
-    args: &mut HashMap<String, String>,
+    args: &mut JavaHashMap<String>,
 ) -> Result<Arc<dyn TokenFilterFactory>> {
     let base = AbstractAnalysisFactory::new(args)?;
     Ok(Arc::new(DummyVersionAwareTokenFilterFactory {
@@ -1878,9 +1879,9 @@ const DUMMY_VERSION_AWARE_TOKEN_FILTER_FACTORY: AnalysisFactoryClass<dyn TokenFi
 fn cu_test_normalization() -> Result<()> {
     let analyzer1 = builder()
         // none of these components are multi-term aware so they should not be applied
-        .with_tokenizer_class_map(&DUMMY_TOKENIZER_FACTORY, &mut HashMap::new())?
-        .add_char_filter_class_map(&DUMMY_CHAR_FILTER_FACTORY, &mut HashMap::new())?
-        .add_token_filter_class_map(&DUMMY_TOKEN_FILTER_FACTORY, &mut HashMap::new())?
+        .with_tokenizer_class_map(&DUMMY_TOKENIZER_FACTORY, &mut JavaHashMap::new())?
+        .add_char_filter_class_map(&DUMMY_CHAR_FILTER_FACTORY, &mut JavaHashMap::new())?
+        .add_token_filter_class_map(&DUMMY_TOKEN_FILTER_FACTORY, &mut JavaHashMap::new())?
         .build()?;
     Assert::assert_true(
         BytesRef::from_char_sequence("0\u{C0}") == analyzer1.normalize("dummy", "0\u{C0}")?,
@@ -1888,15 +1889,15 @@ fn cu_test_normalization() -> Result<()> {
 
     let analyzer2 = builder()
         // this component in not multi-term aware so it should not be applied
-        .with_tokenizer_class_map(&DUMMY_TOKENIZER_FACTORY, &mut HashMap::new())?
+        .with_tokenizer_class_map(&DUMMY_TOKENIZER_FACTORY, &mut JavaHashMap::new())?
         // these components are multi-term aware so they should be applied
         .add_char_filter_class_map(
             &DUMMY_MULTI_TERM_AWARE_CHAR_FILTER_FACTORY,
-            &mut HashMap::new(),
+            &mut JavaHashMap::new(),
         )?
         .add_token_filter_class_map(
             &DUMMY_MULTI_TERM_AWARE_TOKEN_FILTER_FACTORY,
-            &mut HashMap::new(),
+            &mut JavaHashMap::new(),
         )?
         .build()?;
     Assert::assert_true(
@@ -1908,9 +1909,12 @@ fn cu_test_normalization() -> Result<()> {
 fn cu_test_normalization_with_multiple_token_filters() -> Result<()> {
     let analyzer = builder()
         // none of these components are multi-term aware so they should not be applied
-        .with_tokenizer_class_map(&WhitespaceTokenizerFactory::class(), &mut HashMap::new())?
-        .add_token_filter_class_map(&LowerCaseFilterFactory::class(), &mut HashMap::new())?
-        .add_token_filter_class_map(&ASCIIFoldingFilterFactory::class(), &mut HashMap::new())?
+        .with_tokenizer_class_map(
+            &WhitespaceTokenizerFactory::class(),
+            &mut JavaHashMap::new(),
+        )?
+        .add_token_filter_class_map(&LowerCaseFilterFactory::class(), &mut JavaHashMap::new())?
+        .add_token_filter_class_map(&ASCIIFoldingFilterFactory::class(), &mut JavaHashMap::new())?
         .build()?;
     Assert::assert_true(
         BytesRef::from_char_sequence("a b e") == analyzer.normalize("dummy", "\u{C0} B \u{E9}")?,
@@ -1919,19 +1923,22 @@ fn cu_test_normalization_with_multiple_token_filters() -> Result<()> {
 }
 
 fn cu_test_normalization_with_multipl_char_filters() -> Result<()> {
-    let mut m1: HashMap<String, String> = HashMap::new();
+    let mut m1: JavaHashMap<String> = JavaHashMap::new();
     m1.insert(
         "mapping".into(),
         "org/apache/lucene/analysis/custom/mapping1.txt".into(),
     );
-    let mut m2: HashMap<String, String> = HashMap::new();
+    let mut m2: JavaHashMap<String> = JavaHashMap::new();
     m2.insert(
         "mapping".into(),
         "org/apache/lucene/analysis/custom/mapping2.txt".into(),
     );
     let analyzer = builder()
         // none of these components are multi-term aware so they should not be applied
-        .with_tokenizer_class_map(&WhitespaceTokenizerFactory::class(), &mut HashMap::new())?
+        .with_tokenizer_class_map(
+            &WhitespaceTokenizerFactory::class(),
+            &mut JavaHashMap::new(),
+        )?
         .add_char_filter_class_map(&MappingCharFilterFactory::class(), &mut m1)?
         .add_char_filter_class_map(&MappingCharFilterFactory::class(), &mut m2)?
         .build()?;

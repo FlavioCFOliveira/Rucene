@@ -18,7 +18,6 @@
 //! Factory for `PatternTokenizer`, ported from
 //! `org.apache.lucene.analysis.pattern.PatternTokenizerFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -28,6 +27,7 @@ use rucene::analysis::java_regex::JavaPattern;
 use rucene::analysis::Tokenizer;
 use rucene::error::Result;
 use rucene::util::attribute::AttributeFactory;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::pattern_tokenizer::pattern_tokenizer_parts;
 use crate::spi::check_unknown_parameters;
@@ -94,16 +94,13 @@ impl PatternTokenizerFactory {
     /// # Errors
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] returns, what
-    /// [`AbstractAnalysisFactory::get_java_pattern`] and
+    /// [`AbstractAnalysisFactory::get_pattern`] and
     /// [`AbstractAnalysisFactory::get_int`] return, and
     /// `IllegalArgumentException` for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
-        let pattern = AbstractAnalysisFactory::get_java_pattern(
-            args,
-            Self::PATTERN,
-            "PatternTokenizerFactory",
-        )?;
+        let pattern =
+            AbstractAnalysisFactory::get_pattern(args, Self::PATTERN, "PatternTokenizerFactory")?;
         let group = AbstractAnalysisFactory::get_int(args, Self::GROUP, -1)?;
         check_unknown_parameters(args)?;
         Ok(Self {
@@ -152,7 +149,7 @@ impl PatternTokenizerFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenizerFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenizerFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

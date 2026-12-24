@@ -28,7 +28,6 @@
 #[path = "../jvm_fixture/mod.rs"]
 mod jvm_fixture;
 
-use std::collections::HashMap;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -62,6 +61,7 @@ use rucene::store::{
     DataInput, Directory, IndexOutput, DEFAULT_IO_CONTEXT,
 };
 use rucene::util::byte_block_pool::{ByteBlockPool, BYTE_BLOCK_SHIFT, BYTE_BLOCK_SIZE};
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::{BytesRef, BytesRefBuilder};
 
 // ---------------------------------------------------------------------------
@@ -690,29 +690,24 @@ fn hex(text: &str) -> String {
 }
 
 /// What `getPattern` makes of `pattern`, in the fixture's encoding:
-/// `OK|<code-point start>:<hex match>,…` over `sample`, or `ERR|`. The
-/// matches are found as the fixture's `while (matcher.find())` finds them:
-/// each search resumes where the previous match ended, one character further
-/// after an empty match (`Matcher.find()`), which `find_iter` does not do.
+/// `OK|<code-point start>:<hex match>,…` over `sample`, or `ERR|`.
 fn pattern_outcome(pattern: &str, sample: &str) -> String {
-    let mut args = HashMap::from([("pattern".to_string(), pattern.to_string())]);
+    let mut args = JavaHashMap::from_iter([("pattern".to_string(), pattern.to_string())]);
     match AbstractAnalysisFactory::get_pattern(&mut args, "pattern", PROBE_FACTORY) {
-        Ok(regex) => {
+        Ok(pattern) => {
+            let units: Vec<u16> = sample.encode_utf16().collect();
+            let mut matcher = pattern.matcher(&units);
             let mut found = Vec::new();
-            let mut from = 0;
-            while let Some(m) = regex.find_from_pos(sample, from).expect("match") {
+            while matcher.find() {
+                let start = matcher.start().unwrap() as usize;
+                let text = matcher.group(0).unwrap().expect("a match");
+                // `String.codePointCount(0, start)`: a pair cut by `start`
+                // counts its high half.
+                let before = char::decode_utf16(units[..start].iter().copied()).count();
                 found.push(format!(
-                    "{}:{}",
-                    sample[..m.start()].chars().count(),
-                    hex(m.as_str())
+                    "{before}:{}",
+                    hex(&String::from_utf16_lossy(&text))
                 ));
-                from = m.end();
-                if m.start() == m.end() {
-                    match sample[from..].chars().next() {
-                        Some(c) => from += c.len_utf8(),
-                        None => break,
-                    }
-                }
             }
             format!("OK|{}", found.join(","))
         }
@@ -720,59 +715,23 @@ fn pattern_outcome(pattern: &str, sample: &str) -> String {
     }
 }
 
-/// The `(pattern, sample)` rows of the fixture's corpus on which
-/// `getPattern` is measured to differ from Java's, in corpus order, each
-/// with the reason `AbstractAnalysisFactory::get_pattern` declares.
-const DECLARED_PATTERN_DIFFERENCES: &[(&str, &str, &str)] = &[
-    (
-        "x*",
-        "a\u{1f600}b",
-        "Java also matches between the UTF-16 halves of U+1F600",
-    ),
-    (
-        "",
-        "\u{1f600}",
-        "Java also matches between the UTF-16 halves of U+1F600",
-    ),
-];
-
 /// The dialect contract of `get_pattern`, measured row by row against
-/// `java.util.regex`: every corpus row not declared above must compile and
-/// match exactly as Java does (same acceptance, same matches at the same
-/// code-point positions), and every declared row must still differ. A new
-/// difference fails the first half; a declared one that closes fails the
-/// second, until the declaration is updated.
+/// `java.util.regex`: every corpus row must compile and match exactly as Java
+/// does (same acceptance, same matches at the same code-point positions).
 #[test]
-fn pattern_dialect_differences_are_exactly_the_declared_ones() {
+fn every_corpus_pattern_matches_as_java() {
     let mut rows_seen = 0;
-    let mut declared_seen = 0;
     for r in rows("pat").into_iter().filter(|r| r[1] == "row") {
         rows_seen += 1;
         let (pattern, sample) = (unhex(&r[2]), unhex(&r[3]));
         let java = format!("{}|{}", r[4], r.get(5).map_or("", String::as_str));
-        let rust = pattern_outcome(&pattern, &sample);
-        if let Some((_, _, reason)) = DECLARED_PATTERN_DIFFERENCES
-            .iter()
-            .find(|(p, s, _)| (*p, *s) == (pattern.as_str(), sample.as_str()))
-        {
-            declared_seen += 1;
-            assert_ne!(
-                rust, java,
-                "declared difference closed ({reason}): {pattern:?} over {sample:?}"
-            );
-        } else {
-            assert_eq!(
-                rust, java,
-                "undeclared difference: {pattern:?} over {sample:?}"
-            );
-        }
+        assert_eq!(
+            pattern_outcome(&pattern, &sample),
+            java,
+            "{pattern:?} over {sample:?}"
+        );
     }
     assert_eq!(rows_seen, 207, "the corpus size");
-    assert_eq!(
-        declared_seen,
-        DECLARED_PATTERN_DIFFERENCES.len(),
-        "every declared difference is a corpus row"
-    );
 }
 
 /// A pattern that does not parse is refused with Java's exact message, its
@@ -783,7 +742,7 @@ fn pattern_dialect_differences_are_exactly_the_declared_ones() {
 fn pattern_errors_carry_java_messages() {
     for r in rows("pat").into_iter().filter(|r| r[1] == "reject") {
         let pattern = unhex(&r[2]);
-        let mut args = HashMap::from([("pattern".to_string(), pattern.clone())]);
+        let mut args = JavaHashMap::from_iter([("pattern".to_string(), pattern.clone())]);
         match AbstractAnalysisFactory::get_pattern(&mut args, "pattern", PROBE_FACTORY) {
             Err(ref __lerr)
                 if let rucene::error::LuceneErrorKind::IllegalArgument {
@@ -805,7 +764,7 @@ fn pattern_errors_carry_java_messages() {
         assert_eq!(args.len().to_string(), r[4], "{pattern:?} is consumed");
     }
 
-    let mut empty = HashMap::new();
+    let mut empty = JavaHashMap::new();
     match AbstractAnalysisFactory::get_pattern(&mut empty, "pattern", PROBE_FACTORY) {
         Err(ref __lerr)
             if let rucene::error::LuceneErrorKind::IllegalArgument { message, .. } =

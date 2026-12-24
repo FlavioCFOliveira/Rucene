@@ -603,6 +603,12 @@ impl Scorable for FunctionScoreScorer {
 }
 
 impl Scorer for FunctionScoreScorer {
+    fn scorer_to_string(&self) -> String {
+        rucene::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.queries.function.FunctionScoreQuery$FunctionScoreWeight$1",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.in_.borrow().doc_id()
     }

@@ -16,6 +16,16 @@ use crate::util::Bits;
 /// extends `Scorable`. A scorer exposes an [`iterator`](Self::iterator) over
 /// the documents matching a query in increasing order of doc ID.
 pub trait Scorer: Scorable {
+    /// This scorer's `toString()`. No scorer of Lucene declares one, so that
+    /// it is `java.lang.Object.toString()`: see
+    /// [`java_object_to_string_stand_in`](crate::index::index_reader::java_object_to_string_stand_in).
+    ///
+    /// The default names the Rust type; an implementation porting a Lucene
+    /// class overrides it with that class's binary name.
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(std::any::type_name::<Self>())
+    }
+
     /// Returns this scorer as [`Any`](std::any::Any), so that a caller can
     /// test its concrete type, or `None` when the type does not take part in
     /// such a test.

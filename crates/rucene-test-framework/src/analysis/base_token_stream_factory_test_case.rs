@@ -44,6 +44,7 @@ use rucene::analysis::factories::{
 };
 use rucene::error::{LuceneError, LuceneErrorKind, Result};
 use rucene::util::extra::Version;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ClasspathResourceLoader, ResourceLoader, ResourceLoaderAware};
 
 /// The `instanceof ResourceLoaderAware` test `analysisFactory` makes on the
@@ -156,7 +157,7 @@ impl BaseTokenStreamFactoryTestCase {
                 "invalid keysAndValues map".to_string(),
             ));
         }
-        let mut args: HashMap<String, String> = HashMap::new();
+        let mut args: JavaHashMap<String> = JavaHashMap::new();
         let (pairs, _) = keys_and_values.as_chunks::<2>();
         for [key, value] in pairs {
             let previous = args.insert(key.to_string(), value.to_string());
@@ -374,19 +375,20 @@ mod tests {
         AnalysisFactoryClass, AnalysisFactoryConstructor, SPINameField, TokenizerFactory,
     };
     use rucene::error::{LuceneError, LuceneErrorKind, Result};
+    use rucene::util::java_collections::JavaHashMap;
     use rucene::util::resource_loader::ClasspathResourceLoader;
 
     use super::BaseTokenStreamFactoryTestCase;
     use crate::util::java_exceptions::java_throwable;
 
-    fn throws_pattern_syntax(_: &mut HashMap<String, String>) -> Result<Arc<dyn TokenizerFactory>> {
+    fn throws_pattern_syntax(_: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenizerFactory>> {
         Err(LuceneError::unchecked(
             "java.util.regex.PatternSyntaxException",
             "bad pattern",
         ))
     }
 
-    fn panics_with_runtime(_: &mut HashMap<String, String>) -> Result<Arc<dyn TokenizerFactory>> {
+    fn panics_with_runtime(_: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenizerFactory>> {
         Throwable::new("java.lang.RuntimeException", "boom").throw()
     }
 

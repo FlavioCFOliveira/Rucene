@@ -206,7 +206,11 @@ impl SortedSetDocValuesFacetCounts {
 
         debug_assert!(hits.is_some() || live_docs.is_some());
         let mut bits = match hits {
-            Some(hits) => Some(hits.bits.iterator()?),
+            Some(hits) => Some(
+                hits.bits
+                    .iterator()?
+                    .ok_or_else(rucene::error::LuceneError::null_pointer)?,
+            ),
             None => None,
         };
 

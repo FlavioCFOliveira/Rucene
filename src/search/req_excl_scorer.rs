@@ -371,6 +371,12 @@ impl Scorable for ReqExclScorer {
 }
 
 impl Scorer for ReqExclScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.ReqExclScorer",
+        )
+    }
+
     /// This scorer answers with itself: Java tests `instanceof ReqExclScorer`.
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)

@@ -1665,7 +1665,7 @@ fn test_cache_population_uses_leaf_collector_collect_range() -> Result<()> {
         1_000_000,
     )?;
     assert_equals(&(max_doc_id - min_doc_id), &cache_and_count.count());
-    let mut iterator = cache_and_count.iterator()?;
+    let mut iterator = cache_and_count.iterator()?.expect("a non-null iterator");
     assert_equals(&min_doc_id, &iterator.advance(0)?);
     assert_equals(&max_doc_id, &iterator.doc_id_run_end()?);
     assert_equals(&NO_MORE_DOCS, &iterator.advance(max_doc_id)?);

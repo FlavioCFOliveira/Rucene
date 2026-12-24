@@ -111,10 +111,10 @@ impl FacetCountsWithFilterQuery {
         iterators: Vec<Option<Box<dyn DocIdSetIterator>>>,
     ) -> Result<Option<Box<dyn DocIdSetIterator>>> {
         let mut all_iterators: Vec<Box<dyn DocIdSetIterator>> = Vec::new();
-        all_iterators.push(hits.bits.iterator()?);
-        for it in iterators {
+        for it in std::iter::once(hits.bits.iterator()?).chain(iterators) {
             match it {
                 Some(it) => all_iterators.push(it),
+                // if any of the iterators are null, there are no matching docs
                 None => return Ok(None),
             }
         }

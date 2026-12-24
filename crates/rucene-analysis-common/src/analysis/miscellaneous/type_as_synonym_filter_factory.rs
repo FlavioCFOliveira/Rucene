@@ -17,7 +17,6 @@
 //! Factory for `TypeAsSynonymFilter`, ported from
 //! `org.apache.lucene.analysis.miscellaneous.TypeAsSynonymFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -25,6 +24,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::TokenStream;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::java_collections::JavaHashSet;
 
 use super::type_as_synonym_filter::new_type_as_synonym_filter_with;
@@ -91,7 +91,7 @@ impl TypeAsSynonymFilterFactory {
     /// # Errors
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] returns, what an unparsable `synFlagsMask` raises, and `IllegalArgumentException` for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let prefix = AbstractAnalysisFactory::get(args, "prefix"); // default value is null
         let ignore = AbstractAnalysisFactory::get_set(args, "ignore");
@@ -134,7 +134,7 @@ impl TypeAsSynonymFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

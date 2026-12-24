@@ -17,7 +17,6 @@
 //! Factory for `ProtectedTermFilter`, ported from
 //! `org.apache.lucene.analysis.miscellaneous.ProtectedTermFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -26,6 +25,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::{CharArraySet, TokenStream};
 use rucene::error::{LuceneError, Result};
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ResourceLoader, ResourceLoaderAware};
 
 use super::conditional_token_filter_factory::{
@@ -124,7 +124,7 @@ impl ProtectedTermFilterFactory {
     /// `IllegalArgumentException` when `protected` is missing, for a
     /// duplicate wrapped filter name, and for a leftover argument, and what
     /// looking up and building a wrapped filter factory raises.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let mut base = ConditionalTokenFilterFactory::new(args)?;
         let term_files = AbstractAnalysisFactory::require(args, Self::PROTECTED_TERMS)?;
         let ignore_case = AbstractAnalysisFactory::get_boolean(args, "ignoreCase", false);
@@ -174,17 +174,13 @@ impl ProtectedTermFilterFactory {
     /// `Locale.ROOT`) in a `LinkedHashMap`, whose arguments are the
     /// `filterName.argKey` entries of `args` (removed from it); the inner
     /// filters are built only when no other argument is left.
-    ///
-    /// Java walks `args` in its own iteration order; every entry is handled
-    /// independently, so the order changes nothing but which of two
-    /// identical keys wins, and `args` holds no two identical keys.
     fn handle_wrapped_filter_args(
         base: &mut ConditionalTokenFilterFactory,
         wrapped_filters: &str,
-        args: &mut HashMap<String, String>,
+        args: &mut JavaHashMap<String>,
     ) -> Result<()> {
         // Java's `LinkedHashMap<String, Map<String, String>>`, in insertion order.
-        let mut wrapped_filter_args: Vec<(String, HashMap<String, String>)> = Vec::new();
+        let mut wrapped_filter_args: Vec<(String, JavaHashMap<String>)> = Vec::new();
         for filter_name in AbstractAnalysisFactory::split_at(',', Some(wrapped_filters)) {
             // Format: SPIname[-id]
             let filter_name = java_trim(&filter_name).to_lowercase(); // Treat case-insensitively
@@ -196,7 +192,7 @@ impl ProtectedTermFilterFactory {
                     "wrappedFilters contains duplicate '{filter_name}'. Add unique '-id' suffixes (stripped prior to SPI lookup)."
                 )));
             }
-            wrapped_filter_args.push((filter_name, HashMap::new()));
+            wrapped_filter_args.push((filter_name, JavaHashMap::new()));
         }
         let keys: Vec<String> = args.keys().cloned().collect();
         for filter_arg_key in keys {
@@ -233,7 +229,7 @@ impl ProtectedTermFilterFactory {
     /// `TokenFilterFactory.forName(filterName, filterArgs)`.
     fn populate_inner_filters(
         base: &mut ConditionalTokenFilterFactory,
-        wrapped_filter_args: Vec<(String, HashMap<String, String>)>,
+        wrapped_filter_args: Vec<(String, JavaHashMap<String>)>,
     ) -> Result<()> {
         let mut inner_filters: Vec<Arc<dyn TokenFilterFactory>> = Vec::new();
         for (filter_name, mut filter_args) in wrapped_filter_args {
@@ -273,7 +269,7 @@ impl ProtectedTermFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

@@ -18,7 +18,6 @@
 //! Factory for `CommonGramsFilter`, ported from
 //! `org.apache.lucene.analysis.commongrams.CommonGramsFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -26,6 +25,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::{CharArraySet, TokenStream};
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ResourceLoader, ResourceLoaderAware};
 
 use super::common_grams_filter::{new_common_grams_filter, CommonGramsFilter};
@@ -65,7 +65,7 @@ impl CommonGramsFilterFactory {
     /// # Errors
     ///
     /// Returns what [`AbstractWordsFileFilterFactory::new`] returns.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         Ok(Self {
             base: AbstractWordsFileFilterFactory::new(args)?,
         })
@@ -132,7 +132,7 @@ impl CommonGramsFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

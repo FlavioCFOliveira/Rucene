@@ -18,7 +18,6 @@
 //! The type declared in `HyphenationCompoundWordTokenFilterFactory.java`, of
 //! the Java package `org.apache.lucene.analysis.compound`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -26,6 +25,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::{CharArraySet, TokenStream};
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ResourceLoader, ResourceLoaderAware};
 
 use super::compound_word_token_filter_base::{
@@ -96,7 +96,7 @@ impl HyphenationCompoundWordTokenFilterFactory {
     /// What [`AbstractAnalysisFactory::new`] returns, `IllegalArgumentException`
     /// for a missing `hyphenator`, a size that is not an `int`, or a leftover
     /// argument (`Unknown parameters: …`).
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let dict_file = AbstractAnalysisFactory::get(args, "dictionary");
         let encoding = AbstractAnalysisFactory::get(args, "encoding");
@@ -157,7 +157,7 @@ impl HyphenationCompoundWordTokenFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

@@ -44,8 +44,9 @@ pub fn assert_doc_id_run_end_matches(
     max_doc: i32,
     set: &dyn DocIdSet,
 ) -> Result<()> {
-    // assertNotNull(it): Rucene's `iterator()` never returns null.
-    let mut it = set.iterator()?;
+    let it = set.iterator()?;
+    Assert::assert_true(it.is_some());
+    let Some(mut it) = it else { return Ok(()) };
     let mut doc = it.next_doc()?;
     while doc != NO_MORE_DOCS {
         Assert::assert_true(bs.get(doc as usize));

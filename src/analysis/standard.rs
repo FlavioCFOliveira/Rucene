@@ -16,6 +16,7 @@ pub use standard_tokenizer_impl::{
 };
 
 use crate::util::atomic_ref_cell::AtomicRefCell;
+use crate::util::java_collections::JavaHashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
@@ -1410,15 +1411,9 @@ impl StandardTokenizerFactory {
     /// [`AbstractAnalysisFactory::get_int`] return, and
     /// [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) for a leftover argument.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java prints the caller's `HashMap`,
-    /// in that map's iteration order. The leftovers are rendered here in the
-    /// order of a `java.util.HashMap` holding them alone, filled in key order:
-    /// the same order whenever the caller's map had the default capacity and
-    /// no two leftover keys share a bucket.
-    ///
     /// [`AbstractAnalysisFactory::new`]: crate::analysis::factories::AbstractAnalysisFactory::new
     /// [`AbstractAnalysisFactory::get_int`]: crate::analysis::factories::AbstractAnalysisFactory::get_int
-    pub fn new(args: &mut std::collections::HashMap<String, String>) -> crate::error::Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> crate::error::Result<Self> {
         use crate::analysis::factories::AbstractAnalysisFactory;
         AbstractAnalysisFactory::new(args)?;
         let max_token_length = AbstractAnalysisFactory::get_int(
@@ -1427,19 +1422,8 @@ impl StandardTokenizerFactory {
             DEFAULT_MAX_TOKEN_LENGTH as i32,
         )?;
         if !args.is_empty() {
-            let mut leftovers: Vec<(&String, &String)> = args.iter().collect();
-            leftovers.sort();
-            let mut map = crate::util::java_collections::JavaHashMap::new();
-            for (key, value) in leftovers {
-                map.insert(key.clone(), value.clone());
-            }
-            let rendered = map
-                .iter()
-                .map(|(key, value)| format!("{key}={value}"))
-                .collect::<Vec<_>>()
-                .join(", ");
             return Err(crate::error::LuceneError::illegal_argument(format!(
-                "Unknown parameters: {{{rendered}}}"
+                "Unknown parameters: {args}"
             )));
         }
         Ok(Self { max_token_length })
@@ -1475,7 +1459,7 @@ impl StandardTokenizerFactory {
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
     fn new_from_map(
-        args: &mut std::collections::HashMap<String, String>,
+        args: &mut JavaHashMap<String>,
     ) -> crate::error::Result<Arc<dyn crate::analysis::factories::TokenizerFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }

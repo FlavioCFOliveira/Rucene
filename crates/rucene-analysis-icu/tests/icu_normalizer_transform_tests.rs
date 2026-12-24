@@ -29,7 +29,6 @@
 mod support;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use icu4j::text::normalizer2::{self, Mode, Normalizer2};
@@ -42,6 +41,7 @@ use rucene::analysis::factories::{CharFilterFactory, TokenFilterFactory};
 use rucene::analysis::{Analyzer, CharFilter, CharReader, StringCharReader, TokenStream};
 use rucene::error::Result;
 use rucene::index::index_writer::MAX_TERM_LENGTH;
+use rucene::util::java_collections::JavaHashMap;
 use rucene_analysis_common::analysis::core::keyword_tokenizer::new_keyword_tokenizer;
 use rucene_analysis_common::analysis::ngram::ngram_tokenizer::new_ngram_tokenizer_with_factory;
 use rucene_analysis_icu::analysis::icu::icu_folding_filter::ICUFoldingFilter;
@@ -95,8 +95,8 @@ fn normalize(normalizer: &dyn Normalizer2, input: &[u16]) -> Vec<u16> {
     normalizer.normalize_str(input).expect("normalize")
 }
 
-/// `new HashMap<String, String>()` filled with `pairs`.
-fn args(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+/// `new JavaHashMap<String>()` filled with `pairs`.
+fn args(pairs: &[(&str, &str)]) -> JavaHashMap<String> {
     pairs
         .iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
@@ -207,7 +207,7 @@ fn folding_filter_class() -> Arc<Class> {
 
 /// basic tests to ensure the folding is working
 fn fff_test() -> Result<()> {
-    let factory = ICUFoldingFilterFactory::new(&mut HashMap::new())?;
+    let factory = ICUFoldingFilterFactory::new(&mut JavaHashMap::new())?;
     let stream = whitespace_stream("Résumé")?;
     let mut stream = factory.create(stream)?;
     B::assert_token_stream_contents(&mut *stream, &["resume"])
@@ -322,7 +322,7 @@ fn normalizer2_filter_class() -> Arc<Class> {
 
 /// Test nfkc_cf defaults
 fn nff_test_defaults() -> Result<()> {
-    let factory = ICUNormalizer2FilterFactory::new(&mut HashMap::new())?;
+    let factory = ICUNormalizer2FilterFactory::new(&mut JavaHashMap::new())?;
     let stream = whitespace_stream("This is a Ｔｅｓｔ")?;
     let mut stream = factory.create(stream)?;
     B::assert_token_stream_contents(&mut *stream, &["this", "is", "a", "test"])
@@ -1039,7 +1039,7 @@ fn normalizer2_char_filter_class() -> Arc<Class> {
 
 /// Test nfkc_cf defaults
 fn ncff_test_defaults() -> Result<()> {
-    let factory = ICUNormalizer2CharFilterFactory::new(&mut HashMap::new())?;
+    let factory = ICUNormalizer2CharFilterFactory::new(&mut JavaHashMap::new())?;
     let reader = factory.create(Box::new(StringCharReader::new("This is a Ｔｅｓｔ")))?;
     let mut stream = B::whitespace_mock_tokenizer(reader)?;
     B::assert_token_stream_contents(&mut stream, &["this", "is", "a", "test"])

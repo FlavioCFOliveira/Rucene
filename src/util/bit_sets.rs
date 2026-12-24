@@ -1166,9 +1166,11 @@ impl RoaringBlock {
                 min: *min,
                 max: *max,
             }),
-            RoaringBlock::Array(docs) => docs.iterator()?,
+            RoaringBlock::Array(docs) => docs.iterator()?.ok_or_else(LuceneError::null_pointer)?,
             RoaringBlock::BitSet(bits) => Box::new(RoaringBitSetIter::new(bits.clone())),
-            RoaringBlock::Not { set, .. } => set.iterator()?,
+            RoaringBlock::Not { set, .. } => {
+                set.iterator()?.ok_or_else(LuceneError::null_pointer)?
+            }
         })
     }
 }
@@ -1201,12 +1203,12 @@ impl Accountable for ShortArrayDocIdSet {
 }
 
 impl DocIdSet for ShortArrayDocIdSet {
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        Ok(Box::new(ShortArrayDocIdSetIterator {
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+        Ok(Some(Box::new(ShortArrayDocIdSetIterator {
             doc_ids: self.doc_ids.clone(),
             i: -1,
             doc: -1,
-        }))
+        })))
     }
 }
 
@@ -1485,12 +1487,13 @@ impl RoaringDocIdSet {
 
 /// `RoaringDocIdSet extends DocIdSet` (`RoaringDocIdSet.java:34`).
 impl DocIdSet for RoaringDocIdSet {
-    /// Equivalent to `RoaringDocIdSet.iterator()` (`RoaringDocIdSet.java:394-397`).
-    /// Java returns `null` for an empty set; the port's `DocIdSet.iterator()`
-    /// cannot return `null`, so an empty set gives an exhausted iterator, as
-    /// every other set of the port does.
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        Ok(Box::new(self.iter()))
+    /// Equivalent to `RoaringDocIdSet.iterator()` (`RoaringDocIdSet.java:393-398`):
+    /// `None`, Java's `null`, for an empty set.
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+        if self.cardinality() == 0 {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(self.iter())))
     }
 }
 

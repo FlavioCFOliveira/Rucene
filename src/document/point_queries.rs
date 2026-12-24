@@ -1304,7 +1304,10 @@ impl XYPointInGeometryScorerSupplier {
                 XYPointInGeometryQuery::get_intersect_visitor(&mut result, self.tree.as_ref());
             self.values.intersect(&mut visitor)?;
         }
-        result.build()?.iterator()
+        result
+            .build()?
+            .iterator()?
+            .ok_or_else(LuceneError::null_pointer)
     }
 }
 
@@ -2004,7 +2007,10 @@ impl LatLonPointDistanceScorerSupplier {
             };
             self.values.intersect(&mut visitor)?;
         }
-        result.build()?.iterator()
+        result
+            .build()?
+            .iterator()?
+            .ok_or_else(LuceneError::null_pointer)
     }
 }
 

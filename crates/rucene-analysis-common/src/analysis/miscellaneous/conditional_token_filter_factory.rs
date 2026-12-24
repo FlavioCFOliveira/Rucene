@@ -17,12 +17,12 @@
 //! Abstract parent class for factories of conditional token filters, ported
 //! from `org.apache.lucene.analysis.miscellaneous.ConditionalTokenFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{AbstractAnalysisFactory, TokenFilterFactory};
 use rucene::analysis::TokenStream;
 use rucene::error::{LuceneError, Result};
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::ResourceLoader;
 
 /// The `Function<TokenStream, TokenStream>` that builds the wrapped
@@ -55,7 +55,7 @@ impl ConditionalTokenFilterFactory {
     /// # Errors
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] returns.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         Ok(Self {
             base: AbstractAnalysisFactory::new(args)?,
             inner_filters: None,

@@ -18,7 +18,6 @@
 //! Factory for `HunspellStemFilter`, ported from
 //! `org.apache.lucene.analysis.hunspell.HunspellStemFilterFactory`.
 
-use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -32,6 +31,7 @@ use rucene::error::{LuceneError, Result};
 use rucene::store::java_nio_file::io_exception_with_cause;
 use rucene::store::{Directory, FSDirectory};
 use rucene::util::extra::is_parse_exception;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ResourceLoader, ResourceLoaderAware};
 use rucene::util::IOUtils;
 
@@ -91,7 +91,7 @@ impl HunspellStemFilterFactory {
     /// `IllegalArgumentException` for a missing `dictionary` or a leftover
     /// argument, and the `NumberFormatException` of a malformed
     /// `recursionCap`.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let dictionary_files = AbstractAnalysisFactory::require(args, PARAM_DICTIONARY)?;
         let affix_file = AbstractAnalysisFactory::get(args, PARAM_AFFIX);
@@ -149,7 +149,7 @@ impl HunspellStemFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 

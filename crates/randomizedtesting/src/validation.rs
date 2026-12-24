@@ -2,7 +2,7 @@
 //! (randomizedtesting 2.9.2, `Validation.java`).
 
 use crate::jdk::exception::runtime;
-use crate::jdk::reflect::{modifier, Class, Method};
+use crate::jdk::reflect::{jdk_class, modifier, Class, Method};
 
 /// Validation utilities, in chained-call style (`Validation`).
 pub(crate) struct Validation;
@@ -25,22 +25,53 @@ impl Validation {
     }
 }
 
-/// `Class.toString()` of a parameter type: `int` for a primitive, `class
-/// <name>` otherwise.
-///
-/// **Divergence.** Java prints `interface <name>` for an interface type and
-/// the JVM descriptor for an array type (`class [I`,
-/// `Validation.java:36`, through `Arrays.toString(Class[])`). A declared
-/// type is only its name ([`crate::jdk::reflect`]): whether it names an
-/// interface is not declared, so every reference type prints as `class`
-/// with its declared name.
-fn type_to_string(t: &str) -> String {
-    match t {
-        "boolean" | "byte" | "char" | "short" | "int" | "long" | "float" | "double" | "void" => {
-            t.to_string()
-        }
-        _ => format!("class {t}"),
+/// `Class.toString()` of a parameter type of `m`: `int` for a primitive,
+/// `interface <name>` for an interface, `class <name>` for any other, whose
+/// name is the JVM descriptor for an array (`class [I`).
+fn type_to_string(m: &Method, t: &str) -> String {
+    if primitive_descriptor(t).is_some() || t == "void" {
+        return t.to_string();
     }
+    if let Some(component) = t.strip_suffix("[]") {
+        return format!("class [{}", descriptor(component));
+    }
+    match m.type_class(t) {
+        Some(class) => class.to_string(),
+        None => format!("class {t}"),
+    }
+}
+
+/// The JVM descriptor of an array's component type.
+fn descriptor(t: &str) -> String {
+    match t.strip_suffix("[]") {
+        Some(component) => format!("[{}", descriptor(component)),
+        None => primitive_descriptor(t).map_or_else(|| format!("L{t};"), str::to_string),
+    }
+}
+
+/// The JVM descriptor of a primitive type.
+fn primitive_descriptor(t: &str) -> Option<&'static str> {
+    Some(match t {
+        "boolean" => "Z",
+        "byte" => "B",
+        "char" => "C",
+        "short" => "S",
+        "int" => "I",
+        "long" => "J",
+        "float" => "F",
+        "double" => "D",
+        _ => return None,
+    })
+}
+
+/// `type.isAssignableFrom(m.getReturnType())`, for the type of `java.base`
+/// named `class_name`.
+pub(crate) fn returns_assignable_to(m: &Method, class_name: &str) -> bool {
+    let returned = m.raw_return_type();
+    returned == class_name
+        || jdk_class(class_name)
+            .zip(m.type_class(returned))
+            .is_some_and(|(to, from)| to.is_assignable_from(&from))
 }
 
 /// `Validation.MethodValidation`.
@@ -72,7 +103,7 @@ impl MethodValidation<'_> {
                 .m
                 .parameter_types()
                 .iter()
-                .map(|t| type_to_string(t))
+                .map(|t| type_to_string(self.m, t))
                 .collect();
             runtime(format!(
                 "{} should have {} parameters and has these: [{}]",
@@ -103,29 +134,10 @@ impl MethodValidation<'_> {
         self
     }
 
-    /// `hasReturnType(clazz)`: the erased return type is `class_name` (the
-    /// only assignability the runner asks for, `Iterable`, is checked by
-    /// name).
-    ///
-    /// **Divergence.** Java asks `clazz.isAssignableFrom(m.getReturnType())`
-    /// (`Validation.java:56`), which walks the return type's supertypes. A
-    /// declared type is only its name ([`crate::jdk::reflect`]), so the port
-    /// accepts `Iterable` and the `java.util` collection types `Collection`,
-    /// `List`, `ArrayList`, `Set` and `LinkedList`; any other type, including
-    /// a declared class that implements `Iterable`, is refused.
+    /// `hasReturnType(clazz)`: the return type is assignable to the type of
+    /// `java.base` named `class_name`.
     pub(crate) fn has_return_type(self, class_name: &str) -> Self {
-        let rt = self.m.raw_return_type();
-        let assignable = rt == class_name
-            || (class_name == "java.lang.Iterable"
-                && matches!(
-                    rt,
-                    "java.util.Collection"
-                        | "java.util.List"
-                        | "java.util.ArrayList"
-                        | "java.util.Set"
-                        | "java.util.LinkedList"
-                ));
-        if !assignable {
+        if !returns_assignable_to(self.m, class_name) {
             runtime(format!(
                 "{} should have a return type assignable to: {}",
                 self.description, class_name

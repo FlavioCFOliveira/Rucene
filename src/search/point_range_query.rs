@@ -620,7 +620,12 @@ impl ConstantScoreIteratorSupplier for PointRangeIteratorSupplier {
             };
             self.values.intersect(&mut visitor)?;
         }
-        Ok(ScorerIterator::Simple(result.build()?.iterator()?))
+        Ok(ScorerIterator::Simple(
+            result
+                .build()?
+                .iterator()?
+                .ok_or_else(LuceneError::null_pointer)?,
+        ))
     }
 
     fn cost(&self) -> i64 {

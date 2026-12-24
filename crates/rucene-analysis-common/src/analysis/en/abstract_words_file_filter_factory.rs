@@ -19,11 +19,10 @@
 //! as input, ported from
 //! `org.apache.lucene.analysis.en.AbstractWordsFileFilterFactory`.
 
-use std::collections::HashMap;
-
 use rucene::analysis::factories::{java_equals_ignore_case, AbstractAnalysisFactory};
 use rucene::analysis::CharArraySet;
 use rucene::error::{LuceneError, Result};
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::ResourceLoader;
 
 use crate::spi::check_unknown_parameters;
@@ -93,7 +92,7 @@ impl AbstractWordsFileFilterFactory {
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] returns, and
     /// `IllegalArgumentException` for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let word_files = AbstractAnalysisFactory::get(args, "words");
         let format = AbstractAnalysisFactory::get(args, "format").or_else(|| {

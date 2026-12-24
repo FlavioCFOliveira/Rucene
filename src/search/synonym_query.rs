@@ -897,6 +897,12 @@ impl Scorable for SynonymScorer {
 }
 
 impl Scorer for SynonymScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.SynonymQuery$SynonymScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         DocIdSetIterator::doc_id(self)
     }
@@ -1009,6 +1015,12 @@ impl Scorable for FreqBoostTermScorer {
 }
 
 impl Scorer for FreqBoostTermScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.SynonymQuery$FreqBoostTermScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         Scorer::doc_id(&self.inner)
     }
