@@ -16,7 +16,7 @@ categories = ["database-implementations", "data-structures", "algorithms"]
 # 2026-11-13), `rucene-queries` (lucene/queries), `rucene-sandbox`
 # (lucene/sandbox, `FuzzyLikeThisQuery` only) and `rucene-queryparser`
 # (lucene/queryparser) (sprint 13, user decision 2026-11-14),
-# `randomizedtesting` (com.carrotsearch.randomizedtesting 2.8.1, the runner of
+# `randomizedtesting` (com.carrotsearch.randomizedtesting 2.9.2, the runner of
 # Lucene's tests) and `rucene-test-framework` (lucene/test-framework).
 # Sprint 17 (user decision 2026-11-22) adds `rucene-benchmark`
 # (lucene/benchmark) and its dependency modules `rucene-memory`,

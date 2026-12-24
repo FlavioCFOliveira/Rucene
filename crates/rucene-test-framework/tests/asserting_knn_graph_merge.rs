@@ -161,12 +161,12 @@ public class AssertingGraphMerge {
 /// `AssertingCodec` loads) and `lucene-test-framework` with its runtime
 /// dependencies, from the local Maven repository.
 const JARS: [&str; 6] = [
-    "org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar",
-    "org/apache/lucene/lucene-codecs/10.5.0/lucene-codecs-10.5.0.jar",
-    "org/apache/lucene/lucene-test-framework/10.5.0/lucene-test-framework-10.5.0.jar",
-    "com/carrotsearch/randomizedtesting/randomizedtesting-runner/2.8.1/randomizedtesting-runner-2.8.1.jar",
-    "junit/junit/4.13.1/junit-4.13.1.jar",
-    "org/hamcrest/hamcrest/2.2/hamcrest-2.2.jar",
+    "lucene-core",
+    "lucene-codecs",
+    "lucene-test-framework",
+    "randomizedtesting-runner",
+    "junit",
+    "hamcrest",
 ];
 
 /// A directory of its own under `TMPDIR`, removed on drop, so that the tests
@@ -221,14 +221,9 @@ fn lucene(case: &str) -> Merged {
     std::fs::write(&source, FIXTURE).expect("write the Java source");
     let index = work.path().join("index");
     std::fs::create_dir_all(&index).expect("create the index directory");
-    let home = std::env::var("HOME").expect("HOME is set");
     let jars: Vec<PathBuf> = JARS
         .iter()
-        .map(|jar| {
-            let path = Path::new(&home).join(".m2/repository").join(jar);
-            assert!(path.is_file(), "the jar is required: {}", path.display());
-            path
-        })
+        .map(|artifact| jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, artifact))
         .collect();
     let output = jvm_fixture::launch(
         Command::new("java")

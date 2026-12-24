@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.generators.StringGeneratorTestBase`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): the base of the
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): the base of the
 //! `StringGenerator` tests.
 
 use std::sync::{Arc, LazyLock};

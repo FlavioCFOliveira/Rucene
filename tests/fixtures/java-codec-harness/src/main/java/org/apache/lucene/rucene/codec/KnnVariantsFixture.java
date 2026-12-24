@@ -18,6 +18,7 @@
 package org.apache.lucene.rucene.codec;
 
 import java.io.IOException;
+import java.lang.reflect.Modifier;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
@@ -173,6 +174,85 @@ public final class KnnVariantsFixture {
     return new TermQuery(new Term(field, text));
   }
 
+  static Query floatSimilarity(String field, float[] target, float result) {
+    return similarity(
+        FloatVectorSimilarityQuery.class,
+        new Class<?>[] {String.class, float[].class, float.class},
+        field,
+        target,
+        result);
+  }
+
+  static Query floatSimilarity(String field, float[] target, float result, Query filter) {
+    return similarity(
+        FloatVectorSimilarityQuery.class,
+        new Class<?>[] {String.class, float[].class, float.class, Query.class},
+        field,
+        target,
+        result,
+        filter);
+  }
+
+  static Query floatSimilarity(
+      String field, float[] target, float result, float decay, Query filter) {
+    return similarity(
+        FloatVectorSimilarityQuery.class,
+        new Class<?>[] {String.class, float[].class, float.class, float.class, Query.class},
+        field,
+        target,
+        result,
+        decay,
+        filter);
+  }
+
+  static Query byteSimilarity(String field, byte[] target, float result) {
+    return similarity(
+        ByteVectorSimilarityQuery.class,
+        new Class<?>[] {String.class, byte[].class, float.class},
+        field,
+        target,
+        result);
+  }
+
+  static Query byteSimilarity(String field, byte[] target, float result, Query filter) {
+    return similarity(
+        ByteVectorSimilarityQuery.class,
+        new Class<?>[] {String.class, byte[].class, float.class, Query.class},
+        field,
+        target,
+        result,
+        filter);
+  }
+
+  static Query byteSimilarity(
+      String field, byte[] target, float result, float decay, Query filter) {
+    return similarity(
+        ByteVectorSimilarityQuery.class,
+        new Class<?>[] {String.class, byte[].class, float.class, float.class, Query.class},
+        field,
+        target,
+        result,
+        decay,
+        filter);
+  }
+
+  /**
+   * A similarity query of any supported Lucene version: {@code type} itself up to 10.5, its nested
+   * class {@code Adaptive} since 10.6, where {@code type} is abstract and {@code Adaptive} has the
+   * former constructors.
+   */
+  static Query similarity(Class<? extends Query> type, Class<?>[] parameters, Object... arguments) {
+    try {
+      Class<? extends Query> concrete = type;
+      if (Modifier.isAbstract(type.getModifiers())) {
+        concrete = Class.forName(type.getName() + "$Adaptive").asSubclass(Query.class);
+      }
+      return concrete.getConstructor(parameters).newInstance(arguments);
+    } catch (ReflectiveOperationException e) {
+      throw new AssertionError(e);
+    }
+  }
+
   static List<Object[]> queries() {
     float[] ta = fvec(123);
     float[] tb = fvec(1233);
@@ -229,37 +309,37 @@ public final class KnnVariantsFixture {
                   new KnnFloatVectorQuery("fvec", TARGET_X, 10), tq("tag", "t5")))
         });
     q.add(
-        new Object[] {"fsim A result=0.5", new FloatVectorSimilarityQuery("fvec", ta, 0.5f)});
+        new Object[] {"fsim A result=0.5", floatSimilarity("fvec", ta, 0.5f)});
     q.add(
         new Object[] {
           "fsim A result=0.002 decay=0",
-          new FloatVectorSimilarityQuery("fvec", ta, 0.002f, 0f, null)
+          floatSimilarity("fvec", ta, 0.002f, 0f, null)
         });
     q.add(
         new Object[] {
           "fsim A result=0.002 decay=1",
-          new FloatVectorSimilarityQuery("fvec", ta, 0.002f, 1f, null)
+          floatSimilarity("fvec", ta, 0.002f, 1f, null)
         });
     q.add(
         new Object[] {
           "fsim A result=0.002 filter=g:g3",
-          new FloatVectorSimilarityQuery("fvec", ta, 0.002f, tq("g", "g3"))
+          floatSimilarity("fvec", ta, 0.002f, tq("g", "g3"))
         });
     q.add(
-        new Object[] {"fsim C result=0.01", new FloatVectorSimilarityQuery("fvec", tc, 0.01f)});
+        new Object[] {"fsim C result=0.01", floatSimilarity("fvec", tc, 0.01f)});
     q.add(
-        new Object[] {"fsim B result=0.002", new FloatVectorSimilarityQuery("fvec", tb, 0.002f)});
+        new Object[] {"fsim B result=0.002", floatSimilarity("fvec", tb, 0.002f)});
     q.add(
-        new Object[] {"bsim A result=0.55", new ByteVectorSimilarityQuery("bvec", ba, 0.55f)});
+        new Object[] {"bsim A result=0.55", byteSimilarity("bvec", ba, 0.55f)});
     q.add(
         new Object[] {
           "bsim A result=0.55 decay=1",
-          new ByteVectorSimilarityQuery("bvec", ba, 0.55f, 1f, null)
+          byteSimilarity("bvec", ba, 0.55f, 1f, null)
         });
     q.add(
         new Object[] {
           "bsim B result=0.55 filter=tag:t3",
-          new ByteVectorSimilarityQuery("bvec", bb, 0.55f, tq("tag", "t3"))
+          byteSimilarity("bvec", bb, 0.55f, tq("tag", "t3"))
         });
     q.add(
         new Object[] {

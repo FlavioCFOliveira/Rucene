@@ -1092,10 +1092,10 @@ fn mock_random_codec<const SEED: i64>() -> Arc<dyn Codec> {
 /// `TEST_FRAMEWORK_JARS` and Hamcrest 2.2, which `LuceneTestCase` needs:
 /// `MockRandomPostingsFormat` reads `LuceneTestCase.VERBOSE`.
 const TEST_FRAMEWORK_RUNTIME_JARS: &[&str] = &[
-    "org/apache/lucene/lucene-test-framework/10.5.0/lucene-test-framework-10.5.0.jar",
-    "com/carrotsearch/randomizedtesting/randomizedtesting-runner/2.8.1/randomizedtesting-runner-2.8.1.jar",
-    "junit/junit/4.13.1/junit-4.13.1.jar",
-    "org/hamcrest/hamcrest/2.2/hamcrest-2.2.jar",
+    "lucene-test-framework",
+    "randomizedtesting-runner",
+    "junit",
+    "hamcrest",
 ];
 
 const fn postings_oracle(

@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.LifecycleScope`
-//! (randomizedtesting 2.8.1, `LifecycleScope.java`).
+//! (randomizedtesting 2.9.2, `LifecycleScope.java`).
 
 use std::fmt;
 

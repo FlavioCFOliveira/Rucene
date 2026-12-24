@@ -31,7 +31,7 @@ the committed file, and rerunning it must leave that file unchanged.
   JFlex 1.8.2 skeleton and fails, naming the scanner, on any other construct; the user code
   and the actions translated by hand (`fn action_<N>`, `fn eof_code`) are pinned by the
   SHA-256 of their Java tokens. Rerun: `python3 tools/translate/jflex_java_to_rust.py
-  [/tmp/lucene1050]` (`--check` compares instead of writing, `--only <JavaClass>` limits the
+  [/tmp/lucene1061]` (`--check` compares instead of writing, `--only <JavaClass>` limits the
   run to one scanner, `--hashes` prints the pins).
 * `lang_families.py` — translates the per-language class families of `lucene/analysis/common`
   (packages `ca`, `da`, `de`, `es`, `fr`, `gl`, `it`, `nl`, `no`, `pt`, `sv`, `el`, `br`, `tr`,

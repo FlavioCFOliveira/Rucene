@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestIterationsAnnotation`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0).
+//! (randomized-runner 2.9.2 test sources, Apache-2.0).
 
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;

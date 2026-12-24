@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.rules.SystemPropertiesInvariantRule`
-//! (randomizedtesting 2.8.1, `rules/SystemPropertiesInvariantRule.java`).
+//! (randomizedtesting 2.9.2, `rules/SystemPropertiesInvariantRule.java`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;

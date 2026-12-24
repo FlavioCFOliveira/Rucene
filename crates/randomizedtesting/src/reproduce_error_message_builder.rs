@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.ReproduceErrorMessageBuilder`
-//! (randomizedtesting 2.8.1, `ReproduceErrorMessageBuilder.java`).
+//! (randomizedtesting 2.9.2, `ReproduceErrorMessageBuilder.java`).
 
 use std::sync::Arc;
 

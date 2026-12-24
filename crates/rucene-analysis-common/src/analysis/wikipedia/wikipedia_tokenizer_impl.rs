@@ -34,8 +34,8 @@ use rucene::analysis::CharTermAttribute;
 use super::wikipedia_tokenizer;
 
 // @generated begin constants by tools/translate/jflex_java_to_rust.py; DO NOT EDIT
-// From Lucene 10.5.0's lucene/analysis/common/src/java/org/apache/lucene/analysis/wikipedia/WikipediaTokenizerImpl.java
-// (sha256 a4070e5da820c5c15e8062ae43cb41a3527aad04ee6740128d682775c984cb58).
+// From Lucene 10.6.1's lucene/analysis/common/src/java/org/apache/lucene/analysis/wikipedia/WikipediaTokenizerImpl.java
+// (sha256 61ec3e7fb8f93bfe9dc4c49be7683d7960e2354c8c7e85537f1585627623ef3d).
 
 /// This character denotes the end of file.
 ///
@@ -693,7 +693,6 @@ impl WikipediaTokenizerImpl {
                     1 => {
                         self.num_wiki_tokens_seen = 0;
                         self.position_inc = 1;
-                        // Break so we don't hit fall-through warning:
                     }
                     2 => {
                         self.position_inc = 1;
@@ -704,7 +703,6 @@ impl WikipediaTokenizerImpl {
                         self.position_inc = 1;
                         self.current_tok_type = EXTERNAL_LINK_URL;
                         self.yybegin(EXTERNAL_LINK_STATE);
-                        // Break so we don't hit fall-through warning:
                     }
                     4 => {
                         self.position_inc = 1;
@@ -712,7 +710,6 @@ impl WikipediaTokenizerImpl {
                     }
                     5 => {
                         self.position_inc = 1;
-                        // Break so we don't hit fall-through warning:
                     }
                     6 => {
                         self.yybegin(CATEGORY_STATE);
@@ -725,7 +722,6 @@ impl WikipediaTokenizerImpl {
                         return Ok(self.current_tok_type);
                     }
                     8 => {
-                        // Break so we don't hit fall-through warning:
                         // ignore
                     }
                     9 => {
@@ -744,12 +740,10 @@ impl WikipediaTokenizerImpl {
                         self.num_link_toks = 0;
                         self.position_inc = 0;
                         self.yybegin(YYINITIAL);
-                        // Break so we don't hit fall-through warning:
                     }
                     11 => {
                         self.current_tok_type = BOLD;
                         self.yybegin(THREE_SINGLE_QUOTES_STATE);
-                        // Break so we don't hit fall-through warning:
                     }
                     12 => {
                         self.current_tok_type = ITALICS;
@@ -762,7 +756,6 @@ impl WikipediaTokenizerImpl {
                         self.current_tok_type = EXTERNAL_LINK;
                         self.num_wiki_tokens_seen = 0;
                         self.yybegin(EXTERNAL_LINK_STATE);
-                        // Break so we don't hit fall-through warning:
                     }
                     14 => {
                         self.yybegin(STRING);
@@ -779,7 +772,6 @@ impl WikipediaTokenizerImpl {
                         self.current_tok_type = SUB_HEADING;
                         self.num_wiki_tokens_seen = 0;
                         self.yybegin(STRING);
-                        // Break so we don't hit fall-through warning:
                     }
                     17 => {
                         self.yybegin(DOUBLE_BRACE_STATE);
@@ -787,7 +779,6 @@ impl WikipediaTokenizerImpl {
                         return Ok(self.current_tok_type);
                     }
                     18 => {
-                        // Break so we don't hit fall-through warning:
                         // ignore STRING
                     }
                     19 => {
@@ -801,7 +792,6 @@ impl WikipediaTokenizerImpl {
                         self.num_wiki_tokens_seen = 0;
                         self.current_tok_type = EXTERNAL_LINK;
                         self.yybegin(EXTERNAL_LINK_STATE);
-                        // Break so we don't hit fall-through warning:
                     }
                     21 => {
                         self.yybegin(STRING);
@@ -817,58 +807,48 @@ impl WikipediaTokenizerImpl {
                         } else {
                             self.num_balanced = 0;
                         }
-                        // Break so we don't hit fall-through warning:
                     }
                     23 => {
                         self.num_wiki_tokens_seen = 0;
                         self.position_inc = 1;
                         self.yybegin(DOUBLE_EQUALS_STATE);
-                        // Break so we don't hit fall-through warning:
                     }
                     24 => {
                         self.num_wiki_tokens_seen = 0;
                         self.position_inc = 1;
                         self.current_tok_type = INTERNAL_LINK;
                         self.yybegin(INTERNAL_LINK_STATE);
-                        // Break so we don't hit fall-through warning:
                     }
                     25 => {
                         self.num_wiki_tokens_seen = 0;
                         self.position_inc = 1;
                         self.current_tok_type = CITATION;
                         self.yybegin(DOUBLE_BRACE_STATE);
-                        // Break so we don't hit fall-through warning:
                     }
                     26 => {
                         self.yybegin(YYINITIAL);
-                        // Break so we don't hit fall-through warning:
                     }
                     27 => {
                         self.num_link_toks = 0;
                         self.yybegin(YYINITIAL);
-                        // Break so we don't hit fall-through warning:
                     }
                     28 => {
                         self.current_tok_type = INTERNAL_LINK;
                         self.num_wiki_tokens_seen = 0;
                         self.yybegin(INTERNAL_LINK_STATE);
-                        // Break so we don't hit fall-through warning:
                     }
                     29 => {
                         self.current_tok_type = INTERNAL_LINK;
                         self.num_wiki_tokens_seen = 0;
                         self.yybegin(INTERNAL_LINK_STATE);
-                        // Break so we don't hit fall-through warning:
                     }
                     30 => {
                         self.yybegin(YYINITIAL);
-                        // Break so we don't hit fall-through warning:
                     }
                     31 => {
                         self.num_balanced = 0;
                         self.current_tok_type = ALPHANUM;
                         self.yybegin(YYINITIAL);
-                        // Break so we don't hit fall-through warning:
                         // end italics
                     }
                     32 => {
@@ -876,7 +856,6 @@ impl WikipediaTokenizerImpl {
                         self.num_wiki_tokens_seen = 0;
                         self.current_tok_type = INTERNAL_LINK;
                         self.yybegin(INTERNAL_LINK_STATE);
-                        // Break so we don't hit fall-through warning:
                     }
                     33 => {
                         self.position_inc = 1;
@@ -897,20 +876,17 @@ impl WikipediaTokenizerImpl {
                     37 => {
                         self.current_tok_type = BOLD_ITALICS;
                         self.yybegin(FIVE_SINGLE_QUOTES_STATE);
-                        // Break so we don't hit fall-through warning:
                     }
                     38 => {
                         self.num_balanced = 0;
                         self.current_tok_type = ALPHANUM;
                         self.yybegin(YYINITIAL);
-                        // Break so we don't hit fall-through warning:
                         // end bold
                     }
                     39 => {
                         self.num_balanced = 0;
                         self.current_tok_type = ALPHANUM;
                         self.yybegin(YYINITIAL);
-                        // Break so we don't hit fall-through warning:
                         // end sub header
                     }
                     40 => {
@@ -925,7 +901,6 @@ impl WikipediaTokenizerImpl {
                         self.num_balanced = 0;
                         self.current_tok_type = ALPHANUM;
                         self.yybegin(YYINITIAL);
-                        // Break so we don't hit fall-through warning:
                         // end bold italics
                     }
                     43 => {
@@ -939,20 +914,17 @@ impl WikipediaTokenizerImpl {
                         self.position_inc = 1;
                         self.current_tok_type = CATEGORY;
                         self.yybegin(CATEGORY_STATE);
-                        // Break so we don't hit fall-through warning:
                     }
                     45 => {
                         self.current_tok_type = CATEGORY;
                         self.num_wiki_tokens_seen = 0;
                         self.yybegin(CATEGORY_STATE);
-                        // Break so we don't hit fall-through warning:
                     }
                     46 => {
                         self.num_balanced = 0;
                         self.num_wiki_tokens_seen = 0;
                         self.current_tok_type = CATEGORY;
                         self.yybegin(CATEGORY_STATE);
-                        // Break so we don't hit fall-through warning:
                     }
                     47..=92 => {}
                     _ => Self::zz_scan_error(ZZ_NO_MATCH),

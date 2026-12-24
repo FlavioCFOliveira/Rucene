@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.WithNestedTestClass`
-//! (randomized-runner 2.8.1, `src/test/java/.../WithNestedTestClass.java`,
+//! (randomized-runner 2.9.2, `src/test/java/.../WithNestedTestClass.java`,
 //! Apache-2.0): the superclass of the suites that run nested
 //! `RandomizedRunner` suites and check their outcome.
 //!

@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.contracts.TestClassRules`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): `@ClassRule`.
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): `@ClassRule`.
 
 use std::sync::{Arc, LazyLock, Mutex};
 

@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.WriterOutputStream`
-//! (randomizedtesting 2.8.1, `WriterOutputStream.java`).
+//! (randomizedtesting 2.9.2, `WriterOutputStream.java`).
 
 use std::io::{self, Write};
 

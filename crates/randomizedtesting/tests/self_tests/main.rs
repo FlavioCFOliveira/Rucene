@@ -1,4 +1,4 @@
-//! randomizedtesting 2.8.1's own test suite (`randomized-runner/src/test`,
+//! randomizedtesting 2.9.2's own test suite (`randomized-runner/src/test`,
 //! package `com.carrotsearch.randomizedtesting`), ported (task #330) and run
 //! by the ported `RandomizedRunner` through the ported `JUnitCore`
 //! (`harness = false`).

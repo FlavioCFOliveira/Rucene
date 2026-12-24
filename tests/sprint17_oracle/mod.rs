@@ -61,7 +61,9 @@ use std::sync::OnceLock;
 use rucene::util::java_collections::java_string_hash_code;
 use rucene::util::StringHelper;
 
-/// A module whose Lucene 10.5.0 oracle the harness runs.
+use jvm_fixture::{LuceneVersion, DEFAULT_LUCENE};
+
+/// A module whose Lucene oracle the harness runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Module {
     /// `lucene/memory`.
@@ -80,121 +82,14 @@ pub enum Module {
     AnalysisIcu,
 }
 
-/// A jar of the local Maven repository: its path under
-/// `~/.m2/repository` and the SHA-1 Maven Central publishes for it.
-pub struct Jar {
-    /// The path under `~/.m2/repository`.
-    pub path: &'static str,
-    /// The published SHA-1.
-    pub sha1: &'static str,
-}
-
-macro_rules! jar {
-    ($path:literal, $sha1:literal) => {
-        Jar {
-            path: $path,
-            sha1: $sha1,
-        }
-    };
-}
-
-static CORE: Jar = jar!(
-    "org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar",
-    "383deeee9b44ef15daaf7541d57ea5183d52a7b5"
-);
-static CODECS: Jar = jar!(
-    "org/apache/lucene/lucene-codecs/10.5.0/lucene-codecs-10.5.0.jar",
-    "d128c42988203efb7c3a2c7fb8beb788cb578dae"
-);
-static ANALYSIS_COMMON: Jar = jar!(
-    "org/apache/lucene/lucene-analysis-common/10.5.0/lucene-analysis-common-10.5.0.jar",
-    "2b314f57f18f3d9ad855f611f6f391519ac78a8d"
-);
-static QUERIES: Jar = jar!(
-    "org/apache/lucene/lucene-queries/10.5.0/lucene-queries-10.5.0.jar",
-    "c96555ec32a411d860527ea13add388d72a614b2"
-);
-static QUERYPARSER: Jar = jar!(
-    "org/apache/lucene/lucene-queryparser/10.5.0/lucene-queryparser-10.5.0.jar",
-    "dea0c58101825f086127abf5adce13ced0bd0fc2"
-);
-static TEST_FRAMEWORK: Jar = jar!(
-    "org/apache/lucene/lucene-test-framework/10.5.0/lucene-test-framework-10.5.0.jar",
-    "fbca09b1ae940d26b6c3a90befecda40d5f1c3c2"
-);
-static RANDOMIZEDTESTING: Jar = jar!(
-    "com/carrotsearch/randomizedtesting/randomizedtesting-runner/2.8.1/randomizedtesting-runner-2.8.1.jar",
-    "55ffe691e90d31ab916746516654b5701e532d6f"
-);
-static JUNIT: Jar = jar!(
-    "junit/junit/4.13.1/junit-4.13.1.jar",
-    "cdd00374f1fee76b11e2a9d127405aa3f6be5b6a"
-);
-static HAMCREST: Jar = jar!(
-    "org/hamcrest/hamcrest/2.2/hamcrest-2.2.jar",
-    "1820c0968dba3a11a1b30669bb1f01978a91dedc"
-);
-static MEMORY: Jar = jar!(
-    "org/apache/lucene/lucene-memory/10.5.0/lucene-memory-10.5.0.jar",
-    "a18c7a57e054836d2dc7ece7dfe28a9cad61f660"
-);
-static HIGHLIGHTER: Jar = jar!(
-    "org/apache/lucene/lucene-highlighter/10.5.0/lucene-highlighter-10.5.0.jar",
-    "fccffbe10fa6fd84bc884df844eb850ffcc8d51b"
-);
-static FACET: Jar = jar!(
-    "org/apache/lucene/lucene-facet/10.5.0/lucene-facet-10.5.0.jar",
-    "cd4d1febfe5c3afa1d5baf8e2e33425784d0a7a6"
-);
-static SPATIAL3D: Jar = jar!(
-    "org/apache/lucene/lucene-spatial3d/10.5.0/lucene-spatial3d-10.5.0.jar",
-    "e2a6601ca2d16796a068589128787114d15935c3"
-);
-static SPATIAL_EXTRAS: Jar = jar!(
-    "org/apache/lucene/lucene-spatial-extras/10.5.0/lucene-spatial-extras-10.5.0.jar",
-    "900c6d78202cfd96a8e513f2271c972c4af98388"
-);
-static BENCHMARK: Jar = jar!(
-    "org/apache/lucene/lucene-benchmark/10.5.0/lucene-benchmark-10.5.0.jar",
-    "0a04a5a2ea54664dd39b89df6ee25c864bb2599d"
-);
-static ANALYSIS_ICU: Jar = jar!(
-    "org/apache/lucene/lucene-analysis-icu/10.5.0/lucene-analysis-icu-10.5.0.jar",
-    "cb67d073b767ed1d1d24a9b03117ef9bbac5c1aa"
-);
-static SPATIAL4J: Jar = jar!(
-    "org/locationtech/spatial4j/spatial4j/0.8/spatial4j-0.8.jar",
-    "f3ff59c2c540102ae157a1786cb80e82ce9c9f19"
-);
-static S2: Jar = jar!(
-    "io/sgr/s2-geometry-library-java/1.0.0/s2-geometry-library-java-1.0.0.jar",
-    "f95b25589b40b5b0965deb592445073ff3efa299"
-);
-static COMMONS_COMPRESS: Jar = jar!(
-    "org/apache/commons/commons-compress/1.19/commons-compress-1.19.jar",
-    "7e65777fb451ddab6a9c054beb879e521b7eab78"
-);
-static ICU4J: Jar = jar!(
-    "com/ibm/icu/icu4j/77.1/icu4j-77.1.jar",
-    "38693cf0b1d7362a8b726af74dc06026a7c23809"
-);
-static NEKOHTML: Jar = jar!(
-    "net/sourceforge/nekohtml/nekohtml/1.9.17/nekohtml-1.9.17.jar",
-    "39a870b0ea4cb0d2a3015c1ab569d17d83122d55"
-);
-static XERCES: Jar = jar!(
-    "xerces/xercesImpl/2.12.2/xercesImpl-2.12.2.jar",
-    "f051f988aa2c9b4d25d05f95742ab0cc3ed789e2"
-);
-
 /// The test framework and its runtime dependencies (`MockAnalyzer`,
 /// `MockTokenizer`, … for the oracles that mirror a Lucene test).
-static TEST_JARS: [&Jar; 5] = [
-    &TEST_FRAMEWORK,
-    &CODECS,
-    &RANDOMIZEDTESTING,
-    &JUNIT,
-    &HAMCREST,
+const TEST_JARS: [&str; 5] = [
+    "lucene-test-framework",
+    "lucene-codecs",
+    "randomizedtesting-runner",
+    "junit",
+    "hamcrest",
 ];
 
 impl Module {
@@ -222,38 +117,55 @@ impl Module {
         }
     }
 
-    /// The jars of the module's class path: Lucene core, the module and its
-    /// runtime dependencies as its 10.5.0 POM declares them, then the test
+    /// The artifacts of the module's class path: Lucene core, the module and
+    /// its runtime dependencies as its POM declares them, then the test
     /// framework ([`TEST_JARS`]).
-    pub fn jars(self) -> Vec<&'static Jar> {
-        let module: Vec<&'static Jar> = match self {
-            Module::Memory => vec![&CORE, &MEMORY, &ANALYSIS_COMMON],
-            Module::Facet => vec![&CORE, &FACET, &ANALYSIS_COMMON],
+    pub fn jars(self) -> Vec<&'static str> {
+        let module: Vec<&'static str> = match self {
+            Module::Memory => vec!["lucene-core", "lucene-memory", "lucene-analysis-common"],
+            Module::Facet => vec!["lucene-core", "lucene-facet", "lucene-analysis-common"],
             Module::Highlighter => {
-                vec![&CORE, &HIGHLIGHTER, &QUERIES, &MEMORY, &ANALYSIS_COMMON]
+                vec![
+                    "lucene-core",
+                    "lucene-highlighter",
+                    "lucene-queries",
+                    "lucene-memory",
+                    "lucene-analysis-common",
+                ]
             }
-            Module::Spatial3d => vec![&CORE, &SPATIAL3D],
-            Module::SpatialExtras => vec![&CORE, &SPATIAL_EXTRAS, &SPATIAL3D, &SPATIAL4J, &S2],
-            Module::Benchmark => vec![
-                &CORE,
-                &BENCHMARK,
-                &ANALYSIS_COMMON,
-                &FACET,
-                &HIGHLIGHTER,
-                &MEMORY,
-                &QUERIES,
-                &QUERYPARSER,
-                &SPATIAL_EXTRAS,
-                &SPATIAL3D,
-                &SPATIAL4J,
-                &S2,
-                &COMMONS_COMPRESS,
-                &ICU4J,
-                &ANALYSIS_ICU,
-                &NEKOHTML,
-                &XERCES,
+            Module::Spatial3d => vec!["lucene-core", "lucene-spatial3d"],
+            Module::SpatialExtras => vec![
+                "lucene-core",
+                "lucene-spatial-extras",
+                "lucene-spatial3d",
+                "spatial4j",
+                "s2-geometry-library-java",
             ],
-            Module::AnalysisIcu => vec![&CORE, &ANALYSIS_COMMON, &ANALYSIS_ICU, &ICU4J],
+            Module::Benchmark => vec![
+                "lucene-core",
+                "lucene-benchmark",
+                "lucene-analysis-common",
+                "lucene-facet",
+                "lucene-highlighter",
+                "lucene-memory",
+                "lucene-queries",
+                "lucene-queryparser",
+                "lucene-spatial-extras",
+                "lucene-spatial3d",
+                "spatial4j",
+                "s2-geometry-library-java",
+                "commons-compress",
+                "icu4j",
+                "lucene-analysis-icu",
+                "nekohtml",
+                "xercesImpl",
+            ],
+            Module::AnalysisIcu => vec![
+                "lucene-core",
+                "lucene-analysis-common",
+                "lucene-analysis-icu",
+                "icu4j",
+            ],
         };
         module
             .into_iter()
@@ -269,33 +181,46 @@ impl Module {
     }
 }
 
-/// The class path of `module`: each jar of [`Module::jars`] under
-/// `~/.m2/repository`, checked once per process: its SHA-1 must equal both
-/// the pinned value and the `.sha1` file Maven downloaded beside it.
+/// The class path of `module` on [`DEFAULT_LUCENE`].
+///
+/// # Panics
+///
+/// As [`class_path_on`].
+pub fn class_path(module: Module) -> Vec<PathBuf> {
+    class_path_on(DEFAULT_LUCENE, module)
+}
+
+/// The class path of `module` on `lucene`: each jar of [`Module::jars`],
+/// checked once per process: its SHA-1 must equal both the published value
+/// ([`jvm_fixture::published_sha1`]) and the `.sha1` file Maven downloaded
+/// beside it.
 ///
 /// # Panics
 ///
 /// When a jar is missing or its digest differs.
-pub fn class_path(module: Module) -> Vec<PathBuf> {
-    module.jars().into_iter().map(verified).collect()
+pub fn class_path_on(lucene: LuceneVersion, module: Module) -> Vec<PathBuf> {
+    module
+        .jars()
+        .into_iter()
+        .map(|artifact| verified(lucene, artifact))
+        .collect()
 }
 
-fn verified(jar: &'static Jar) -> PathBuf {
-    static CHECKED: OnceLock<std::sync::Mutex<Vec<&'static str>>> = OnceLock::new();
-    let home = std::env::var("HOME").expect("HOME is set");
-    let path = Path::new(&home).join(".m2/repository").join(jar.path);
+fn verified(lucene: LuceneVersion, artifact: &str) -> PathBuf {
+    static CHECKED: OnceLock<std::sync::Mutex<Vec<PathBuf>>> = OnceLock::new();
+    let path = jvm_fixture::jar(lucene, artifact);
     let checked = CHECKED.get_or_init(Default::default);
-    if checked.lock().unwrap().contains(&jar.path) {
+    if checked.lock().unwrap().contains(&path) {
         return path;
     }
-    let bytes = std::fs::read(&path).unwrap_or_else(|e| {
-        panic!(
-            "the oracle jar is required (see crates/rucene-test-framework/README.md): {}: {e}",
-            path.display()
-        )
-    });
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let digest = sha1(&bytes);
-    assert_eq!(digest, jar.sha1, "SHA-1 of {}", path.display());
+    assert_eq!(
+        digest,
+        jvm_fixture::published_sha1(lucene, artifact),
+        "SHA-1 of {}",
+        path.display()
+    );
     let sidecar = path.with_extension("jar.sha1");
     let published =
         std::fs::read_to_string(&sidecar).unwrap_or_else(|e| panic!("{}: {e}", sidecar.display()));
@@ -306,7 +231,7 @@ fn verified(jar: &'static Jar) -> PathBuf {
         "SHA-1 of {} vs its .sha1",
         path.display()
     );
-    checked.lock().unwrap().push(jar.path);
+    checked.lock().unwrap().push(path.clone());
     path
 }
 
@@ -428,14 +353,29 @@ impl Drop for WorkDir {
     }
 }
 
-/// Runs `scenario` of `module`'s oracle with `seed` and `args` and returns
-/// its dump.
+/// Runs `scenario` of `module`'s oracle on [`DEFAULT_LUCENE`] with `seed` and
+/// `args` and returns its dump.
 ///
 /// # Panics
 ///
 /// When the JVM cannot run or the oracle fails.
 pub fn run(module: Module, scenario: &str, seed: i64, args: &[&str]) -> String {
-    run_inner(module, scenario, seed, args, None)
+    run_on(DEFAULT_LUCENE, module, scenario, seed, args)
+}
+
+/// [`run`] on `lucene`.
+///
+/// # Panics
+///
+/// As [`run`].
+pub fn run_on(
+    lucene: LuceneVersion,
+    module: Module,
+    scenario: &str,
+    seed: i64,
+    args: &[&str],
+) -> String {
+    run_inner(lucene, module, scenario, seed, args, None)
 }
 
 /// [`run`] with `input` written to a file of the working directory, whose
@@ -451,10 +391,27 @@ pub fn run_with_input(
     args: &[&str],
     input: &str,
 ) -> String {
-    run_inner(module, scenario, seed, args, Some(input))
+    run_with_input_on(DEFAULT_LUCENE, module, scenario, seed, args, input)
+}
+
+/// [`run_with_input`] on `lucene`.
+///
+/// # Panics
+///
+/// As [`run`].
+pub fn run_with_input_on(
+    lucene: LuceneVersion,
+    module: Module,
+    scenario: &str,
+    seed: i64,
+    args: &[&str],
+    input: &str,
+) -> String {
+    run_inner(lucene, module, scenario, seed, args, Some(input))
 }
 
 fn run_inner(
+    lucene: LuceneVersion,
     module: Module,
     scenario: &str,
     seed: i64,
@@ -462,7 +419,7 @@ fn run_inner(
     input: Option<&str>,
 ) -> String {
     let tests_seed = pin_tests_seed();
-    let class_path = std::env::join_paths(class_path(module)).expect("a class path");
+    let class_path = std::env::join_paths(class_path_on(lucene, module)).expect("a class path");
     let work = WorkDir::new("s17-oracle");
     let input_arg = match input {
         Some(text) => {
@@ -500,7 +457,7 @@ fn run_inner(
         .expect("a JDK is required to run the Lucene oracle");
     assert!(
         output.status.success(),
-        "{}.java {scenario} failed:\n{}",
+        "{}.java {scenario} failed on Lucene {lucene}:\n{}",
         module.program(),
         java_errors(&String::from_utf8_lossy(&output.stderr))
     );

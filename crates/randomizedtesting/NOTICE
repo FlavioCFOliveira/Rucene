@@ -1,7 +1,7 @@
 randomizedtesting (Rust port)
 
-This crate is a Rust port of "randomizedtesting" 2.8.1
-(https://github.com/randomizedtesting/randomizedtesting, tag release/2.8.1,
+This crate is a Rust port of "randomizedtesting" 2.9.2
+(https://github.com/randomizedtesting/randomizedtesting, tag release/2.9.2,
 module randomized-runner, package com.carrotsearch.randomizedtesting),
 Copyright Carrot Search s.c. and the randomizedtesting contributors,
 licensed under the Apache License, Version 2.0

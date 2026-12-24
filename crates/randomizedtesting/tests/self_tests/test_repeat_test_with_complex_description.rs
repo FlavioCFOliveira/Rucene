@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestRepeatTestWithComplexDescription`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): `tests.method`
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): `tests.method`
 //! selects each test by its full name, even with special characters.
 
 use std::sync::{Arc, LazyLock, Mutex};

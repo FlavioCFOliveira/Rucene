@@ -17,6 +17,7 @@
 package org.apache.lucene.index;
 
 import java.io.IOException;
+import java.lang.reflect.Constructor;
 import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
@@ -413,13 +414,34 @@ public final class RuceneToStringContracts {
     PendingSoftDeletes soft = new PendingSoftDeletes("__soft_deletes", info);
     out.accept("PendingSoftDeletes.toString/fresh", soft.toString());
 
-    ReadersAndUpdates rau = new ReadersAndUpdates(Version.LATEST.major, info, new PendingDeletes(info));
+    ReadersAndUpdates rau = readersAndUpdates(info, new PendingDeletes(info));
     out.accept("ReadersAndUpdates.toString/fresh", rau.toString());
 
     ReadersAndUpdates softRau =
-        new ReadersAndUpdates(
-            Version.LATEST.major, info, new PendingSoftDeletes("__soft_deletes", info));
+        readersAndUpdates(info, new PendingSoftDeletes("__soft_deletes", info));
     out.accept("ReadersAndUpdates.toString/soft-deletes", softRau.toString());
+  }
+
+  /**
+   * A {@code ReadersAndUpdates} of any supported Lucene version: since 10.6 its constructor takes the
+   * writer's configuration too.
+   */
+  private static ReadersAndUpdates readersAndUpdates(SegmentCommitInfo info, PendingDeletes deletes) {
+    try {
+      for (Constructor<?> constructor : ReadersAndUpdates.class.getDeclaredConstructors()) {
+        Class<?>[] parameters = constructor.getParameterTypes();
+        if (parameters.length >= 3 && parameters[2] == PendingDeletes.class) {
+          return (ReadersAndUpdates)
+              (parameters.length == 3
+                  ? constructor.newInstance(Version.LATEST.major, info, deletes)
+                  : constructor.newInstance(
+                      Version.LATEST.major, info, deletes, new IndexWriterConfig()));
+        }
+      }
+    } catch (ReflectiveOperationException e) {
+      throw new AssertionError(e);
+    }
+    throw new AssertionError("no ReadersAndUpdates(int, SegmentCommitInfo, PendingDeletes, ...)");
   }
 
   // -------------------------------------------------------------------------

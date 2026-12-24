@@ -1225,8 +1225,16 @@ impl Version {
     pub const LUCENE_10_4_0: Version = Version::new_const(10, 4, 0, 0);
     /// Lucene 10.5.0.
     pub const LUCENE_10_5_0: Version = Version::new_const(10, 5, 0, 0);
+    /// Lucene 10.5.1.
+    pub const LUCENE_10_5_1: Version = Version::new_const(10, 5, 1, 0);
+    /// Lucene 10.5.2.
+    pub const LUCENE_10_5_2: Version = Version::new_const(10, 5, 2, 0);
+    /// Lucene 10.6.0.
+    pub const LUCENE_10_6_0: Version = Version::new_const(10, 6, 0, 0);
+    /// Lucene 10.6.1.
+    pub const LUCENE_10_6_1: Version = Version::new_const(10, 6, 1, 0);
     /// Latest supported version.
-    pub const LATEST: Version = Version::LUCENE_10_5_0;
+    pub const LATEST: Version = Version::LUCENE_10_6_1;
     /// Constant for backwards compatibility.
     pub const LUCENE_CURRENT: Version = Version::LATEST;
     /// Minimal supported major version of an index.

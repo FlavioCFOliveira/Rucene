@@ -1,4 +1,4 @@
-//! Port of `com.carrotsearch.randomizedtesting.generators.RandomPicks` (randomizedtesting 2.8.1).
+//! Port of `com.carrotsearch.randomizedtesting.generators.RandomPicks` (randomizedtesting 2.9.2).
 
 use crate::jdk::exception::illegal_argument;
 use crate::jdk::random::Random;

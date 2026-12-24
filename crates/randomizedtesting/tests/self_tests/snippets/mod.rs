@@ -5,7 +5,7 @@
 //! it): its nested suite runs only nested. [`check`] runs that suite both
 //! ways and compares the outcome with `tests/fixtures/self_tests_snippets.tsv`,
 //! which `tests/fixtures/oracle/.../SnippetsOracle.java` wrote under
-//! randomizedtesting 2.8.1 and JUnit 4.13.1. Seeds are not masked: the
+//! randomizedtesting 2.9.2 and JUnit 4.13.1. Seeds are not masked: the
 //! nested run is seeded (`tests.seed`), so which iterations of `bad` fail is
 //! part of the outcome.
 

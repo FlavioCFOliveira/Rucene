@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.ThreadLeakError`
-//! (randomizedtesting 2.8.1, `ThreadLeakError.java`).
+//! (randomizedtesting 2.9.2, `ThreadLeakError.java`).
 
 use crate::jdk::exception::Throwable;
 

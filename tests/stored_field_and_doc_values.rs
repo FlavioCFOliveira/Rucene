@@ -150,14 +150,7 @@ fn write(root: &Path) {
 }
 
 fn lucene_jar() -> std::path::PathBuf {
-    let jar = Path::new(&std::env::var("HOME").unwrap())
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 /// Runs `StoredDocValuesFixture <args>` and returns its standard output.

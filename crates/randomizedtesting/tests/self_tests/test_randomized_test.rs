@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestRandomizedTest`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): the `RandomizedTest`
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): the `RandomizedTest`
 //! helpers.
 
 use std::sync::Arc;

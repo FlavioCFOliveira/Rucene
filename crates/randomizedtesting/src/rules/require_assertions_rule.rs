@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.rules.RequireAssertionsRule`
-//! (randomizedtesting 2.8.1, `rules/RequireAssertionsRule.java`).
+//! (randomizedtesting 2.9.2, `rules/RequireAssertionsRule.java`).
 
 use std::sync::{Arc, LazyLock};
 

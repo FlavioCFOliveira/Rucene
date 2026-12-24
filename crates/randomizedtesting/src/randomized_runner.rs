@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.RandomizedRunner`
-//! (randomizedtesting 2.8.1, `RandomizedRunner.java`), with its nested
+//! (randomizedtesting 2.9.2, `RandomizedRunner.java`), with its nested
 //! `TestCandidate`, `UncaughtException`, `QueueUncaughtExceptionsHandler`,
 //! `TestMethodExecution`, `SameInstanceProvider` and `NewInstanceProvider`,
 //! and `InstanceProvider` (`InstanceProvider.java`).
@@ -7,23 +7,23 @@
 //! A suite is a declared [`Class`] (see [`crate::jdk::reflect`]); the runner
 //! reads its declaration where Java reflects, and runs it with the hook,
 //! rule, seed, repetition, filtering, grouping, thread-leak and timeout
-//! semantics of randomizedtesting 2.8.1. A test target with `harness =
+//! semantics of randomizedtesting 2.9.2. A test target with `harness =
 //! false` calls [`run_main`] (or [`JUnitCore`](crate::junit::JUnitCore)) from
 //! its `main`.
 //!
 //! **Divergences.**
-//! * `detectContainer()` (`RandomizedRunner.java:427`) inspects the JVM's
-//!   stack for an Eclipse or IDEA
-//!   launcher; a Rust test has no such launcher, so the container is always
+//! * `detectContainer()` (`RandomizedRunner.java:434`) inspects the JVM's
+//!   stack for an Eclipse or IDEA launcher or the JUnit 5 vintage engine; a
+//!   Rust test has no such launcher, so the container is always
 //!   `UNKNOWN`.
 //! * The suite's static initializer is the declared
 //!   [`ClassBuilder::static_init`](crate::jdk::reflect::ClassBuilder::static_init)
-//!   (`Class.forName(name, true, loader)`, `RandomizedRunner.java:631`).
+//!   (`Class.forName(name, true, loader)`, `RandomizedRunner.java:644`).
 //! * A test method's exception arrives as a panic; the runner converts it
 //!   to a [`Throwable`] (see that type) and augments its stack trace with
-//!   the seed frame as Java does (`RandomizedRunner.java:1891`).
+//!   the seed frame as Java does (`RandomizedRunner.java:1913`).
 //! * The security-manager branches (`AccessController`,
-//!   `SecurityException`, e.g. `RandomizedRunner.java:1089`) have no Rust
+//!   `SecurityException`, e.g. `RandomizedRunner.java:1107`) have no Rust
 //!   counterpart and are omitted.
 
 use std::collections::HashMap;
@@ -151,7 +151,7 @@ impl InstanceProvider for NewInstanceProvider {
     /// `constructor.newInstance(args)`. The reflective
     /// `IllegalArgumentException` of an argument count that differs from the
     /// parameter count is wrapped, as Java wraps it
-    /// (`RandomizedRunner.java:1591-1594`); a throwable of the constructor
+    /// (`RandomizedRunner.java:1613-1616`); a throwable of the constructor
     /// body propagates unwrapped (Java's `InvocationTargetException` branch).
     fn new_instance(&self) -> Instance {
         if self.args.len() != self.constructor.parameter_types().len() {
@@ -278,6 +278,9 @@ pub(crate) struct RunnerInner {
     pub(crate) runner_thread_group: Mutex<Option<Arc<ThreadGroup>>>,
     auto_listeners: Mutex<Vec<ListenerRef>>,
     append_seed_parameter: bool,
+    /// Use the `[...]` method suffix for parameterized and reiteration method
+    /// names in test descriptions, by which Gradle and IDEA find the test.
+    use_square_brackets_for_args: bool,
     traces: TraceFormatting,
     container_runner: RunnerContainer,
     pub(crate) handler: Mutex<Option<Arc<QueueUncaughtExceptionsHandler>>>,
@@ -332,45 +335,40 @@ pub(crate) fn is_assumption_violated(t: &Throwable) -> bool {
 }
 
 /// `methodName(description)`: the method name without its parameterized
-/// part (`replaceAll("\\s?\\{.+\\}", "")`).
+/// part (`replaceAll("\\s?((\\{.+})|(\\[.+]))", "")`).
 pub fn method_name(description: &Description) -> String {
     let name = description.method_name().unwrap_or_default();
-    strip_braced(&name)
+    strip_arguments(&name)
 }
 
-/// `replaceAll("\\s?\\{.+\\}", "")`.
-fn strip_braced(s: &str) -> String {
+/// `replaceAll("\\s?((\\{.+})|(\\[.+]))", "")`.
+fn strip_arguments(s: &str) -> String {
     let c: Vec<char> = s.chars().collect();
     let is_space = |ch: char| matches!(ch, ' ' | '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r');
     let is_term = |ch: char| matches!(ch, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
-    // The end of `{.+}` starting at `open`: the last `}` reachable without
-    // crossing a line terminator, at least one character after `open`.
+    // The end of the `{.+}` or `[.+]` starting at `open`: the last closing
+    // bracket of that kind reachable without crossing a line terminator, at
+    // least one character after `open`.
     let close_after = |open: usize| -> Option<usize> {
-        let mut last = None;
-        let mut k = open + 1;
-        while k < c.len() && !is_term(c[k]) {
-            if c[k] == '}' && k > open + 1 {
-                last = Some(k);
-            }
-            k += 1;
-        }
-        last
+        let close = match c.get(open)? {
+            '{' => '}',
+            '[' => ']',
+            _ => return None,
+        };
+        let end = (open + 1..c.len())
+            .find(|&k| is_term(c[k]))
+            .unwrap_or(c.len());
+        (open + 2..end).rev().find(|&k| c[k] == close)
     };
     let mut out = String::new();
     let mut i = 0;
     while i < c.len() {
-        let mut matched = None;
-        if is_space(c[i]) && i + 1 < c.len() && c[i + 1] == '{' {
-            if let Some(end) = close_after(i + 1) {
-                matched = Some(end);
-            }
-        }
-        if matched.is_none() && c[i] == '{' {
-            if let Some(end) = close_after(i) {
-                matched = Some(end);
-            }
-        }
-        match matched {
+        let spaced = if is_space(c[i]) {
+            close_after(i + 1)
+        } else {
+            None
+        };
+        match spaced.or_else(|| close_after(i)) {
             Some(end) => i = end + 1,
             None => {
                 out.push(c[i]);
@@ -521,6 +519,10 @@ impl RandomizedRunner {
     fn construct(test_class: &Arc<Class>) -> RandomizedRunner {
         let append_seed_parameter =
             RandomizedTest::system_property_as_boolean(&SysGlobals::sysprop_append_seed(), false);
+        let use_square_brackets_for_args = RandomizedTest::system_property_as_boolean(
+            &SysGlobals::sysprop_use_square_brackets_for_args(),
+            true,
+        );
         let traces = if RandomizedTest::system_property_as_boolean(
             &SysGlobals::sysprop_stackfiltering(),
             true,
@@ -623,6 +625,7 @@ impl RandomizedRunner {
             runner_thread_group: Mutex::new(None),
             auto_listeners: Mutex::new(Vec::new()),
             append_seed_parameter,
+            use_square_brackets_for_args,
             traces,
             container_runner,
             handler: Mutex::new(None),
@@ -758,7 +761,7 @@ impl RandomizedRunner {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let filtered = apply_filters(&self.inner.suite_class, &candidates, &[filter]);
+        let filtered = self.apply_filters(&candidates, &[filter]);
         let permitted: Vec<Arc<Description>> = filtered
             .iter()
             .map(|c| Arc::clone(&c.description))
@@ -779,6 +782,31 @@ impl RandomizedRunner {
             return Err(Throwable::with_message(NO_TESTS_REMAIN, None));
         }
         Ok(())
+    }
+
+    /// `applyFilters(suiteClass, testCandidates, testFilters)`: a candidate
+    /// runs when every filter accepts its full description or, unless the
+    /// container is `JUNIT5_VINTAGE`, its plain `method(class)` description.
+    fn apply_filters(
+        &self,
+        candidates: &[Arc<TestCandidate>],
+        filters: &[&dyn Filter],
+    ) -> Vec<Arc<TestCandidate>> {
+        candidates
+            .iter()
+            .filter(|c| {
+                filters.iter().all(|f| {
+                    f.should_run(&c.description)
+                        || (self.inner.container_runner != RunnerContainer::JUnit5Vintage
+                            && f.should_run(&Description::create_test_description(
+                                &self.inner.suite_class,
+                                c.method.name(),
+                                Vec::new(),
+                            )))
+                })
+            })
+            .cloned()
+            .collect()
     }
 
     /// `run(notifier)`: runs every test and hook, with the child-VM
@@ -1521,8 +1549,10 @@ impl RandomizedRunner {
                 }
                 let trimmed = crate::jdk::lang::trim(&formatted).to_string();
                 if !trimmed.is_empty() {
-                    formatted = if self.inner.container_runner == RunnerContainer::Idea {
-                        format!(" [{trimmed}]")
+                    formatted = if self.inner.container_runner == RunnerContainer::Idea
+                        || self.inner.use_square_brackets_for_args
+                    {
+                        format!("[{trimmed}]")
                     } else {
                         format!(" {{{trimmed}}}")
                     };
@@ -1882,7 +1912,7 @@ const PARAMETERS_FACTORY_CLASS: &str =
     "interface com.carrotsearch.randomizedtesting.annotations.ParametersFactory";
 
 /// `Iterable.class.isAssignableFrom(returnType)` for a factory method
-/// (`RandomizedRunner.java:1489`), by the erased type's name: the same
+/// (`RandomizedRunner.java:1511`), by the erased type's name: the same
 /// declared-name limit as `Validation.hasReturnType` (see
 /// [`crate::validation`]).
 fn is_iterable(raw_return_type: &str) -> bool {
@@ -1922,30 +1952,6 @@ fn create_default_argument_formatting(constructor: &Constructor) -> String {
         b.push_str("=%s");
     }
     b
-}
-
-/// `applyFilters(suiteClass, testCandidates, testFilters)`: a candidate
-/// runs when every filter accepts its full description or its plain
-/// `method(class)` description.
-fn apply_filters(
-    suite_class: &Arc<Class>,
-    candidates: &[Arc<TestCandidate>],
-    filters: &[&dyn Filter],
-) -> Vec<Arc<TestCandidate>> {
-    candidates
-        .iter()
-        .filter(|c| {
-            filters.iter().all(|f| {
-                f.should_run(&c.description)
-                    || f.should_run(&Description::create_test_description(
-                        suite_class,
-                        c.method.name(),
-                        Vec::new(),
-                    ))
-            })
-        })
-        .cloned()
-        .collect()
 }
 
 /// `prune(suite, permitted)`: a copy of the tree with only the permitted
@@ -2008,7 +2014,7 @@ fn wrap_expected_exceptions(s: Statement, c: &TestCandidate) -> Statement {
 
 /// `withCloseContextResources(s, scope)`: closes the context's resources
 /// of `scope` after `s`, any throwable of `close()` (`catch (Throwable t)`,
-/// `RandomizedRunner.java:791-801`: the `IOException` it returns, or a
+/// `RandomizedRunner.java:804-814`: the `IOException` it returns, or a
 /// panic such as an `AssertionError`) becoming a `ResourceDisposalError`.
 fn with_close_context_resources(s: Statement, scope: LifecycleScope) -> Statement {
     StatementAdapter::new(s)

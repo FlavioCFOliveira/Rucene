@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.Rants`
-//! (randomizedtesting 2.8.1, `Rants.java`): the documented complaints about
+//! (randomizedtesting 2.9.2, `Rants.java`): the documented complaints about
 //! JUnit that explain some of the runner's choices.
 
 /// `Rants.RantType`.

@@ -144,12 +144,9 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// A Lucene 10.5.0 jar of the local Maven repository.
+/// The jar of `artifact` in the default oracle version.
 fn lucene_jar(artifact: &str) -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME");
-    Path::new(&home).join(format!(
-        ".m2/repository/org/apache/lucene/{artifact}/10.5.0/{artifact}-10.5.0.jar"
-    ))
+    analysis_oracle::jvm_fixture::jar(analysis_oracle::jvm_fixture::DEFAULT_LUCENE, artifact)
 }
 
 /// The fixture directory of the Java oracles.

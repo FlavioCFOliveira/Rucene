@@ -13,7 +13,7 @@
   <name>Rucene Java Codec Harness</name>
   <description>
     Reference index generator for Rucene portability tests.
-    Uses Apache Lucene Core 10.5.0 to write deterministic indexes that are
+    Uses Apache Lucene Core to write deterministic indexes that are
     compared byte-for-byte with indexes produced by the Rust port.
   </description>
 
@@ -21,6 +21,8 @@
     <maven.compiler.source>21</maven.compiler.source>
     <maven.compiler.target>21</maven.compiler.target>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <!-- The default oracle version (DEFAULT_LUCENE of tests/jvm_fixture/mod.rs);
+         override with -Dlucene.version=... -->
     <lucene.version>10.5.0</lucene.version>
     <!-- Default entry point; override with -Dexec.mainClass=... -->
     <exec.mainClass>org.apache.lucene.rucene.codec.CodecIndexWriter</exec.mainClass>
@@ -50,6 +52,8 @@
   </dependencies>
 
   <build>
+    <!-- One build directory per Lucene version, so that two never share classes. -->
+    <directory>${project.basedir}/target/lucene-${lucene.version}</directory>
     <plugins>
       <plugin>
         <groupId>org.codehaus.mojo</groupId>

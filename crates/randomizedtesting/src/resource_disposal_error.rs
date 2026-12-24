@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.ResourceDisposalError`
-//! (randomizedtesting 2.8.1, `ResourceDisposalError.java`).
+//! (randomizedtesting 2.9.2, `ResourceDisposalError.java`).
 
 use std::backtrace::Backtrace;
 use std::error::Error;

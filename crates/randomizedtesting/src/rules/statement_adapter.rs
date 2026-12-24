@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.rules.StatementAdapter`
-//! (randomizedtesting 2.8.1, `rules/StatementAdapter.java`).
+//! (randomizedtesting 2.9.2, `rules/StatementAdapter.java`).
 
 use std::sync::Arc;
 

@@ -258,9 +258,7 @@ impl rucene::index::merge_policy::MergePolicy for AskingPolicy {
 /// What a merge of each segment would reclaim, as `SoftDeletesToMergeFixture`
 /// prints it the last time its policy is asked.
 fn lucene_num_deletes_to_merge() -> Vec<(String, i32)> {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = std::path::Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
+    let jar = jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/rucene/codec/\
          SoftDeletesToMergeFixture.java",

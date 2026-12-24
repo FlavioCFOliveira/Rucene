@@ -1655,33 +1655,14 @@ pub fn assert_same_lines(what: &str, actual: &[String], expected: &[String]) {
     assert_eq!(actual.len(), expected.len(), "{what}: line count");
 }
 
-/// `lucene-test-framework` 10.5.0 and the jars its service providers load
+/// `lucene-test-framework` and the artifacts its service providers load
 /// (`AssertingCodec` needs randomizedtesting and JUnit), as `extra_jars`.
-pub const TEST_FRAMEWORK_JARS: &[&str] = &[
-    "org/apache/lucene/lucene-test-framework/10.5.0/lucene-test-framework-10.5.0.jar",
-    "com/carrotsearch/randomizedtesting/randomizedtesting-runner/2.8.1/randomizedtesting-runner-2.8.1.jar",
-    "junit/junit/4.13.1/junit-4.13.1.jar",
-];
+pub const TEST_FRAMEWORK_JARS: &[&str] =
+    &["lucene-test-framework", "randomizedtesting-runner", "junit"];
 
-/// A jar of the local Maven repository (`~/.m2/repository/<path>`).
-pub fn m2_jar(path: &str) -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home).join(".m2/repository").join(path);
-    assert!(jar.is_file(), "the jar is required: {}", jar.display());
-    jar
-}
-
+/// The jar of `artifact` in the default oracle version.
 pub fn lucene_jar(artifact: &str) -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home).join(format!(
-        ".m2/repository/org/apache/lucene/{artifact}/10.5.0/{artifact}-10.5.0.jar"
-    ));
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, artifact)
 }
 
 // ---------------------------------------------------------------------------
@@ -2134,9 +2115,8 @@ pub struct FormatOracle {
     pub extensions: &'static [&'static str],
     /// The codec of the corpus.
     pub codec: fn() -> Arc<dyn Codec>,
-    /// The extra jars `SimpleTextReadOracle.java` needs to resolve the
-    /// format, beyond `lucene-core` and `lucene-codecs`: paths under the
-    /// local Maven repository.
+    /// The extra artifacts `SimpleTextReadOracle.java` needs to resolve the
+    /// format, beyond `lucene-core` and `lucene-codecs`.
     pub extra_jars: &'static [&'static str],
     /// Whether the dump's `live` lines meet the core defect of
     /// [`assert_same_lines_but_live`].
@@ -2383,7 +2363,7 @@ impl FormatOracle {
              SimpleTextReadOracle.java",
         );
         let mut jars = vec![lucene_jar("lucene-core"), lucene_jar("lucene-codecs")];
-        jars.extend(self.extra_jars.iter().map(|a| m2_jar(a)));
+        jars.extend(self.extra_jars.iter().map(|a| lucene_jar(a)));
         let classpath = jars
             .iter()
             .map(|j| j.display().to_string())

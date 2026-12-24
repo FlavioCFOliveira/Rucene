@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.contracts.TestBeforeAfterMethodOrder`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): hook and rule order in
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): hook and rule order in
 //! class hierarchies.
 //!
 //! `checkOrder` compares the order of a nested run (JUnit's runner in Java,

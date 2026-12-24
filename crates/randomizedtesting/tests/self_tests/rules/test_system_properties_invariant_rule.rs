@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.rules.TestSystemPropertiesInvariantRule`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0).
+//! (randomized-runner 2.9.2 test sources, Apache-2.0).
 //!
 //! **Divergence.** `NonStringProperties` puts a non-`String` value into
 //! `System.getProperties()` (`TestSystemPropertiesInvariantRule.java:79`),

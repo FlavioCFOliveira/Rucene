@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.Rethrow`
-//! (randomizedtesting 2.8.1, `Rethrow.java`).
+//! (randomizedtesting 2.9.2, `Rethrow.java`).
 
 use std::any::Any;
 

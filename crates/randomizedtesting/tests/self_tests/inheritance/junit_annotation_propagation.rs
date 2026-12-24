@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.inheritance.JUnitAnnotationPropagation`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0).
+//! (randomized-runner 2.9.2 test sources, Apache-2.0).
 //!
 //! **Divergence.** The test compares the order JUnit's
 //! `BlockJUnit4ClassRunner` runs the hooks and tests of `Sub` in (through

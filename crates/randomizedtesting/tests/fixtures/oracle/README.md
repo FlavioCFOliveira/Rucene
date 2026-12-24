@@ -1,13 +1,23 @@
 # randomizedtesting oracle harness
 
-Java programs that run randomizedtesting 2.8.1 and JDK 25 on fixed inputs and
+Java programs that run randomizedtesting and JDK 25 on fixed inputs and
 write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
 
-* **Rebuild everything:** `./regenerate.sh` (JDK 25; jars from `~/.m2` or
-  `$M2_REPO`: randomizedtesting-runner 2.8.1, junit 4.13.1,
-  hamcrest-core 1.3). It compiles every `src/**/*.java`, runs each class in
-  `oracles.txt` with the output directory as its argument, copies the
-  `*.tsv` files to `tests/fixtures/` and the JDK data lists to `src/jdk/data/`.
+* **Rebuild:** `./regenerate.sh [LUCENE_VERSION] [ORACLE...]` (JDK 25; jars
+  from `~/.m2` or `$M2_REPO`; checkouts of both projects at the release tags of
+  the version, in `$LUCENE_SRC` and `$RANDOMIZEDTESTING_SRC`: the header of the
+  script lists them all, and a missing one is an error). The version is one of
+  `tests/jvm_fixture/mod.rs`, which gives the randomizedtesting version that
+  goes with it and the default. It compiles every `src/**/*.java`, runs each
+  class in `oracles.txt` (or only the named ones) with the output directory as
+  its argument, copies the `*.tsv` files to `tests/fixtures/` and the JDK data
+  lists to `src/jdk/data/`.
+* **Versions of the committed fixtures:** `runner_traces.tsv`,
+  `runner_traces_asserts.tsv`, `runner_parts.tsv`, `self_tests.tsv` and
+  `self_tests_snippets.tsv` come from randomizedtesting 2.9.2, the version the
+  crate ports (`./regenerate.sh 10.6.1 RunnerOracle RunnerPartsOracle
+  SelfTestsOracle SnippetsOracle`); every other fixture comes from Lucene
+  10.5.0 and randomizedtesting 2.8.1, the default (rmp #782 moves them).
 * **Format:** tab-separated rows, `#` comment lines. A sequence of values is
   `OracleSupport.Rec`: an FNV-1a 64-bit digest over the little-endian bytes
   of each value (`int`/`long` as is, `float`/`double` by raw bits, `boolean`
@@ -22,7 +32,7 @@ write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
   into the directory it receives, list it in `oracles.txt`, and add the Rust
   test module that reads the new files.
 * **Lucene oracles:** the classes under `src/org/apache/lucene/` drive
-  Lucene 10.5.0 (`lucene-core`, `lucene-codecs`, `lucene-test-framework`, on
+  Lucene (`lucene-core`, `lucene-codecs`, `lucene-test-framework`, on
   Hamcrest 2.2) for the other crates of the workspace. Each writes its files
   into `<out>/<crate>/`; `regenerate.sh` copies the `*.tsv` files to
   `crates/<crate>/tests/fixtures/` and the JDK data lists to
@@ -394,9 +404,7 @@ write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
   sorted listener events (`S` started, `F` failure with the exception class
   and the first line of its message, `A` assumption failure with its message,
   `I` ignored; method `null` for a suite-level event). `regenerate.sh`
-  compiles those classes from `$LUCENE_SRC` (a checkout of tag
-  `releases/lucene/10.5.0`); without it the oracle writes nothing and the
-  committed fixture stays. The Rust side is `assert_framework_outcomes` in
+  compiles those classes from `$LUCENE_SRC`. The Rust side is `assert_framework_outcomes` in
   `crates/rucene-test-framework/tests/oracle_support/mod.rs`, called by
   `lucene_util_tests.rs`, `lucene_index_tests.rs`, `lucene_search_tests.rs`,
   `lucene_search_explanation_tests.rs`, `lucene_store_tests.rs` and

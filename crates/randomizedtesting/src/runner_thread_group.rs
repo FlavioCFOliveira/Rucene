@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.RunnerThreadGroup`
-//! (randomizedtesting 2.8.1, `RunnerThreadGroup.java`).
+//! (randomizedtesting 2.9.2, `RunnerThreadGroup.java`).
 
 use std::sync::Arc;
 

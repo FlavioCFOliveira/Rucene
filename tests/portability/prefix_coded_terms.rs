@@ -247,7 +247,7 @@ fn decoded_terms_and_ram_bytes_used_match_lucene() {
         assert_eq!(
             ours.ram_bytes_used,
             java.ram_bytes_used,
-            "case {index} ({} terms) costs {} here and {} in lucene-core-10.5.0",
+            "case {index} ({} terms) costs {} here and {} in Lucene",
             case.len(),
             ours.ram_bytes_used,
             java.ram_bytes_used

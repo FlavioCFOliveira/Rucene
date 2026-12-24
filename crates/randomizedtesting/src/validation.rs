@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.Validation`
-//! (randomizedtesting 2.8.1, `Validation.java`).
+//! (randomizedtesting 2.9.2, `Validation.java`).
 
 use crate::jdk::exception::runtime;
 use crate::jdk::reflect::{modifier, Class, Method};

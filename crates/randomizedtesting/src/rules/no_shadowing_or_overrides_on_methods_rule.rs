@@ -1,6 +1,6 @@
 //! Port of `com.carrotsearch.randomizedtesting.rules.NoShadowingOrOverridesOnMethodsRule`,
 //! `NoClassHooksShadowingRule` and `NoInstanceHooksOverridesRule`
-//! (randomizedtesting 2.8.1).
+//! (randomizedtesting 2.9.2).
 
 use std::sync::Arc;
 
