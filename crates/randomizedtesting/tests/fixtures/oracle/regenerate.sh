@@ -72,7 +72,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mapfile -t sources < <(find "$here/src" -name '*.java' | sort)
 java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -cp "$lucene_cp" -d "$work/classes" "${sources[@]}"
-# The shadow ConcurrentMergeScheduler (Lucene 10.5.0's, with the merge delay of
+# The shadow ConcurrentMergeScheduler (Lucene 10.6.1's, with the merge delay of
 # BaseFormatSuitesOracle.MERGE_DELAYS_MS), on BaseFormatSuitesOracle's class path alone.
 mapfile -t shadow < <(find "$here/shadow" -name '*.java' | sort)
 java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -cp "$lucene_cp" -d "$work/shadow" "${shadow[@]}"

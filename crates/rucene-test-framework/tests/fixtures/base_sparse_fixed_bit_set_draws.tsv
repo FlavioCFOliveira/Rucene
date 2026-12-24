@@ -1,4 +1,4 @@
-# seed	method	kind	value (BaseSuitesDrawsOracle, Lucene 10.5.0, JDK 25): TestSparseFixedBitSetDraws, next random().nextLong() after each test and the class
+# seed	method	kind	value (BaseSuitesDrawsOracle, Lucene 10.6.1, JDK 25): TestSparseFixedBitSetDraws, next random().nextLong() after each test and the class
 DEADBEEF	#class	next	7711141835329337548
 DEADBEEF	#counts	run=12 fail=0 assume=0	-
 DEADBEEF	testCardinality	next	9006943382677449927

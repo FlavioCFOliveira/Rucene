@@ -161,7 +161,9 @@ public class BaseFormatSuitesOracle {
     }
     try (PrintWriter w = new PrintWriter(file, "UTF-8")) {
       w.println(
-          "# seed\tmethod\tkind\tvalue (BaseFormatSuitesOracle, Lucene 10.5.0, JDK 25): "
+          "# seed\tmethod\tkind\tvalue (BaseFormatSuitesOracle, Lucene "
+              + org.apache.lucene.util.Version.LATEST
+              + ", JDK 25): "
               + name
               + ", next random().nextLong() after each test and the class");
       if (sweep) {

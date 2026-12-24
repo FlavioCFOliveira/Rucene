@@ -12,12 +12,11 @@ write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
   class in `oracles.txt` (or only the named ones) with the output directory as
   its argument, copies the `*.tsv` files to `tests/fixtures/` and the JDK data
   lists to `src/jdk/data/`.
-* **Versions of the committed fixtures:** `runner_traces.tsv`,
-  `runner_traces_asserts.tsv`, `runner_parts.tsv`, `self_tests.tsv` and
-  `self_tests_snippets.tsv` come from randomizedtesting 2.9.2, the version the
-  crate ports (`./regenerate.sh 10.6.1 RunnerOracle RunnerPartsOracle
-  SelfTestsOracle SnippetsOracle`); every other fixture comes from Lucene
-  10.5.0 and randomizedtesting 2.8.1, the default (rmp #782 moves them).
+* **Versions of the committed fixtures:** Lucene 10.6.1 and randomizedtesting
+  2.9.2 (`./regenerate.sh 10.6.1`), except `../time_zone_hours.tsv`, which
+  follows the tzdata release of the JDK that wrote it and matches the tables of
+  `src/jdk/data/` (2026e). A file whose new output differs only in identity hash
+  codes, thread ids or set order was left as it was.
 * **Format:** tab-separated rows, `#` comment lines. A sequence of values is
   `OracleSupport.Rec`: an FNV-1a 64-bit digest over the little-endian bytes
   of each value (`int`/`long` as is, `float`/`double` by raw bits, `boolean`
@@ -111,7 +110,7 @@ write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
 * **Merge-timing alternatives (`base_doc_values_draws.tsv`):** a background
   `ConcurrentMergeScheduler` merge races `getReader()` in Lucene itself, so
   some draws depend on merge timing. `shadow/` holds a copy of Lucene
-  10.5.0's `ConcurrentMergeScheduler` whose `doMerge` first waits
+  10.6.1's `ConcurrentMergeScheduler` whose `doMerge` first waits
   `rucene.oracle.mergeDelayMs` milliseconds when that system property is
   positive (unset, it is Lucene's class); `regenerate.sh` compiles it apart
   and puts it on `BaseFormatSuitesOracle`'s class path alone. After the

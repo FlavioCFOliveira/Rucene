@@ -12,7 +12,7 @@ import org.junit.runner.notification.Failure;
 import org.junit.runner.notification.RunListener;
 
 /**
- * The oracle of rmp #359 (part 2): runs Lucene 10.5.0's own test classes of {@code
+ * The oracle of rmp #359 (part 2): runs Lucene's own test classes of {@code
  * lucene/test-framework/src/test} (compiled by {@code regenerate.sh} from {@code $LUCENE_SRC}) with
  * {@code JUnitCore} and records what each test did, for the suites of {@code
  * crates/rucene-test-framework/tests/} that port them. Writes {@code
@@ -78,7 +78,10 @@ public class FrameworkTestsOracle {
     File out = new File(args[0], "rucene-test-framework");
     out.mkdirs();
     try (PrintWriter w = new PrintWriter(new File(out, "framework_tests.tsv"), "UTF-8")) {
-      w.println("# class\tmethod\tevent\tdetail (FrameworkTestsOracle, Lucene 10.5.0, JDK 25)");
+      w.println(
+          "# class\tmethod\tevent\tdetail (FrameworkTestsOracle, Lucene "
+              + org.apache.lucene.util.Version.LATEST
+              + ", JDK 25)");
       for (Class<?> c : classes) {
         List<String> events = Collections.synchronizedList(new ArrayList<>());
         JUnitCore core = new JUnitCore();

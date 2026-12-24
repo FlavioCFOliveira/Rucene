@@ -1,4 +1,4 @@
-# seed	method	kind	value (BaseSuitesDrawsOracle, Lucene 10.5.0, JDK 25): TestDirectorySuiteDraws, next random().nextLong() after each test and the class
+# seed	method	kind	value (BaseSuitesDrawsOracle, Lucene 10.6.1, JDK 25): TestDirectorySuiteDraws, next random().nextLong() after each test and the class
 DEADBEEF	#class	next	-3528907631082003668
 DEADBEEF	#counts	run=57 fail=0 assume=2	-
 DEADBEEF	testAlignedFloats	next	-4480243073620285195

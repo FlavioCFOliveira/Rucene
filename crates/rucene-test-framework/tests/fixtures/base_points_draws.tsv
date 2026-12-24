@@ -1,73 +1,77 @@
-# seed	method	kind	value (BaseFormatSuitesOracle, Lucene 10.5.0, JDK 25): TestPointsSuiteDraws, next random().nextLong() after each test and the class
+# seed	method	kind	value (BaseFormatSuitesOracle, Lucene 10.6.1, JDK 25): TestPointsSuiteDraws, next random().nextLong() after each test and the class
+# property	os.arch	amd64
+# property	os.version	7.0.0-48-generic
+# property	java.vendor	Ubuntu
+# property	java.runtime.version	25.0.5.1+2-1-26.04.1-Ubuntu
 DEADBEEF	#class	next	31779356704664825
 DEADBEEF	#counts	run=21 fail=0 assume=2	-
-DEADBEEF	testAddIndexes	next	-7822869509655501606
-DEADBEEF	testAllEqual	next	5345279382422167868
-DEADBEEF	testAllPointDocsDeletedInSegment	next	-674800749354526653
-DEADBEEF	testBasic	next	3178081699487709509
-DEADBEEF	testBigIntNDims	next	-6807702880744920157
+DEADBEEF	testAddIndexes	next	-2061612746726890436
+DEADBEEF	testAllEqual	next	-7815966452989788379
+DEADBEEF	testAllPointDocsDeletedInSegment	next	-8494235878719662157
+DEADBEEF	testBasic	next	343695072830240082
+DEADBEEF	testBigIntNDims	next	1852727101415848395
 DEADBEEF	testCheckIntegrityReadsAllBytes	next	6678308133114299650
 DEADBEEF	testDocCountEdgeCases	next	-3409451773747389762
-DEADBEEF	testMerge	next	-1864088456795208485
+DEADBEEF	testMerge	next	-370593141925971774
 DEADBEEF	testMergeMissing	next	4784702897178789571
 DEADBEEF	testMergeStability	A	merge is not stable
 DEADBEEF	testMergeStability	next	6026678469593314916
-DEADBEEF	testMismatchedFields	next	7549669152846099231
+DEADBEEF	testMismatchedFields	next	2304643781495347325
 DEADBEEF	testMultiClose	next	939768549329737948
-DEADBEEF	testMultiValued	next	2018196782136502296
-DEADBEEF	testOneDimEqual	next	1055080871229655269
-DEADBEEF	testOneDimTwoValues	next	-3174245598683110303
-DEADBEEF	testRandomBinaryBig	A	'nightly' test group is disabled (@org.apache.lucene.tests.util.LuceneTestCase.Nightly())
-DEADBEEF	testRandomBinaryMedium	next	-4918913747156464144
-DEADBEEF	testRandomBinaryTiny	next	189408208065710463
+DEADBEEF	testMultiValued	next	6205250813790546302
+DEADBEEF	testOneDimEqual	next	-2004131763500886118
+DEADBEEF	testOneDimTwoValues	next	1043254789494569012
+DEADBEEF	testRandomBinaryBig	A	'nightly' test group is not enabled (annotation: @org.apache.lucene.tests.util.LuceneTestCase.Nightly(), sys property: tests.nightly)
+DEADBEEF	testRandomBinaryMedium	next	-7396924856525975133
+DEADBEEF	testRandomBinaryTiny	next	2090864195416902859
 DEADBEEF	testRandomDocCount	next	-5697997622566523475
-DEADBEEF	testRandomExceptions	next	2156830069469578749
-DEADBEEF	testWithExceptions	next	5630438714473960751
+DEADBEEF	testRandomExceptions	next	7718393160006543537
+DEADBEEF	testWithExceptions	next	8550281157764077704
 1	#class	next	4309819665965801053
 1	#counts	run=21 fail=0 assume=2	-
-1	testAddIndexes	next	6103080666383548072
+1	testAddIndexes	next	6619741510240756903
 1	testAllEqual	next	-2783600967691585465
-1	testAllPointDocsDeletedInSegment	next	5443670679004422084
-1	testBasic	next	-6489179818977205461
-1	testBigIntNDims	next	5585451724047296831
+1	testAllPointDocsDeletedInSegment	next	-1680992236431571943
+1	testBasic	next	8409938118701701506
+1	testBigIntNDims	next	1621230102353342268
 1	testCheckIntegrityReadsAllBytes	next	5112311603848178413
 1	testDocCountEdgeCases	next	-7773365577288302171
-1	testMerge	next	-1357383626000454970
-1	testMergeMissing	next	6201864383449781711
+1	testMerge	next	-6609857491739232155
+1	testMergeMissing	next	193244950552175799
 1	testMergeStability	A	merge is not stable
 1	testMergeStability	next	-7192816207580791821
-1	testMismatchedFields	next	8218330013273692336
+1	testMismatchedFields	next	-4558360196093069819
 1	testMultiClose	next	5023695660192295173
-1	testMultiValued	next	1168140569977145927
-1	testOneDimEqual	next	6295263095127090354
-1	testOneDimTwoValues	next	4900515803917084923
-1	testRandomBinaryBig	A	'nightly' test group is disabled (@org.apache.lucene.tests.util.LuceneTestCase.Nightly())
-1	testRandomBinaryMedium	next	-5029226170721268239
+1	testMultiValued	next	-1662687700512919227
+1	testOneDimEqual	next	7732150700523430911
+1	testOneDimTwoValues	next	2009608572566644811
+1	testRandomBinaryBig	A	'nightly' test group is not enabled (annotation: @org.apache.lucene.tests.util.LuceneTestCase.Nightly(), sys property: tests.nightly)
+1	testRandomBinaryMedium	next	6689258292694037939
 1	testRandomBinaryTiny	next	-2894022920169615794
 1	testRandomDocCount	next	3024362789737308943
-1	testRandomExceptions	next	-9189812308474268294
+1	testRandomExceptions	next	-458225092597881080
 1	testWithExceptions	next	-371933883679809505
 C0FFEE	#class	next	-5626094191534047964
 C0FFEE	#counts	run=21 fail=0 assume=2	-
-C0FFEE	testAddIndexes	next	-1085593311180151842
-C0FFEE	testAllEqual	next	-4375963519728392407
-C0FFEE	testAllPointDocsDeletedInSegment	next	-1417364616652675653
-C0FFEE	testBasic	next	-8588023771982826010
-C0FFEE	testBigIntNDims	next	8340800683841331975
+C0FFEE	testAddIndexes	next	3844257084521411749
+C0FFEE	testAllEqual	next	-2556608361423093587
+C0FFEE	testAllPointDocsDeletedInSegment	next	5890613370142066202
+C0FFEE	testBasic	next	4015203947902265925
+C0FFEE	testBigIntNDims	next	-1074571830537376072
 C0FFEE	testCheckIntegrityReadsAllBytes	next	9072129124134391017
 C0FFEE	testDocCountEdgeCases	next	9212343768202090292
-C0FFEE	testMerge	next	-1776112610169017012
-C0FFEE	testMergeMissing	next	-3513652956214805782
+C0FFEE	testMerge	next	-6257607032862861801
+C0FFEE	testMergeMissing	next	4041164485199933757
 C0FFEE	testMergeStability	A	merge is not stable
 C0FFEE	testMergeStability	next	4691409957106869562
-C0FFEE	testMismatchedFields	next	3844639056127627413
+C0FFEE	testMismatchedFields	next	-7050887958100255197
 C0FFEE	testMultiClose	next	39453275133403513
-C0FFEE	testMultiValued	next	4837206349601160737
-C0FFEE	testOneDimEqual	next	348262471710326377
-C0FFEE	testOneDimTwoValues	next	-5243467423645920710
-C0FFEE	testRandomBinaryBig	A	'nightly' test group is disabled (@org.apache.lucene.tests.util.LuceneTestCase.Nightly())
-C0FFEE	testRandomBinaryMedium	next	-2794738395700957550
+C0FFEE	testMultiValued	next	746653423006409553
+C0FFEE	testOneDimEqual	next	5877662353738601111
+C0FFEE	testOneDimTwoValues	next	6129880839795348452
+C0FFEE	testRandomBinaryBig	A	'nightly' test group is not enabled (annotation: @org.apache.lucene.tests.util.LuceneTestCase.Nightly(), sys property: tests.nightly)
+C0FFEE	testRandomBinaryMedium	next	5945203406931717143
 C0FFEE	testRandomBinaryTiny	next	4355571155046989842
 C0FFEE	testRandomDocCount	next	-6247840593270753150
-C0FFEE	testRandomExceptions	next	8856027206418972011
-C0FFEE	testWithExceptions	next	6425570988594228221
+C0FFEE	testRandomExceptions	next	8130907237206968281
+C0FFEE	testWithExceptions	next	-7636302398906444639

@@ -19,9 +19,9 @@
 //! rmp #446) against Lucene 10.5.0.
 //!
 //! * Every one of the 43 data files of `lucene/analysis/common/src/resources`
-//!   (outside `META-INF/services`) is embedded with the SHA-1 of the 10.5.0
+//!   (outside `META-INF/services`) is embedded with the SHA-1 of the 10.6.1
 //!   original ([`LUCENE_SHA1`], the census list of the sprint, checked against
-//!   `releases/lucene/10.5.0`), and no other file is.
+//!   `releases/lucene/10.6.1`), and no other file is.
 //! * Names resolve as Java's class loader resolves them, and a missing one
 //!   fails as Java fails (observed on JDK 25 with `lucene-analysis-common`
 //!   10.5.0 on the class path): `Class.getResourceAsStream` relative to the

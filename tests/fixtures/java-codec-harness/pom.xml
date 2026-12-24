@@ -23,7 +23,7 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <!-- The default oracle version (DEFAULT_LUCENE of tests/jvm_fixture/mod.rs);
          override with -Dlucene.version=... -->
-    <lucene.version>10.5.0</lucene.version>
+    <lucene.version>10.6.1</lucene.version>
     <!-- Default entry point; override with -Dexec.mainClass=... -->
     <exec.mainClass>org.apache.lucene.rucene.codec.CodecIndexWriter</exec.mainClass>
   </properties>

@@ -375,7 +375,7 @@ public final class SealBytesFixture {
   private static void writeMultiDiagnosticSegmentInfo(FSDirectory dir) throws IOException {
     Map<String, String> diagnostics = new HashMap<>();
     diagnostics.put("source", "flush");
-    diagnostics.put("lucene.version", "10.5.0");
+    diagnostics.put("lucene.version", "10.6.1");
     diagnostics.put("os", "Linux");
     diagnostics.put("os.arch", "amd64");
     diagnostics.put("os.version", "6.8.0");

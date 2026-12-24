@@ -1,4 +1,4 @@
-# class	method	event	detail (FrameworkTestsOracle, Lucene 10.5.0, JDK 25)
+# class	method	event	detail (FrameworkTestsOracle, Lucene 10.6.1, JDK 25)
 org.apache.lucene.tests.util.TestMaxFailuresRule	#counts	run=2 fail=0 ignore=0 assume=0	-
 org.apache.lucene.tests.util.TestMaxFailuresRule	testMaxFailures	S	-
 org.apache.lucene.tests.util.TestMaxFailuresRule	testZombieThreadFailures	S	-
@@ -19,13 +19,13 @@ org.apache.lucene.tests.util.TestFailIfUnreferencedFiles	#counts	run=1 fail=0 ig
 org.apache.lucene.tests.util.TestFailIfUnreferencedFiles	testFailIfUnreferencedFiles	S	-
 org.apache.lucene.tests.util.TestFloatingPointUlpEquality	#counts	run=0 fail=0 ignore=0 assume=0	-
 org.apache.lucene.tests.util.TestGroupFiltering	#counts	run=4 fail=0 ignore=0 assume=4	-
-org.apache.lucene.tests.util.TestGroupFiltering	testBar	A	'bar' test group is disabled (@org.apache.lucene.tests.util.TestGroupFiltering.Bar())
+org.apache.lucene.tests.util.TestGroupFiltering	testBar	A	'bar' test group is not enabled (annotation: @org.apache.lucene.tests.util.TestGroupFiltering.Bar(), sys property: tests.bar)
 org.apache.lucene.tests.util.TestGroupFiltering	testBar	S	-
-org.apache.lucene.tests.util.TestGroupFiltering	testFoo	A	'foo' test group is disabled (@org.apache.lucene.tests.util.TestGroupFiltering.Foo())
+org.apache.lucene.tests.util.TestGroupFiltering	testFoo	A	'foo' test group is not enabled (annotation: @org.apache.lucene.tests.util.TestGroupFiltering.Foo(), sys property: tests.foo)
 org.apache.lucene.tests.util.TestGroupFiltering	testFoo	S	-
-org.apache.lucene.tests.util.TestGroupFiltering	testFooBar	A	'bar' test group is disabled (@org.apache.lucene.tests.util.TestGroupFiltering.Bar())
+org.apache.lucene.tests.util.TestGroupFiltering	testFooBar	A	'bar' test group is not enabled (annotation: @org.apache.lucene.tests.util.TestGroupFiltering.Bar(), sys property: tests.bar)
 org.apache.lucene.tests.util.TestGroupFiltering	testFooBar	S	-
-org.apache.lucene.tests.util.TestGroupFiltering	testJira	A	'jira' test group is disabled (@org.apache.lucene.tests.util.TestGroupFiltering.Jira(bug="JIRA bug reference"))
+org.apache.lucene.tests.util.TestGroupFiltering	testJira	A	'jira' test group is not enabled (annotation: @org.apache.lucene.tests.util.TestGroupFiltering.Jira(bug="JIRA bug reference"), sys property: tests.jira)
 org.apache.lucene.tests.util.TestGroupFiltering	testJira	S	-
 org.apache.lucene.tests.util.TestJvmInfo	#counts	run=1 fail=0 ignore=0 assume=0	-
 org.apache.lucene.tests.util.TestJvmInfo	testEchoJvmInfo	S	-
@@ -145,7 +145,7 @@ org.apache.lucene.tests.store.TestMockDirectoryWrapper	testShort	S	-
 org.apache.lucene.tests.store.TestMockDirectoryWrapper	testSliceOfSlice	S	-
 org.apache.lucene.tests.store.TestMockDirectoryWrapper	testSliceOutOfBounds	S	-
 org.apache.lucene.tests.store.TestMockDirectoryWrapper	testString	S	-
-org.apache.lucene.tests.store.TestMockDirectoryWrapper	testThreadSafetyInListAll	A	'nightly' test group is disabled (@org.apache.lucene.tests.util.LuceneTestCase.Nightly())
+org.apache.lucene.tests.store.TestMockDirectoryWrapper	testThreadSafetyInListAll	A	'nightly' test group is not enabled (annotation: @org.apache.lucene.tests.util.LuceneTestCase.Nightly(), sys property: tests.nightly)
 org.apache.lucene.tests.store.TestMockDirectoryWrapper	testThreadSafetyInListAll	S	-
 org.apache.lucene.tests.store.TestMockDirectoryWrapper	testUnalignedFloats	S	-
 org.apache.lucene.tests.store.TestMockDirectoryWrapper	testUnalignedInts	S	-

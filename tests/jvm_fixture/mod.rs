@@ -81,7 +81,7 @@ pub const LUCENE_10_5_0: LuceneVersion = LuceneVersion::new("10.5.0", "2.8.1");
 pub const LUCENE_10_6_1: LuceneVersion = LuceneVersion::new("10.6.1", "2.9.2");
 
 /// The version of every oracle whose test asks for none.
-pub const DEFAULT_LUCENE: LuceneVersion = LUCENE_10_5_0;
+pub const DEFAULT_LUCENE: LuceneVersion = LUCENE_10_6_1;
 
 /// Every version an oracle can run on. `regenerate.sh` of
 /// `crates/randomizedtesting/tests/fixtures/oracle` reads the versions, and

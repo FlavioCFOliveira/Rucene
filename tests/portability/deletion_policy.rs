@@ -92,8 +92,8 @@ fn run_java_fixture(out_dir: &Path, shape: &str) -> String {
         output.status.code()
     );
     assert!(
-        stdout.contains("version=10.5.0"),
-        "fixture must run against Lucene 10.5.0\ngot:\n{stdout}"
+        stdout.contains("version=10.6.1"),
+        "fixture must run against Lucene 10.6.1\ngot:\n{stdout}"
     );
     stdout
 }

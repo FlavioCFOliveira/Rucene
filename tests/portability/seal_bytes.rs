@@ -523,7 +523,7 @@ fn write_segment_info(out_dir: &Path, multi_file: bool) {
 /// `SealBytesFixture.writeMultiDiagnosticSegmentInfo`.
 const MULTI_DIAGNOSTICS: [(&str, &str); 8] = [
     ("source", "flush"),
-    ("lucene.version", "10.5.0"),
+    ("lucene.version", "10.6.1"),
     ("os", "Linux"),
     ("os.arch", "amd64"),
     ("os.version", "6.8.0"),
