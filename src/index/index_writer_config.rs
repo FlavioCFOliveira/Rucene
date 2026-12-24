@@ -1943,8 +1943,8 @@ mod tests {
     struct DummyIndexWriter;
 
     impl IndexWriterTrait for DummyIndexWriter {
-        fn nrt_is_current(&self, _infos: &crate::index::SegmentInfos) -> bool {
-            true
+        fn nrt_is_current(&self, _infos: &crate::index::SegmentInfos) -> Result<bool> {
+            Ok(true)
         }
 
         fn inc_ref_deleter(&self, _infos: &crate::index::SegmentInfos) -> Result<()> {

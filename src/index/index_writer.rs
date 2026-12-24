@@ -1388,13 +1388,6 @@ impl IndexWriter {
     /// reader does not see what the writer changes — and the rollback
     /// segments, taken from the reader's last commit.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java refuses a reader whose
-    /// `segmentInfos.getLastGeneration()` is `0`, the value Java's
-    /// `SegmentInfos` starts with before its first commit. This port's
-    /// [`SegmentInfos::new`] starts at `-1` instead (see the note on
-    /// `ReaderCommit::new` in `directory_reader.rs`), so the check refuses
-    /// both values.
-    ///
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`] with Java's messages when the
@@ -1440,7 +1433,6 @@ impl IndexWriter {
         // Must clone because we don't want the incoming NRT reader to "see"
         // any changes this writer now makes.
         let mut segment_infos = reader_infos.clone();
-        // `getLastGeneration() != -1` was checked above, so the name exists.
         let segments_file_name = segment_infos
             .segments_file_name()
             .expect("INVARIANT: a SegmentInfos past its first commit names its segments file");
@@ -1983,13 +1975,7 @@ impl IndexWriter {
     /// Equivalent to `IndexWriter.ensureOpen()`, which is `ensureOpen(true)`
     /// (`IndexWriter.java:931-933`). A tragedy closes the writer
     /// (`maybeCloseOnTragicEvent`), so a tragic writer fails here with
-    /// [`LuceneErrorKind::AlreadyClosed`] as Java's does.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java attaches the tragedy as the
-    /// `AlreadyClosedException`'s cause (`IndexWriter.java:919`);
-    /// [`LuceneErrorKind::AlreadyClosed`] carries only the message, so the
-    /// tragedy is read through
-    /// [`get_tragic_exception`](Self::get_tragic_exception).
+    /// [`LuceneErrorKind::AlreadyClosed`], whose cause is the tragedy.
     pub fn ensure_open(&self) -> Result<()> {
         self.ensure_open_with(true)
     }
@@ -3745,8 +3731,8 @@ impl IndexWriter {
     ///
     /// # Errors
     ///
-    /// Returns the [`LuceneErrorKind::AssertionError`] the closing rethrew, and
-    /// resumes a panic a closeable raised, as Java rethrows an `Error`.
+    /// Returns the Java `Error` the closing rethrew, or resumes the panic that
+    /// stands for one.
     fn close_after_failed_rollback(&self) -> Result<()> {
         use crate::util::IOUtils;
         // Must not hold the writer's lock while closing the merge scheduler:
@@ -6242,18 +6228,9 @@ impl IndexWriter {
     /// (`IndexWriter.java:2488-2490`), which neither checks that the writer is
     /// open nor filters the set against the live infos: a segment whose merge
     /// was never finished is reported even after a rollback took it out of the
-    /// index.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java returns a `Set` of the very
-    /// `SegmentCommitInfo` objects the merges registered. `SegmentCommitInfo`
-    /// is a value in this port and does not implement `Hash` (see its own doc
-    /// comment), so the result is a `Vec`, one entry per segment name. For a
-    /// segment still in the live infos it is the live entry, which is the
-    /// object Java's set holds; for any other it is the info the merge
-    /// registered. The one case the two differ in is a segment a rollback
-    /// restored from the last commit: Java's set still holds the pre-rollback
-    /// object, and this returns the restored entry, whose per-commit state is
-    /// the commit's.
+    /// index. Each entry is the object its merge registered
+    /// ([`SegmentCommitInfo::same_object`]), in no particular order, as the
+    /// iteration of Java's `HashSet`.
     ///
     /// # Errors
     ///
@@ -6261,18 +6238,7 @@ impl IndexWriter {
     /// poisoned.
     pub fn get_merging_segments_pub(&self) -> Result<Vec<SegmentCommitInfo>> {
         let state = self.state()?;
-        Ok(state
-            .merging_segments
-            .iter()
-            .map(|(name, registered)| {
-                state
-                    .segment_infos
-                    .iter()
-                    .find(|info| info.info.name == *name)
-                    .unwrap_or(registered)
-                    .clone()
-            })
-            .collect())
+        Ok(state.merging_segments.values().cloned().collect())
     }
 
     /// Returns whether the policy has queued merges the scheduler has not
@@ -7940,6 +7906,11 @@ impl IndexWriter {
     /// Returns whether a reader opened on `infos` is still current.
     ///
     /// Equivalent to `IndexWriter.nrtIsCurrent(SegmentInfos)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::AlreadyClosed`] when the writer is closed or
+    /// hit a tragic event, as Java's `ensureOpen()` throws.
     pub fn nrt_is_current(&self, infos: &SegmentInfos) -> Result<bool> {
         self.ensure_open()?;
         let state = self.state()?;
@@ -11286,14 +11257,8 @@ impl IndexWriterTrait for IndexWriter {
     /// Returns whether a reader opened on `infos` is still current.
     ///
     /// Equivalent to `IndexWriter.nrtIsCurrent(SegmentInfos)`.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java's `nrtIsCurrent` first calls
-    /// `ensureOpen()` and lets the `AlreadyClosedException` escape. The trait
-    /// this implements answers with a plain `bool`, so a closed or tragically
-    /// failed writer answers "not current"; the caller then asks for a new
-    /// reader, and it is `get_reader` that reports the closure.
-    fn nrt_is_current(&self, infos: &SegmentInfos) -> bool {
-        IndexWriter::nrt_is_current(self, infos).unwrap_or(false)
+    fn nrt_is_current(&self, infos: &SegmentInfos) -> Result<bool> {
+        IndexWriter::nrt_is_current(self, infos)
     }
 
     /// Equivalent to `writer.getConfig().getLeafSorter()`

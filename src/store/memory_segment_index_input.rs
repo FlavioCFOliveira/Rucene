@@ -903,6 +903,31 @@ impl DataInput for MemorySegmentIndexInput {
         self.read_bytes_full(Some(dst), offset, len)
     }
 
+    /// The branch-less group read of `GroupVIntUtil.readGroupVInt`, over the
+    /// current segment; a group whose flag and four whole ints cross its end is
+    /// left to the byte-by-byte read, which decodes the same values.
+    #[inline]
+    fn try_read_group_vint(&mut self, dst: &mut [i32], offset: usize) -> Result<bool> {
+        if let Some(segment) = &self.cur_segment {
+            if self.scope.is_alive() {
+                let bytes = segment.bytes();
+                let pos = self.cur_position as usize;
+                if pos < bytes.len() && bytes.len() - pos > 4 * size_of::<i32>() {
+                    let end = crate::util::GroupVIntUtil::read_group_vint_absolute(
+                        bytes,
+                        pos + 1,
+                        bytes[pos],
+                        dst,
+                        offset,
+                    );
+                    self.cur_position = end as i64;
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     fn skip_bytes(&mut self, num_bytes: i64) -> Result<()> {
         if num_bytes < 0 {
             return Err(LuceneError::illegal_argument(format!(

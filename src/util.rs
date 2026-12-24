@@ -23,6 +23,7 @@ pub mod command_line_util;
 /// LZ4 and lowercase-ASCII compression utilities.
 pub mod compress;
 pub mod concurrent;
+pub mod decoding_reader;
 pub mod doc_id_set;
 pub mod extra;
 pub mod file_deleter;
@@ -1417,20 +1418,12 @@ impl GroupVIntUtil {
 
     /// Reads a single group of four varints from a [`DataInput`].
     ///
-    /// Equivalent to the fall-through path of
-    /// `GroupVIntUtil.readGroupVInt(DataInput, int[], int)`
-    /// (`GroupVIntUtil.java:92-96`).
-    ///
-    /// Lucene first tests, with `instanceof`, whether the input is both a
-    /// `RandomAccessInput` and an `IndexInput` and, when it is and four whole
-    /// ints remain, decodes the group branch-lessly through absolute reads
-    /// followed by a single `seek` (`GroupVIntUtil.java:75-90`). That path is
-    /// `read_group_vint_absolute`, which the postings reader takes over the
-    /// mapped bytes of its memory-mapped inputs. **Divergence from Lucene 10.5.0, declared:** an input reached
-    /// only as a `&mut dyn DataInput` cannot be asked `instanceof`, so it
-    /// always takes this fall-through path. Both paths decode the identical
-    /// bytes to the identical values and leave the input at the same
-    /// position, so only the speed of the call differs, never its result.
+    /// Equivalent to `GroupVIntUtil.readGroupVInt(DataInput, int[], int)`
+    /// (`GroupVIntUtil.java:66-97`): an input that is both a
+    /// `RandomAccessInput` and an `IndexInput`, with four whole ints left after
+    /// the flag, decodes the group branch-lessly through absolute reads
+    /// ([`DataInput::try_read_group_vint`]); any other reads each value at its
+    /// own width.
     ///
     /// # Errors
     ///
@@ -1440,6 +1433,9 @@ impl GroupVIntUtil {
         dst: &mut [i32],
         offset: usize,
     ) -> Result<(), LuceneError> {
+        if input.try_read_group_vint(dst, offset)? {
+            return Ok(());
+        }
         let flag = input.read_byte()? as usize;
 
         let n1_minus1 = flag >> 6;
@@ -1455,7 +1451,48 @@ impl GroupVIntUtil {
     }
 
     /// The branch-less path of `GroupVIntUtil.readGroupVInt(DataInput, int[],
-    /// int)` (`GroupVIntUtil.java:75-90`): decodes the group whose `flag` was
+    /// int)` (`GroupVIntUtil.java:75-90`) over an input that is both a
+    /// `RandomAccessInput` and an `IndexInput`: one absolute `readInt` per
+    /// value, masked to its length, then one `seek` past the group.
+    ///
+    /// Returns `false`, having read nothing, when fewer than four whole ints
+    /// follow the flag (`iin.length() - pos >= 4 * Integer.BYTES`).
+    ///
+    /// # Errors
+    ///
+    /// Returns any error raised by the input.
+    pub(crate) fn read_group_vint_random_access<I>(
+        input: &mut I,
+        dst: &mut [i32],
+        offset: usize,
+    ) -> Result<bool, LuceneError>
+    where
+        I: crate::store::RandomAccessInput + crate::store::IndexInput + ?Sized,
+    {
+        const INT_MASKS: [i32; 4] = [0xFF, 0xFFFF, 0xFF_FFFF, !0];
+        let mut pos = input.file_pointer()?;
+        // The flag byte is still unread here, hence `>` for Java's `>=`.
+        if input.length() - pos <= 4 * size_of::<i32>() as i64 {
+            return Ok(false);
+        }
+        let flag = input.read_byte()? as usize;
+        pos += 1;
+        let n = [
+            flag >> 6,
+            (flag >> 4) & 0x03,
+            (flag >> 2) & 0x03,
+            flag & 0x03,
+        ];
+        for (d, n_minus1) in dst[offset..offset + 4].iter_mut().zip(n) {
+            *d = input.read_int_at(pos)? & INT_MASKS[n_minus1];
+            pos += 1 + n_minus1 as i64;
+        }
+        input.seek(pos)?;
+        Ok(true)
+    }
+
+    /// The branch-less path of `GroupVIntUtil.readGroupVInt(DataInput, int[],
+    /// int)` (`GroupVIntUtil.java:75-90`) over contiguous bytes: decodes the group whose `flag` was
     /// read just before `pos` from `bytes`, the input's bytes from position
     /// zero to its end, with one absolute little-endian `readInt` per value
     /// masked to its length, and returns the position after the group (Java's
@@ -2438,34 +2475,45 @@ pub type Closer<'a> = Box<dyn FnOnce() -> Result<(), LuceneError> + 'a>;
 enum Thrown {
     /// A returned [`LuceneError`].
     Error(LuceneError),
-    /// A panic payload, Rust's form of the unchecked throwables the port does
-    /// not model as a [`LuceneError`].
+    /// A panic payload, the port's form of an unchecked throwable that is not
+    /// returned.
     Panic(Box<dyn std::any::Any + Send>),
 }
 
 impl Thrown {
-    /// Whether Java would see a `java.lang.Error`: an `AssertionError`, the
-    /// only `Error` the port models as a [`LuceneError`], or a panic.
+    /// `t instanceof Error`: an error or a panic of `java.lang.Error` or one of
+    /// its subclasses.
     ///
-    /// **Divergence from Lucene 10.5.0.** A panic is the port's form of both
-    /// Java's unchecked exceptions (`IndexOutOfBoundsException`, ...) and its
-    /// `Error`s (a failed `assert`), which cannot be told apart; it is treated
-    /// as an `Error`, so it is rethrown and never swallowed.
+    /// A panic carries the Java class it stands for in its payload; one that
+    /// names none (a failed `assert!`) is an `AssertionError`, as
+    /// [`panic_to_error`](concurrent::panic_to_error) reads it.
     fn is_java_error(&self) -> bool {
         match self {
-            Self::Error(e) => matches!(&e.kind, LuceneErrorKind::AssertionError(_)),
-            Self::Panic(_) => true,
+            Self::Error(e) => concurrent::is_java_error(e),
+            Self::Panic(payload) => concurrent::panic_is_java_error(payload.as_ref()),
         }
     }
 
     /// `this.addSuppressed(other)`.
     ///
-    /// A panic payload holds no suppressed list, and a panic cannot be kept
-    /// as a [`LuceneError`]: suppressing into a panic, or suppressing a
-    /// panic, drops the suppressed one.
+    /// A suppressed panic is kept as the error it stands for. A panic whose
+    /// payload is a [`LuceneError`] takes a suppressed one too; any other
+    /// payload is a text, which has no place for it.
     fn add_suppressed(&mut self, other: Thrown) {
-        if let (Self::Error(first), Self::Error(second)) = (self, other) {
-            first.add_suppressed(second);
+        let first = match self {
+            Self::Error(first) => Some(first),
+            Self::Panic(payload) => payload.downcast_mut::<LuceneError>(),
+        };
+        if let Some(first) = first {
+            first.add_suppressed(other.into_error());
+        }
+    }
+
+    /// The error this stands for, where Java keeps a reference to it.
+    fn into_error(self) -> LuceneError {
+        match self {
+            Self::Error(e) => e,
+            Self::Panic(payload) => concurrent::panic_to_error(payload.as_ref()),
         }
     }
 
@@ -2615,8 +2663,8 @@ impl IOUtils {
     /// and the first throwable is rethrown, the later ones suppressed into it
     /// (`use_or_suppress`). A closeable that panics is
     /// caught like any `Throwable`; the panic is resumed once every closeable
-    /// is closed when it was the first failure, and dropped, as Java
-    /// suppresses it, when it was not.
+    /// is closed when it was the first failure, and suppressed into the first
+    /// one when it was not.
     ///
     /// # Errors
     ///
@@ -2645,16 +2693,16 @@ impl IOUtils {
     /// Equivalent to `IOUtils.closeWhileHandlingException(Closeable...)` and
     /// `IOUtils.closeWhileHandlingException(Iterable)` (`IOUtils.java:103-136`).
     /// Java's method returns nothing and throws only the first `Error`, which
-    /// is unchecked; the port models Java's `AssertionError` as
-    /// [`LuceneErrorKind::AssertionError`], so that one comes back as `Err`, and a
-    /// panic is resumed (see `Thrown::is_java_error`). A caller propagates
-    /// the `Err` with `?`, as the `Error` propagates out of the Java caller —
-    /// out of a `finally` block too, where it replaces the exception in
-    /// flight.
+    /// is unchecked: a returned one ([`LuceneErrorKind::AssertionError`], or
+    /// [`LuceneErrorKind::Unchecked`] of a subclass of `java.lang.Error`) comes
+    /// back as `Err`, and a panic that stands for one is resumed. A caller
+    /// propagates the `Err` with `?`, as the `Error` propagates out of the Java
+    /// caller — out of a `finally` block too, where it replaces the exception
+    /// in flight.
     ///
     /// # Errors
     ///
-    /// Returns the first [`LuceneErrorKind::AssertionError`] a closeable returned.
+    /// Returns the first Java `Error` a closeable returned.
     pub fn close_while_handling_exception<I, C>(objects: I) -> Result<(), LuceneError>
     where
         I: IntoIterator<Item = Option<C>>,
@@ -2814,10 +2862,9 @@ impl IOUtils {
     /// returns (`StandardDirectoryReader.java:103-105`): the return value is
     /// that `ex`, unchanged, or — when `ex` is not a Java `Error` and a
     /// closeable hits one — that first `Error`, which Java throws with `ex`
-    /// suppressed into it. Java's `Error` is [`LuceneErrorKind::AssertionError`],
-    /// or a panic, which is resumed once every closeable is closed (see
-    /// `Thrown::is_java_error`). Every other failure is suppressed into
-    /// `ex`.
+    /// suppressed into it. A panic that stands for an `Error` is resumed once
+    /// every closeable is closed. Every other failure, a panic included, is
+    /// suppressed into `ex`.
     ///
     /// Java suppresses `ex` into the first `Error` as soon as it is hit, and
     /// keeps adding to `ex` afterwards through the shared reference; the port
@@ -2828,17 +2875,16 @@ impl IOUtils {
         I: IntoIterator<Item = Option<C>>,
         C: FnOnce() -> Result<(), LuceneError>,
     {
-        let ex_is_error = matches!(ex.kind(), LuceneErrorKind::AssertionError(_));
+        let ex_is_error = concurrent::is_java_error(&ex);
         let mut first_error: Option<Thrown> = None;
         for object in objects.into_iter().flatten() {
             if let Some(e) = Self::close_one(object) {
                 if !ex_is_error && first_error.is_none() && e.is_java_error() {
                     // don't try and suppress it - this Error should be the thing that is thrown
                     first_error = Some(e);
-                } else if let Thrown::Error(e) = e {
-                    ex.add_suppressed(e);
+                } else {
+                    ex.add_suppressed(e.into_error());
                 }
-                // A suppressed panic is dropped (see `Thrown::add_suppressed`).
             }
         }
         match first_error {
@@ -2854,45 +2900,23 @@ impl IOUtils {
     /// Wraps `stream` in a reader that reports, rather than replaces, malformed
     /// input and unmappable characters.
     ///
-    /// Equivalent to `IOUtils.getDecodingReader(InputStream, Charset)`. Java
-    /// builds a `CharsetDecoder` set to `CodingErrorAction.REPORT`; this reads
-    /// the whole stream and decodes it strictly, so an ill-formed sequence is an
-    /// error instead of a replacement character. Only UTF-8 is supported, which
-    /// is the only charset Lucene passes here.
+    /// Equivalent to `IOUtils.getDecodingReader(InputStream, Charset)`: a
+    /// `CharsetDecoder` set to `CodingErrorAction.REPORT` over the stream, read
+    /// as the reader is. `char_set` is a charset name or alias
+    /// (`Charset.forName`); the charsets are the ones every Java platform must
+    /// support, `java.nio.charset.StandardCharsets`' `US-ASCII`, `ISO-8859-1`,
+    /// `UTF-8`, `UTF-16BE`, `UTF-16LE` and `UTF-16`.
     ///
     /// # Errors
     ///
-    /// Returns an error when the stream cannot be read, or when its bytes are
-    /// not valid UTF-8.
+    /// `IllegalCharsetNameException` or `UnsupportedCharsetException` for any
+    /// other name. Nothing is read here: a failing stream or malformed input is
+    /// reported by the reader's own reads.
     pub fn get_decoding_reader<R: io::Read>(
-        mut stream: R,
+        stream: R,
         char_set: &str,
-    ) -> Result<io::Cursor<String>, LuceneError> {
-        // **Divergence from Lucene 10.5.0.** Java decodes with any `Charset`;
-        // this port decodes UTF-8 only and refuses any other name.
-        if !char_set.eq_ignore_ascii_case(Self::UTF_8) {
-            return Err(LuceneError::unsupported_operation(format!(
-                "unsupported charset: {char_set}"
-            )));
-        }
-        let mut bytes = Vec::new();
-        stream.read_to_end(&mut bytes)?;
-        // `CodingErrorAction.REPORT`: the decoder's `MalformedInputException`
-        // (`Input length = <n>`, the length of the malformed sequence).
-        let text = String::from_utf8(bytes).map_err(|e| {
-            let error = e.utf8_error();
-            let length = error
-                .error_len()
-                .unwrap_or(e.as_bytes().len() - error.valid_up_to());
-            LuceneError::from(LuceneErrorKind::Io(
-                crate::store::java_nio_file::JavaIoException::new(
-                    "java.nio.charset.MalformedInputException",
-                    Some(format!("Input length = {length}")),
-                )
-                .into_io_error(),
-            ))
-        })?;
-        Ok(io::Cursor::new(text))
+    ) -> Result<decoding_reader::DecodingReader<R>, LuceneError> {
+        decoding_reader::DecodingReader::new(stream, char_set)
     }
 
     /// Enforces the existence of a resource that a lookup reports as absent by
@@ -2902,14 +2926,18 @@ impl IOUtils {
     ///
     /// # Errors
     ///
-    /// Returns [`LuceneErrorKind::NotFound`] when `resource` is `None`, standing in
-    /// for Java's `FileNotFoundException`.
+    /// Returns Java's `FileNotFoundException("The resource '" + name + "' was not
+    /// found.")` when `resource` is `None`.
     pub fn require_resource_non_null<T>(resource: Option<T>, name: &str) -> Result<T, LuceneError> {
         match resource {
             Some(resource) => Ok(resource),
-            None => Err(LuceneError::from(LuceneErrorKind::NotFound(format!(
-                "The resource '{name}' was not found."
-            )))),
+            None => Err(LuceneError::from(LuceneErrorKind::Io(
+                nio::JavaIoException::new(
+                    nio::FILE_NOT_FOUND_EXCEPTION,
+                    Some(format!("The resource '{name}' was not found.")),
+                )
+                .into_io_error(),
+            ))),
         }
     }
 
@@ -3642,32 +3670,27 @@ impl RamUsageEstimator {
         size
     }
 
-    /// Returns an estimate of the memory a map costs, given the size of one
-    /// entry's key and value.
+    /// Returns an estimate of the memory a map of `entry_count` entries costs,
+    /// each one's key and value taking `size_per_entry` bytes together.
     ///
-    /// Equivalent to `RamUsageEstimator.sizeOfMap(Map, long)`.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java walks the entries and calls
-    /// `sizeOfObject` on each key and value, which needs reflection over
-    /// arbitrary field layouts. Rust has none, so the per-entry cost is a
-    /// parameter: the caller, which knows the concrete types, supplies it. The
-    /// surrounding arithmetic — the shallow size, the per-entry overhead and the
-    /// final alignment — is Java's.
+    /// The arithmetic of `RamUsageEstimator.sizeOfMap(Map, long)` — the shallow
+    /// size, the per-entry overhead and the final alignment — for a caller whose
+    /// entries all have one known size. The walk over a map's own entries is
+    /// [`size_of_java_map_with_def_size`](Self::size_of_java_map_with_def_size).
     pub fn size_of_map(entry_count: usize, size_per_entry: i64) -> i64 {
         let mut size = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER);
         size += entry_count as i64 * (Self::HASHTABLE_RAM_BYTES_PER_ENTRY + size_per_entry);
         Self::align_object_size(size)
     }
 
-    /// Returns an estimate of the memory a collection costs, given the size of
-    /// one element.
+    /// Returns an estimate of the memory a collection of `element_count`
+    /// elements costs, each one taking `size_per_element` bytes.
     ///
-    /// Equivalent to `RamUsageEstimator.sizeOfCollection(Collection, long)`,
+    /// The arithmetic of `RamUsageEstimator.sizeOfCollection(Collection, long)`,
     /// which assumes an array-backed collection and charges a reference per
-    /// element.
-    ///
-    /// **Divergence from Lucene 10.5.0.** As with [`size_of_map`](Self::size_of_map),
-    /// the per-element cost is a parameter rather than a reflective walk.
+    /// element, for a caller whose elements all have one known size. The walk
+    /// over a collection's own elements is
+    /// [`size_of_java_collection_with_def_size`](Self::size_of_java_collection_with_def_size).
     pub fn size_of_collection(element_count: usize, size_per_element: i64) -> i64 {
         let mut size = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER);
         // Assume an array-backed collection and add the per-object references.
@@ -3785,12 +3808,13 @@ impl RamUsageEstimator {
         }
     }
 
-    /// Returns the shallow size of `obj`.
+    /// Returns the object header plus the size of `obj` itself, aligned.
     ///
-    /// Equivalent to `RamUsageEstimator.shallowSizeOf(Object)` over an object
-    /// that is not an array, `shallowSizeOfInstance(obj.getClass())`; see the
-    /// divergence note on [`shallow_size_of_instance`](Self::shallow_size_of_instance),
-    /// whose measure this applies to the value's dynamic type.
+    /// The place of `RamUsageEstimator.shallowSizeOf(Object)` for a value whose
+    /// Java class, and so its field widths, the caller does not know (a
+    /// `&dyn Query`). Where the class is known,
+    /// [`shallow_size_of_declared_instance`](Self::shallow_size_of_declared_instance)
+    /// gives Java's number.
     pub fn shallow_size_of_object<T: ?Sized>(obj: &T) -> i64 {
         Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + size_of_val(obj) as i64)
     }
@@ -3809,19 +3833,6 @@ impl RamUsageEstimator {
             size = Self::adjust_for_field(size, *field_size);
         }
         Self::align_object_size(size)
-    }
-
-    /// Returns the shallow size of an instance of `T`.
-    ///
-    /// Equivalent to `RamUsageEstimator.shallowSizeOfInstance(Class)`.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java walks the class hierarchy by
-    /// reflection, charging a reference per object field and the declared width
-    /// per primitive field. Rust knows the layout at compile time, so
-    /// `size_of::<T>()` gives the field block directly; the object header and the
-    /// alignment rule are Java's.
-    pub fn shallow_size_of_instance<T>() -> i64 {
-        Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + size_of::<T>() as i64)
     }
 
     /// Returns the shallow size of an array of `len` elements of type `T`.
@@ -7249,8 +7260,8 @@ mod tests {
 
     /// A closeable that panics is caught like any `Throwable`: the rest are
     /// still closed, and the panic is resumed when it was the first failure
-    /// (`close`, `closeWhileHandlingException`) and dropped, as Java
-    /// suppresses it, when an error came first.
+    /// (`close`, `closeWhileHandlingException`) and suppressed
+    /// into the error when one came first.
     #[test]
     fn ioutils_close_family_closes_past_a_panic() {
         let log = std::cell::RefCell::new(Vec::new());

@@ -306,7 +306,7 @@ impl AbstractAnalysisFactory {
             let stream = loader.open_resource(file.trim())?;
             let decoded =
                 crate::util::IOUtils::get_decoding_reader(stream, crate::util::IOUtils::UTF_8)?;
-            let lines = crate::analysis::wordlist_loader::read_lines(&decoded.into_inner());
+            let lines = crate::analysis::wordlist_loader::read_lines(&decoded.read_to_string()?);
             for word in crate::analysis::wordlist_loader::get_snowball_word_set(lines).iter() {
                 // `words.addAll(set)` adds each `char[]` key of the set.
                 let mut word = word.to_vec();

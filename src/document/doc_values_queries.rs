@@ -234,8 +234,16 @@ impl Accountable for DocValuesLongHashSet {
     /// `BASE_RAM_BYTES` — the shallow size of the instance — plus
     /// `RamUsageEstimator.sizeOfObject(table)`.
     fn ram_bytes_used(&self) -> i64 {
-        RamUsageEstimator::shallow_size_of_instance::<Self>()
-            + RamUsageEstimator::size_of_long(&self.table)
+        // `long[] table`, `int mask`, `boolean hasMissingValue`, `int size`,
+        // `long minValue`, `long maxValue`.
+        RamUsageEstimator::shallow_size_of_declared_instance(&[
+            RamUsageEstimator::NUM_BYTES_OBJECT_REF,
+            4,
+            1,
+            4,
+            8,
+            8,
+        ]) + RamUsageEstimator::size_of_long(&self.table)
     }
 }
 
@@ -346,8 +354,10 @@ impl Accountable for SortedNumericDocValuesSetQuery {
     /// through the `Accountable` branch of `sizeOfObject`; the call here is
     /// direct, and is the same number.
     fn ram_bytes_used(&self) -> i64 {
-        RamUsageEstimator::shallow_size_of_instance::<Self>()
-            + RamUsageEstimator::size_of_string(&self.field)
+        // `String field`, `DocValuesLongHashSet numbers`.
+        RamUsageEstimator::shallow_size_of_declared_instance(
+            &[RamUsageEstimator::NUM_BYTES_OBJECT_REF; 2],
+        ) + RamUsageEstimator::size_of_string(&self.field)
             + self.values.ram_bytes_used()
     }
 }
@@ -1753,8 +1763,14 @@ mod tests {
         // plus `RamUsageEstimator.sizeOfObject(table)`. The two terms are
         // asserted separately so that a change to either shows up here.
         let set = DocValuesLongHashSet::new(&[1, 2, 3, 4, 5]);
-        let expected = RamUsageEstimator::shallow_size_of_instance::<DocValuesLongHashSet>()
-            + RamUsageEstimator::size_of_long(&set.table);
+        let expected = RamUsageEstimator::shallow_size_of_declared_instance(&[
+            RamUsageEstimator::NUM_BYTES_OBJECT_REF,
+            4,
+            1,
+            4,
+            8,
+            8,
+        ]) + RamUsageEstimator::size_of_long(&set.table);
         assert_eq!(set.ram_bytes_used(), expected);
         // A larger set costs more, because its table is longer.
         let bigger = DocValuesLongHashSet::new(&(0..1000).collect::<Vec<i64>>());
@@ -1767,10 +1783,10 @@ mod tests {
         // and reaches the set's own `ramBytesUsed` through the `Accountable`
         // branch of `sizeOfObject`.
         let query = SortedNumericDocValuesSetQuery::new("field", &[1, 2, 3]);
-        let expected =
-            RamUsageEstimator::shallow_size_of_instance::<SortedNumericDocValuesSetQuery>()
-                + RamUsageEstimator::size_of_string("field")
-                + query.values().ram_bytes_used();
+        let expected = RamUsageEstimator::shallow_size_of_declared_instance(
+            &[RamUsageEstimator::NUM_BYTES_OBJECT_REF; 2],
+        ) + RamUsageEstimator::size_of_string("field")
+            + query.values().ram_bytes_used();
         assert_eq!(query.ram_bytes_used(), expected);
         // A longer field name costs more.
         let longer = SortedNumericDocValuesSetQuery::new("a_much_longer_field_name", &[1, 2, 3]);

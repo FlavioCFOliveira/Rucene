@@ -942,8 +942,8 @@ fn test_dirs() -> String {
     }
     let resources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let not_found = |e: rucene::error::LuceneError| match e {
-        ref __lerr if let rucene::error::LuceneErrorKind::NotFound(m) = &__lerr.kind => {
-            format!("java.io.FileNotFoundException:{m}")
+        ref __lerr if let rucene::error::LuceneErrorKind::Io(e) = &__lerr.kind => {
+            format!("{}:{e}", rucene::store::java_nio_file::java_class_of(e))
         }
         other => format!("unexpected:{other}"),
     };

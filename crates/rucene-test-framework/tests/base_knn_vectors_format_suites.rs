@@ -473,7 +473,11 @@ impl<T: PagedElement> KnnFieldVectorsWriter<T> for PagedFieldVectorsWriter<T> {
     }
 
     fn ram_bytes_used(&self) -> i64 {
-        RamUsageEstimator::shallow_size_of_instance::<Self>()
+        // `FieldInfo fieldInfo`, `int bytesPerVector`, `DocsWithFieldSet
+        // docsWithField`, `List<ByteBuffer> pages`, `int size`, `int lastDocID`,
+        // `boolean finished`.
+        const REF: i64 = RamUsageEstimator::NUM_BYTES_OBJECT_REF;
+        RamUsageEstimator::shallow_size_of_declared_instance(&[REF, 4, REF, REF, 4, 4, 1])
             + self.docs_with_field.ram_bytes_used()
             + self
                 .list

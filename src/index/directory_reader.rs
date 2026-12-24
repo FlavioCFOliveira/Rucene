@@ -44,7 +44,12 @@ use crate::util::java_collections::JavaHashSet;
 pub trait IndexWriter: Send + Sync + Debug {
     /// Returns `true` if the reader opened from this writer is up to date with
     /// the provided `SegmentInfos`.
-    fn nrt_is_current(&self, infos: &SegmentInfos) -> bool;
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::AlreadyClosed`](crate::error::LuceneErrorKind::AlreadyClosed)
+    /// when the writer is closed or hit a tragic event.
+    fn nrt_is_current(&self, infos: &SegmentInfos) -> Result<bool>;
 
     /// Returns a new reader covering all changes made by this writer so far.
     fn get_reader(
@@ -1224,7 +1229,7 @@ impl DirectoryReader for StandardDirectoryReader {
         self.ensure_open()?;
         if let Some(ref writer) = self.writer {
             if !writer.is_closed() {
-                return Ok(writer.nrt_is_current(&self.segment_infos));
+                return writer.nrt_is_current(&self.segment_infos);
             }
         }
         let latest = SegmentInfos::read_latest_commit(Arc::clone(&self.directory))?;
@@ -1349,7 +1354,7 @@ impl StandardDirectoryReader {
             .writer
             .as_ref()
             .expect("INVARIANT: do_open_from_writer is only called when this reader has a writer");
-        if writer.nrt_is_current(&self.segment_infos) {
+        if writer.nrt_is_current(&self.segment_infos)? {
             return Ok(None);
         }
         let reader = writer.get_reader(self.apply_all_deletes, self.write_all_deletes)?;
@@ -2597,8 +2602,8 @@ mod tests {
     }
 
     impl IndexWriter for MockIndexWriter {
-        fn nrt_is_current(&self, infos: &SegmentInfos) -> bool {
-            self.current.lock().unwrap().version() == infos.version()
+        fn nrt_is_current(&self, infos: &SegmentInfos) -> Result<bool> {
+            Ok(self.current.lock().unwrap().version() == infos.version())
         }
 
         fn get_reader(
@@ -2828,8 +2833,8 @@ mod tests {
     }
 
     impl IndexWriter for DeleterOutcomeWriter {
-        fn nrt_is_current(&self, _infos: &SegmentInfos) -> bool {
-            true
+        fn nrt_is_current(&self, _infos: &SegmentInfos) -> Result<bool> {
+            Ok(true)
         }
 
         fn get_reader(
