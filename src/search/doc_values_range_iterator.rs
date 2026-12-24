@@ -200,7 +200,7 @@ fn block_end(block_iterator: &mut SkipBlockRangeIterator, up_to: i32) -> Result<
 /// [`DocValuesSkipper`] to skip whole blocks of documents when it can.
 ///
 /// Equivalent to the sealed abstract class
-/// `org.apache.lucene.search.DocValuesRangeIterator` and its six
+/// `org.apache.lucene.search.DocValuesRangeIterator` and its seven
 /// implementations, which differ only in which doc values they read, whether a
 /// skipper is present, and how a partially-matching block is evaluated in bulk.
 /// Rust has no sealed hierarchies, so the variation is carried by the fields
@@ -221,10 +221,11 @@ pub struct DocValuesRangeIterator {
     /// Equivalent to being a `BulkBlockRangeIterator` rather than a plain
     /// `DocValuesBlockRangeIterator`.
     bulk: bool,
-    /// The value bounds a numeric bulk block evaluates with.
+    /// The value or ordinal bounds a bulk block evaluates with.
     ///
     /// Equivalent to the `minValue`/`maxValue` fields of
-    /// `BulkNumericRangeIterator` and `BulkSortedNumericRangeIterator`.
+    /// `BulkNumericRangeIterator` and `BulkSortedNumericRangeIterator`, and to
+    /// the `minOrd`/`maxOrd` ones of `BulkSortedRangeIterator`.
     bulk_bounds: (i64, i64),
 }
 
@@ -600,7 +601,7 @@ impl DocValuesRangeIterator {
 
     /// Evaluates a partially-matching block in bulk.
     ///
-    /// Equivalent to the three `BulkBlockRangeIterator.intoMaybeBlock`
+    /// Equivalent to the four `BulkBlockRangeIterator.intoMaybeBlock`
     /// implementations, dispatched on the kind of doc values.
     // Lucene: `BulkBlockRangeIterator.intoMaybeBlock` advances the iterator, so it takes `&mut self`.
     #[allow(clippy::wrong_self_convention)]
@@ -625,7 +626,15 @@ impl DocValuesRangeIterator {
                 let from = block_start.max(values.doc_id());
                 values.range_into_bit_set(from, block_end, min_value, max_value, bit_set, offset)
             }
-            _ => {
+            RangeValues::Sorted(values) => {
+                // `BulkSortedRangeIterator`, the only bulk shape over sorted
+                // values: an ordinal set is not evaluated in bulk.
+                let from = block_start.max(values.doc_id());
+                values.ordinal_range_into_bit_set(
+                    from, block_end, min_value, max_value, bit_set, offset,
+                )
+            }
+            RangeValues::SortedSet(_) | RangeValues::Empty(_) => {
                 // Equivalent to `BulkOrdinalRangeIterator.intoMaybeBlock`.
                 if self.values.as_iterator().doc_id() < block_start {
                     self.values.as_iterator().advance(block_start)?;

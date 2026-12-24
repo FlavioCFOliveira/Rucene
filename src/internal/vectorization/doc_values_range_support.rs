@@ -45,4 +45,68 @@ pub trait DocValuesRangeSupport: Send + Sync + Debug {
         bit_set: &mut FixedBitSet,
         offset: i32,
     );
+
+    /// Fills `bit_set` with the doc IDs in `[from_doc, to_doc)` that have at
+    /// least one value in `[min_value, max_value]`, over a dense field that
+    /// stores exactly `cardinality` sorted values per document. The values of
+    /// `doc` are at `doc * cardinality` and the positions after it.
+    ///
+    /// Equivalent to
+    /// `DocValuesRangeSupport.sortedNumericRangeIntoBitSet(LongValues, int, int, int, long, long, FixedBitSet, int)`,
+    /// whose default is this scalar loop: the values of a document are sorted,
+    /// so its first one at or above `min_value` decides.
+    ///
+    /// # Panics
+    ///
+    /// As [`range_into_bit_set`](Self::range_into_bit_set).
+    #[allow(clippy::too_many_arguments)]
+    fn sorted_numeric_range_into_bit_set(
+        &self,
+        values: &dyn LongValues,
+        from_doc: i32,
+        to_doc: i32,
+        cardinality: i32,
+        min_value: i64,
+        max_value: i64,
+        bit_set: &mut FixedBitSet,
+        offset: i32,
+    ) {
+        sorted_numeric_scalar_range_into_bit_set(
+            values,
+            from_doc,
+            to_doc,
+            cardinality,
+            min_value,
+            max_value,
+            bit_set,
+            offset,
+        );
+    }
+}
+
+/// The default of [`DocValuesRangeSupport::sorted_numeric_range_into_bit_set`],
+/// which an override calls as `DocValuesRangeSupport.super`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn sorted_numeric_scalar_range_into_bit_set(
+    values: &dyn LongValues,
+    from_doc: i32,
+    to_doc: i32,
+    cardinality: i32,
+    min_value: i64,
+    max_value: i64,
+    bit_set: &mut FixedBitSet,
+    offset: i32,
+) {
+    for doc in from_doc..to_doc {
+        let value_offset = i64::from(doc) * i64::from(cardinality);
+        for i in 0..i64::from(cardinality) {
+            let value = values.get(value_offset + i);
+            if value >= min_value {
+                if value <= max_value {
+                    bit_set.set((doc - offset) as usize);
+                }
+                break;
+            }
+        }
+    }
 }

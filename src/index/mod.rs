@@ -82,11 +82,11 @@ pub use codec_reader::CodecReader;
 pub use doc_values::{
     BinaryDocValues, DocValues, DocValuesIterator, DocValuesRef, DocValuesSkipper,
     EmptyBinaryDocValues, EmptyDocValuesProducer, EmptyNumericDocValues, EmptySortedDocValues,
-    EmptySortedNumericDocValues, EmptySortedSetDocValues, FilterBinaryDocValues,
-    FilterNumericDocValues, FilterSortedDocValues, FilterSortedNumericDocValues,
-    FilterSortedSetDocValues, NumericDocValues, OrdinalMap, SingletonSortedNumericDocValues,
-    SingletonSortedSetDocValues, SortedDocValues, SortedDocValuesTermsEnum, SortedNumericDocValues,
-    SortedSetDocValues, SortedSetDocValuesTermsEnum,
+    FilterBinaryDocValues, FilterNumericDocValues, FilterSortedDocValues,
+    FilterSortedNumericDocValues, FilterSortedSetDocValues, NumericDocValues, OrdinalMap,
+    SingletonSortedNumericDocValues, SingletonSortedSetDocValues, SortedDocValues,
+    SortedDocValuesTermsEnum, SortedNumericDocValues, SortedSetDocValues,
+    SortedSetDocValuesTermsEnum,
 };
 pub use field_infos::{FieldInfo, FieldInfos, FieldInfosBuilder, FieldNumbers};
 pub use index_file_names::{

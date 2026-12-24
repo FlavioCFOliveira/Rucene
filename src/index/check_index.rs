@@ -2771,6 +2771,59 @@ pub fn check_bulk_fetch_numeric_doc_values(
     Ok(())
 }
 
+/// Cross-checks the bulk `binary_values` accessor against `advance_exact`.
+///
+/// Equivalent to `CheckIndex.checkBulkFetchBinaryDocValues`.
+///
+/// # Errors
+///
+/// Returns [`LuceneErrorKind::CheckIndex`] on the first disagreement.
+pub fn check_bulk_fetch_binary_doc_values(
+    field_name: &str,
+    bdv: &mut dyn BinaryDocValues,
+    bdv2: &mut dyn BinaryDocValues,
+    max_doc: i32,
+) -> Result<()> {
+    let mut docs = [0i32; 16];
+    let mut values: [Option<BytesRef>; 16] = Default::default();
+
+    let mut doc = -1i32;
+    while doc < max_doc {
+        let mut size = 0usize;
+        for j in 0..docs.len() {
+            doc += 1 + (j as i32 & 0x03);
+            if doc >= max_doc {
+                break;
+            }
+            docs[size] = doc;
+            size += 1;
+        }
+
+        bdv.binary_values_no_offsets(size as i32, &docs, &mut values)?;
+
+        for (doc, value) in docs[..size].iter().zip(&values) {
+            if bdv2.advance_exact(*doc)? {
+                let expected = bdv2.binary_value()?;
+                if !value.as_ref().is_some_and(|v| v.bytes_equals(&expected)) {
+                    return Err(check_index_error(format!(
+                        "field {field_name} #binaryValues reports different value: {} != {}",
+                        value
+                            .as_ref()
+                            .map_or_else(|| "null".to_string(), BytesRef::to_hex_string),
+                        expected.to_hex_string()
+                    )));
+                }
+            } else if let Some(value) = value {
+                return Err(check_index_error(format!(
+                    "field {field_name} #binaryValues reports non-null for missing doc: {}",
+                    value.to_hex_string()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Cross-checks a binary doc values field against a second iterator.
 ///
 /// Equivalent to `CheckIndex.checkBinaryDocValues`.
@@ -3125,6 +3178,9 @@ fn check_doc_values(
             let mut a = crate::codecs::doc_values::non_null(dv_reader.get_binary(fi)?, fi)?;
             let mut b = crate::codecs::doc_values::non_null(dv_reader.get_binary(fi)?, fi)?;
             check_binary_doc_values(fi.get_name(), a.as_mut(), b.as_mut())?;
+            let mut a = crate::codecs::doc_values::non_null(dv_reader.get_binary(fi)?, fi)?;
+            let mut b = crate::codecs::doc_values::non_null(dv_reader.get_binary(fi)?, fi)?;
+            check_bulk_fetch_binary_doc_values(fi.get_name(), a.as_mut(), b.as_mut(), max_doc)?;
         }
         DocValuesType::NUMERIC => {
             status.total_numeric_fields += 1;

@@ -746,16 +746,10 @@ struct CommitState {
     doc_values_gen: i64,
     /// Normally `1 + doc_values_gen`, unless a write failed.
     next_write_doc_values_gen: i64,
-    /// Per-field doc values update files.
-    /// **Residual, declared.** `SegmentInfos.write` iterates this map's
-    /// `entrySet()` to write one field number and file set per entry, so the
-    /// *outer* map's order reaches `segments_N` as well. Java's is a
-    /// `HashMap<Integer, Set<String>>`, i.e. bucket order over
-    /// `Integer.hashCode()`, which this port does not reproduce:
-    /// [`JavaHashMap`](crate::util::java_collections::JavaHashMap) is
-    /// `String`-keyed. Closing it needs that type generalised over a key hash.
-    /// It only bites on a segment carrying doc-values update files.
-    /// `Map<Integer, Set<String>> dvUpdatesFiles = new HashMap<>()`
+    /// `Map<Integer, Set<String>> dvUpdatesFiles = new HashMap<>()`: the
+    /// doc-values update files of each field, by field number.
+    /// `SegmentInfos.write` iterates it, so its bucket order reaches
+    /// `segments_N`; [`JavaIntHashMap`] reproduces it.
     dv_updates_files: JavaIntHashMap<JavaHashSet>,
     /// `Map<Integer, long[]> dvOverlays = new HashMap<>()`: the sparse
     /// doc-values overlay of each field, field number to `{baseGen,

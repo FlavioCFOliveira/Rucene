@@ -11,6 +11,8 @@
 
 use std::fmt;
 
+use std::sync::Arc;
+
 use crate::error::{LuceneError, Result};
 use crate::index::doc_values::{BinaryDocValues, DocValuesIterator, NumericDocValues};
 use crate::index::DocValuesType;
@@ -58,13 +60,6 @@ impl NumericValues {
         match self {
             Self::Growable(values) => *values = resized(values, size),
             Self::Fixed(values) => *values = resized(values, size),
-        }
-    }
-
-    fn copy(&self) -> Self {
-        match self {
-            Self::Growable(values) => Self::Growable(resized(values, values.size())),
-            Self::Fixed(values) => Self::Fixed(resized(values, values.size())),
         }
     }
 
@@ -753,56 +748,13 @@ impl DocValuesFieldUpdates {
     ///
     /// Equivalent to `DocValuesFieldUpdates.iterator()`.
     pub fn iterator(&self) -> DocValuesFieldUpdatesIterator<'_> {
-        // `SingleValueNumericDocValuesFieldUpdates.iterator()` iterates its
-        // bitset with a `BitSetIterator(bitSet, maxDoc)` and, unlike the base
-        // class, does not call `ensureFinished()`.
-        if let Some(single) = self.single_value.as_ref() {
-            return DocValuesFieldUpdatesIterator::single_value(single, self.max_doc, self.del_gen);
-        }
-        // `ensureFinished()`: `IllegalStateException("call finish first")`.
-        assert!(
-            self.finished,
-            "java.lang.IllegalStateException: call finish first"
-        );
-        DocValuesFieldUpdatesIterator::new(self.size, &self.docs, &self.values, self.del_gen)
+        DocValuesFieldUpdatesIterator::new(UpdatesHandle::Borrowed(self))
     }
 
-    /// Creates a deep copy of this update buffer, suitable for carrying into
-    /// a merge.
-    ///
-    /// Equivalent to `DocValuesFieldUpdates.clone()`.
-    pub fn clone_for_merge(&self) -> Self {
-        Self {
-            field: self.field.clone(),
-            dv_type: self.dv_type,
-            del_gen: self.del_gen,
-            max_doc: self.max_doc,
-            docs: resized(&self.docs, self.docs.size()),
-            values: match &self.values {
-                Values::Numeric { values, min_value } => Values::Numeric {
-                    values: values.copy(),
-                    min_value: *min_value,
-                },
-                Values::Binary {
-                    offsets,
-                    lengths,
-                    values,
-                } => {
-                    let mut copy = BytesRefBuilder::new();
-                    copy.copy_bytes(values.bytes(), 0, values.length());
-                    Values::Binary {
-                        offsets: resized(offsets, offsets.size()),
-                        lengths: resized(lengths, lengths.size()),
-                        values: copy,
-                    }
-                }
-                Values::SingleValue => Values::SingleValue,
-            },
-            size: self.size,
-            finished: true,
-            any_reset: self.any_reset,
-            single_value: self.single_value.clone(),
-        }
+    /// [`iterator`](Self::iterator) for a caller that outlives the borrow of
+    /// the updates: the iterator shares them, as a Java iterator does.
+    pub(crate) fn shared_iterator(self: &Arc<Self>) -> DocValuesFieldUpdatesIterator<'static> {
+        DocValuesFieldUpdatesIterator::new(UpdatesHandle::Shared(Arc::clone(self)))
     }
 }
 
@@ -845,22 +797,33 @@ impl Accountable for DocValuesFieldUpdates {
     }
 }
 
+/// The updates an iterator reads: Java's iterators hold a reference to them.
+enum UpdatesHandle<'a> {
+    Borrowed(&'a DocValuesFieldUpdates),
+    Shared(Arc<DocValuesFieldUpdates>),
+}
+
+impl std::ops::Deref for UpdatesHandle<'_> {
+    type Target = DocValuesFieldUpdates;
+
+    fn deref(&self) -> &DocValuesFieldUpdates {
+        match self {
+            Self::Borrowed(updates) => updates,
+            Self::Shared(updates) => updates,
+        }
+    }
+}
+
 /// An iterator over documents and their updated values.
 ///
 /// Only documents with updates are returned, in increasing docID order.  When
 /// the same docID appears multiple times, only the final update is yielded.
 ///
-/// Equivalent to `DocValuesFieldUpdates.Iterator`.
+/// Equivalent to `DocValuesFieldUpdates.Iterator`. Over a
+/// [`SingleValueNumericDocValuesFieldUpdates`] it is the anonymous iterator
+/// over a `BitSetIterator(bitSet, maxDoc)` that class returns.
 pub struct DocValuesFieldUpdatesIterator<'a> {
-    /// The bitsets and value of a
-    /// [`SingleValueNumericDocValuesFieldUpdates`], whose iterator is the
-    /// anonymous `DocValuesFieldUpdates.Iterator` over a
-    /// `BitSetIterator(bitSet, maxDoc)` that it returns.
-    single: Option<(&'a SingleValueNumericDocValuesFieldUpdates, i32)>,
-    size: usize,
-    docs: Option<&'a PagedMutable>,
-    values: Option<&'a Values>,
-    del_gen: i64,
+    updates: UpdatesHandle<'a>,
     idx: usize,
     doc: i32,
     has_value: bool,
@@ -871,22 +834,16 @@ pub struct DocValuesFieldUpdatesIterator<'a> {
 }
 
 impl<'a> DocValuesFieldUpdatesIterator<'a> {
-    fn new(size: usize, docs: &'a PagedMutable, values: &'a Values, del_gen: i64) -> Self {
-        Self::with_arrays(size, Some(docs), Some(values), del_gen)
-    }
-
-    fn with_arrays(
-        size: usize,
-        docs: Option<&'a PagedMutable>,
-        values: Option<&'a Values>,
-        del_gen: i64,
-    ) -> Self {
+    fn new(updates: UpdatesHandle<'a>) -> Self {
+        // `SingleValueNumericDocValuesFieldUpdates.iterator()`, unlike the base
+        // class, does not call `ensureFinished()`:
+        // `IllegalStateException("call finish first")`.
+        assert!(
+            updates.single_value.is_some() || updates.finished,
+            "java.lang.IllegalStateException: call finish first"
+        );
         Self {
-            single: None,
-            size,
-            docs,
-            values,
-            del_gen,
+            updates,
             idx: 0,
             doc: -1,
             has_value: false,
@@ -896,23 +853,9 @@ impl<'a> DocValuesFieldUpdatesIterator<'a> {
         }
     }
 
-    /// The iterator of a [`SingleValueNumericDocValuesFieldUpdates`]: its
-    /// set bits below `max_doc`, each with the one value, and a value only
-    /// where the document's last update was not a reset.
-    fn single_value(
-        single: &'a SingleValueNumericDocValuesFieldUpdates,
-        max_doc: i32,
-        del_gen: i64,
-    ) -> Self {
-        let mut iterator = Self::with_arrays(0, None, None, del_gen);
-        iterator.single = Some((single, max_doc));
-        iterator.current_long = single.value;
-        iterator
-    }
-
     /// Returns the delGen of this packet.
     pub fn del_gen(&self) -> i64 {
-        self.del_gen
+        self.updates.del_gen
     }
 
     /// Returns `true` if the current document has a value (not a reset).
@@ -929,7 +872,7 @@ impl<'a> DocValuesFieldUpdatesIterator<'a> {
     /// `java.lang.UnsupportedOperationException` on a binary iterator
     /// (`BinaryDocValuesFieldUpdates.java:68-70`).
     pub fn long_value(&self) -> i64 {
-        if let Some((single, _)) = self.single {
+        if let Some(single) = self.updates.single_value.as_ref() {
             return single.value;
         }
         assert!(
@@ -962,10 +905,11 @@ impl<'a> DocIdSetIterator for DocValuesFieldUpdatesIterator<'a> {
     }
 
     fn next_doc(&mut self) -> Result<i32> {
-        if let Some((single, max_doc)) = self.single {
+        let updates: &DocValuesFieldUpdates = &self.updates;
+        if let Some(single) = updates.single_value.as_ref() {
             // `BitSetIterator.nextDoc()`, which is `advance(doc + 1)`.
             let target = self.doc + 1;
-            self.doc = if target >= max_doc {
+            self.doc = if target >= updates.max_doc {
                 NO_MORE_DOCS
             } else {
                 BitSet::next_set_bit(&single.bit_set, target)
@@ -978,20 +922,17 @@ impl<'a> DocIdSetIterator for DocValuesFieldUpdatesIterator<'a> {
                     .is_none_or(|has_no_value| !has_no_value.get(self.doc as usize));
             return Ok(self.doc);
         }
-        if self.idx >= self.size {
+        if self.idx >= updates.size {
             self.doc = NO_MORE_DOCS;
             return Ok(NO_MORE_DOCS);
         }
-        let (Some(docs), Some(values)) = (self.docs, self.values) else {
-            self.doc = NO_MORE_DOCS;
-            return Ok(NO_MORE_DOCS);
-        };
+        let (docs, values) = (&updates.docs, &updates.values);
         // `DocValuesFieldUpdates.AbstractIterator.nextDoc()`
         // (`DocValuesFieldUpdates.java:436-460`).
         let mut long_doc = docs.get(self.idx as i64);
         self.idx += 1;
         // Scan forward to the last update for this doc.
-        while self.idx < self.size {
+        while self.idx < updates.size {
             let next = docs.get(self.idx as i64);
             if ((long_doc as u64) >> SHIFT) != ((next as u64) >> SHIFT) {
                 break;
@@ -1030,13 +971,14 @@ impl<'a> DocIdSetIterator for DocValuesFieldUpdatesIterator<'a> {
         Err(LuceneError::unsupported_operation(String::new()))
     }
 
-    /// The packed iterator's cost is its entry count; the single-value one is
-    /// a `BitSetIterator(bitSet, maxDoc)`, whose cost is `maxDoc`.
+    /// The final `Iterator.cost()` throws `UnsupportedOperationException`.
+    ///
+    /// # Panics
+    ///
+    /// Always: `cost` returns no `Result`, so the unchecked exception is raised
+    /// as a panic payload.
     fn cost(&self) -> i64 {
-        match self.single {
-            Some((_, max_doc)) => i64::from(max_doc),
-            None => self.size as i64,
-        }
+        std::panic::panic_any(LuceneError::unsupported_operation(String::new()))
     }
 }
 
@@ -1085,14 +1027,10 @@ impl<'a> MergedIterator<'a> {
         }
     }
 
-    fn single(mut it: DocValuesFieldUpdatesIterator<'a>) -> Self {
-        // Pre-advance to the first doc, consistent with `merge`.
-        let doc = it.next_doc().unwrap_or(NO_MORE_DOCS);
-        if doc == NO_MORE_DOCS {
-            return Self::empty();
-        }
+    /// Java returns the only sub itself, which this view forwards to.
+    fn single(it: DocValuesFieldUpdatesIterator<'a>) -> Self {
         Self {
-            subs: vec![MergedSub { it, doc }],
+            subs: vec![MergedSub { it, doc: -1 }],
             doc: -1,
             top_idx: 0,
             merged: false,
@@ -1146,14 +1084,26 @@ impl<'a> MergedIterator<'a> {
         }
     }
 
+    /// `queue.top()`, which the value getters dereference.
+    ///
+    /// # Panics
+    ///
+    /// With Java's `NullPointerException` when every sub is exhausted.
+    fn top(&self) -> &DocValuesFieldUpdatesIterator<'a> {
+        match self.subs.get(self.top_idx) {
+            Some(sub) => &sub.it,
+            None => std::panic::panic_any(LuceneError::null_pointer()),
+        }
+    }
+
     /// Returns the long value of the current top sub-iterator.
     pub fn long_value(&self) -> i64 {
-        self.subs[self.top_idx].it.long_value()
+        self.top().long_value()
     }
 
     /// Returns the binary value of the current top sub-iterator.
     pub fn binary_value(&self) -> BytesRef {
-        self.subs[self.top_idx].it.binary_value()
+        self.top().binary_value()
     }
 }
 
@@ -1163,6 +1113,13 @@ impl<'a> DocIdSetIterator for MergedIterator<'a> {
     }
 
     fn next_doc(&mut self) -> Result<i32> {
+        if !self.merged {
+            self.doc = match self.subs.first_mut() {
+                Some(sub) => sub.it.next_doc()?,
+                None => NO_MORE_DOCS,
+            };
+            return Ok(self.doc);
+        }
         loop {
             if self.subs.is_empty() {
                 self.doc = NO_MORE_DOCS;
@@ -1234,8 +1191,14 @@ impl<'a> DocIdSetIterator for MergedIterator<'a> {
         Err(LuceneError::unsupported_operation(String::new()))
     }
 
+    /// The final `Iterator.cost()` throws `UnsupportedOperationException`.
+    ///
+    /// # Panics
+    ///
+    /// Always: `cost` returns no `Result`, so the unchecked exception is raised
+    /// as a panic payload.
     fn cost(&self) -> i64 {
-        self.subs.iter().map(|s| s.it.cost()).sum()
+        std::panic::panic_any(LuceneError::unsupported_operation(String::new()))
     }
 }
 
@@ -1326,6 +1289,14 @@ pub struct IteratorBinaryDocValues<I> {
 }
 
 impl<I: FieldUpdatesIterator> DocIdSetIterator for IteratorBinaryDocValues<I> {
+    /// The anonymous class declares no `toString()`, so
+    /// `java.lang.Object.toString()` applies
+    /// ([`java_object_to_string_stand_in`](crate::index::index_reader::java_object_to_string_stand_in)).
+    fn java_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.index.DocValuesFieldUpdates$Iterator$1",
+        )
+    }
     fn doc_id(&self) -> i32 {
         self.iterator.doc_id()
     }
@@ -1360,6 +1331,14 @@ pub struct IteratorNumericDocValues<I> {
 }
 
 impl<I: FieldUpdatesIterator> DocIdSetIterator for IteratorNumericDocValues<I> {
+    /// The anonymous class declares no `toString()`, so
+    /// `java.lang.Object.toString()` applies
+    /// ([`java_object_to_string_stand_in`](crate::index::index_reader::java_object_to_string_stand_in)).
+    fn java_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.index.DocValuesFieldUpdates$Iterator$2",
+        )
+    }
     fn doc_id(&self) -> i32 {
         self.iterator.doc_id()
     }

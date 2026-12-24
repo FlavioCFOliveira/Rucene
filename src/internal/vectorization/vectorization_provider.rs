@@ -154,11 +154,11 @@ const TEST_DIR: &str = "tests/";
 pub const UPPER_JAVA_FEATURE_VERSION_SYSPROP: &str =
     "org.apache.lucene.vectorization.upperJavaFeatureVersion";
 
-/// The highest Java feature version Lucene 10.5.0 ships support for.
+/// The highest Java feature version Lucene 10.6.1 ships support for.
 ///
 /// Equivalent to the private
 /// `VectorizationProvider.DEFAULT_UPPER_JAVA_FEATURE_VERSION`.
-pub const DEFAULT_UPPER_JAVA_FEATURE_VERSION: i32 = 26;
+pub const DEFAULT_UPPER_JAVA_FEATURE_VERSION: i32 = 27;
 
 /// The warning Lucene logs when the runtime is not a HotSpot VM.
 const NOT_HOTSPOT_VM_WARNING: &str =
@@ -355,7 +355,9 @@ pub fn get_instance() -> Arc<dyn VectorizationProvider> {
 /// 1. `Constants.IS_HOTSPOT_VM` —
 ///    [`HotspotVMOptions::is_hotspot_vm`] (declared `false` in a Rust binary),
 ///    or [`ADD_VECTOR_MODULE_SYSPROP`];
-/// 2. `Constants.IS_JVMCI_VM` — [`Constants::is_jvmci_vm`];
+/// 2. `Constants.IS_JVMCI_VM` — [`Constants::is_jvmci_vm`]. Java applies this
+///    gate only below Java 25; a Rust binary has neither a JVMCI compiler nor a
+///    Java feature version, so the gate is kept without that condition;
 /// 3. the readability of `jdk.incubator.vector` — [`lookup_vector_module`];
 /// 4. outside `test_mode`, `Constants.IS_CLIENT_VM` —
 ///    [`Constants::is_client_vm`] (the `tests.vectorsize` /

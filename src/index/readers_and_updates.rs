@@ -35,7 +35,8 @@ use crate::index::doc_values::{
     BinaryDocValues, DocValues, DocValuesIterator, NumericDocValues, SortedNumericDocValues,
 };
 use crate::index::doc_values_field_updates::{
-    merged_iterator, DocValuesFieldUpdates, MergedIterator,
+    as_binary_doc_values, as_numeric_doc_values, merged_iterator, DocValuesFieldUpdates,
+    MergedIterator,
 };
 use crate::index::documents_writer::SharedDirectory;
 use crate::index::field_infos::{FieldInfo, FieldInfos, FieldNumbers};
@@ -51,7 +52,7 @@ use crate::index::segment_info::SegmentCommitInfo;
 use crate::index::segment_infos::SegmentInfos;
 use crate::index::segment_reader::{SegmentDocValuesProducer, SegmentReader, SharedBits};
 use crate::index::DocValuesType;
-use crate::search::doc_id_set_iterator::NO_MORE_DOCS;
+use crate::search::doc_id_set_iterator::{default_into_bit_set, NO_MORE_DOCS};
 use crate::search::DocIdSetIterator;
 use crate::store::{
     flush_io_context, Directory, FlushInfo, IOContext, TrackingDirectoryWrapper,
@@ -2114,6 +2115,7 @@ impl ReadersAndUpdates {
         max_del_gen: i64,
         info_stream: &dyn InfoStream,
     ) -> Result<bool> {
+        let start_time = std::time::Instant::now();
         let mut state = self
             .state
             .lock()
@@ -2253,6 +2255,25 @@ impl ReadersAndUpdates {
             self.swap_new_reader_with_latest_live_docs(&mut state)?;
         }
 
+        if info_stream.is_enabled("BD") {
+            // `newDVFiles.toString()`: `{field=[file, ...], ...}` in map order.
+            let new_files: Vec<String> = new_dv_files
+                .iter()
+                .map(|(field, files)| {
+                    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+                    format!("{field}=[{}]", files.join(", "))
+                })
+                .collect();
+            info_stream.message(
+                "BD",
+                &format!(
+                    "done write field updates for seg={}; took {:.3}s; new files: {{{}}}",
+                    state.info,
+                    start_time.elapsed().as_secs_f64(),
+                    new_files.join(", ")
+                ),
+            );
+        }
         Ok(true)
     }
 
@@ -2445,10 +2466,10 @@ impl ReadersAndUpdates {
                 "unsupported type: {dv_type:?}"
             );
             // The updates that are safe to apply.
-            let updates_to_apply: Vec<&DocValuesFieldUpdates> = updates
+            let updates_to_apply: Arc<[Arc<DocValuesFieldUpdates>]> = updates
                 .iter()
-                .map(Arc::as_ref)
                 .filter(|update| update.del_gen <= max_del_gen)
+                .cloned()
                 .collect();
             if updates_to_apply.is_empty() {
                 // nothing to apply yet
@@ -2492,12 +2513,11 @@ impl ReadersAndUpdates {
             // them.) A single-valued sorted-numeric update writes a single-valued
             // delta; the base column may be single- or multi-valued and is
             // preserved per-doc by the sorted-numeric merge/overlay.
-            let max_overlays = self.config.max_doc_values_overlays();
-            let sparse_delta = max_overlays > 0 && !any_removal;
+            let sparse_delta = self.config.max_doc_values_overlays() > 0 && !any_removal;
             // Past maxDocValuesOverlays, fold the prior deltas into this write as
             // one sparse generation (base untouched) instead of appending another.
-            // Java reads the live setting a second time here; one read decides both.
-            let compact = sparse_delta && prior_gens.len() as i64 >= i64::from(max_overlays);
+            let compact = sparse_delta
+                && prior_gens.len() as i64 >= i64::from(self.config.max_doc_values_overlays());
             let mut delta_producers: Vec<Arc<dyn DocValuesProducer>> = Vec::new();
             // The sum of the delta generations' docs-with-value counts (>= distinct).
             let mut delta_coverage = 0i64;
@@ -2578,15 +2598,10 @@ impl ReadersAndUpdates {
                 );
                 let mut fields_consumer = dv_format.fields_consumer(&write_state)?;
                 let added = (|| -> Result<()> {
-                    // `updateSupplier.apply(fieldInfo)`: for a document several
-                    // packets updated, the one with the highest delGen wins,
-                    // whatever order the packets sit in the list — the updates a
-                    // merge carried over arrive in hash order.
-                    let update_iterator =
-                        || merged_iterator(updates_to_apply.iter().map(|u| u.iterator()).collect());
-                    state
-                        .pending_deletes
-                        .on_doc_values_update(&field_info, &mut update_iterator())?;
+                    state.pending_deletes.on_doc_values_update(
+                        &field_info,
+                        &mut update_supplier(&updates_to_apply),
+                    )?;
                     let source = if sparse_delta && !compact {
                         // Write only the updated docs; unchanged docs come from the
                         // base at read time.
@@ -2599,29 +2614,21 @@ impl ReadersAndUpdates {
                         // base column.
                         MergeSource::Column(Arc::clone(reader))
                     };
-                    if dv_type == DocValuesType::BINARY {
-                        let producer = UpdatedDvProducer {
-                            field_info: field_info.clone(),
-                            source,
-                            updates: UpdatedValues::Binary(collect_updates(
-                                update_iterator(),
-                                MergedIterator::binary_value,
-                            )?),
-                        };
-                        fields_consumer.add_binary_field(&field_info, &producer)
-                    } else {
-                        let producer = UpdatedDvProducer {
-                            field_info: field_info.clone(),
-                            source,
-                            updates: UpdatedValues::Numeric(
-                                dv_type,
-                                collect_updates(update_iterator(), MergedIterator::long_value)?,
-                            ),
-                        };
-                        if dv_type == DocValuesType::NUMERIC {
-                            // write the numeric updates to a new gen'd docvalues file
+                    let producer = UpdatedDvProducer {
+                        field_info: field_info.clone(),
+                        dv_type,
+                        source,
+                        updates: Arc::clone(&updates_to_apply),
+                    };
+                    match dv_type {
+                        DocValuesType::BINARY => {
+                            fields_consumer.add_binary_field(&field_info, &producer)
+                        }
+                        // write the numeric updates to a new gen'd docvalues file
+                        DocValuesType::NUMERIC => {
                             fields_consumer.add_numeric_field(&field_info, &producer)
-                        } else {
+                        }
+                        _ => {
                             debug_assert_eq!(
                                 dv_type,
                                 DocValuesType::SORTED_NUMERIC,
@@ -3041,27 +3048,12 @@ impl ReadersAndUpdates {
 // UpdatedDvProducer — the column a field's updates are written from
 // ---------------------------------------------------------------------------
 
-/// The merged updates of one field, one entry per updated document in
-/// increasing document order; `None` for a document whose value is removed.
-type SortedUpdates<V> = Arc<[(i32, Option<V>)]>;
-
-/// Drains `iterator`, whose current value `value` reads.
-///
-/// Java's `updateSupplier` rebuilds the merged iterator over the update objects
-/// on every call; the merged views here outlive any borrow of the updates, so
-/// the merge runs once and every view shares its result.
-fn collect_updates<'a, V>(
-    mut iterator: MergedIterator<'a>,
-    value: impl Fn(&MergedIterator<'a>) -> V,
-) -> Result<SortedUpdates<V>> {
-    let mut updates = Vec::new();
-    loop {
-        let doc = iterator.next_doc()?;
-        if doc == NO_MORE_DOCS {
-            return Ok(updates.into());
-        }
-        updates.push((doc, iterator.has_value().then(|| value(&iterator))));
-    }
+/// `updateSupplier.apply(fieldInfo)`: a fresh merge over the updates. For a
+/// document several packets updated, the one with the highest delGen wins,
+/// whatever order the packets sit in the list — the updates a merge carried
+/// over arrive in hash order.
+fn update_supplier(updates: &[Arc<DocValuesFieldUpdates>]) -> MergedIterator<'static> {
+    merged_iterator(updates.iter().map(|u| u.shared_iterator()).collect())
 }
 
 /// What the updates are merged into.
@@ -3073,14 +3065,6 @@ enum MergeSource {
     Deltas(Arc<[Arc<dyn DocValuesProducer>]>),
     /// The field's whole column (a dense rewrite).
     Column(Arc<SegmentReader>),
-}
-
-/// The updates [`UpdatedDvProducer`] serves, by the kind of their values.
-#[derive(Clone)]
-enum UpdatedValues {
-    Binary(SortedUpdates<BytesRef>),
-    /// `NUMERIC` or `SORTED_NUMERIC`, whose updates are single-valued too.
-    Numeric(DocValuesType, SortedUpdates<i64>),
 }
 
 /// The `DocValuesProducer` one field's updates are written from.
@@ -3095,8 +3079,11 @@ enum UpdatedValues {
 #[derive(Clone)]
 struct UpdatedDvProducer {
     field_info: FieldInfo,
+    /// Which of the three classes this is.
+    dv_type: DocValuesType,
     source: MergeSource,
-    updates: UpdatedValues,
+    /// `updatesToApply`, which every getter merges anew.
+    updates: Arc<[Arc<DocValuesFieldUpdates>]>,
 }
 
 impl std::fmt::Debug for UpdatedDvProducer {
@@ -3114,14 +3101,13 @@ fn unsupported<T>() -> Result<T> {
 
 impl DocValuesProducer for UpdatedDvProducer {
     fn get_numeric(&self, _field: &FieldInfo) -> Result<Option<Box<dyn NumericDocValues>>> {
-        let UpdatedValues::Numeric(DocValuesType::NUMERIC, updates) = &self.updates else {
+        if self.dv_type != DocValuesType::NUMERIC {
             return unsupported();
-        };
+        }
+        let iterator = update_supplier(&self.updates);
         let on_disk = match &self.source {
             MergeSource::UpdatesOnly => {
-                return Ok(Some(Box::new(UpdatedNumericDocValues::new(Arc::clone(
-                    updates,
-                )))))
+                return Ok(Some(Box::new(as_numeric_doc_values(iterator))));
             }
             MergeSource::Deltas(producers) => {
                 // `overlayNumeric(deltaProducers, fieldInfo)`.
@@ -3137,20 +3123,18 @@ impl DocValuesProducer for UpdatedDvProducer {
             MergeSource::Column(reader) => reader.get_numeric_doc_values(&self.field_info.name)?,
         };
         Ok(Some(Box::new(MergedNumericDocValues::new(
-            on_disk,
-            Arc::clone(updates),
+            on_disk, iterator,
         ))))
     }
 
     fn get_binary(&self, _field: &FieldInfo) -> Result<Option<Box<dyn BinaryDocValues>>> {
-        let UpdatedValues::Binary(updates) = &self.updates else {
+        if self.dv_type != DocValuesType::BINARY {
             return unsupported();
-        };
+        }
+        let iterator = update_supplier(&self.updates);
         let on_disk = match &self.source {
             MergeSource::UpdatesOnly => {
-                return Ok(Some(Box::new(UpdatedBinaryDocValues::new(Arc::clone(
-                    updates,
-                )))))
+                return Ok(Some(Box::new(as_binary_doc_values(iterator))));
             }
             MergeSource::Deltas(producers) => {
                 // `overlayBinary(deltaProducers, fieldInfo)`.
@@ -3166,8 +3150,7 @@ impl DocValuesProducer for UpdatedDvProducer {
             MergeSource::Column(reader) => reader.get_binary_doc_values(&self.field_info.name)?,
         };
         Ok(Some(Box::new(MergedBinaryDocValues::new(
-            on_disk,
-            Arc::clone(updates),
+            on_disk, iterator,
         ))))
     }
 
@@ -3182,14 +3165,15 @@ impl DocValuesProducer for UpdatedDvProducer {
         &self,
         _field: &FieldInfo,
     ) -> Result<Option<Box<dyn SortedNumericDocValues>>> {
-        let UpdatedValues::Numeric(DocValuesType::SORTED_NUMERIC, updates) = &self.updates else {
+        if self.dv_type != DocValuesType::SORTED_NUMERIC {
             return unsupported();
-        };
+        }
+        let iterator = update_supplier(&self.updates);
         let on_disk = match &self.source {
             MergeSource::UpdatesOnly => {
                 // Single-valued, as a singleton column.
                 return Ok(Some(Box::new(DocValues::singleton_numeric(Box::new(
-                    UpdatedNumericDocValues::new(Arc::clone(updates)),
+                    as_numeric_doc_values(iterator),
                 ))?)));
             }
             // `overlaySortedNumeric(deltaProducers, fieldInfo)`.
@@ -3205,13 +3189,12 @@ impl DocValuesProducer for UpdatedDvProducer {
             Some(on_disk) if DocValues::is_singleton(on_disk.as_ref()) => {
                 let singleton_on_disk = DocValues::unwrap_singleton_numeric(on_disk)?;
                 Ok(Some(Box::new(DocValues::singleton_numeric(Box::new(
-                    MergedNumericDocValues::new(singleton_on_disk, Arc::clone(updates)),
+                    MergedNumericDocValues::new(singleton_on_disk, iterator),
                 ))?)))
             }
             // Multi-valued, or no column: `unwrapSingleton(null)` is `null`.
             on_disk => Ok(Some(Box::new(MergedSortedNumericDocValues::new(
-                on_disk,
-                Arc::clone(updates),
+                on_disk, iterator,
             )))),
         }
     }
@@ -3245,123 +3228,6 @@ impl DocValuesProducer for UpdatedDvProducer {
     }
 }
 
-/// The updated documents alone, as a doc-values iterator: the merged update
-/// iterator.
-///
-/// With [`NumericDocValues`] and [`BinaryDocValues`] on top it is
-/// `DocValuesFieldUpdates.Iterator.asNumericDocValues(Iterator)` and
-/// `asBinaryDocValues(Iterator)`.
-struct UpdatedDocValues<V> {
-    updates: SortedUpdates<V>,
-    /// The position after the current document's.
-    next: usize,
-    doc_id: i32,
-    /// The position whose value is current; an exhausted cursor keeps its last
-    /// one, as the update iterators do.
-    current: Option<usize>,
-}
-
-/// A value an update sets, with the anonymous class Java's view over the
-/// updates of its kind has.
-trait UpdateValue {
-    const JAVA_VIEW_CLASS: &'static str;
-}
-
-impl UpdateValue for i64 {
-    const JAVA_VIEW_CLASS: &'static str =
-        "org.apache.lucene.index.DocValuesFieldUpdates$Iterator$2";
-}
-
-impl UpdateValue for BytesRef {
-    const JAVA_VIEW_CLASS: &'static str =
-        "org.apache.lucene.index.DocValuesFieldUpdates$Iterator$1";
-}
-
-/// [`UpdatedDocValues`] of long values.
-type UpdatedNumericDocValues = UpdatedDocValues<i64>;
-/// [`UpdatedDocValues`] of binary values.
-type UpdatedBinaryDocValues = UpdatedDocValues<BytesRef>;
-
-impl<V> UpdatedDocValues<V> {
-    fn new(updates: SortedUpdates<V>) -> Self {
-        Self {
-            updates,
-            next: 0,
-            doc_id: -1,
-            current: None,
-        }
-    }
-
-    /// `Iterator.hasValue()`: whether the current update sets a value.
-    fn has_value(&self) -> bool {
-        self.current
-            .is_some_and(|current| self.updates[current].1.is_some())
-    }
-
-    /// The current value, `None` before the first document and for an update
-    /// that removes the value.
-    fn value(&self) -> Option<&V> {
-        self.updates[self.current?].1.as_ref()
-    }
-}
-
-impl<V: UpdateValue> DocIdSetIterator for UpdatedDocValues<V> {
-    /// The views of `DocValuesFieldUpdates.Iterator` declare no `toString()`, so
-    /// `java.lang.Object.toString()` applies
-    /// ([`java_object_to_string_stand_in`](crate::index::index_reader::java_object_to_string_stand_in)).
-    fn java_to_string(&self) -> String {
-        crate::index::index_reader::java_object_to_string_stand_in(V::JAVA_VIEW_CLASS)
-    }
-
-    fn doc_id(&self) -> i32 {
-        self.doc_id
-    }
-
-    fn next_doc(&mut self) -> Result<i32> {
-        self.doc_id = match self.updates.get(self.next) {
-            Some((doc, _)) => {
-                self.current = Some(self.next);
-                self.next += 1;
-                *doc
-            }
-            None => NO_MORE_DOCS,
-        };
-        Ok(self.doc_id)
-    }
-
-    /// `Iterator.advance(int)` throws `UnsupportedOperationException`.
-    fn advance(&mut self, _target: i32) -> Result<i32> {
-        unsupported()
-    }
-
-    /// Java's `Iterator.cost()` is final and throws
-    /// `UnsupportedOperationException`; `cost` returns no `Result` here, so it
-    /// answers the number of updated documents instead. Nothing on the write
-    /// path asks for it.
-    fn cost(&self) -> i64 {
-        self.updates.len() as i64
-    }
-}
-
-impl<V: UpdateValue> DocValuesIterator for UpdatedDocValues<V> {
-    /// `Iterator.advanceExact(int)` throws `UnsupportedOperationException`.
-    fn advance_exact(&mut self, _target: i32) -> Result<bool> {
-        unsupported()
-    }
-}
-
-impl NumericDocValues for UpdatedNumericDocValues {
-    fn long_value(&self) -> Result<i64> {
-        Ok(self.value().copied().unwrap_or(0))
-    }
-}
-
-impl BinaryDocValues for UpdatedBinaryDocValues {
-    fn binary_value(&self) -> Result<BytesRef> {
-        Ok(self.value().cloned().unwrap_or_default())
-    }
-}
-
 /// Which of the two inputs supplies the current value:
 /// `MergedDocValues.currentValuesSupplier`.
 #[derive(Clone, Copy)]
@@ -3378,9 +3244,10 @@ enum ValuesSupplier {
 ///
 /// Equivalent to `ReadersAndUpdates.MergedDocValues` and the anonymous
 /// doc-values views over it.
-struct MergedDocValues<D: MergedView + ?Sized, V: UpdateValue> {
+struct MergedDocValues<D: MergedView + ?Sized> {
     on_disk: Option<Box<D>>,
-    updates: UpdatedDocValues<V>,
+    /// `updateIterator`, which `updateDocValues` reads its values from.
+    updates: MergedIterator<'static>,
     /// The merged document, `docIDOut`.
     doc_id_out: i32,
     /// The document of the original doc values.
@@ -3388,6 +3255,8 @@ struct MergedDocValues<D: MergedView + ?Sized, V: UpdateValue> {
     /// The document of the updates.
     update_doc_id: i32,
     supplier: ValuesSupplier,
+    /// The scratch bit set of `intoBitSet`.
+    scratch: Option<FixedBitSet>,
 }
 
 /// A kind of doc values an update is merged into, with the anonymous class of
@@ -3409,21 +3278,22 @@ impl MergedView for dyn SortedNumericDocValues {
 }
 
 /// Merged numeric doc values: `handleMergedNumericDocValues`.
-type MergedNumericDocValues = MergedDocValues<dyn NumericDocValues, i64>;
+type MergedNumericDocValues = MergedDocValues<dyn NumericDocValues>;
 /// Merged binary doc values.
-type MergedBinaryDocValues = MergedDocValues<dyn BinaryDocValues, BytesRef>;
+type MergedBinaryDocValues = MergedDocValues<dyn BinaryDocValues>;
 /// Merged sorted-numeric doc values over a column that may be multi-valued.
-type MergedSortedNumericDocValues = MergedDocValues<dyn SortedNumericDocValues, i64>;
+type MergedSortedNumericDocValues = MergedDocValues<dyn SortedNumericDocValues>;
 
-impl<D: MergedView + ?Sized, V: UpdateValue> MergedDocValues<D, V> {
-    fn new(on_disk: Option<Box<D>>, updates: SortedUpdates<V>) -> Self {
+impl<D: MergedView + ?Sized> MergedDocValues<D> {
+    fn new(on_disk: Option<Box<D>>, updates: MergedIterator<'static>) -> Self {
         Self {
             on_disk,
-            updates: UpdatedDocValues::new(updates),
+            updates,
             doc_id_out: -1,
             doc_id_on_disk: -1,
             update_doc_id: -1,
             supplier: ValuesSupplier::None,
+            scratch: None,
         }
     }
 
@@ -3435,7 +3305,7 @@ impl<D: MergedView + ?Sized, V: UpdateValue> MergedDocValues<D, V> {
     }
 }
 
-impl<D: MergedView + ?Sized, V: UpdateValue> DocIdSetIterator for MergedDocValues<D, V> {
+impl<D: MergedView + ?Sized> DocIdSetIterator for MergedDocValues<D> {
     /// The anonymous views over `MergedDocValues` declare no `toString()`, so
     /// `java.lang.Object.toString()` applies
     /// ([`java_object_to_string_stand_in`](crate::index::index_reader::java_object_to_string_stand_in)).
@@ -3481,12 +3351,93 @@ impl<D: MergedView + ?Sized, V: UpdateValue> DocIdSetIterator for MergedDocValue
         unsupported()
     }
 
+    /// `onDiskDocValues.cost()`.
+    ///
+    /// # Panics
+    ///
+    /// With Java's `NullPointerException` when the field has no on-disk values:
+    /// `cost` returns no `Result`.
     fn cost(&self) -> i64 {
-        self.on_disk.as_ref().map_or(0, |on_disk| on_disk.cost())
+        match self.on_disk.as_ref() {
+            Some(on_disk) => on_disk.cost(),
+            None => std::panic::panic_any(LuceneError::null_pointer()),
+        }
+    }
+
+    /// Reads the documents of the on-disk values in bulk into a scratch bit
+    /// set, applies the updates to it, and ORs it into `bit_set`, whose own bits
+    /// must not be cleared.
+    ///
+    /// Equivalent to `MergedDocValues.intoBitSet(int, FixedBitSet, int)`, to
+    /// which the anonymous views forward.
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        if self.on_disk.is_none() {
+            return default_into_bit_set(self, up_to, bit_set, offset);
+        }
+        // we need a scratch bitset because the param bitset doesn't allow bits to be cleared.
+        let mut scratch = match self.scratch.take() {
+            None => FixedBitSet::new(bit_set.length()),
+            Some(mut scratch) => match bit_set.length().checked_sub(1) {
+                Some(last) => FixedBitSet::ensure_capacity_and_clear(scratch, last),
+                // `ensureCapacityAndClear(scratch, -1)` only clears.
+                None => {
+                    scratch.clear_all();
+                    scratch
+                }
+            },
+        };
+        let on_disk = self
+            .on_disk
+            .as_mut()
+            .expect("INVARIANT: the values were just tested");
+        let updates = &mut self.updates;
+
+        on_disk.into_bit_set(up_to, &mut scratch, offset)?;
+        self.doc_id_on_disk = on_disk.doc_id();
+
+        let mut doc = updates.doc_id();
+        while doc < up_to {
+            if updates.has_value() {
+                scratch.set((doc - offset) as usize);
+            } else {
+                scratch.clear((doc - offset) as usize);
+            }
+            doc = updates.next_doc()?;
+        }
+
+        FixedBitSet::or_range(&scratch, 0, bit_set, 0, bit_set.length());
+        self.scratch = Some(scratch);
+
+        // Iterate to find out current doc.
+        loop {
+            while updates.doc_id() < self.doc_id_on_disk && !updates.has_value() {
+                updates.next_doc()?;
+            }
+            if self.doc_id_on_disk != NO_MORE_DOCS
+                && updates.doc_id() == self.doc_id_on_disk
+                && !updates.has_value()
+            {
+                // The value of `doc_id_on_disk` is removed.
+                self.doc_id_on_disk = on_disk.next_doc()?;
+            } else {
+                break;
+            }
+        }
+
+        // Update `doc_id_out` and the supplier of the current value.
+        self.update_doc_id = updates.doc_id();
+        if self.doc_id_on_disk < self.update_doc_id {
+            self.doc_id_out = self.doc_id_on_disk;
+            self.supplier = ValuesSupplier::OnDisk;
+        } else {
+            self.doc_id_out = self.update_doc_id;
+            self.supplier = ValuesSupplier::Updates;
+        }
+        Ok(())
     }
 }
 
-impl<D: MergedView + ?Sized, V: UpdateValue> DocValuesIterator for MergedDocValues<D, V> {
+impl<D: MergedView + ?Sized> DocValuesIterator for MergedDocValues<D> {
     /// `throw new UnsupportedOperationException()`.
     fn advance_exact(&mut self, _target: i32) -> Result<bool> {
         unsupported()
@@ -3498,7 +3449,7 @@ impl NumericDocValues for MergedNumericDocValues {
         match self.supplier {
             ValuesSupplier::None => Err(LuceneError::null_pointer()),
             ValuesSupplier::OnDisk => self.on_disk()?.long_value(),
-            ValuesSupplier::Updates => self.updates.long_value(),
+            ValuesSupplier::Updates => Ok(self.updates.long_value()),
         }
     }
 }
@@ -3508,7 +3459,7 @@ impl BinaryDocValues for MergedBinaryDocValues {
         match self.supplier {
             ValuesSupplier::None => Err(LuceneError::null_pointer()),
             ValuesSupplier::OnDisk => self.on_disk()?.binary_value(),
-            ValuesSupplier::Updates => self.updates.binary_value(),
+            ValuesSupplier::Updates => Ok(self.updates.binary_value()),
         }
     }
 }
@@ -3523,7 +3474,7 @@ impl SortedNumericDocValues for MergedSortedNumericDocValues {
                 .ok_or_else(LuceneError::null_pointer)?
                 .next_value(),
             // `DocValues.singleton(asNumericDocValues(iterator)).nextValue()`.
-            ValuesSupplier::Updates => self.updates.long_value(),
+            ValuesSupplier::Updates => Ok(self.updates.long_value()),
         }
     }
 
@@ -4388,11 +4339,35 @@ mod tests {
         Arc::new(LiveIndexWriterConfig::new(None))
     }
 
-    /// The updates of `map` as the merged views take them: in document order.
-    fn in_doc_order<V: Clone>(map: &HashMap<i32, Option<V>>) -> SortedUpdates<V> {
-        let mut updates: Vec<_> = map.iter().map(|(doc, v)| (*doc, v.clone())).collect();
-        updates.sort_unstable_by_key(|(doc, _)| *doc);
-        updates.into()
+    /// The merged iterator over one packet of `updates`; `None` resets.
+    fn updates_of<V>(
+        dv_type: DocValuesType,
+        updates: &HashMap<i32, Option<V>>,
+        add: impl Fn(&mut DocValuesFieldUpdates, i32, &V) -> Result<()>,
+    ) -> MergedIterator<'static> {
+        let mut packet = DocValuesFieldUpdates::new(100, 1, "f", dv_type);
+        for (doc, value) in updates {
+            match value {
+                Some(value) => add(&mut packet, *doc, value).unwrap(),
+                None => packet.reset(*doc).unwrap(),
+            }
+        }
+        packet.finish().unwrap();
+        update_supplier(&[Arc::new(packet)])
+    }
+
+    /// [`updates_of`] long values.
+    fn numeric_updates_of(updates: &HashMap<i32, Option<i64>>) -> MergedIterator<'static> {
+        updates_of(DocValuesType::NUMERIC, updates, |packet, doc, value| {
+            packet.add_long(doc, *value)
+        })
+    }
+
+    /// [`updates_of`] binary values.
+    fn binary_updates_of(updates: &HashMap<i32, Option<BytesRef>>) -> MergedIterator<'static> {
+        updates_of(DocValuesType::BINARY, updates, |packet, doc, value| {
+            packet.add_binary(doc, value)
+        })
     }
 
     /// [`make_sci`] for a segment of `dir`.
@@ -4975,7 +4950,8 @@ mod tests {
         updates.insert(3, None);
         updates.insert(6, Some(7_i64));
 
-        let mut m = MergedNumericDocValues::new(Some(Box::new(on_disk)), in_doc_order(&updates));
+        let mut m =
+            MergedNumericDocValues::new(Some(Box::new(on_disk)), numeric_updates_of(&updates));
 
         // Doc 0: no update → on-disk value 10.
         assert_eq!(m.next_doc().unwrap(), 0);
@@ -5014,7 +4990,8 @@ mod tests {
         updates.insert(1, Some(BytesRef::new(b"updated".to_vec())));
         updates.insert(2, None);
 
-        let mut m = MergedBinaryDocValues::new(Some(Box::new(on_disk)), in_doc_order(&updates));
+        let mut m =
+            MergedBinaryDocValues::new(Some(Box::new(on_disk)), binary_updates_of(&updates));
 
         // Doc 0: no update → "alpha".
         assert_eq!(m.next_doc().unwrap(), 0);
@@ -5045,27 +5022,6 @@ mod tests {
         assert_eq!(radix36(100), "2s");
     }
 
-    #[test]
-    fn doc_values_field_updates_clone_for_merge() {
-        let mut updates = DocValuesFieldUpdates::new(100, 42, "field1", DocValuesType::NUMERIC);
-        updates.add_long(5, 123).unwrap();
-        updates.add_long(10, 456).unwrap();
-        updates.finish().unwrap();
-
-        let clone = updates.clone_for_merge();
-        assert_eq!(clone.field, "field1");
-        assert_eq!(clone.del_gen, 42);
-        assert_eq!(clone.size(), 2);
-        assert!(clone.get_finished());
-
-        let mut orig_it = updates.iterator();
-        let mut clone_it = clone.iterator();
-        assert_eq!(orig_it.next_doc().unwrap(), clone_it.next_doc().unwrap());
-        assert_eq!(orig_it.long_value(), clone_it.long_value());
-        assert_eq!(orig_it.next_doc().unwrap(), clone_it.next_doc().unwrap());
-        assert_eq!(orig_it.long_value(), clone_it.long_value());
-    }
-
     /// `MergedDocValues.advance` and `advanceExact` throw
     /// `UnsupportedOperationException` (`ReadersAndUpdates.java:497-505`): the
     /// doc-values consumer walks the merged view with `nextDoc` only.
@@ -5075,7 +5031,7 @@ mod tests {
         let mut updates = HashMap::new();
         updates.insert(1, Some(5_i64));
         let mut numeric =
-            MergedNumericDocValues::new(Some(Box::new(on_disk)), in_doc_order(&updates));
+            MergedNumericDocValues::new(Some(Box::new(on_disk)), numeric_updates_of(&updates));
         assert!(
             matches!(numeric.advance(1), Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::UnsupportedOperation { .. }))
         );
@@ -5087,7 +5043,7 @@ mod tests {
         let mut updates = HashMap::new();
         updates.insert(1, Some(BytesRef::new(b"beta".to_vec())));
         let mut binary =
-            MergedBinaryDocValues::new(Some(Box::new(on_disk)), in_doc_order(&updates));
+            MergedBinaryDocValues::new(Some(Box::new(on_disk)), binary_updates_of(&updates));
         assert!(
             matches!(binary.advance(0), Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::UnsupportedOperation { .. }))
         );
@@ -5099,14 +5055,14 @@ mod tests {
     #[test]
     fn merged_numeric_doc_values_no_on_disk() {
         let updates = HashMap::new();
-        let mut m = MergedNumericDocValues::new(None, in_doc_order(&updates));
+        let mut m = MergedNumericDocValues::new(None, numeric_updates_of(&updates));
         assert_eq!(m.next_doc().unwrap(), NO_MORE_DOCS);
     }
 
     #[test]
     fn merged_binary_doc_values_no_on_disk() {
         let updates = HashMap::new();
-        let mut m = MergedBinaryDocValues::new(None, in_doc_order(&updates));
+        let mut m = MergedBinaryDocValues::new(None, binary_updates_of(&updates));
         assert_eq!(m.next_doc().unwrap(), NO_MORE_DOCS);
     }
 
@@ -5123,7 +5079,7 @@ mod tests {
     fn the_merged_doc_values_answer_the_last_value_once_exhausted() {
         let mut numeric_updates = HashMap::new();
         numeric_updates.insert(0, Some(7i64));
-        let mut numeric = MergedNumericDocValues::new(None, in_doc_order(&numeric_updates));
+        let mut numeric = MergedNumericDocValues::new(None, numeric_updates_of(&numeric_updates));
         assert_eq!(numeric.next_doc().unwrap(), 0);
         assert_eq!(numeric.long_value().unwrap(), 7);
         assert_eq!(numeric.next_doc().unwrap(), NO_MORE_DOCS);
@@ -5131,7 +5087,7 @@ mod tests {
 
         let mut binary_updates = HashMap::new();
         binary_updates.insert(0, Some(BytesRef::new(b"x".to_vec())));
-        let mut binary = MergedBinaryDocValues::new(None, in_doc_order(&binary_updates));
+        let mut binary = MergedBinaryDocValues::new(None, binary_updates_of(&binary_updates));
         assert_eq!(binary.next_doc().unwrap(), 0);
         assert_eq!(binary.next_doc().unwrap(), NO_MORE_DOCS);
         let value = binary.binary_value().unwrap();

@@ -189,6 +189,94 @@ pub trait BinaryDocValues: DocValuesIterator {
     /// It is illegal to call this method after [`advance_exact`](DocValuesIterator::advance_exact)
     /// returned `false`.
     fn binary_value(&self) -> Result<BytesRef>;
+
+    /// Bulk retrieval of binary doc values, reading the doc IDs from the start
+    /// of `docs` and writing the values from the start of `values`.
+    ///
+    /// Equivalent to `BinaryDocValues.binaryValues(int, int[], BytesRef[])`:
+    /// `binaryValues(size, docs, 0, values, 0)`. Rust has no overloading, hence
+    /// the name.
+    ///
+    /// # Errors
+    ///
+    /// As [`binary_values`](Self::binary_values).
+    fn binary_values_no_offsets(
+        &mut self,
+        size: i32,
+        docs: &[i32],
+        values: &mut [Option<BytesRef>],
+    ) -> Result<()> {
+        self.binary_values(size, docs, 0, values, 0)
+    }
+
+    /// Bulk retrieval of binary doc values.
+    ///
+    /// Equivalent to
+    /// `BinaryDocValues.binaryValues(int, int[], int, BytesRef[], int)`.
+    ///
+    /// The `docs` array must be sorted in ascending order with no duplicates.
+    /// The entry of a document without a value is set to `None`; every other one
+    /// receives a value the caller owns, which stays valid after later calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error of a read, and the JVM's
+    /// `ArrayIndexOutOfBoundsException` where Java's `docs[di]` or
+    /// `values[vi]` runs outside its array. A negative `size` reads nothing,
+    /// as Java's loop does.
+    fn binary_values(
+        &mut self,
+        size: i32,
+        docs: &[i32],
+        docs_offset: i32,
+        values: &mut [Option<BytesRef>],
+        values_offset: i32,
+    ) -> Result<()> {
+        binary_values_one_by_one(self, size, docs, docs_offset, values, values_offset)
+    }
+}
+
+/// The body of `BinaryDocValues.binaryValues`'s default, which an override falls
+/// back to where Java's class does not override the method.
+pub(crate) fn binary_values_one_by_one<D: BinaryDocValues + ?Sized>(
+    dv: &mut D,
+    size: i32,
+    docs: &[i32],
+    docs_offset: i32,
+    values: &mut [Option<BytesRef>],
+    values_offset: i32,
+) -> Result<()> {
+    let aioobe = |index: i32, length: usize| {
+        LuceneError::unchecked(
+            "java.lang.ArrayIndexOutOfBoundsException",
+            format!("Index {index} out of bounds for length {length}"),
+        )
+    };
+    // `for (int di = docsOffset, vi = valuesOffset, end = docsOffset + size;
+    // di < end; di++, vi++)`: `int` arithmetic, which wraps.
+    let end = docs_offset.wrapping_add(size);
+    let (mut di, mut vi) = (docs_offset, values_offset);
+    while di < end {
+        let doc = usize::try_from(di)
+            .ok()
+            .and_then(|i| docs.get(i).copied())
+            .ok_or_else(|| aioobe(di, docs.len()))?;
+        // `BytesRef.deepCopyOf(binaryValue())`: this port's `binary_value`
+        // already returns a value the caller owns.
+        let value = if dv.advance_exact(doc)? {
+            Some(dv.binary_value()?)
+        } else {
+            None
+        };
+        let length = values.len();
+        *usize::try_from(vi)
+            .ok()
+            .and_then(|i| values.get_mut(i))
+            .ok_or_else(|| aioobe(vi, length))? = value;
+        di += 1;
+        vi = vi.wrapping_add(1);
+    }
+    Ok(())
 }
 
 // -----------------------------------------------------------------------------
@@ -287,6 +375,53 @@ pub trait SortedDocValues: DocValuesIterator + Send {
             AutomatonType::Normal => AutomatonTermsEnum::new(terms, automaton.clone()),
         }
     }
+
+    /// Fills a [`FixedBitSet`] with the doc IDs in `[from_doc, to_doc)` whose
+    /// ordinals are in `[min_ord, max_ord]`; `offset` is subtracted from each
+    /// doc ID before its bit is set.
+    ///
+    /// Equivalent to `SortedDocValues.ordinalRangeIntoBitSet`, whose default
+    /// walks the documents that have a value.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error of a read.
+    fn ordinal_range_into_bit_set(
+        &mut self,
+        from_doc: i32,
+        to_doc: i32,
+        min_ord: i64,
+        max_ord: i64,
+        bit_set: &mut FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        ordinal_range_one_by_one(self, from_doc, to_doc, min_ord, max_ord, bit_set, offset)
+    }
+}
+
+/// The body of `SortedDocValues.ordinalRangeIntoBitSet`'s default, which an
+/// override falls back to where Java's class does not override the method.
+pub(crate) fn ordinal_range_one_by_one<D: SortedDocValues + ?Sized>(
+    dv: &mut D,
+    from_doc: i32,
+    to_doc: i32,
+    min_ord: i64,
+    max_ord: i64,
+    bit_set: &mut FixedBitSet,
+    offset: i32,
+) -> Result<()> {
+    let mut doc = dv.doc_id();
+    if doc < from_doc {
+        doc = dv.advance(from_doc)?;
+    }
+    while doc < to_doc {
+        let ord = i64::from(dv.ord_value()?);
+        if ord >= min_ord && ord <= max_ord {
+            bit_set.set((doc - offset) as usize);
+        }
+        doc = dv.next_doc()?;
+    }
+    Ok(())
 }
 
 // -----------------------------------------------------------------------------
@@ -702,14 +837,27 @@ impl DocValues {
 
     /// Returns an empty [`SortedNumericDocValues`] which returns zero values
     /// for every document.
-    pub fn empty_sorted_numeric() -> EmptySortedNumericDocValues {
-        EmptySortedNumericDocValues::new()
+    ///
+    /// Equivalent to `DocValues.emptySortedNumeric()`, which is
+    /// `singleton(emptyNumeric())`.
+    pub fn empty_sorted_numeric() -> SingletonSortedNumericDocValues<'static> {
+        // The constructor's check cannot fail: a new iterator is on `-1`.
+        SingletonSortedNumericDocValues {
+            inner: Box::new(Self::empty_numeric()),
+        }
     }
 
     /// Returns an empty [`SortedSetDocValues`] which returns zero values for
     /// every document.
-    pub fn empty_sorted_set() -> EmptySortedSetDocValues {
-        EmptySortedSetDocValues::new()
+    ///
+    /// Equivalent to `DocValues.emptySortedSet()`, which is
+    /// `singleton(emptySorted())`.
+    pub fn empty_sorted_set() -> SingletonSortedSetDocValues<'static> {
+        // The constructor's check cannot fail: a new iterator is on `-1`.
+        SingletonSortedSetDocValues {
+            inner: Box::new(Self::empty_sorted()),
+            ord: -1,
+        }
     }
 
     /// Returns a multi-valued view over the provided [`NumericDocValues`].
@@ -1091,8 +1239,7 @@ impl BinaryDocValues for EmptyBinaryDocValues {
     }
 }
 
-/// The value every ordinal of [`EmptySortedDocValues`] and
-/// [`EmptySortedSetDocValues`] looks up: Java's `final BytesRef empty = new
+/// The value every ordinal of [`EmptySortedDocValues`] looks up: Java's `final BytesRef empty = new
 /// BytesRef()` of `DocValues.emptySorted()` (`DocValues.java:108-109`). One
 /// shared value instead of one per instance: it is only ever lent, so no
 /// caller can tell them apart, and the empty iterators stay `Copy`.
@@ -1160,134 +1307,6 @@ impl SortedDocValues for EmptySortedDocValues {
     /// `return empty;` (`DocValues.java:146-149`): the one empty value.
     fn lookup_ord(&mut self, _ord: i32) -> Result<&BytesRef> {
         Ok(&EMPTY_VALUE)
-    }
-}
-
-/// A no-op sorted-numeric doc-values iterator that matches no document.
-///
-/// Equivalent to `DocValues.emptySortedNumeric()`, which is
-/// `singleton(emptyNumeric())`: its `docValueCount()` answers `1`.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct EmptySortedNumericDocValues {
-    inner: EmptyDocValuesIterator,
-}
-
-impl EmptySortedNumericDocValues {
-    /// Creates a new empty sorted-numeric doc-values iterator.
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl DocIdSetIterator for EmptySortedNumericDocValues {
-    /// `SingletonSortedNumericDocValues` declares no `toString()`, so `java.lang.Object.toString()` applies
-    /// ([`java_object_to_string_stand_in`](crate::index::index_reader::java_object_to_string_stand_in)).
-    fn java_to_string(&self) -> String {
-        crate::index::index_reader::java_object_to_string_stand_in(
-            "org.apache.lucene.index.SingletonSortedNumericDocValues",
-        )
-    }
-    fn doc_id(&self) -> i32 {
-        self.inner.doc_id()
-    }
-
-    fn next_doc(&mut self) -> Result<i32> {
-        self.inner.next_doc()
-    }
-
-    fn advance(&mut self, target: i32) -> Result<i32> {
-        self.inner.advance(target)
-    }
-
-    fn cost(&self) -> i64 {
-        self.inner.cost()
-    }
-}
-
-impl DocValuesIterator for EmptySortedNumericDocValues {
-    fn advance_exact(&mut self, target: i32) -> Result<bool> {
-        self.inner.advance_exact(target)
-    }
-}
-
-impl SortedNumericDocValues for EmptySortedNumericDocValues {
-    fn next_value(&mut self) -> Result<i64> {
-        // `singleton(emptyNumeric()).nextValue()` is the empty numeric's
-        // `longValue()`: `assert false; return 0;` (`DocValues.java:100-103`).
-        debug_assert!(false);
-        Ok(0)
-    }
-
-    fn doc_value_count(&self) -> Result<i32> {
-        // `emptySortedNumeric()` is `singleton(emptyNumeric())`
-        // (`DocValues.java:159-161`), whose `docValueCount()` is always `1`
-        // (`SingletonSortedNumericDocValues.java:86-89`).
-        Ok(1)
-    }
-}
-
-/// A no-op sorted-set doc-values iterator that returns zero values for every
-/// document.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct EmptySortedSetDocValues {
-    inner: EmptyDocValuesIterator,
-}
-
-impl EmptySortedSetDocValues {
-    /// Creates a new empty sorted-set doc-values iterator.
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl DocIdSetIterator for EmptySortedSetDocValues {
-    /// `SingletonSortedSetDocValues` declares no `toString()`, so `java.lang.Object.toString()` applies
-    /// ([`java_object_to_string_stand_in`](crate::index::index_reader::java_object_to_string_stand_in)).
-    fn java_to_string(&self) -> String {
-        crate::index::index_reader::java_object_to_string_stand_in(
-            "org.apache.lucene.index.SingletonSortedSetDocValues",
-        )
-    }
-    fn doc_id(&self) -> i32 {
-        self.inner.doc_id()
-    }
-
-    fn next_doc(&mut self) -> Result<i32> {
-        self.inner.next_doc()
-    }
-
-    fn advance(&mut self, target: i32) -> Result<i32> {
-        self.inner.advance(target)
-    }
-
-    fn cost(&self) -> i64 {
-        self.inner.cost()
-    }
-}
-
-impl DocValuesIterator for EmptySortedSetDocValues {
-    fn advance_exact(&mut self, target: i32) -> Result<bool> {
-        self.inner.advance_exact(target)
-    }
-}
-
-impl SortedSetDocValues for EmptySortedSetDocValues {
-    fn next_ord(&mut self) -> Result<i64> {
-        Ok(-1)
-    }
-
-    fn doc_value_count(&self) -> Result<i32> {
-        Ok(0)
-    }
-
-    /// `singleton(emptySorted()).lookupOrd(ord)` (`DocValues.java:146-149,
-    /// 164-166`): the one empty value.
-    fn lookup_ord(&mut self, _ord: i64) -> Result<&BytesRef> {
-        Ok(&EMPTY_VALUE)
-    }
-
-    fn get_value_count(&self) -> Result<i64> {
-        Ok(0)
     }
 }
 
@@ -3661,13 +3680,13 @@ mod tests {
     #[test]
     fn empty_sorted_numeric_doc_values_counts_one_value() {
         // `singleton(emptyNumeric()).docValueCount()` is `1`.
-        let values = EmptySortedNumericDocValues::new();
+        let values = DocValues::empty_sorted_numeric();
         assert_eq!(values.doc_value_count().unwrap(), 1);
     }
 
     #[test]
     fn empty_sorted_set_doc_values_has_empty_dictionary() {
-        let mut values = EmptySortedSetDocValues::new();
+        let mut values = DocValues::empty_sorted_set();
         assert_eq!(values.get_value_count().unwrap(), 0);
         assert_eq!(values.lookup_ord(0).unwrap().length, 0);
     }

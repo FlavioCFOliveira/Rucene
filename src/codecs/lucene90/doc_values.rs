@@ -37,6 +37,7 @@ use crate::codecs::state::{SegmentReadState, SegmentWriteState};
 use crate::codecs::stub::FieldInfo;
 use crate::error::{LuceneError, LuceneErrorKind, Result};
 use crate::index::doc_values::DocValuesIterator;
+use crate::index::doc_values::{binary_values_one_by_one, ordinal_range_one_by_one};
 use crate::index::index_file_names::segment_file_name;
 use crate::search::{DocIdSetIterator, SortedSetSelector, SortedSetSelectorType, NO_MORE_DOCS};
 use crate::store::SharedIndexInput;
@@ -2634,7 +2635,7 @@ impl Lucene90DocValuesProducer {
     /// `values` is the fallible accessor of the field's values, so a corrupt
     /// index reports an error where Java's `LongValues.get` throws.
     fn sorted_numeric_matches_range(
-        values: &dyn Fn(i64) -> Result<i64>,
+        values: &impl Fn(i64) -> Result<i64>,
         start: i64,
         end: i64,
         min_value: i64,
@@ -2649,67 +2650,104 @@ impl Lucene90DocValuesProducer {
         Ok(false)
     }
 
-    /// Sets a bit for every document in `[from_doc, to_doc)` whose sorted
-    /// numeric values reach the range, when every document holds exactly
-    /// `cardinality` values.
+    /// Transforms the query bounds `[min_value, max_value]` into the encoded
+    /// domain where stored values satisfy `stored = raw * mul + delta`. `None`
+    /// means that the range is empty: no raw value can match.
     ///
-    /// Equivalent to `Lucene90DocValuesProducer.sortedNumericScalarRangeIntoBitSet(LongValues, int, int, int, long, long, FixedBitSet, int)`.
-    #[allow(clippy::too_many_arguments)]
-    fn sorted_numeric_scalar_range_into_bit_set(
-        values: &dyn Fn(i64) -> Result<i64>,
-        from_doc: i32,
-        to_doc: i32,
-        cardinality: i32,
+    /// Equivalent to
+    /// `Lucene90DocValuesProducer.transformGcdBounds(long, long, long, long, int)`.
+    ///
+    /// # Errors
+    ///
+    /// Java's `ArithmeticException("/ by zero")` when `mul` is 0, which only a
+    /// corrupt entry holds.
+    fn transform_gcd_bounds(
         min_value: i64,
         max_value: i64,
-        bit_set: &mut crate::util::FixedBitSet,
-        offset: i32,
-    ) -> Result<()> {
-        for doc in from_doc..to_doc {
-            let value_offset = i64::from(doc) * i64::from(cardinality);
-            for i in 0..i64::from(cardinality) {
-                let value = values(value_offset + i)?;
-                if value >= min_value {
-                    if value <= max_value {
-                        bit_set.set((doc - offset) as usize);
-                    }
-                    break;
-                }
-            }
+        mul: i64,
+        delta: i64,
+        bits_per_value: i32,
+    ) -> Result<Option<(i64, i64)>> {
+        debug_assert!(mul > 0);
+        if max_value < delta {
+            return Ok(None);
         }
-        Ok(())
+        debug_assert!(Self::can_transform_gcd_bounds(
+            min_value,
+            max_value,
+            delta,
+            bits_per_value
+        ));
+        let by_zero = || LuceneError::unchecked("java.lang.ArithmeticException", "/ by zero");
+        let encoded_min = if min_value <= delta {
+            0
+        } else {
+            // `Math.ceilDiv`.
+            let dividend = min_value.wrapping_sub(delta);
+            if mul == 0 {
+                return Err(by_zero());
+            }
+            let quotient = dividend.wrapping_div(mul);
+            let rounds_up = dividend.wrapping_rem(mul) != 0 && (dividend ^ mul) >= 0;
+            quotient.wrapping_add(i64::from(rounds_up))
+        };
+        let encoded_max = if max_value == i64::MAX {
+            i64::MAX
+        } else {
+            // `Math.floorDiv`.
+            let dividend = max_value.wrapping_sub(delta);
+            if mul == 0 {
+                return Err(by_zero());
+            }
+            let quotient = dividend.wrapping_div(mul);
+            let rounds_down = dividend.wrapping_rem(mul) != 0 && (dividend ^ mul) < 0;
+            quotient.wrapping_sub(i64::from(rounds_down))
+        };
+        if encoded_min > encoded_max {
+            return Ok(None);
+        }
+        Ok(Some((encoded_min, encoded_max)))
     }
 
-    /// Sets a bit for every document in `[from_doc, to_doc)` whose single value
-    /// falls in `[min_value, max_value]`.
+    /// Checks whether query bounds can be safely transformed to encoded bounds.
     ///
-    /// Equivalent to `Lucene90DocValuesProducer.rangeIntoBitSet(LongValues, int, int, long, long, FixedBitSet, int)`,
-    /// which Java forwards to the `DocValuesRangeSupport` of the selected
-    /// vectorization provider (`DOC_VALUES_RANGE_SUPPORT`,
-    /// `Lucene90DocValuesProducer.java:465-468`).
+    /// Equivalent to
+    /// `Lucene90DocValuesProducer.canTransformGcdBounds(long, long, long, int)`.
+    fn can_transform_gcd_bounds(
+        min_value: i64,
+        max_value: i64,
+        delta: i64,
+        bits_per_value: i32,
+    ) -> bool {
+        if max_value < delta || delta >= 0 {
+            return true;
+        }
+        let highest_safe_bound = i64::MAX + delta;
+        let lower_safe = min_value <= delta || min_value <= highest_safe_bound;
+        let upper_safe = max_value <= highest_safe_bound
+            || (max_value == i64::MAX && bits_per_value < i64::BITS as i32);
+        lower_safe && upper_safe
+    }
+
+    /// Runs `evaluate` over `values` as the `LongValues` a
+    /// `DocValuesRangeSupport` reads.
     ///
-    /// **Divergence from Lucene 10.5.0, declared.** Java's values are a
+    /// **Divergence from Lucene 10.6.1, declared.** Java's values are a
     /// `LongValues` whose `get` cannot declare an `IOException`; a read failure
     /// escapes as an unchecked exception and aborts the evaluation. Here the
     /// reads are fallible: the first failure is kept, the remaining reads of
     /// the call answer 0, and the failure is returned when the support
     /// returns. The bit set is in an unspecified state after an error in both
     /// implementations, and a caller receiving the error does not use it.
-    #[allow(clippy::too_many_arguments)]
-    fn range_into_bit_set(
-        values: &dyn Fn(i64) -> Result<i64>,
-        from_doc: i32,
-        to_doc: i32,
-        min_value: i64,
-        max_value: i64,
-        bit_set: &mut crate::util::FixedBitSet,
-        offset: i32,
+    fn with_fallible_values<F: Fn(i64) -> Result<i64>>(
+        values: F,
+        evaluate: impl FnOnce(&dyn crate::util::LongValues),
     ) -> Result<()> {
-        struct Fallible<'a> {
-            values: &'a dyn Fn(i64) -> Result<i64>,
+        struct Fallible<F> {
+            values: F,
             error: std::cell::RefCell<Option<LuceneError>>,
         }
-        impl crate::util::LongValues for Fallible<'_> {
+        impl<F: Fn(i64) -> Result<i64>> crate::util::LongValues for Fallible<F> {
             fn get(&self, index: i64) -> i64 {
                 if self.error.borrow().is_some() {
                     return 0;
@@ -2727,13 +2765,35 @@ impl Lucene90DocValuesProducer {
             values,
             error: std::cell::RefCell::new(None),
         };
-        DOC_VALUES_RANGE_SUPPORT.range_into_bit_set(
-            &adapter, from_doc, to_doc, min_value, max_value, bit_set, offset,
-        );
+        evaluate(&adapter);
         match adapter.error.into_inner() {
             Some(error) => Err(error),
             None => Ok(()),
         }
+    }
+
+    /// Sets a bit for every document in `[from_doc, to_doc)` whose single value
+    /// falls in `[min_value, max_value]`.
+    ///
+    /// Equivalent to `Lucene90DocValuesProducer.rangeIntoBitSet(LongValues, int, int, long, long, FixedBitSet, int)`,
+    /// which Java forwards to the `DocValuesRangeSupport` of the selected
+    /// vectorization provider (`DOC_VALUES_RANGE_SUPPORT`). The values are read
+    /// through [`with_fallible_values`](Self::with_fallible_values).
+    #[allow(clippy::too_many_arguments)]
+    fn range_into_bit_set(
+        values: impl Fn(i64) -> Result<i64>,
+        from_doc: i32,
+        to_doc: i32,
+        min_value: i64,
+        max_value: i64,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        Self::with_fallible_values(values, |values| {
+            DOC_VALUES_RANGE_SUPPORT.range_into_bit_set(
+                values, from_doc, to_doc, min_value, max_value, bit_set, offset,
+            );
+        })
     }
 
     /// Reads a contiguous run of byte-aligned values in one go, decoding them
@@ -3206,6 +3266,20 @@ enum NumericValueSource {
     },
 }
 
+/// The answer of [`NumericValueSource::encoded_range`].
+enum EncodedRange<'a> {
+    /// No document matches.
+    Empty,
+    /// The raw values of `reader` are compared with the translated bounds.
+    Raw {
+        reader: &'a DirectReaderValues,
+        lo: i64,
+        hi: i64,
+    },
+    /// The decoded values are compared with the original bounds.
+    Decoded,
+}
+
 impl NumericValueSource {
     /// `merging` is the producer's: a merge instance reads the packed values,
     /// of one block or of blocks of different widths, through `DirectReader`'s
@@ -3256,6 +3330,47 @@ impl NumericValueSource {
                 block_shift: entry.block_shift,
             },
         })
+    }
+
+    /// How the range `[min_value, max_value]` is evaluated over these values.
+    ///
+    /// Equivalent to the `hasGcdEncoding && canTransformGcdBounds(...)` test of
+    /// `getSortedNumeric` and the translation that follows it: a single-block
+    /// entry without a table, with a GCD or a delta, is evaluated on its raw
+    /// values when the bounds can be translated without overflow.
+    fn encoded_range(&self, min_value: i64, max_value: i64) -> Result<EncodedRange<'_>> {
+        let Self::Packed {
+            reader,
+            min,
+            gcd,
+            bits_per_value,
+            ..
+        } = self
+        else {
+            return Ok(EncodedRange::Decoded);
+        };
+        if (*gcd == 1 && *min == 0)
+            || !Lucene90DocValuesProducer::can_transform_gcd_bounds(
+                min_value,
+                max_value,
+                *min,
+                *bits_per_value,
+            )
+        {
+            return Ok(EncodedRange::Decoded);
+        }
+        Ok(
+            match Lucene90DocValuesProducer::transform_gcd_bounds(
+                min_value,
+                max_value,
+                *gcd,
+                *min,
+                *bits_per_value,
+            )? {
+                Some((lo, hi)) => EncodedRange::Raw { reader, lo, hi },
+                None => EncodedRange::Empty,
+            },
+        )
     }
 
     fn value(&self, index: i64) -> Result<i64> {
@@ -3702,11 +3817,13 @@ impl NumericDocValues for LazyNumericDocValues {
 
     /// Equivalent to the `rangeIntoBitSet` overrides of Lucene's dense,
     /// single-block, untabled numeric views
-    /// (`Lucene90DocValuesProducer.java:911-922, 958-970`): the values are
-    /// read by document number without moving the iterator — through
-    /// `rangeIntoBitSet` when `gcd == 1 && minValue == 0`, and per document
-    /// with the GCD and delta applied otherwise. Every other layout keeps
-    /// `NumericDocValues.rangeIntoBitSet`, as in Java.
+    /// (`Lucene90DocValuesProducer.java:1003-1014, 1050-1085`): the values are
+    /// read by document number, through the producer's `rangeIntoBitSet`,
+    /// without moving the iterator. With a GCD or a delta the raw values are
+    /// compared with the translated bounds (`rangeGcdDeltaIntoBitSet`), or the
+    /// decoded ones with the original bounds when the translation could
+    /// overflow. Every other layout keeps `NumericDocValues.rangeIntoBitSet`,
+    /// as in Java.
     fn range_into_bit_set(
         &mut self,
         from_doc: i32,
@@ -3716,34 +3833,31 @@ impl NumericDocValues for LazyNumericDocValues {
         bit_set: &mut crate::util::FixedBitSet,
         offset: i32,
     ) -> Result<()> {
-        if self.docs.is_dense() {
-            if let NumericValueSource::Packed {
-                reader, min, gcd, ..
-            } = &self.values
-            {
-                if *gcd == 1 && *min == 0 {
-                    // Bulk range evaluation via DocValuesRangeSupport.
-                    return Lucene90DocValuesProducer::range_into_bit_set(
-                        &|index| reader.get_checked(index),
+        if self.docs.is_dense() && matches!(self.values, NumericValueSource::Packed { .. }) {
+            let values = &self.values;
+            return match values.encoded_range(min_value, max_value)? {
+                EncodedRange::Empty => Ok(()),
+                EncodedRange::Raw { reader, lo, hi } => {
+                    Lucene90DocValuesProducer::range_into_bit_set(
+                        |index| reader.get_checked(index),
                         from_doc,
                         to_doc,
-                        min_value,
-                        max_value,
+                        lo,
+                        hi,
                         bit_set,
                         offset,
-                    );
+                    )
                 }
-                // Per-doc evaluation for gcd/delta encoded fields.
-                for d in from_doc..to_doc {
-                    let v = gcd
-                        .wrapping_mul(reader.get_checked(i64::from(d))?)
-                        .wrapping_add(*min);
-                    if v >= min_value && v <= max_value {
-                        bit_set.set((d - offset) as usize);
-                    }
-                }
-                return Ok(());
-            }
+                EncodedRange::Decoded => Lucene90DocValuesProducer::range_into_bit_set(
+                    |index| values.value(index),
+                    from_doc,
+                    to_doc,
+                    min_value,
+                    max_value,
+                    bit_set,
+                    offset,
+                ),
+            };
         }
         // `NumericDocValues.rangeIntoBitSet`.
         for d in from_doc..to_doc {
@@ -3895,6 +4009,129 @@ impl BinaryDocValues for LazyBinaryDocValues {
             .read_bytes_at(start, &mut buffer, 0, length as usize)?;
         Ok(BytesRef::new(buffer[..length as usize].to_vec()))
     }
+
+    /// Equivalent to the `binaryValues` overrides of the two dense views of
+    /// `getBinary` (`Lucene90DocValuesProducer.java:1348-1367, 1391-1424`): a
+    /// run of consecutive documents takes one read of the data, any other batch
+    /// one read per document. The sparse views keep the default.
+    ///
+    /// Java's results are slices of one `byte[]`; a [`BytesRef`] owns its bytes
+    /// here, so each one is copied out of the bulk read.
+    fn binary_values(
+        &mut self,
+        size: i32,
+        docs: &[i32],
+        docs_offset: i32,
+        values: &mut [Option<BytesRef>],
+        values_offset: i32,
+    ) -> Result<()> {
+        if !self.docs.is_dense() {
+            return binary_values_one_by_one(self, size, docs, docs_offset, values, values_offset);
+        }
+        if size == 0 {
+            return Ok(());
+        }
+        let contiguous = Lucene90DocValuesProducer::is_contiguous(size, docs, docs_offset);
+        let mut bytes = self.bytes.borrow_mut();
+        match self.addresses {
+            None => {
+                let length = self.fixed_length;
+                let mut bulk = new_byte_array(size.wrapping_mul(length))?;
+                if contiguous? {
+                    let first = i64::from(int_array_get(docs, docs_offset)?);
+                    let total = bulk.len();
+                    bytes.read_bytes_at(
+                        first.wrapping_mul(i64::from(length)),
+                        &mut bulk,
+                        0,
+                        total,
+                    )?;
+                } else {
+                    for i in 0..size {
+                        let doc = i64::from(int_array_get(docs, docs_offset.wrapping_add(i))?);
+                        bytes.read_bytes_at(
+                            doc.wrapping_mul(i64::from(length)),
+                            &mut bulk,
+                            i.wrapping_mul(length) as usize,
+                            length as usize,
+                        )?;
+                    }
+                }
+                for i in 0..size {
+                    *binary_slot(values, values_offset.wrapping_add(i))? =
+                        Some(bulk_slice(&bulk, i.wrapping_mul(length), length)?);
+                }
+            }
+            Some(ref addresses) => {
+                // `(startOffset, (int) (addresses.get(doc + 1L) - startOffset))`.
+                let bounds = |doc: i32| -> Result<(i64, i32)> {
+                    let start = addresses.get_checked(i64::from(doc))?;
+                    let end = addresses.get_checked(i64::from(doc) + 1)?;
+                    Ok((start, end.wrapping_sub(start) as i32))
+                };
+                if contiguous? {
+                    let first_doc = int_array_get(docs, docs_offset)?;
+                    let last_doc =
+                        int_array_get(docs, docs_offset.wrapping_add(size).wrapping_sub(1))?;
+                    let first_start = addresses.get_checked(i64::from(first_doc))?;
+                    let last_end = addresses.get_checked(i64::from(last_doc) + 1)?;
+                    let mut bulk = new_byte_array(last_end.wrapping_sub(first_start) as i32)?;
+                    let total = bulk.len();
+                    bytes.read_bytes_at(first_start, &mut bulk, 0, total)?;
+                    for i in 0..size {
+                        let (start, length) =
+                            bounds(int_array_get(docs, docs_offset.wrapping_add(i))?)?;
+                        *binary_slot(values, values_offset.wrapping_add(i))? = Some(bulk_slice(
+                            &bulk,
+                            start.wrapping_sub(first_start) as i32,
+                            length,
+                        )?);
+                    }
+                } else {
+                    for i in 0..size {
+                        let (start, length) =
+                            bounds(int_array_get(docs, docs_offset.wrapping_add(i))?)?;
+                        let mut value = new_byte_array(length)?;
+                        let total = value.len();
+                        bytes.read_bytes_at(start, &mut value, 0, total)?;
+                        *binary_slot(values, values_offset.wrapping_add(i))? =
+                            Some(BytesRef::new(value));
+                    }
+                }
+            }
+        }
+        drop(bytes);
+        self.docs.set_doc_id(int_array_get(
+            docs,
+            docs_offset.wrapping_add(size).wrapping_sub(1),
+        )?);
+        Ok(())
+    }
+}
+
+/// Java's `array[index]` slot on a `BytesRef[]`, for a store.
+fn binary_slot(array: &mut [Option<BytesRef>], index: i32) -> Result<&mut Option<BytesRef>> {
+    let length = array.len();
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| array.get_mut(i))
+        .ok_or_else(|| array_index_out_of_bounds(i64::from(index), length))
+}
+
+/// `new BytesRef(bulk, offset, length)`, copied. The constructor asserts
+/// `isValid()`, whose `IllegalStateException` a slice outside `bulk` raises.
+fn bulk_slice(bulk: &[u8], offset: i32, length: i32) -> Result<BytesRef> {
+    usize::try_from(offset)
+        .ok()
+        .zip(usize::try_from(length).ok())
+        .and_then(|(start, len)| bulk.get(start..start.checked_add(len)?))
+        .map(|slice| BytesRef::new(slice.to_vec()))
+        .ok_or_else(|| {
+            LuceneError::illegal_state(format!(
+                "offset+length out of bounds: offset={offset},length={length},bytes.length={}",
+                bulk.len()
+            ))
+        })
 }
 
 /// A terms enum over one term dictionary.
@@ -4500,6 +4737,43 @@ impl SortedDocValues for LazySortedDocValues {
         Ok(self.ords.long_value()? as i32)
     }
 
+    /// Equivalent to the `ordinalRangeIntoBitSet` of the three views of
+    /// `getSorted` (`Lucene90DocValuesProducer.java:1556-1563, 1662-1669`):
+    /// dense single-block ordinals are evaluated in bulk without moving the
+    /// iterator, sparse single-block ones keep the default, and every other
+    /// layout delegates to the `rangeIntoBitSet` of its ordinals.
+    fn ordinal_range_into_bit_set(
+        &mut self,
+        from_doc: i32,
+        to_doc: i32,
+        min_ord: i64,
+        max_ord: i64,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        if single_block_ordinals(&self.ords.values) {
+            if self.ords.docs.is_dense() {
+                let values = &self.ords.values;
+                return Lucene90DocValuesProducer::range_into_bit_set(
+                    |index| values.value(index),
+                    from_doc,
+                    to_doc,
+                    min_ord,
+                    max_ord,
+                    bit_set,
+                    offset,
+                );
+            }
+            if matches!(self.ords.docs, DocsCursor::Sparse { .. }) {
+                return ordinal_range_one_by_one(
+                    self, from_doc, to_doc, min_ord, max_ord, bit_set, offset,
+                );
+            }
+        }
+        self.ords
+            .range_into_bit_set(from_doc, to_doc, min_ord, max_ord, bit_set, offset)
+    }
+
     /// `Math.toIntExact(entry.termsDictEntry.termsDictSize)`
     /// (`Lucene90DocValuesProducer.java:1502-1504`): a terms dictionary larger
     /// than an `int` fails with `ArithmeticException("integer overflow")`.
@@ -4636,6 +4910,83 @@ impl LazySortedNumericDocValues {
         self.cursor = self.start;
         Ok(())
     }
+
+    /// The part of the dense `rangeIntoBitSet` that reads values: `values` and
+    /// the bounds are the raw or the decoded ones.
+    #[allow(clippy::too_many_arguments)]
+    fn dense_range_into_bit_set(
+        values: impl Fn(i64) -> Result<i64>,
+        addresses: &DirectMonotonicReader,
+        cardinality: i32,
+        from_doc: i32,
+        end_doc: i32,
+        lo: i64,
+        hi: i64,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        if cardinality > 1 {
+            return Lucene90DocValuesProducer::with_fallible_values(values, |values| {
+                DOC_VALUES_RANGE_SUPPORT.sorted_numeric_range_into_bit_set(
+                    values,
+                    from_doc,
+                    end_doc,
+                    cardinality,
+                    lo,
+                    hi,
+                    bit_set,
+                    offset,
+                );
+            });
+        }
+        let mut start_offset = addresses.get_checked(i64::from(from_doc))?;
+        for current_doc in from_doc..end_doc {
+            let end_offset = addresses.get_checked(i64::from(current_doc) + 1)?;
+            if Lucene90DocValuesProducer::sorted_numeric_matches_range(
+                &values,
+                start_offset,
+                end_offset,
+                lo,
+                hi,
+            )? {
+                bit_set.set((current_doc - offset) as usize);
+            }
+            start_offset = end_offset;
+        }
+        Ok(())
+    }
+
+    /// The part of the sparse `rangeIntoBitSet` that reads values, from the
+    /// document `disi` is on.
+    #[allow(clippy::too_many_arguments)]
+    fn sparse_range_into_bit_set(
+        values: impl Fn(i64) -> Result<i64>,
+        addresses: &DirectMonotonicReader,
+        disi: &mut IndexedDISI,
+        end_doc: i32,
+        lo: i64,
+        hi: i64,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        let mut current_doc = disi.doc_id();
+        while current_doc < end_doc {
+            let index = i64::from(disi.index());
+            let start_offset = addresses.get_checked(index)?;
+            let end_offset = addresses.get_checked(index + 1)?;
+            if Lucene90DocValuesProducer::sorted_numeric_matches_range(
+                &values,
+                start_offset,
+                end_offset,
+                lo,
+                hi,
+            )? {
+                bit_set.set((current_doc - offset) as usize);
+            }
+            current_doc = disi.next_doc()?;
+        }
+        Ok(())
+    }
 }
 
 impl DocIdSetIterator for LazySortedNumericDocValues {
@@ -4705,12 +5056,13 @@ impl SortedNumericDocValues for LazySortedNumericDocValues {
     }
 
     /// Equivalent to the `rangeIntoBitSet` overrides of the multi-valued
-    /// views `getSortedNumeric` returns (`Lucene90DocValuesProducer.java:1898-1925`
-    /// dense, `1997-2028` sparse): a constant field sets the whole run, a dense
-    /// field of fixed cardinality addresses its values by multiplication, and
+    /// views `getSortedNumeric` returns (`Lucene90DocValuesProducer.java:2087-2139`
+    /// dense, `2211-2270` sparse): a constant field sets the whole run, a dense
+    /// field of fixed cardinality goes to the `DocValuesRangeSupport`, and
     /// every other document is decided by its first value at or above
-    /// `min_value`. A single-valued field is served by `DocValues.singleton`,
-    /// which keeps `SortedNumericDocValues.rangeIntoBitSet`.
+    /// `min_value`. A GCD or delta encoded field is evaluated on its raw values
+    /// with translated bounds whenever the translation cannot overflow. A
+    /// single-valued field is served by `DocValues.singleton`, which keeps `SortedNumericDocValues.rangeIntoBitSet`.
     fn range_into_bit_set(
         &mut self,
         from_doc: i32,
@@ -4743,7 +5095,6 @@ impl SortedNumericDocValues for LazySortedNumericDocValues {
             return Ok(());
         }
         let values = &self.values;
-        let read = |index: i64| values.value(index);
         match &mut self.docs {
             DocsCursor::Dense { .. } => {
                 if let NumericValueSource::Constant(constant) = values {
@@ -4754,32 +5105,31 @@ impl SortedNumericDocValues for LazySortedNumericDocValues {
                     return Ok(());
                 }
                 let cardinality = self.dense_fixed_cardinality;
-                if cardinality > 1 {
-                    return Lucene90DocValuesProducer::sorted_numeric_scalar_range_into_bit_set(
-                        &read,
+                match values.encoded_range(min_value, max_value)? {
+                    EncodedRange::Empty => Ok(()),
+                    EncodedRange::Raw { reader, lo, hi } => Self::dense_range_into_bit_set(
+                        |index| reader.get_checked(index),
+                        addresses,
+                        cardinality,
                         from_doc,
                         end_doc,
+                        lo,
+                        hi,
+                        bit_set,
+                        offset,
+                    ),
+                    EncodedRange::Decoded => Self::dense_range_into_bit_set(
+                        |index| values.value(index),
+                        addresses,
                         cardinality,
+                        from_doc,
+                        end_doc,
                         min_value,
                         max_value,
                         bit_set,
                         offset,
-                    );
+                    ),
                 }
-                for current_doc in from_doc..end_doc {
-                    let start_offset = addresses.get_checked(i64::from(current_doc))?;
-                    let end_offset = addresses.get_checked(i64::from(current_doc) + 1)?;
-                    if Lucene90DocValuesProducer::sorted_numeric_matches_range(
-                        &read,
-                        start_offset,
-                        end_offset,
-                        min_value,
-                        max_value,
-                    )? {
-                        bit_set.set((current_doc - offset) as usize);
-                    }
-                }
-                Ok(())
             }
             DocsCursor::Sparse { disi } => {
                 let mut current_doc = disi.doc_id();
@@ -4792,20 +5142,30 @@ impl SortedNumericDocValues for LazySortedNumericDocValues {
                             disi.into_bit_set(end_doc, bit_set, offset)?;
                         }
                     } else {
-                        while current_doc < end_doc {
-                            let index = i64::from(disi.index());
-                            let start_offset = addresses.get_checked(index)?;
-                            let end_offset = addresses.get_checked(index + 1)?;
-                            if Lucene90DocValuesProducer::sorted_numeric_matches_range(
-                                &read,
-                                start_offset,
-                                end_offset,
+                        match values.encoded_range(min_value, max_value)? {
+                            EncodedRange::Empty => {}
+                            EncodedRange::Raw { reader, lo, hi } => {
+                                Self::sparse_range_into_bit_set(
+                                    |index| reader.get_checked(index),
+                                    addresses,
+                                    disi,
+                                    end_doc,
+                                    lo,
+                                    hi,
+                                    bit_set,
+                                    offset,
+                                )?;
+                            }
+                            EncodedRange::Decoded => Self::sparse_range_into_bit_set(
+                                |index| values.value(index),
+                                addresses,
+                                disi,
+                                end_doc,
                                 min_value,
                                 max_value,
-                            )? {
-                                bit_set.set((current_doc - offset) as usize);
-                            }
-                            current_doc = disi.next_doc()?;
+                                bit_set,
+                                offset,
+                            )?,
                         }
                     }
                 }
@@ -5303,10 +5663,7 @@ mod tests {
     }
 
     use super::*;
-    use crate::codecs::doc_values::{
-        EmptyNumericDocValues, EmptySortedDocValues, EmptySortedNumericDocValues,
-        EmptySortedSetDocValues,
-    };
+    use crate::codecs::doc_values::{DocValues, EmptyNumericDocValues, EmptySortedDocValues};
 
     /// An empty field's iterator stands on the target after `advanceExact`,
     /// as `DocValues.emptyNumeric().advanceExact` sets `doc = target`
@@ -6234,7 +6591,7 @@ mod tests {
                         values: values.clone(),
                         index: 0,
                     })),
-                    None => Ok(Box::new(EmptySortedNumericDocValues::new())),
+                    None => Ok(Box::new(DocValues::empty_sorted_numeric())),
                 }
             };
             Ok(Some(values?))
@@ -6253,7 +6610,7 @@ mod tests {
                             .fetch_add(1, std::sync::atomic::Ordering::SeqCst),
                         terms_enums: Arc::clone(&self.sorted_set_terms_enums),
                     })),
-                    None => Ok(Box::new(EmptySortedSetDocValues::new())),
+                    None => Ok(Box::new(DocValues::empty_sorted_set())),
                 }
             };
             Ok(Some(values?))

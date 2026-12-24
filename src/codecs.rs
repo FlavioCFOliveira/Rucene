@@ -55,8 +55,8 @@ pub use doc_values::{
     available_doc_values_formats, doc_values_for_name, register_doc_values_format, BinaryDocValues,
     DocValuesConsumer, DocValuesFormat, DocValuesFormatRegistry, DocValuesProducer,
     DocValuesSkipper, EmptyBinaryDocValues, EmptyDocValuesProducer, EmptyNumericDocValues,
-    EmptySortedDocValues, EmptySortedNumericDocValues, EmptySortedSetDocValues, NumericDocValues,
-    SortedDocValues, SortedNumericDocValues, SortedSetDocValues,
+    EmptySortedDocValues, NumericDocValues, SortedDocValues, SortedNumericDocValues,
+    SortedSetDocValues,
 };
 pub use field_infos::FieldInfosFormat;
 pub use hnsw::{

@@ -982,6 +982,12 @@ impl SegmentInfos {
                             num_deltas.to_string(),
                         ));
                     }
+                    // **Divergence from Lucene 10.6.1, declared.** Java allocates
+                    // `new long[numDeltas]` before it reads the generations, so
+                    // an absurd count in a corrupt file raises
+                    // `OutOfMemoryError`. A failed allocation aborts a Rust
+                    // process, so the list grows as it is read, and such a count
+                    // fails with the end-of-file error of the read that runs out.
                     let mut delta_gens = Vec::new();
                     for _ in 0..num_deltas {
                         delta_gens.push(codec_util::read_be_long(input)?);

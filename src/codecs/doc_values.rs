@@ -23,8 +23,7 @@ use crate::error::{LuceneError, Result};
 
 pub use crate::index::doc_values::{
     BinaryDocValues, DocValues, DocValuesIterator, DocValuesSkipper, EmptyBinaryDocValues,
-    EmptyDocValuesProducer, EmptyNumericDocValues, EmptySortedDocValues,
-    EmptySortedNumericDocValues, EmptySortedSetDocValues, NumericDocValues,
+    EmptyDocValuesProducer, EmptyNumericDocValues, EmptySortedDocValues, NumericDocValues,
     SingletonSortedNumericDocValues, SingletonSortedSetDocValues, SortedDocValues,
     SortedNumericDocValues, SortedSetDocValues,
 };
@@ -820,7 +819,7 @@ mod tests {
 
     #[test]
     fn empty_sorted_numeric_doc_values_counts_one_value() {
-        let mut values = EmptySortedNumericDocValues::new();
+        let mut values = DocValues::empty_sorted_numeric();
         assert!(!values.advance_exact(0).unwrap());
         // `singleton(emptyNumeric()).docValueCount()` is `1`.
         assert_eq!(values.doc_value_count().unwrap(), 1);
@@ -828,7 +827,7 @@ mod tests {
 
     #[test]
     fn empty_sorted_set_doc_values_has_empty_dictionary() {
-        let mut values = EmptySortedSetDocValues::new();
+        let mut values = DocValues::empty_sorted_set();
         assert!(!values.advance_exact(0).unwrap());
         assert_eq!(values.get_value_count().unwrap(), 0);
         assert_eq!(values.lookup_ord(0).unwrap().length, 0);
