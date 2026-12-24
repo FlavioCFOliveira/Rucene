@@ -3373,8 +3373,8 @@ impl Calendar {
     /// `getDisplayName(int field, int style, Locale locale)` for the fields
     /// and styles `SimpleDateFormat.subFormat` asks for (`ERA`, `MONTH`,
     /// `DAY_OF_WEEK`, `AM_PM` in the short and long format styles, `MONTH`
-    /// also in the standalone styles), from the JDK 25 data of the locale's
-    /// class; `None` for Java's `null`.
+    /// also in the standalone styles, `YEAR` in the long style), from the JDK
+    /// 25 data of the locale's class; `None` for Java's `null`.
     ///
     /// # Errors
     ///
@@ -3386,6 +3386,18 @@ impl Calendar {
         locale: &Locale,
     ) -> Result<Option<String>> {
         let value = self.get(field)?;
+        if field == YEAR {
+            // Only a Japanese calendar names a year: the first of an era, in
+            // the long style.
+            if self.kind != CalendarKind::Japanese
+                || style != LONG
+                || value != 1
+                || self.get(ERA)? == 0
+            {
+                return Ok(None);
+            }
+            return Ok(data().year_name(self.calendar_type_index(), value, locale));
+        }
         data().display_name(
             self.calendar_type_index(),
             field as i32,

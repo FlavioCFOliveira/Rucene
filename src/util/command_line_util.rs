@@ -896,11 +896,15 @@ mod tests {
             }
             other => panic!("expected a cause for {name}, got {:?}", other.err()),
         };
+        // `Throwable.toString()`: the class, then the message.
         assert_eq!(
             cause("ByteBuffersDirectory"),
-            "class org.apache.lucene.store.ByteBuffersDirectory"
+            "java.lang.ClassCastException: class org.apache.lucene.store.ByteBuffersDirectory"
         );
-        assert_eq!(cause("Nonexistent"), "org.apache.lucene.store.Nonexistent");
+        assert_eq!(
+            cause("Nonexistent"),
+            "java.lang.ClassNotFoundException: org.apache.lucene.store.Nonexistent"
+        );
         assert_eq!(
             refusal("ByteBuffersDirectory"),
             "ByteBuffersDirectory is not a FSDirectory implementation"

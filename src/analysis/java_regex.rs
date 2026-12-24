@@ -30,6 +30,8 @@
 mod canonical;
 mod classes;
 mod engine;
+#[cfg(test)]
+mod jdk_oracle;
 mod matcher;
 mod names;
 mod tables;
@@ -1399,7 +1401,9 @@ impl Parser {
             }
         }
         Ok(match buffer.len() {
-            0 => Node::Empty,
+            // As in Java, an empty slice that a quantifier can repeat: the
+            // second one of `a{2}{3}` does.
+            0 => Node::Slice(buffer, Fold::None),
             1 => {
                 let single = self.single(buffer[0]);
                 self.char_property(single)
@@ -1445,10 +1449,11 @@ impl Parser {
             '+' => (1, MAX_REPS, true),
             '{' => {
                 let first = self.at(self.cursor + 1);
+                // The error's index is past the character after the brace.
+                self.skip();
                 if !is_ascii_digit(first) {
                     return Err(self.error("Illegal repetition"));
                 }
-                self.skip();
                 let mut digit = first;
                 let mut cmin: u64 = 0;
                 loop {
@@ -2150,7 +2155,10 @@ impl Parser {
 ///   above: inside a look-around, an atomic group or a possessive repetition,
 ///   Java keeps what it captured when the rest of the pattern then fails;
 /// * a look-behind whose repetitions are short, so that the bounds Java
-///   computes for its length do not wrap;
+///   computes for its length do not wrap, and where a part `fancy-regex`
+///   runs by itself stands only in a branch of one length: beside a part of
+///   varying length `fancy-regex` tries a single length (`(?<=(?<=b)b?)`
+///   matches after `bb` alone, where Java also matches after `b`);
 /// * a repetition of a body that cannot match the empty string: Java's rule
 ///   for an empty iteration then never applies. Java gives an atomic group,
 ///   an iteration of a possessive repetition, and the iterations of a group
@@ -2159,6 +2167,10 @@ impl Parser {
 ///   whose first iterations the translation could give back. A greedy
 ///   capturing repetition inside another repetition is left out: once the
 ///   rest has matched, Java writes its group again, over later iterations.
+///   So is a repeated group with one way at each position that holds another
+///   capturing group: Java's `GroupCurly` gives back iterations of its own
+///   group only, and the inner group keeps what a dropped iteration captured
+///   (`((.)b)*.b` over `abab` leaves group 2 at the second `a`).
 ///
 /// `\R`, `\X`, `\G`, `\b{g}`, back references and the classes of `CANON_EQ`
 /// run on the units engine alone.
@@ -2180,7 +2192,9 @@ fn same_in_fancy_regex(node: &Node, repeated: bool, behind: bool) -> bool {
                 !contains_capture(body) && same_in_fancy_regex(body, repeated, behind)
             }
             GroupKind::LookBehind { .. } => {
-                !contains_capture(body) && same_in_fancy_regex(body, repeated, true)
+                !contains_capture(body)
+                    && looks_behind_alike(body)
+                    && same_in_fancy_regex(body, repeated, true)
             }
         },
         Node::Repeat {
@@ -2199,8 +2213,86 @@ fn same_in_fancy_regex(node: &Node, repeated: bool, behind: bool) -> bool {
                 && !(behind && *max > MAX_REPEAT_BEHIND)
                 && (*greed != Greed::Possessive || *min <= 1 && !contains_capture(body))
                 && !(repeated && capturing && *greed == Greed::Greedy && min < max)
+                && !keeps_dropped_captures(body, *min, *max)
                 && same_in_fancy_regex(body, true, behind)
         }
+    }
+}
+
+/// Whether each branch of a look-behind has one length or holds nothing
+/// `fancy-regex` runs outside its automaton.
+fn looks_behind_alike(body: &Node) -> bool {
+    match body {
+        Node::Alternation(nodes) => nodes.iter().all(looks_behind_alike),
+        Node::Group(GroupKind::NonCapturing, body) => looks_behind_alike(body),
+        Node::Sequence(nodes) if nodes.len() == 1 => looks_behind_alike(&nodes[0]),
+        _ => !runs_alone(body) || fixed_length(body).is_some(),
+    }
+}
+
+/// Whether the translation of `node` holds a look-around or an atomic group.
+fn runs_alone(node: &Node) -> bool {
+    match node {
+        Node::Assertion(assertion) => !matches!(assertion, Assertion::Begin | Assertion::End),
+        Node::Group(kind, body) => {
+            !matches!(
+                kind,
+                GroupKind::Capturing | GroupKind::Named(_) | GroupKind::NonCapturing
+            ) || runs_alone(body)
+        }
+        Node::Repeat { body, greed, .. } => *greed == Greed::Possessive || runs_alone(body),
+        Node::Sequence(nodes) | Node::Alternation(nodes) => nodes.iter().any(runs_alone),
+        _ => false,
+    }
+}
+
+/// The number of characters `node` matches, when it always matches as many.
+fn fixed_length(node: &Node) -> Option<u64> {
+    match node {
+        Node::Empty | Node::Assertion(_) => Some(0),
+        Node::Char(_) => Some(1),
+        Node::Slice(chars, _) => Some(chars.len() as u64),
+        Node::Sequence(nodes) => nodes.iter().map(fixed_length).sum(),
+        Node::Alternation(nodes) => {
+            let mut lengths = nodes.iter().map(fixed_length);
+            let first = lengths.next()??;
+            lengths.all(|length| length == Some(first)).then_some(first)
+        }
+        Node::Group(
+            GroupKind::LookAhead | GroupKind::NegativeLookAhead | GroupKind::LookBehind { .. },
+            _,
+        ) => Some(0),
+        Node::Group(_, body) => fixed_length(body),
+        Node::Repeat { body, min, max, .. } => fixed_length(body)?
+            .checked_mul(u64::from(*min))
+            .filter(|_| min == max),
+        Node::BackRef { .. } | Node::Canonical(_) | Node::LineEnding | Node::Grapheme => None,
+    }
+}
+
+/// Whether a repetition of `body` runs as Java's `GroupCurly` and holds a
+/// capturing group besides `body` itself.
+fn keeps_dropped_captures(body: &Node, min: u32, max: u32) -> bool {
+    match body {
+        Node::Group(_, inner) => (min, max) != (0, 1) && contains_capture(inner) && one_way(inner),
+        _ => false,
+    }
+}
+
+/// Whether `Node.study` finds `node` deterministic: it matches in one way at
+/// each position. The constructs [`same_in_fancy_regex`] refuses are not told
+/// apart.
+fn one_way(node: &Node) -> bool {
+    match node {
+        Node::Sequence(nodes) => nodes.iter().all(one_way),
+        Node::Alternation(nodes) => nodes.len() < 2 && nodes.iter().all(one_way),
+        Node::Group(
+            GroupKind::LookAhead | GroupKind::NegativeLookAhead | GroupKind::LookBehind { .. },
+            _,
+        ) => true,
+        Node::Group(_, body) => one_way(body),
+        Node::Repeat { body, min, max, .. } => min == max && one_way(body),
+        _ => true,
     }
 }
 
@@ -2212,11 +2304,8 @@ const MAX_REPEAT_BEHIND: u32 = 255;
 fn matches_empty(node: &Node) -> bool {
     match node {
         Node::Empty | Node::Assertion(_) | Node::BackRef { .. } => true,
-        Node::Char(_)
-        | Node::Canonical(_)
-        | Node::Slice(..)
-        | Node::LineEnding
-        | Node::Grapheme => false,
+        Node::Slice(chars, _) => chars.is_empty(),
+        Node::Char(_) | Node::Canonical(_) | Node::LineEnding | Node::Grapheme => false,
         Node::Group(
             GroupKind::LookAhead | GroupKind::NegativeLookAhead | GroupKind::LookBehind { .. },
             _,
@@ -2279,9 +2368,12 @@ fn flag_bits(flag: char) -> Option<u32> {
     })
 }
 
-/// Removes `\Q…\E` quoting: every quoted letter stays as it is, a quoted
-/// digit becomes a hexadecimal escape and any other quoted character is
-/// preceded by a backslash, so the parser reads each as a literal.
+/// Removes `\Q…\E` quoting, Java's `RemoveQEQuoting`: a quoted letter or
+/// character outside ASCII stays as it is, a digit that opens a quote becomes
+/// a hexadecimal escape, so that it never continues an escape before the
+/// quote, and any other quoted character is preceded by a backslash. The
+/// parser reads each as a literal, and the index of a syntax error counts the
+/// characters of this result, as Java's does.
 fn remove_qe_quoting(src: &[u32]) -> Vec<u32> {
     let len = src.len();
     let mut i = 0;
@@ -2301,34 +2393,42 @@ fn remove_qe_quoting(src: &[u32]) -> Vec<u32> {
     let mut out = src[..i].to_vec();
     i += 2;
     let mut in_quote = true;
+    let mut begin_quote = true;
     while i < len {
         let c = src[i];
         i += 1;
-        if in_quote {
-            if c == ch('\\') && i < len && src[i] == ch('E') {
+        if c > 0x7F || is_ascii_alpha(c) {
+            out.push(c);
+        } else if is_ascii_digit(c) {
+            if begin_quote {
+                out.extend([ch('\\'), ch('x'), ch('3')]);
+            }
+            out.push(c);
+        } else if c != ch('\\') {
+            if in_quote {
+                out.push(ch('\\'));
+            }
+            out.push(c);
+        } else if in_quote {
+            if src.get(i) == Some(&ch('E')) {
                 i += 1;
                 in_quote = false;
-            } else if is_ascii_alpha(c) {
-                out.push(c);
-            } else if is_ascii_digit(c) {
-                out.extend([ch('\\'), ch('x'), ch('3'), c]);
             } else {
-                out.extend([ch('\\'), c]);
+                out.extend([ch('\\'), ch('\\')]);
             }
-        } else if c == ch('\\') {
-            if i < len && src[i] == ch('Q') {
-                i += 1;
-                in_quote = true;
-            } else {
-                out.push(c);
-                if i < len {
-                    out.push(src[i]);
-                    i += 1;
-                }
-            }
+        } else if src.get(i) == Some(&ch('Q')) {
+            i += 1;
+            in_quote = true;
+            begin_quote = true;
+            continue;
         } else {
             out.push(c);
+            if let Some(&next) = src.get(i) {
+                out.push(next);
+                i += 1;
+            }
         }
+        begin_quote = false;
     }
     out
 }
@@ -2728,8 +2828,18 @@ impl Emitter<'_> {
                 greed,
                 ..
             } => {
-                if *greed == Greed::Possessive {
-                    self.out.push_str("(?>");
+                // `fancy-regex` 0.19.2 rewrites an unbounded repetition beside
+                // or inside another one (`optimize_ambiguous_concat_repeats`
+                // and `optimize_nested_repeats` of its `optimize.rs`) into a
+                // pattern with other matches: `a+b?a+` then matches `a`, and
+                // `(a+?)*` takes one iteration. `{1}` around the repetition
+                // changes no match and keeps the rewrites from seeing it; the
+                // automaton is built without it.
+                let guarded = *greed != Greed::Possessive && *max == MAX_REPS;
+                match greed {
+                    Greed::Possessive => self.out.push_str("(?>"),
+                    _ if guarded => self.out.push_str("(?:"),
+                    _ => {}
                 }
                 // A repeated node is one character or one group.
                 self.node(body);
@@ -2738,6 +2848,9 @@ impl Emitter<'_> {
                     Greed::Greedy => {}
                     Greed::Lazy => self.out.push('?'),
                     Greed::Possessive => self.out.push(')'),
+                }
+                if guarded {
+                    self.out.push_str("){1}");
                 }
             }
             Node::Assertion(assertion) => self.assertion(*assertion),

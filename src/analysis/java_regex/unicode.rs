@@ -159,12 +159,19 @@ fn conjunct_rest(text: &[u16], from: usize, end: usize) -> Option<usize> {
 /// The first grapheme cluster boundary after `from`, with no regard to what
 /// precedes it.
 ///
-/// Equivalent to `Grapheme.nextBoundary(CharSequence, int, int)`. At the end
-/// of the input, where Java's `codePointAt` throws, the answer is the end.
+/// Equivalent to `Grapheme.nextBoundary(CharSequence, int, int)`.
+///
+/// # Panics
+///
+/// `StringIndexOutOfBoundsException` at the end of the input, which JDK 25
+/// throws from `\b{g}` once a part of the pattern before it has reached the
+/// end and the match has backtracked.
 pub(super) fn next_boundary(text: &[u16], from: usize, end: usize) -> usize {
-    if from >= end {
-        return end;
-    }
+    assert!(
+        from < text.len(),
+        "java.lang.StringIndexOutOfBoundsException: Index {from} out of bounds for length {}",
+        text.len()
+    );
     let (mut c0, len) = code_point_at(text, from);
     let mut at = from + len;
     let mut t0 = grapheme_type(c0);

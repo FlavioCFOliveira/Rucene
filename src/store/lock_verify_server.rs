@@ -316,9 +316,10 @@ impl LockVerifyServer {
                     *holder = NO_HOLDER;
                 }
                 other => {
-                    return Err(LuceneError::from(LuceneErrorKind::Other(format!(
-                        "Unrecognized command: {other}"
-                    ))));
+                    return Err(LuceneError::unchecked(
+                        "java.lang.RuntimeException",
+                        format!("Unrecognized command: {other}"),
+                    ));
                 }
             }
             output.write_all(&[command])?;

@@ -4,7 +4,7 @@
 //! Lucene 10.5.0 source that defines the expected behaviour.
 
 #[path = "../tests/jvm_fixture/mod.rs"]
-mod jvm_fixture;
+pub(crate) mod jvm_fixture;
 
 use std::sync::Arc;
 
