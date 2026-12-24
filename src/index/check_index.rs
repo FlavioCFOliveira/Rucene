@@ -10,12 +10,14 @@
 //! [`IndexUpgrader`] rewrites every segment of an index in the current segment
 //! file format.
 
+mod list_sort;
+
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::fmt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
-use std::thread::Scope;
 use std::time::{Duration, Instant};
 
 use crate::codecs::doc_values::DocValuesProducer;
@@ -366,14 +368,7 @@ pub struct SegmentInfoStatus {
 /// What `CheckIndex` found about the whole index.
 ///
 /// Equivalent to `CheckIndex.Status`.
-///
-/// **Divergence from Lucene 10.5.0.** Java's `Status` also carries the
-/// `Directory` it checked, so that `exorciseIndex` can commit into it. This
-/// port keeps the directory on the [`CheckIndex`] instance instead, because a
-/// `Status` that owns an `Arc<dyn Directory>` would make the result harder to
-/// hold across threads for no benefit; [`CheckIndex::exorcise_index`] is a
-/// method on the checker, so it already has the directory in hand.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Status {
     /// Whether no problems were found with the index.
     pub clean: bool,
@@ -394,6 +389,9 @@ pub struct Status {
     pub tool_out_of_date: bool,
     /// One entry per segment.
     pub segment_infos: Vec<SegmentInfoStatus>,
+    /// Directory the index is in; `None`, Java's `null`, in a status no check
+    /// has filled.
+    pub dir: Option<Arc<dyn Directory>>,
     /// The segments that had no problems, used by
     /// [`CheckIndex::exorcise_index`] to repair the index.
     pub(crate) new_segments: Option<SegmentInfos>,
@@ -409,6 +407,32 @@ pub struct Status {
     pub valid_counter: bool,
     /// The user data of the last commit in the index.
     pub user_data: HashMap<String, String>,
+}
+
+impl fmt::Debug for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Status")
+            .field("clean", &self.clean)
+            .field("missing_segments", &self.missing_segments)
+            .field("broken_segment_name", &self.broken_segment_name)
+            .field("segments_file_name", &self.segments_file_name)
+            .field("num_segments", &self.num_segments)
+            .field("segments_checked", &self.segments_checked)
+            .field("tool_out_of_date", &self.tool_out_of_date)
+            .field("segment_infos", &self.segment_infos)
+            .field(
+                "dir",
+                &self.dir.as_ref().map(|dir| dir.directory_to_string()),
+            )
+            .field("new_segments", &self.new_segments)
+            .field("tot_lose_doc_count", &self.tot_lose_doc_count)
+            .field("num_bad_segments", &self.num_bad_segments)
+            .field("partial", &self.partial)
+            .field("max_segment_name", &self.max_segment_name)
+            .field("valid_counter", &self.valid_counter)
+            .field("user_data", &self.user_data)
+            .finish()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -571,7 +595,7 @@ pub struct CheckIndex {
     /// The name of the thread each segment check ran on, in the order the
     /// checks started; for the tests of the pool.
     #[cfg(test)]
-    segment_check_threads: Mutex<Vec<Option<String>>>,
+    segment_check_threads: Arc<Mutex<Vec<Option<String>>>>,
 }
 
 impl CheckIndex {
@@ -606,7 +630,7 @@ impl CheckIndex {
                 .unwrap_or(1),
             closed: false,
             #[cfg(test)]
-            segment_check_threads: Mutex::new(Vec::new()),
+            segment_check_threads: Arc::default(),
         }
     }
 
@@ -742,11 +766,11 @@ fn msg_buffer(info_stream: Option<&dyn PrintStream>, output: &ByteArrayPrintStre
 }
 
 /// A task the segment-check pool runs.
-type PoolTask<'scope> = Box<dyn FnOnce() + Send + 'scope>;
+type PoolTask = Box<dyn FnOnce() + Send>;
 
 /// What the threads of a [`SegmentCheckPool`] share.
-struct PoolShared<'scope> {
-    state: Mutex<PoolState<'scope>>,
+struct PoolShared {
+    state: Mutex<PoolState>,
     /// Signalled when a task is queued or the pool shuts down.
     work_available: Condvar,
     /// Signalled when a worker exits; shared so that
@@ -755,9 +779,9 @@ struct PoolShared<'scope> {
 }
 
 /// The state of a [`SegmentCheckPool`], guarded by its lock.
-struct PoolState<'scope> {
+struct PoolState {
     /// `ThreadPoolExecutor.workQueue`, an unbounded `LinkedBlockingQueue`.
-    queue: VecDeque<PoolTask<'scope>>,
+    queue: VecDeque<PoolTask>,
     /// Set by `shutdown()`.
     shutdown: bool,
     /// The workers that have not exited yet.
@@ -779,31 +803,20 @@ struct PoolState<'scope> {
 /// otherwise; a worker takes queued tasks until the pool is shut down and the
 /// queue is empty.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's workers are free-standing
-/// threads, and `checkIndex(List)` returns after `awaitTermination(5,
-/// SECONDS)` and `shutdownNow()` even if a check is still running. A check
-/// borrows this `CheckIndex` — only `&self`: the commit's `SegmentInfos` is
-/// shared through an `Arc`, as Java's lambda captures `finalSis` — and Rust
-/// lets a thread borrow `&self` only on a scoped thread, so the workers live in
-/// a [`std::thread::scope`] that waits for the check a worker is running when
-/// `shutdownNow()` returns; the queued checks are dropped and the workers
-/// interrupted, as in Java.
-struct SegmentCheckPool<'scope, 'env> {
-    scope: &'scope Scope<'scope, 'env>,
+/// The workers are free-standing threads: `checkIndex(List)` returns after
+/// `awaitTermination(5, SECONDS)` and `shutdownNow()` even if a worker is still
+/// running a check, which then goes on in the background, over the
+/// `SegmentInfos` it shares, and reports into its own buffer.
+struct SegmentCheckPool {
     thread_factory: NamedThreadFactory,
     /// `corePoolSize`, `threadCount`.
     core_pool_size: usize,
-    shared: Arc<PoolShared<'scope>>,
+    shared: Arc<PoolShared>,
 }
 
-impl<'scope, 'env> SegmentCheckPool<'scope, 'env> {
-    fn new(
-        scope: &'scope Scope<'scope, 'env>,
-        thread_factory: NamedThreadFactory,
-        core_pool_size: usize,
-    ) -> Self {
+impl SegmentCheckPool {
+    fn new(thread_factory: NamedThreadFactory, core_pool_size: usize) -> Self {
         Self {
-            scope,
             thread_factory,
             core_pool_size: core_pool_size.max(1),
             shared: Arc::new(PoolShared {
@@ -828,7 +841,7 @@ impl<'scope, 'env> SegmentCheckPool<'scope, 'env> {
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::Io`] when the worker thread cannot be spawned.
-    fn execute(&self, task: PoolTask<'scope>) -> Result<()> {
+    fn execute(&self, task: PoolTask) -> Result<()> {
         let mut state = self
             .shared
             .state
@@ -837,13 +850,10 @@ impl<'scope, 'env> SegmentCheckPool<'scope, 'env> {
         if state.workers.len() < self.core_pool_size {
             let shared = Arc::clone(&self.shared);
             let (started_tx, started_rx) = mpsc::channel();
-            std::thread::Builder::new()
-                .name(self.thread_factory.next_thread_name())
-                .spawn_scoped(self.scope, move || {
-                    let _ = started_tx.send(InterruptHandle::current());
-                    Self::run_worker(&shared, task);
-                })
-                .map_err(LuceneError::from)?;
+            self.thread_factory.new_thread(move || {
+                let _ = started_tx.send(InterruptHandle::current());
+                Self::run_worker(&shared, task);
+            })?;
             let handle = started_rx.recv().map_err(|_| {
                 LuceneError::illegal_state("a segment check worker exited before it started")
             })?;
@@ -860,7 +870,7 @@ impl<'scope, 'env> SegmentCheckPool<'scope, 'env> {
     /// the queue, until the pool is shut down and the queue is empty.
     ///
     /// Equivalent to `ThreadPoolExecutor.runWorker` with `getTask`.
-    fn run_worker(shared: &PoolShared<'scope>, first_task: PoolTask<'scope>) {
+    fn run_worker(shared: &PoolShared, first_task: PoolTask) {
         let mut task = Some(first_task);
         loop {
             if let Some(task) = task.take() {
@@ -1040,12 +1050,12 @@ impl SegmentCheckFuture {
 /// # Errors
 ///
 /// Returns [`LuceneErrorKind::Io`] when the pool cannot spawn a worker.
-fn run_async_segment_check<'scope, F>(
+fn run_async_segment_check<F>(
     async_callable: F,
-    pool: &SegmentCheckPool<'scope, '_>,
+    pool: &SegmentCheckPool,
 ) -> Result<Arc<SegmentCheckFuture>>
 where
-    F: FnOnce() -> Result<SegmentInfoStatus> + Send + 'scope,
+    F: FnOnce() -> Result<SegmentInfoStatus> + Send + 'static,
 {
     let supplier = callable_to_supplier(async_callable);
     let future = Arc::new(SegmentCheckFuture::new());
@@ -1082,608 +1092,19 @@ where
     callable
 }
 
-impl CheckIndex {
-    /// Returns a [`Status`] describing the state of the whole index.
-    ///
-    /// Equivalent to `CheckIndex.checkIndex()`.
-    ///
-    /// As this method checks every byte in the index, on a large index it can
-    /// take a long time to run.
-    ///
-    /// **Warning:** only call this when the index is not opened by any writer.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LuceneErrorKind::IndexNotFound`] when the directory holds no
-    /// commit, and propagates the first corruption found when
-    /// [`set_fail_fast`](CheckIndex::set_fail_fast) is set; otherwise a
-    /// corruption is recorded in the returned status.
-    pub fn check_index(&self) -> Result<Status> {
-        self.check_index_segments(None)
-    }
+/// The settings of a [`CheckIndex`] that the check of one segment reads.
+///
+/// `CheckIndex.testSegment` is a method of the checker, and the lambda that
+/// runs it on a pool thread captures `this`; a pool thread may outlive the
+/// `&self` borrow of the check that started it, so it takes these by value.
+#[derive(Debug, Clone, Copy)]
+struct SegmentCheck {
+    level: i32,
+    verbose: bool,
+    fail_fast: bool,
+}
 
-    /// Returns a [`Status`] describing the state of the named segments, or of
-    /// every segment when `only_segments` is `None`.
-    ///
-    /// Equivalent to `CheckIndex.checkIndex(List)` (`CheckIndex.java:545-573`),
-    /// which, when the thread count is greater than one, creates the fixed
-    /// thread pool of `NamedThreadFactory("async-check-index")` threads that
-    /// checks the segments concurrently, and shuts it down in its `finally`:
-    /// `shutdown()`, `awaitTermination(5, SECONDS)` — reporting an
-    /// `InterruptedException` — and `shutdownNow()`, once the check, "Took …
-    /// total." included, is over, however it ended. The pool's threads are
-    /// scoped (`SegmentCheckPool`), so the scope spans that `try`.
-    ///
-    /// # Errors
-    ///
-    /// As [`CheckIndex::check_index`].
-    ///
-    /// # Panics
-    ///
-    /// Panics with Java's `NullPointerException` message, `Cannot read field
-    /// "error" because "segmentInfoStatus" is null`, when the thread is
-    /// interrupted while it waits for a concurrent segment check, as Lucene
-    /// 10.5.0 throws that exception there (`CheckIndex.java:855-875`); a panic
-    /// is the port's form of an unchecked exception. The pool is shut down
-    /// first.
-    pub fn check_index_segments(&self, only_segments: Option<&[String]>) -> Result<Status> {
-        // If threadCount == 1, then no executor is created and use the main
-        // thread to do index checking sequentially.
-        if self.thread_count <= 1 {
-            msg(
-                self.info(),
-                &format!("Checking index with threadCount: {}", self.thread_count),
-            );
-            return self.check_index_impl(only_segments, None);
-        }
-        std::thread::scope(|scope| {
-            let pool = SegmentCheckPool::new(
-                scope,
-                NamedThreadFactory::new("async-check-index"),
-                self.thread_count,
-            );
-            msg(
-                self.info(),
-                &format!("Checking index with threadCount: {}", self.thread_count),
-            );
-            // `try { return checkIndex(onlySegments, executorService); }`: the
-            // `finally` below runs whatever the check raised, a panic included.
-            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.check_index_impl(only_segments, Some(&pool))
-            }));
-            // `finally { executorService.shutdown(); try {
-            // executorService.awaitTermination(5, TimeUnit.SECONDS); } catch
-            // (InterruptedException e) { ... } finally {
-            // executorService.shutdownNow(); } }`.
-            pool.shutdown();
-            if let Err(e) = pool.await_termination(Duration::from_secs(5)) {
-                msg(
-                    self.info(),
-                    "ERROR: Interrupted exception occurred when shutting down executor service",
-                );
-                // `e.printStackTrace(infoStream)`, without the JVM's frames.
-                msg(self.info(), &format!("{e}"));
-            }
-            pool.shutdown_now();
-            match checked {
-                Ok(checked) => checked,
-                Err(payload) => std::panic::resume_unwind(payload),
-            }
-        })
-    }
-
-    /// Walks the commit points and checks the segments of the last one.
-    ///
-    /// Equivalent to `CheckIndex.checkIndex(List, ExecutorService)`; `pool`
-    /// is Java's executor, `None` where Java's is `null`.
-    fn check_index_impl<'scope>(
-        &'scope self,
-        only_segments: Option<&[String]>,
-        pool: Option<&SegmentCheckPool<'scope, '_>>,
-    ) -> Result<Status> {
-        self.ensure_open()?;
-        let start = Instant::now();
-
-        let mut result = Status::default();
-        let files = self.dir.list_all()?;
-        let Some(last_segments_file) = SegmentInfos::get_last_commit_segments_file_name(&files)?
-        else {
-            // `"no segments* file found in " + dir + ": files: " +
-            // Arrays.toString(files)` (`CheckIndex.java:592-593`).
-            return Err(LuceneError::from(LuceneErrorKind::IndexNotFound(format!(
-                "no segments* file found in {}: files: [{}]",
-                self.dir.directory_to_string(),
-                files.join(", ")
-            ))));
-        };
-
-        // https://github.com/apache/lucene/issues/7820: also attempt to open any
-        // older commit points (segments_N), which will catch certain corruption
-        // like missing _N.si files for segments not also referenced by the newest
-        // commit point (which was already loaded, successfully, above). Note that
-        // we do not do a deeper check of segments referenced ONLY by these older
-        // commit points, because such corruption would not prevent a new
-        // IndexWriter from opening on the newest commit point. But it is still
-        // corruption, e.g. a reader opened on those old commit points can hit
-        // corruption exceptions which we (still) will not detect here. Progress
-        // not perfection!
-        let mut all_segments_files: Vec<(i64, &String)> = Vec::new();
-        for file_name in &files {
-            if file_name.starts_with(crate::index::index_file_names::SEGMENTS)
-                && file_name != crate::index::segment_infos::OLD_SEGMENTS_GEN
-            {
-                let generation = SegmentInfos::generation_from_segments_file_name(file_name)?;
-                all_segments_files.push((generation, file_name));
-            }
-        }
-
-        // Sort descending by generation so that we always attempt to read the
-        // last commit first. This way if an index has a broken last commit AND a
-        // broken old commit, we report the last commit error first.
-        all_segments_files.sort_by_key(|(generation, _)| std::cmp::Reverse(*generation));
-
-        let mut last_commit: Option<SegmentInfos> = None;
-        for (_, file_name) in &all_segments_files {
-            let is_last_commit = **file_name == last_segments_file;
-
-            // Do not use `SegmentInfos::read_latest_commit`, since the spooky
-            // retrying it does is not necessary here (we hold the write lock);
-            // always open old indices if codecs are around.
-            let infos = match SegmentInfos::read_commit_with_min_version(
-                Arc::clone(&self.dir),
-                file_name,
-                0,
-            ) {
-                Ok(infos) => infos,
-                Err(error) => {
-                    if self.fail_fast {
-                        return Err(error);
-                    }
-                    let which = if is_last_commit {
-                        "latest"
-                    } else {
-                        "old (not latest)"
-                    };
-                    let message = if let Some(segment) = error.corrupt_segment_name() {
-                        // The commit point itself parsed far enough to name the
-                        // segment, so say which one.
-                        result.broken_segment_name = Some(segment.to_string());
-                        format!(
-                            "ERROR: could not read segment \"{segment}\" referenced by the \
-                             {which} commit point in segments file \"{file_name}\": its \
-                             {segment}.si is missing or corrupt"
-                        )
-                    } else {
-                        format!(
-                            "ERROR: could not read {which} commit point from segments file \
-                             \"{file_name}\" in directory"
-                        )
-                    };
-                    msg(self.info(), &message);
-                    msg(self.info(), &format!("{error}"));
-                    result.missing_segments = true;
-                    return Ok(result);
-                }
-            };
-
-            if is_last_commit {
-                // Record the latest commit point: we will deeply check all
-                // segments referenced by it.
-                last_commit = Some(infos);
-            }
-        }
-
-        // We know there is a `last_segments_file`, so we must have attempted to
-        // load it in the loop above; if it failed to load we either returned the
-        // failure or recorded it. So we should always have a valid last commit.
-        let Some(last_commit) = last_commit else {
-            msg(
-                self.info(),
-                "ERROR: could not read any segments file in directory",
-            );
-            result.missing_segments = true;
-            return Ok(result);
-        };
-
-        if self.info().is_some() {
-            let mut max_doc = 0i64;
-            let mut del_count = 0i64;
-            for info in last_commit.iter() {
-                max_doc += i64::from(info.info.max_doc()?);
-                del_count += i64::from(info.get_del_count());
-            }
-            msg(
-                self.info(),
-                &format!(
-                    "{}% total deletions; {max_doc} documents; {del_count} deletions",
-                    // `%.2f` (`HALF_UP`).
-                    crate::util::java_fmt::format_fixed(
-                        100.0 * del_count as f64 / max_doc as f64,
-                        2
-                    )
-                ),
-            );
-        }
-
-        // Find the oldest and newest segment versions. Java also tracks an
-        // `oldSegs` marker for pre-3.1 segments, whose `SegmentInfo.getVersion()`
-        // is null; this port's `SegmentInfo::version` is not optional, because
-        // the codecs it can read all record a version, so that marker has no
-        // counterpart here.
-        let mut oldest: Option<Version> = None;
-        let mut newest: Option<Version> = None;
-        for si in last_commit.iter() {
-            let version = si.info.version();
-            if oldest.is_none_or(|oldest| !version.on_or_after(&oldest)) {
-                oldest = Some(version);
-            }
-            if newest.is_none_or(|newest| version.on_or_after(&newest)) {
-                newest = Some(version);
-            }
-        }
-
-        let num_segments = last_commit.size();
-        let segments_file_name = last_commit.segments_file_name();
-        result.segments_file_name = segments_file_name.clone();
-        result.num_segments = num_segments;
-        result.user_data = last_commit.user_data().to_std();
-        // `" userData=" + lastCommit.getUserData()`: `AbstractMap.toString()`
-        // over the map in its Java iteration order.
-        let user_data_string = if result.user_data.is_empty() {
-            String::new()
-        } else {
-            format!(" userData={}", java_map_to_string(last_commit.user_data()))
-        };
-
-        let version_string = match (oldest, newest) {
-            (Some(oldest), Some(newest)) if oldest == newest => format!("version={oldest}"),
-            (Some(oldest), Some(newest)) => format!("versions=[{oldest} .. {newest}]"),
-            _ => String::new(),
-        };
-
-        let commit_id = last_commit.id();
-        msg(
-            self.info(),
-            &format!(
-                "Segments file={} numSegments={num_segments} {version_string} id={}{user_data_string}",
-                segments_file_name.as_deref().unwrap_or_default(),
-                StringHelper::id_to_string(Some(&commit_id))
-            ),
-        );
-
-        if let Some(only_segments) = only_segments {
-            result.partial = true;
-            // `infoStream.print("\nChecking only these segments:")`, one
-            // `print(" " + s)` per segment, then `msg(infoStream, ":")`
-            // (`CheckIndex.java:753-761`).
-            print(self.info(), "\nChecking only these segments:");
-            for segment in only_segments {
-                print(self.info(), &format!(" {segment}"));
-            }
-            msg(self.info(), ":");
-            result
-                .segments_checked
-                .extend(only_segments.iter().cloned());
-        }
-
-        let mut new_segments = last_commit.clone();
-        new_segments.clear();
-        result.new_segments = Some(new_segments);
-        result.max_segment_name = -1;
-
-        // Shared with the pool's tasks, which Java's lambdas capture as
-        // `finalSis`.
-        let last_commit = Arc::new(last_commit);
-        if let Some(pool) = pool {
-            self.check_segments_concurrently(
-                &last_commit,
-                num_segments,
-                only_segments,
-                pool,
-                &mut result,
-            )?;
-        } else {
-            // Checks segments sequentially.
-            for i in 0..num_segments {
-                let info = last_commit.info(i);
-                self.update_max_segment_name(&mut result, info)?;
-                if is_skipped_segment(only_segments, &info.info.name) {
-                    continue;
-                }
-
-                msg(
-                    self.info(),
-                    &format!(
-                        "{} of {num_segments}: name={} maxDoc={}",
-                        1 + i,
-                        info.info.name,
-                        info.info.max_doc()?
-                    ),
-                );
-                let segment_info_status = self.test_segment(&last_commit, info, self.info())?;
-
-                self.process_segment_info_status_result(&mut result, info, segment_info_status)?;
-            }
-        }
-
-        if result.num_bad_segments == 0 {
-            result.clean = true;
-        } else {
-            msg(
-                self.info(),
-                &format!(
-                    "WARNING: {} broken segments (containing {} documents) detected",
-                    result.num_bad_segments, result.tot_lose_doc_count
-                ),
-            );
-        }
-
-        result.valid_counter = result.max_segment_name < last_commit.counter;
-        if !result.valid_counter {
-            result.clean = false;
-            if let Some(new_segments) = result.new_segments.as_mut() {
-                new_segments.counter = result.max_segment_name + 1;
-            }
-            msg(
-                self.info(),
-                &format!(
-                    "ERROR: Next segment name counter {} is not greater than max segment name {}",
-                    last_commit.counter, result.max_segment_name
-                ),
-            );
-        }
-
-        if result.clean {
-            msg(self.info(), "No problems were detected with this index.\n");
-        }
-
-        msg(self.info(), &format!("Took {} total.", took(start)));
-
-        Ok(result)
-    }
-
-    /// Checks the segments of `last_commit` on the pool, larger segments
-    /// first, and records their results in segment order.
-    ///
-    /// Equivalent to the concurrent branch of `CheckIndex.checkIndex(List,
-    /// ExecutorService)` (`CheckIndex.java:791-876`). The pool belongs to the
-    /// caller, which shuts it down, as Java's executor belongs to
-    /// `checkIndex(List)`.
-    ///
-    /// Waiting for a segment's result is `futures[i].get()`, which an
-    /// interrupt ends ([`SegmentCheckFuture::get`]). Java then reports the
-    /// segment's buffered output, an `ERROR` line and the exception, falls
-    /// through to report the output a second time, and hands the `null`
-    /// result to `processSegmentInfoStatusResult`, whose
-    /// `segmentInfoStatus.error` throws `NullPointerException`; this port
-    /// reports the same and panics with that exception's message, a panic
-    /// being the port's form of an unchecked exception.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `CheckIndexException` naming the segment whose check failed —
-    /// which happens only with [`set_fail_fast`](CheckIndex::set_fail_fast) —
-    /// or panicked.
-    ///
-    /// # Panics
-    ///
-    /// Panics as described above when the thread is interrupted while it
-    /// waits for a segment's result.
-    fn check_segments_concurrently<'scope>(
-        &'scope self,
-        last_commit: &Arc<SegmentInfos>,
-        num_segments: usize,
-        only_segments: Option<&[String]>,
-        pool: &SegmentCheckPool<'scope, '_>,
-        result: &mut Status,
-    ) -> Result<()> {
-        // Sort the segments by size, as a smaller segment tends to finish
-        // faster and hence its output can be printed out faster
-        // (`CheckIndex.java:801-815`). The comparator reads each segment's
-        // cached `sizeInBytes()`; a comparison whose sizes cannot be read logs
-        // the failure and answers `0`, once per failing comparison.
-        //
-        // **Divergence from Lucene 10.5.0.** Java sorts with
-        // `java.util.TimSort` (`List.sort`), the port with the standard library's
-        // stable merge sort. With a consistent comparator both are stable sorts
-        // and order the segments identically; only when a size cannot be read
-        // — and the comparator answers `0` for that pair alone — may the two
-        // algorithms compare different pairs, and so differ in the number of
-        // error lines and in the resulting order. `java.util.TimSort` has no
-        // port in this crate.
-        let mut segment_commit_infos: Vec<usize> = (0..num_segments).collect();
-        segment_commit_infos.sort_by(|&a, &b| {
-            match (
-                last_commit.info(a).size_in_bytes(),
-                last_commit.info(b).size_in_bytes(),
-            ) {
-                (Ok(size_a), Ok(size_b)) => size_a.cmp(&size_b),
-                (Err(error), _) | (_, Err(error)) => {
-                    msg(
-                        self.info(),
-                        "ERROR: IOException occurred when comparing SegmentCommitInfo file \
-                         sizes",
-                    );
-                    print_stack_trace(self.info(), &error);
-                    std::cmp::Ordering::Equal
-                }
-            }
-        });
-
-        let mut buffers: Vec<Option<Arc<ByteArrayPrintStream>>> =
-            (0..num_segments).map(|_| None).collect();
-        let mut futures: Vec<Option<Arc<SegmentCheckFuture>>> =
-            (0..num_segments).map(|_| None).collect();
-
-        // Start larger segments earlier.
-        for i in (0..num_segments).rev() {
-            let info = last_commit.info(segment_commit_infos[i]);
-            self.update_max_segment_name(result, info)?;
-            if is_skipped_segment(only_segments, &info.info.name) {
-                continue;
-            }
-
-            // `new PrintStream(output, true, UTF_8)` over a fresh
-            // `ByteArrayOutputStream` (`CheckIndex.java:827-828`).
-            let buffer = Arc::new(ByteArrayPrintStream::new());
-            msg(
-                Some(buffer.as_ref() as &dyn PrintStream),
-                &format!(
-                    "{} of {num_segments}: name={} maxDoc={}",
-                    1 + i,
-                    info.info.name,
-                    info.info.max_doc()?
-                ),
-            );
-
-            let task_buffer = Arc::clone(&buffer);
-            // Java's lambda captures `finalSis` and `info`.
-            let final_sis = Arc::clone(last_commit);
-            let index = segment_commit_infos[i];
-            buffers[i] = Some(buffer);
-            futures[i] = Some(run_async_segment_check(
-                move || {
-                    #[cfg(test)]
-                    self.segment_check_threads
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(std::thread::current().name().map(str::to_string));
-                    self.test_segment(
-                        &final_sis,
-                        final_sis.info(index),
-                        Some(task_buffer.as_ref() as &dyn PrintStream),
-                    )
-                },
-                pool,
-            )?);
-        }
-
-        for i in 0..num_segments {
-            let info = last_commit.info(segment_commit_infos[i]);
-            // A segment left out of the check has neither a buffer nor a
-            // future, which is what makes this the same skip as above.
-            let (Some(buffer), Some(future)) = (buffers[i].take(), futures[i].take()) else {
-                continue;
-            };
-
-            // Print the segment results in order.
-            let segment_info_status = match future.get() {
-                Ok(Ok(Ok(segment_info_status))) => Some(segment_info_status),
-                Ok(Ok(Err(error))) => {
-                    // The check only fails instead of recording the failure
-                    // when `fail_fast` is set, which is Java's `assert
-                    // failFast` on this path; Java prints
-                    // `output.toString(UTF_8)` here (`CheckIndex.java:867`),
-                    // which is the same `println` as `msg(infoStream, output)`.
-                    debug_assert!(self.fail_fast);
-                    msg(self.info(), &buffer.to_string_utf8());
-                    return Err(check_index_error_with_cause(
-                        &format!("Segment {} check failed.", info.info.name),
-                        &error,
-                    ));
-                }
-                Ok(Err(payload)) => {
-                    // A panic — Java's unchecked throwable — only escapes the
-                    // check with `fail_fast` (`record_throwable` records it
-                    // otherwise); the `CompletableFuture` reports it as an
-                    // `ExecutionException` like any other failure, whose cause
-                    // the `CheckIndexException` keeps.
-                    msg(self.info(), &buffer.to_string_utf8());
-                    let error = crate::util::concurrent::panic_to_error(&*payload);
-                    return Err(check_index_error_with_cause(
-                        &format!("Segment {} check failed.", info.info.name),
-                        &error,
-                    ));
-                }
-                Err(interrupted) => {
-                    // The segment test output should come before the
-                    // interrupted exception message that follows, hence it is
-                    // not emitted from a `finally` clause.
-                    msg_buffer(self.info(), &buffer);
-                    msg(
-                        self.info(),
-                        &format!(
-                            "ERROR: Interrupted exception occurred when getting segment check \
-                             result for segment {}",
-                            info.info.name
-                        ),
-                    );
-                    // `e.printStackTrace(infoStream)`, without the JVM's frames.
-                    msg(self.info(), &format!("{interrupted}"));
-                    None
-                }
-            };
-
-            msg_buffer(self.info(), &buffer);
-
-            // `processSegmentInfoStatusResult(result, info, segmentInfoStatus)`
-            // reads `segmentInfoStatus.error` (`CheckIndex.java:924`), which a
-            // `null` status turns into `NullPointerException`.
-            let Some(segment_info_status) = segment_info_status else {
-                panic!("Cannot read field \"error\" because \"segmentInfoStatus\" is null");
-            };
-            self.process_segment_info_status_result(result, info, segment_info_status)?;
-        }
-        Ok(())
-    }
-
-    /// Raises `result.max_segment_name` to `info`'s segment name when that name
-    /// is the greater of the two.
-    ///
-    /// Equivalent to `CheckIndex.updateMaxSegmentName`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LuceneErrorKind::IllegalArgument`] when the segment name is not a
-    /// leading `_` followed by a base-36 number, which is Java's
-    /// `NumberFormatException`.
-    fn update_max_segment_name(&self, result: &mut Status, info: &SegmentCommitInfo) -> Result<()> {
-        // `Long.parseLong(info.info.name.substring(1), Character.MAX_RADIX)`
-        // (`CheckIndex.java:915`).
-        let name = &info.info.name;
-        let mut chars = name.chars();
-        if chars.next().is_none() {
-            return Err(LuceneError::from(LuceneErrorKind::StringIndexOutOfBounds(
-                "Range [1, 0) out of bounds for length 0".to_string(),
-            )));
-        }
-        let digits = chars.as_str();
-        let segment_name = crate::util::extra::java_parse_long_radix(digits, 36)
-            .ok_or_else(|| LuceneError::number_format_for_input_string(digits, 36))?;
-        if segment_name > result.max_segment_name {
-            result.max_segment_name = segment_name;
-        }
-        Ok(())
-    }
-
-    /// Files one segment's result into `result`, keeping the segment only when
-    /// it passed.
-    ///
-    /// Equivalent to `CheckIndex.processSegmentInfoStatusResult`.
-    ///
-    /// # Errors
-    ///
-    /// Propagates the failure of adding the kept segment to the repaired
-    /// `SegmentInfos`.
-    fn process_segment_info_status_result(
-        &self,
-        result: &mut Status,
-        info: &SegmentCommitInfo,
-        segment_info_status: SegmentInfoStatus,
-    ) -> Result<()> {
-        let failed = segment_info_status.error.is_some();
-        let to_lose_doc_count = segment_info_status.to_lose_doc_count;
-        result.segment_infos.push(segment_info_status);
-        if failed {
-            result.tot_lose_doc_count += to_lose_doc_count;
-            result.num_bad_segments += 1;
-        } else if let Some(new_segments) = result.new_segments.as_mut() {
-            // Keeper.
-            new_segments.add(info.java_clone())?;
-        }
-        Ok(())
-    }
-
+impl SegmentCheck {
     /// Checks one segment of `sis` from end to end.
     ///
     /// Equivalent to `CheckIndex.testSegment(SegmentInfos, SegmentCommitInfo, PrintStream)`.
@@ -2046,6 +1467,613 @@ impl CheckIndex {
         }
         result.map(|()| seg_info_stat)
     }
+}
+
+impl CheckIndex {
+    /// Returns a [`Status`] describing the state of the whole index.
+    ///
+    /// Equivalent to `CheckIndex.checkIndex()`.
+    ///
+    /// As this method checks every byte in the index, on a large index it can
+    /// take a long time to run.
+    ///
+    /// **Warning:** only call this when the index is not opened by any writer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::IndexNotFound`] when the directory holds no
+    /// commit, and propagates the first corruption found when
+    /// [`set_fail_fast`](CheckIndex::set_fail_fast) is set; otherwise a
+    /// corruption is recorded in the returned status.
+    pub fn check_index(&self) -> Result<Status> {
+        self.check_index_segments(None)
+    }
+
+    /// Returns a [`Status`] describing the state of the named segments, or of
+    /// every segment when `only_segments` is `None`.
+    ///
+    /// Equivalent to `CheckIndex.checkIndex(List)` (`CheckIndex.java:545-573`),
+    /// which, when the thread count is greater than one, creates the fixed
+    /// thread pool of `NamedThreadFactory("async-check-index")` threads that
+    /// checks the segments concurrently, and shuts it down in its `finally`:
+    /// `shutdown()`, `awaitTermination(5, SECONDS)` — reporting an
+    /// `InterruptedException` — and `shutdownNow()`, once the check, "Took …
+    /// total." included, is over, however it ended. A check still running then is
+    /// interrupted and left behind, not waited for.
+    ///
+    /// # Errors
+    ///
+    /// As [`CheckIndex::check_index`].
+    ///
+    /// # Panics
+    ///
+    /// Panics with Java's `NullPointerException` message, `Cannot read field
+    /// "error" because "segmentInfoStatus" is null`, when the thread is
+    /// interrupted while it waits for a concurrent segment check, as Lucene
+    /// 10.5.0 throws that exception there (`CheckIndex.java:855-875`); a panic
+    /// is the port's form of an unchecked exception. The pool is shut down
+    /// first.
+    pub fn check_index_segments(&self, only_segments: Option<&[String]>) -> Result<Status> {
+        // If threadCount == 1, then no executor is created and use the main
+        // thread to do index checking sequentially.
+        if self.thread_count <= 1 {
+            msg(
+                self.info(),
+                &format!("Checking index with threadCount: {}", self.thread_count),
+            );
+            return self.check_index_impl(only_segments, None);
+        }
+        let pool = SegmentCheckPool::new(
+            NamedThreadFactory::new("async-check-index"),
+            self.thread_count,
+        );
+        msg(
+            self.info(),
+            &format!("Checking index with threadCount: {}", self.thread_count),
+        );
+        // `try { return checkIndex(onlySegments, executorService); }`: the
+        // `finally` below runs whatever the check raised, a panic included.
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_index_impl(only_segments, Some(&pool))
+        }));
+        // `finally { executorService.shutdown(); try {
+        // executorService.awaitTermination(5, TimeUnit.SECONDS); } catch
+        // (InterruptedException e) { ... } finally {
+        // executorService.shutdownNow(); } }`.
+        pool.shutdown();
+        if let Err(e) = pool.await_termination(Duration::from_secs(5)) {
+            msg(
+                self.info(),
+                "ERROR: Interrupted exception occurred when shutting down executor service",
+            );
+            // `e.printStackTrace(infoStream)`, without the JVM's frames.
+            msg(self.info(), &format!("{e}"));
+        }
+        pool.shutdown_now();
+        match checked {
+            Ok(checked) => checked,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+
+    /// Walks the commit points and checks the segments of the last one.
+    ///
+    /// Equivalent to `CheckIndex.checkIndex(List, ExecutorService)`; `pool`
+    /// is Java's executor, `None` where Java's is `null`.
+    fn check_index_impl(
+        &self,
+        only_segments: Option<&[String]>,
+        pool: Option<&SegmentCheckPool>,
+    ) -> Result<Status> {
+        self.ensure_open()?;
+        let start = Instant::now();
+
+        let mut result = Status {
+            dir: Some(Arc::clone(&self.dir)),
+            ..Status::default()
+        };
+        let files = self.dir.list_all()?;
+        let Some(last_segments_file) = SegmentInfos::get_last_commit_segments_file_name(&files)?
+        else {
+            // `"no segments* file found in " + dir + ": files: " +
+            // Arrays.toString(files)` (`CheckIndex.java:592-593`).
+            return Err(LuceneError::from(LuceneErrorKind::IndexNotFound(format!(
+                "no segments* file found in {}: files: [{}]",
+                self.dir.directory_to_string(),
+                files.join(", ")
+            ))));
+        };
+
+        // https://github.com/apache/lucene/issues/7820: also attempt to open any
+        // older commit points (segments_N), which will catch certain corruption
+        // like missing _N.si files for segments not also referenced by the newest
+        // commit point (which was already loaded, successfully, above). Note that
+        // we do not do a deeper check of segments referenced ONLY by these older
+        // commit points, because such corruption would not prevent a new
+        // IndexWriter from opening on the newest commit point. But it is still
+        // corruption, e.g. a reader opened on those old commit points can hit
+        // corruption exceptions which we (still) will not detect here. Progress
+        // not perfection!
+        let mut all_segments_files: Vec<(i64, &String)> = Vec::new();
+        for file_name in &files {
+            if file_name.starts_with(crate::index::index_file_names::SEGMENTS)
+                && file_name != crate::index::segment_infos::OLD_SEGMENTS_GEN
+            {
+                let generation = SegmentInfos::generation_from_segments_file_name(file_name)?;
+                all_segments_files.push((generation, file_name));
+            }
+        }
+
+        // Sort descending by generation so that we always attempt to read the
+        // last commit first. This way if an index has a broken last commit AND a
+        // broken old commit, we report the last commit error first.
+        all_segments_files.sort_by_key(|(generation, _)| std::cmp::Reverse(*generation));
+
+        let mut last_commit: Option<SegmentInfos> = None;
+        for (_, file_name) in &all_segments_files {
+            let is_last_commit = **file_name == last_segments_file;
+
+            // Do not use `SegmentInfos::read_latest_commit`, since the spooky
+            // retrying it does is not necessary here (we hold the write lock);
+            // always open old indices if codecs are around.
+            let infos = match SegmentInfos::read_commit_with_min_version(
+                Arc::clone(&self.dir),
+                file_name,
+                0,
+            ) {
+                Ok(infos) => infos,
+                Err(error) => {
+                    if self.fail_fast {
+                        return Err(error);
+                    }
+                    let which = if is_last_commit {
+                        "latest"
+                    } else {
+                        "old (not latest)"
+                    };
+                    let message = if let Some(segment) = error.corrupt_segment_name() {
+                        // The commit point itself parsed far enough to name the
+                        // segment, so say which one.
+                        result.broken_segment_name = Some(segment.to_string());
+                        format!(
+                            "ERROR: could not read segment \"{segment}\" referenced by the \
+                             {which} commit point in segments file \"{file_name}\": its \
+                             {segment}.si is missing or corrupt"
+                        )
+                    } else {
+                        format!(
+                            "ERROR: could not read {which} commit point from segments file \
+                             \"{file_name}\" in directory"
+                        )
+                    };
+                    msg(self.info(), &message);
+                    msg(self.info(), &format!("{error}"));
+                    result.missing_segments = true;
+                    return Ok(result);
+                }
+            };
+
+            if is_last_commit {
+                // Record the latest commit point: we will deeply check all
+                // segments referenced by it.
+                last_commit = Some(infos);
+            }
+        }
+
+        // We know there is a `last_segments_file`, so we must have attempted to
+        // load it in the loop above; if it failed to load we either returned the
+        // failure or recorded it. So we should always have a valid last commit.
+        let Some(last_commit) = last_commit else {
+            msg(
+                self.info(),
+                "ERROR: could not read any segments file in directory",
+            );
+            result.missing_segments = true;
+            return Ok(result);
+        };
+
+        if self.info().is_some() {
+            let mut max_doc = 0i64;
+            let mut del_count = 0i64;
+            for info in last_commit.iter() {
+                max_doc += i64::from(info.info.max_doc()?);
+                del_count += i64::from(info.get_del_count());
+            }
+            msg(
+                self.info(),
+                &format!(
+                    "{}% total deletions; {max_doc} documents; {del_count} deletions",
+                    // `%.2f` (`HALF_UP`).
+                    crate::util::java_fmt::format_fixed(
+                        100.0 * del_count as f64 / max_doc as f64,
+                        2
+                    )
+                ),
+            );
+        }
+
+        // Find the oldest and newest segment versions. Java also tracks an
+        // `oldSegs` marker for pre-3.1 segments, whose `SegmentInfo.getVersion()`
+        // is null; this port's `SegmentInfo::version` is not optional, because
+        // the codecs it can read all record a version, so that marker has no
+        // counterpart here.
+        let mut oldest: Option<Version> = None;
+        let mut newest: Option<Version> = None;
+        for si in last_commit.iter() {
+            let version = si.info.version();
+            if oldest.is_none_or(|oldest| !version.on_or_after(&oldest)) {
+                oldest = Some(version);
+            }
+            if newest.is_none_or(|newest| version.on_or_after(&newest)) {
+                newest = Some(version);
+            }
+        }
+
+        let num_segments = last_commit.size();
+        let segments_file_name = last_commit.segments_file_name();
+        result.segments_file_name = segments_file_name.clone();
+        result.num_segments = num_segments;
+        result.user_data = last_commit.user_data().to_std();
+        // `" userData=" + lastCommit.getUserData()`: `AbstractMap.toString()`
+        // over the map in its Java iteration order.
+        let user_data_string = if result.user_data.is_empty() {
+            String::new()
+        } else {
+            format!(" userData={}", java_map_to_string(last_commit.user_data()))
+        };
+
+        let version_string = match (oldest, newest) {
+            (Some(oldest), Some(newest)) if oldest == newest => format!("version={oldest}"),
+            (Some(oldest), Some(newest)) => format!("versions=[{oldest} .. {newest}]"),
+            _ => String::new(),
+        };
+
+        let commit_id = last_commit.id();
+        msg(
+            self.info(),
+            &format!(
+                "Segments file={} numSegments={num_segments} {version_string} id={}{user_data_string}",
+                segments_file_name.as_deref().unwrap_or_default(),
+                StringHelper::id_to_string(Some(&commit_id))
+            ),
+        );
+
+        if let Some(only_segments) = only_segments {
+            result.partial = true;
+            // `infoStream.print("\nChecking only these segments:")`, one
+            // `print(" " + s)` per segment, then `msg(infoStream, ":")`
+            // (`CheckIndex.java:753-761`).
+            print(self.info(), "\nChecking only these segments:");
+            for segment in only_segments {
+                print(self.info(), &format!(" {segment}"));
+            }
+            msg(self.info(), ":");
+            result
+                .segments_checked
+                .extend(only_segments.iter().cloned());
+        }
+
+        let mut new_segments = last_commit.clone();
+        new_segments.clear();
+        result.new_segments = Some(new_segments);
+        result.max_segment_name = -1;
+
+        // Shared with the pool's tasks, which Java's lambdas capture as
+        // `finalSis`.
+        let last_commit = Arc::new(last_commit);
+        if let Some(pool) = pool {
+            self.check_segments_concurrently(
+                &last_commit,
+                num_segments,
+                only_segments,
+                pool,
+                &mut result,
+            )?;
+        } else {
+            // Checks segments sequentially.
+            for i in 0..num_segments {
+                let info = last_commit.info(i);
+                self.update_max_segment_name(&mut result, info)?;
+                if is_skipped_segment(only_segments, &info.info.name) {
+                    continue;
+                }
+
+                msg(
+                    self.info(),
+                    &format!(
+                        "{} of {num_segments}: name={} maxDoc={}",
+                        1 + i,
+                        info.info.name,
+                        info.info.max_doc()?
+                    ),
+                );
+                let segment_info_status =
+                    self.segment_check()
+                        .test_segment(&last_commit, info, self.info())?;
+
+                self.process_segment_info_status_result(&mut result, info, segment_info_status)?;
+            }
+        }
+
+        if result.num_bad_segments == 0 {
+            result.clean = true;
+        } else {
+            msg(
+                self.info(),
+                &format!(
+                    "WARNING: {} broken segments (containing {} documents) detected",
+                    result.num_bad_segments, result.tot_lose_doc_count
+                ),
+            );
+        }
+
+        result.valid_counter = result.max_segment_name < last_commit.counter;
+        if !result.valid_counter {
+            result.clean = false;
+            if let Some(new_segments) = result.new_segments.as_mut() {
+                new_segments.counter = result.max_segment_name + 1;
+            }
+            msg(
+                self.info(),
+                &format!(
+                    "ERROR: Next segment name counter {} is not greater than max segment name {}",
+                    last_commit.counter, result.max_segment_name
+                ),
+            );
+        }
+
+        if result.clean {
+            msg(self.info(), "No problems were detected with this index.\n");
+        }
+
+        msg(self.info(), &format!("Took {} total.", took(start)));
+
+        Ok(result)
+    }
+
+    /// Checks the segments of `last_commit` on the pool, larger segments
+    /// first, and records their results in segment order.
+    ///
+    /// Equivalent to the concurrent branch of `CheckIndex.checkIndex(List,
+    /// ExecutorService)` (`CheckIndex.java:791-876`). The pool belongs to the
+    /// caller, which shuts it down, as Java's executor belongs to
+    /// `checkIndex(List)`.
+    ///
+    /// Waiting for a segment's result is `futures[i].get()`, which an
+    /// interrupt ends ([`SegmentCheckFuture::get`]). Java then reports the
+    /// segment's buffered output, an `ERROR` line and the exception, falls
+    /// through to report the output a second time, and hands the `null`
+    /// result to `processSegmentInfoStatusResult`, whose
+    /// `segmentInfoStatus.error` throws `NullPointerException`; this port
+    /// reports the same and panics with that exception's message, a panic
+    /// being the port's form of an unchecked exception.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `CheckIndexException` naming the segment whose check failed —
+    /// which happens only with [`set_fail_fast`](CheckIndex::set_fail_fast) —
+    /// or panicked, and [`LuceneErrorKind::IllegalArgument`] when unreadable
+    /// sizes make the sort by size inconsistent.
+    ///
+    /// # Panics
+    ///
+    /// Panics as described above when the thread is interrupted while it
+    /// waits for a segment's result.
+    fn check_segments_concurrently(
+        &self,
+        last_commit: &Arc<SegmentInfos>,
+        num_segments: usize,
+        only_segments: Option<&[String]>,
+        pool: &SegmentCheckPool,
+        result: &mut Status,
+    ) -> Result<()> {
+        // Sort the segments by size, as a smaller segment tends to finish
+        // faster and hence its output can be printed out faster
+        // (`CheckIndex.java:822-834`). A comparison whose sizes cannot be read
+        // logs the failure and answers `0`, so `list_sort` makes the
+        // comparisons `java.util.List.sort` makes.
+        let mut segment_commit_infos: Vec<usize> = (0..num_segments).collect();
+        list_sort::list_sort(&mut segment_commit_infos, |a, b| {
+            let compared = last_commit.info(a).size_in_bytes().and_then(|size_a| {
+                let size_b = last_commit.info(b).size_in_bytes()?;
+                Ok(size_a.cmp(&size_b))
+            });
+            compared.unwrap_or_else(|error| {
+                msg(
+                    self.info(),
+                    "ERROR: IOException occurred when comparing SegmentCommitInfo file sizes",
+                );
+                print_stack_trace(self.info(), &error);
+                std::cmp::Ordering::Equal
+            })
+        })?;
+
+        let mut buffers: Vec<Option<Arc<ByteArrayPrintStream>>> =
+            (0..num_segments).map(|_| None).collect();
+        let mut futures: Vec<Option<Arc<SegmentCheckFuture>>> =
+            (0..num_segments).map(|_| None).collect();
+
+        // Start larger segments earlier.
+        for i in (0..num_segments).rev() {
+            let info = last_commit.info(segment_commit_infos[i]);
+            self.update_max_segment_name(result, info)?;
+            if is_skipped_segment(only_segments, &info.info.name) {
+                continue;
+            }
+
+            // `new PrintStream(output, true, UTF_8)` over a fresh
+            // `ByteArrayOutputStream` (`CheckIndex.java:827-828`).
+            let buffer = Arc::new(ByteArrayPrintStream::new());
+            msg(
+                Some(buffer.as_ref() as &dyn PrintStream),
+                &format!(
+                    "{} of {num_segments}: name={} maxDoc={}",
+                    1 + i,
+                    info.info.name,
+                    info.info.max_doc()?
+                ),
+            );
+
+            let task_buffer = Arc::clone(&buffer);
+            // Java's lambda captures `this`, `finalSis` and `info`.
+            let check = self.segment_check();
+            let final_sis = Arc::clone(last_commit);
+            let index = segment_commit_infos[i];
+            #[cfg(test)]
+            let threads = Arc::clone(&self.segment_check_threads);
+            buffers[i] = Some(buffer);
+            futures[i] = Some(run_async_segment_check(
+                move || {
+                    #[cfg(test)]
+                    threads
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(std::thread::current().name().map(str::to_string));
+                    check.test_segment(
+                        &final_sis,
+                        final_sis.info(index),
+                        Some(task_buffer.as_ref() as &dyn PrintStream),
+                    )
+                },
+                pool,
+            )?);
+        }
+
+        for i in 0..num_segments {
+            let info = last_commit.info(segment_commit_infos[i]);
+            // A segment left out of the check has neither a buffer nor a
+            // future, which is what makes this the same skip as above.
+            let (Some(buffer), Some(future)) = (buffers[i].take(), futures[i].take()) else {
+                continue;
+            };
+
+            // Print the segment results in order.
+            let segment_info_status = match future.get() {
+                Ok(Ok(Ok(segment_info_status))) => Some(segment_info_status),
+                Ok(Ok(Err(error))) => {
+                    // The check only fails instead of recording the failure
+                    // when `fail_fast` is set, which is Java's `assert
+                    // failFast` on this path; Java prints
+                    // `output.toString(UTF_8)` here (`CheckIndex.java:867`),
+                    // which is the same `println` as `msg(infoStream, output)`.
+                    debug_assert!(self.fail_fast);
+                    msg(self.info(), &buffer.to_string_utf8());
+                    return Err(check_index_error_with_cause(
+                        &format!("Segment {} check failed.", info.info.name),
+                        &error,
+                    ));
+                }
+                Ok(Err(payload)) => {
+                    // A panic — Java's unchecked throwable — only escapes the
+                    // check with `fail_fast` (`record_throwable` records it
+                    // otherwise); the `CompletableFuture` reports it as an
+                    // `ExecutionException` like any other failure, whose cause
+                    // the `CheckIndexException` keeps.
+                    msg(self.info(), &buffer.to_string_utf8());
+                    let error = crate::util::concurrent::panic_to_error(&*payload);
+                    return Err(check_index_error_with_cause(
+                        &format!("Segment {} check failed.", info.info.name),
+                        &error,
+                    ));
+                }
+                Err(interrupted) => {
+                    // The segment test output should come before the
+                    // interrupted exception message that follows, hence it is
+                    // not emitted from a `finally` clause.
+                    msg_buffer(self.info(), &buffer);
+                    msg(
+                        self.info(),
+                        &format!(
+                            "ERROR: Interrupted exception occurred when getting segment check \
+                             result for segment {}",
+                            info.info.name
+                        ),
+                    );
+                    // `e.printStackTrace(infoStream)`, without the JVM's frames.
+                    msg(self.info(), &format!("{interrupted}"));
+                    None
+                }
+            };
+
+            msg_buffer(self.info(), &buffer);
+
+            // `processSegmentInfoStatusResult(result, info, segmentInfoStatus)`
+            // reads `segmentInfoStatus.error` (`CheckIndex.java:924`), which a
+            // `null` status turns into `NullPointerException`.
+            let Some(segment_info_status) = segment_info_status else {
+                panic!("Cannot read field \"error\" because \"segmentInfoStatus\" is null");
+            };
+            self.process_segment_info_status_result(result, info, segment_info_status)?;
+        }
+        Ok(())
+    }
+
+    /// Raises `result.max_segment_name` to `info`'s segment name when that name
+    /// is the greater of the two.
+    ///
+    /// Equivalent to `CheckIndex.updateMaxSegmentName`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::IllegalArgument`] when the segment name is not a
+    /// leading `_` followed by a base-36 number, which is Java's
+    /// `NumberFormatException`.
+    fn update_max_segment_name(&self, result: &mut Status, info: &SegmentCommitInfo) -> Result<()> {
+        // `Long.parseLong(info.info.name.substring(1), Character.MAX_RADIX)`
+        // (`CheckIndex.java:915`).
+        let name = &info.info.name;
+        let mut chars = name.chars();
+        if chars.next().is_none() {
+            return Err(LuceneError::from(LuceneErrorKind::StringIndexOutOfBounds(
+                "Range [1, 0) out of bounds for length 0".to_string(),
+            )));
+        }
+        let digits = chars.as_str();
+        let segment_name = crate::util::extra::java_parse_long_radix(digits, 36)
+            .ok_or_else(|| LuceneError::number_format_for_input_string(digits, 36))?;
+        if segment_name > result.max_segment_name {
+            result.max_segment_name = segment_name;
+        }
+        Ok(())
+    }
+
+    /// Files one segment's result into `result`, keeping the segment only when
+    /// it passed.
+    ///
+    /// Equivalent to `CheckIndex.processSegmentInfoStatusResult`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the failure of adding the kept segment to the repaired
+    /// `SegmentInfos`.
+    fn process_segment_info_status_result(
+        &self,
+        result: &mut Status,
+        info: &SegmentCommitInfo,
+        segment_info_status: SegmentInfoStatus,
+    ) -> Result<()> {
+        let failed = segment_info_status.error.is_some();
+        let to_lose_doc_count = segment_info_status.to_lose_doc_count;
+        result.segment_infos.push(segment_info_status);
+        if failed {
+            result.tot_lose_doc_count += to_lose_doc_count;
+            result.num_bad_segments += 1;
+        } else if let Some(new_segments) = result.new_segments.as_mut() {
+            // Keeper.
+            new_segments.add(info.java_clone())?;
+        }
+        Ok(())
+    }
+
+    /// The settings `testSegment` reads off this checker, for the thread that
+    /// runs it.
+    fn segment_check(&self) -> SegmentCheck {
+        SegmentCheck {
+            level: self.level,
+            verbose: self.verbose,
+            fail_fast: self.fail_fast,
+        }
+    }
 
     /// Repairs the index from a [`Status`] previously returned by
     /// [`CheckIndex::check_index`].
@@ -2061,9 +2089,10 @@ impl CheckIndex {
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`] when `result` covers only a
-    /// subset of the segments, or when it carries no repaired `SegmentInfos`
-    /// because the check never got as far as reading the commit. Propagates the
-    /// failure of writing the new segments file.
+    /// subset of the segments, and Java's `NullPointerException` when it carries
+    /// no repaired `SegmentInfos`, because the check never got as far as reading
+    /// the commit, or no directory. Propagates the failure of writing the new
+    /// segments file.
     pub fn exorcise_index(&self, result: &mut Status) -> Result<()> {
         self.ensure_open()?;
         if result.partial {
@@ -2080,7 +2109,12 @@ impl CheckIndex {
             return Err(LuceneError::null_pointer());
         };
         new_segments.changed();
-        new_segments.commit(self.dir.as_ref())?;
+        // `result.newSegments.commit(result.dir)`.
+        let dir = result
+            .dir
+            .as_deref()
+            .ok_or_else(LuceneError::null_pointer)?;
+        new_segments.commit(dir)?;
         Ok(())
     }
 

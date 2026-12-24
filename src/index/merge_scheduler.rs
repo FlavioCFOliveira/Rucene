@@ -1203,8 +1203,8 @@ impl ConcurrentMergeScheduler {
             .position(|t| t.is_current_thread());
         debug_assert!(
             index.is_some(),
-            "merge thread {:?} was not found",
-            std::thread::current().name()
+            "merge thread {} was not found",
+            current_thread_to_string()
         );
         if let Some(index) = index {
             state.merge_threads.remove(index);
@@ -2196,12 +2196,10 @@ impl MergeScheduler for ConcurrentMergeScheduler {
             })),
             // `throw new AssertionError("wrapForMerge should be called from
             // MergeThread. Current thread: " + mergeThread)`
-            // (`ConcurrentMergeScheduler.java:289-292`). **Divergence from
-            // Lucene 10.5.0.** `Thread.toString()` is `Thread[#id,name,
-            // priority,group]`; a Rust thread has only its name.
+            // (`ConcurrentMergeScheduler.java:289-292`).
             None => Err(LuceneError::from(LuceneErrorKind::AssertionError(format!(
                 "wrapForMerge should be called from MergeThread. Current thread: {}",
-                std::thread::current().name().unwrap_or("<unnamed>")
+                current_thread_to_string()
             )))),
         }
     }
@@ -2299,6 +2297,26 @@ impl MergeScheduler for ConcurrentMergeScheduler {
     }
 }
 
+/// `Thread.currentThread().toString()`: `Thread[#id,name,priority,group]`.
+///
+/// The id is the number of the Rust thread, which, as `Thread.threadId()`,
+/// counts the threads of the process from the main thread, 1. A Rust thread
+/// has neither a priority nor a group, so they are those of a JVM thread
+/// nobody changed: `Thread.NORM_PRIORITY` and the group `main`. A thread
+/// without a name gets one of the shape the JVM generates, `Thread-<n>`.
+fn current_thread_to_string() -> String {
+    let thread = std::thread::current();
+    // `ThreadId` shows its number only through `Debug`, `ThreadId(<n>)`.
+    let id: String = format!("{:?}", thread.id())
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    match thread.name() {
+        Some(name) => format!("Thread[#{id},{name},5,main]"),
+        None => format!("Thread[#{id},Thread-{id},5,main]"),
+    }
+}
+
 /// A pool that hands each command to an idle thread, or starts one, up to a
 /// maximum, and lets an idle thread exit after a keep-alive.
 ///
@@ -2315,12 +2333,6 @@ impl MergeScheduler for ConcurrentMergeScheduler {
 /// [`shutdown`](Self::shutdown) every command is rejected and the idle threads
 /// exit; running commands finish. A command that panics ends its thread, as a
 /// Java task that throws ends its worker.
-///
-/// **Divergence from Lucene 10.5.0.** `AbortPolicy`'s message is
-/// `"Task " + r + " rejected from " + executor`, built from the
-/// `toString()` of the task and of the pool; neither object exists here, so
-/// the message names the cause (shut down, or at the maximum pool size)
-/// instead. The rejection itself, and when it happens, are Java's.
 struct CachedThreadPool {
     state: Arc<Mutex<PoolState>>,
     maximum_pool_size: usize,
@@ -2338,6 +2350,9 @@ struct PoolState {
     pool_size: usize,
     /// Set by `shutdown`, Java's `SHUTDOWN` run state.
     shut_down: bool,
+    /// The number of commands that have ended, Java's `completedTaskCount`
+    /// with the `completedTasks` of the live workers.
+    completed_tasks: u64,
     /// The identity of the next idle slot.
     next_id: u64,
     /// Test hook: the next thread start fails, as `Thread.start` can.
@@ -2362,6 +2377,7 @@ impl CachedThreadPool {
                 idle: Vec::new(),
                 pool_size: 0,
                 shut_down: false,
+                completed_tasks: 0,
                 next_id: 0,
                 #[cfg(test)]
                 fail_spawn: false,
@@ -2374,6 +2390,50 @@ impl CachedThreadPool {
         }
     }
 
+    /// Equivalent to `ThreadPoolExecutor.reject(Runnable)` under the default
+    /// `AbortPolicy`, whose message is `"Task " + r + " rejected from " +
+    /// executor`.
+    ///
+    /// The task is rendered as the lambda `CachedExecutor.execute` submits,
+    /// `<class>$$Lambda/<address of the hidden class>@<identity hash>`, and the
+    /// pool as `ThreadPoolExecutor.toString()` does. The addresses and hashes,
+    /// which differ from one JVM run to the next, are those of the Rust code
+    /// and values; see
+    /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string).
+    fn reject(
+        &self,
+        command: crate::search::Command,
+        state: &PoolState,
+    ) -> crate::search::RejectedExecutionException {
+        use crate::index::index_reader::java_object_to_string;
+
+        let task = java_object_to_string(
+            &format!(
+                "org.apache.lucene.index.ConcurrentMergeScheduler$CachedExecutor$$Lambda/0x{:016x}",
+                <CachedExecutor as Executor>::execute as *const () as usize
+            ),
+            &*command,
+        );
+        let executor = java_object_to_string(
+            "java.util.concurrent.ThreadPoolExecutor",
+            Arc::as_ref(&self.state),
+        );
+        let run_state = match (state.shut_down, state.pool_size) {
+            (false, _) => "Running",
+            (true, 0) => "Terminated",
+            (true, _) => "Shutting down",
+        };
+        // A `SynchronousQueue` holds nothing, so no task is ever queued.
+        let message = format!(
+            "Task {task} rejected from {executor}[{run_state}, pool size = {}, active threads = \
+             {}, queued tasks = 0, completed tasks = {}]",
+            state.pool_size,
+            state.pool_size - state.idle.len(),
+            state.completed_tasks
+        );
+        crate::search::RejectedExecutionException { command, message }
+    }
+
     /// Equivalent to `ThreadPoolExecutor.execute(Runnable)`.
     fn execute(
         &self,
@@ -2381,10 +2441,7 @@ impl CachedThreadPool {
     ) -> std::result::Result<(), crate::search::RejectedExecutionException> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.shut_down {
-            return Err(crate::search::RejectedExecutionException {
-                command,
-                message: "Task rejected from a shut-down ThreadPoolExecutor".to_string(),
-            });
+            return Err(self.reject(command, &state));
         }
         // `SynchronousQueue.offer`: succeeds only when a thread is waiting.
         if let Some((_, slot)) = state.idle.pop() {
@@ -2405,13 +2462,7 @@ impl CachedThreadPool {
         }
         // `addWorker(command, false)`.
         if state.pool_size >= self.maximum_pool_size {
-            return Err(crate::search::RejectedExecutionException {
-                command,
-                message: format!(
-                    "Task rejected from a ThreadPoolExecutor at its maximum pool size {}",
-                    self.maximum_pool_size
-                ),
-            });
+            return Err(self.reject(command, &state));
         }
         state.pool_size += 1;
         #[cfg(test)]
@@ -2487,10 +2538,9 @@ impl CachedThreadPool {
         impl Drop for AbruptExit<'_> {
             fn drop(&mut self) {
                 if std::thread::panicking() {
-                    self.0
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .pool_size -= 1;
+                    let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    state.completed_tasks += 1;
+                    state.pool_size -= 1;
                 }
             }
         }
@@ -2502,6 +2552,7 @@ impl CachedThreadPool {
             let (slot, receiver) = std::sync::mpsc::sync_channel(1);
             let id = {
                 let mut state = pool.lock().unwrap_or_else(PoisonError::into_inner);
+                state.completed_tasks += 1;
                 if state.shut_down {
                     state.pool_size -= 1;
                     return;

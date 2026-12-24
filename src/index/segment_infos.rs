@@ -32,7 +32,7 @@ use crate::index::SegmentCommitInfo;
 use crate::store::{Directory, IndexOutput};
 use crate::util::java_collections::{JavaHashSet, JavaIntHashMap, JavaStringMap};
 use crate::util::string_helper::{StringHelper, ID_LENGTH};
-use crate::util::{InfoStream, Version};
+use crate::util::{PrintStream, Version};
 
 /// Maximum number of documents Lucene allows in a single index.
 ///
@@ -65,27 +65,15 @@ pub const VERSION_CURRENT: i32 = VERSION_10_6;
 /// Equivalent to `SegmentInfos.OLD_SEGMENTS_GEN`.
 pub const OLD_SEGMENTS_GEN: &str = "segments.gen";
 
-/// The info-stream component name Lucene logs `segments_N` retries under.
-///
-/// Java has no constant: `SegmentInfos.message` writes the literal `"SIS "`
-/// prefix itself.
-const SIS: &str = "SIS";
-
 /// The process-wide sink `SegmentInfos` reports commit-file retries to.
 ///
 /// Equivalent to the private static `SegmentInfos.infoStream` field, which
 /// [`SegmentInfos::set_info_stream`] installs and
 /// [`SegmentInfos::get_info_stream`] reads back.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's field is a `PrintStream` and
-/// `SegmentInfos.message` writes `"SIS [" + threadName + "]: " + message` to it
-/// directly. This port holds an [`InfoStream`] instead, the sink every other
-/// class in the crate already logs through, and tags the messages with the
-/// `"SIS"` component; a [`PrintStreamInfoStream`](crate::util::info_stream::PrintStreamInfoStream)
-/// renders the component and the thread name, so the information reaching the
-/// sink is the same. Java's field is not synchronised; this one is, because
-/// Rust has no unsynchronised process-wide mutable state.
-static INFO_STREAM: RwLock<Option<Arc<dyn InfoStream>>> = RwLock::new(None);
+/// Java's field is not synchronised; this one is, because Rust has no
+/// unsynchronised process-wide mutable state.
+static INFO_STREAM: RwLock<Option<Arc<dyn PrintStream>>> = RwLock::new(None);
 
 // -----------------------------------------------------------------------------
 // SegmentInfos
@@ -1100,12 +1088,11 @@ impl SegmentInfos {
         Self::read_latest_commit_with_min_version(directory, Version::MIN_SUPPORTED_MAJOR)
     }
 
-    /// Installs the sink that commit-file retries are reported to.
+    /// Installs the stream that commit-file retries are printed to.
     ///
-    /// Equivalent to `org.apache.lucene.index.SegmentInfos#setInfoStream`, whose
-    /// argument is a `PrintStream`; see the note on `INFO_STREAM` for why this
-    /// port takes an [`InfoStream`] instead. Pass `None` for Java's `null`.
-    pub fn set_info_stream(info_stream: Option<Arc<dyn InfoStream>>) {
+    /// Equivalent to `org.apache.lucene.index.SegmentInfos#setInfoStream`. Pass
+    /// `None` for Java's `null`.
+    pub fn set_info_stream(info_stream: Option<Arc<dyn PrintStream>>) {
         {
             let mut guard = INFO_STREAM
                 .write()
@@ -1114,17 +1101,18 @@ impl SegmentInfos {
         }
     }
 
-    /// Returns the sink commit-file retries are reported to, if one is set.
+    /// Returns the stream commit-file retries are printed to, if one is set.
     ///
     /// Equivalent to `org.apache.lucene.index.SegmentInfos#getInfoStream`.
-    pub fn get_info_stream() -> Option<Arc<dyn InfoStream>> {
+    pub fn get_info_stream() -> Option<Arc<dyn PrintStream>> {
         INFO_STREAM
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
-    /// Prints `message` to the installed info stream.
+    /// Prints `message` to the installed info stream, as
+    /// `SIS [thread name]: message`.
     ///
     /// Equivalent to the private static `org.apache.lucene.index.SegmentInfos#message`.
     /// Java does not check for a null stream — every caller guards the call
@@ -1133,7 +1121,10 @@ impl SegmentInfos {
     /// sites, so reaching here with no stream installed simply does nothing.
     fn message(message: &str) {
         if let Some(info_stream) = Self::get_info_stream() {
-            info_stream.message(SIS, message);
+            info_stream.println(&format!(
+                "SIS [{}]: {message}",
+                std::thread::current().name().unwrap_or("main")
+            ));
         }
     }
 

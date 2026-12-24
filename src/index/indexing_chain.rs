@@ -111,7 +111,9 @@ use crate::util::attribute::{AttributeImpl, AttributeInterface};
 use crate::util::byte_block_pool::MAX_TERM_LENGTH;
 use crate::util::java_collections::JavaStringMap;
 use crate::util::NumericUtils;
-use crate::util::{Accountable, ByteBlockPool, BytesRef, IOUtils, InfoStream, Version};
+use crate::util::{
+    Accountable, ByteBlockPool, BytesRef, IOUtils, InfoStream, NullAccountable, Version,
+};
 
 /// Highest position a token may occupy.
 ///
@@ -4573,6 +4575,25 @@ impl ChainStoredFields {
         }
     }
 
+    /// `StoredFieldsConsumer.accountable`. `SortingStoredFieldsConsumer.
+    /// initStoredFieldsWriter` never assigns it
+    /// (`SortingStoredFieldsConsumer.java:95-100`), so the temporary writer of a
+    /// sorted segment is not accounted.
+    fn accountable(&self) -> Box<dyn Accountable + '_> {
+        match self {
+            Self::Plain(consumer) => consumer.accountable(),
+            Self::Sorting(_) => Box::new(NullAccountable),
+        }
+    }
+
+    /// `StoredFieldsConsumer.accountable.ramBytesUsed()`.
+    fn accountable_ram_bytes_used(&self) -> i64 {
+        match self {
+            Self::Plain(consumer) => consumer.ram_bytes_used(),
+            Self::Sorting(_) => 0,
+        }
+    }
+
     /// `StoredFieldsConsumer.abort()`.
     fn abort(&mut self) -> Result<()> {
         match self {
@@ -4628,6 +4649,25 @@ impl ChainTermVectors {
         }
     }
 
+    /// `TermVectorsConsumer.accountable`. `SortingTermVectorsConsumer.
+    /// initTermVectorsWriter` never assigns it
+    /// (`SortingTermVectorsConsumer.java:87-94`), so the temporary writer of a
+    /// sorted segment is not accounted.
+    fn accountable(&self) -> Box<dyn Accountable + '_> {
+        match self {
+            Self::Plain(consumer) => consumer.accountable(),
+            Self::Sorting(_) => Box::new(NullAccountable),
+        }
+    }
+
+    /// `TermVectorsConsumer.accountable.ramBytesUsed()`.
+    fn accountable_ram_bytes_used(&self) -> i64 {
+        match self {
+            Self::Plain(consumer) => consumer.ram_bytes_used(),
+            Self::Sorting(_) => 0,
+        }
+    }
+
     /// `TermVectorsConsumer.abort()`.
     fn abort(&mut self) -> Result<()> {
         match self {
@@ -4643,12 +4683,12 @@ impl Accountable for DefaultIndexingChain {
         self.bytes_used.load(Ordering::Acquire)
             + self
                 .stored_fields_consumer
-                .as_deref()
-                .map_or(0, StoredFieldsConsumer::ram_bytes_used)
+                .as_ref()
+                .map_or(0, ChainStoredFields::accountable_ram_bytes_used)
             + self
                 .term_vectors_consumer
-                .as_deref()
-                .map_or(0, TermVectorsConsumer::ram_bytes_used)
+                .as_ref()
+                .map_or(0, ChainTermVectors::accountable_ram_bytes_used)
             // `IndexingChain.ramBytesUsed` ends with
             // `vectorValuesConsumer.getAccountable().ramBytesUsed()`
             // (`IndexingChain.java:1720-1724`).
@@ -4658,33 +4698,33 @@ impl Accountable for DefaultIndexingChain {
                 .map_or(0, |consumer| consumer.get_accountable().ram_bytes_used())
     }
 
-    /// Returns the three consumers whose bytes
+    /// Returns the three resources whose bytes
     /// [`ram_bytes_used`](Self::ram_bytes_used) adds to `bytes_used`.
     ///
     /// Equivalent to `IndexingChain.getChildResources()`, which returns
     /// `List.of(storedFieldsConsumer.accountable, termVectorsWriter.accountable,
-    /// vectorValuesConsumer.getAccountable())`.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java's three fields exist from the
-    /// moment the chain is constructed and default to
-    /// `Accountable.NULL_ACCOUNTABLE`, so the list always has three entries; in
-    /// this port the three consumers are bound when the chain is bound to a
-    /// segment, so before that this returns fewer entries. Every entry reports
-    /// the same bytes Java's counterpart would, and a consumer without a writer
-    /// reports zero either way.
+    /// vectorValuesConsumer.getAccountable())`: the codec writer of each
+    /// consumer, or `Accountable.NULL_ACCOUNTABLE` while it has none — which
+    /// includes a chain not bound to a segment yet, whose consumers do not
+    /// exist.
     fn child_resources(&self) -> Vec<Box<dyn Accountable + '_>> {
-        let mut resources: Vec<Box<dyn Accountable + '_>> = Vec::with_capacity(3);
-        if let Some(consumer) = self.stored_fields_consumer.as_deref() {
-            resources.push(Box::new(consumer));
-        }
-        if let Some(consumer) = self.term_vectors_consumer.as_deref() {
-            resources.push(Box::new(consumer));
-        }
-        if let Some(consumer) = self.vector_values_consumer.as_ref() {
-            resources.push(Box::new(consumer));
-        }
-        resources
+        vec![
+            self.stored_fields_consumer
+                .as_ref()
+                .map_or_else(null_accountable, ChainStoredFields::accountable),
+            self.term_vectors_consumer
+                .as_ref()
+                .map_or_else(null_accountable, ChainTermVectors::accountable),
+            self.vector_values_consumer
+                .as_ref()
+                .map_or_else(null_accountable, |consumer| consumer.get_accountable()),
+        ]
     }
+}
+
+/// `Accountable.NULL_ACCOUNTABLE`.
+fn null_accountable<'a>() -> Box<dyn Accountable + 'a> {
+    Box::new(NullAccountable)
 }
 
 impl DefaultIndexingChain {
@@ -5628,11 +5668,8 @@ impl IndexingChain for DefaultIndexingChain {
 /// everything that is not a doc-values column is unsupported, exactly as in
 /// Java.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's reader asks the per-field writer
-/// for a fresh iterator on every call. A `Box<dyn …>` cannot be handed out
-/// twice, so the views are built once and taken out on the first call for each
-/// field; the sorter reads each field once, which is what Lucene's own
-/// comparators do.
+/// Every call asks the field's writer for its doc values again, as Java's
+/// reader does.
 struct BufferedDocValuesReader {
     max_doc: i32,
     /// The doc-values writer of each field, with its slot in the chain's

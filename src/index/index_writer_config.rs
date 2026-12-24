@@ -188,6 +188,30 @@ impl<T: Clone> Setting<T> {
     }
 }
 
+/// The two limits of a [`LiveIndexWriterConfig`] a flush policy reads on every
+/// change.
+///
+/// They are shared apart from the configuration so that a policy can keep the
+/// live limits of the configuration it was last bound to: the configuration
+/// owns its policy, so the policy cannot own the configuration.
+pub(crate) struct FlushLimits {
+    max_buffered_docs: AtomicI32,
+    /// `ramBufferSizeMB`, held as the bit pattern of an `f64`.
+    ram_buffer_size_mb: AtomicU64,
+}
+
+impl FlushLimits {
+    /// `LiveIndexWriterConfig.getRAMBufferSizeMB()`.
+    pub(crate) fn ram_buffer_size_mb(&self) -> f64 {
+        f64::from_bits(self.ram_buffer_size_mb.load(AtomicOrdering::SeqCst))
+    }
+
+    /// `LiveIndexWriterConfig.getMaxBufferedDocs()`.
+    pub(crate) fn max_buffered_docs(&self) -> i32 {
+        self.max_buffered_docs.load(AtomicOrdering::SeqCst)
+    }
+}
+
 /// Holds the mutable configuration used by an `IndexWriter`.
 ///
 /// A subset of the settings can be changed while the writer is open; the
@@ -207,9 +231,8 @@ impl<T: Clone> Setting<T> {
 pub struct LiveIndexWriterConfig {
     /// `analyzer`, which Java allows to be `null` (`LiveIndexWriterConfig.java:40, 120`).
     analyzer: Option<Arc<dyn Analyzer>>,
-    max_buffered_docs: AtomicI32,
-    /// `ramBufferSizeMB`, held as the bit pattern of an `f64`.
-    ram_buffer_size_mb: AtomicU64,
+    /// `maxBufferedDocs` and `ramBufferSizeMB`.
+    flush_limits: Arc<FlushLimits>,
     /// The monitor of the `synchronized` flush setters.
     flush_monitor: Mutex<()>,
     merged_segment_warmer: RwLock<Option<Arc<dyn MergedSegmentWarmer>>>,
@@ -332,8 +355,10 @@ impl LiveIndexWriterConfig {
 
         Self {
             analyzer,
-            max_buffered_docs: AtomicI32::new(Self::DEFAULT_MAX_BUFFERED_DOCS),
-            ram_buffer_size_mb: AtomicU64::new(Self::DEFAULT_RAM_BUFFER_SIZE_MB.to_bits()),
+            flush_limits: Arc::new(FlushLimits {
+                max_buffered_docs: AtomicI32::new(Self::DEFAULT_MAX_BUFFERED_DOCS),
+                ram_buffer_size_mb: AtomicU64::new(Self::DEFAULT_RAM_BUFFER_SIZE_MB.to_bits()),
+            }),
             flush_monitor: Mutex::new(()),
             merged_segment_warmer: RwLock::new(None),
             del_policy: Setting::new(Arc::new(KeepOnlyLastCommitDeletionPolicy::new())),
@@ -437,7 +462,12 @@ impl LiveIndexWriterConfig {
 
     /// Returns the RAM buffer size in megabytes.
     pub fn ram_buffer_size_mb(&self) -> f64 {
-        f64::from_bits(self.ram_buffer_size_mb.load(AtomicOrdering::SeqCst))
+        self.flush_limits.ram_buffer_size_mb()
+    }
+
+    /// Returns the live limits a flush policy reads.
+    pub(crate) fn flush_limits(&self) -> &Arc<FlushLimits> {
+        &self.flush_limits
     }
 
     /// Sets the maximum number of buffered documents before flushing.
@@ -461,7 +491,7 @@ impl LiveIndexWriterConfig {
 
     /// Returns the maximum number of buffered documents before flushing.
     pub fn max_buffered_docs(&self) -> i32 {
-        self.max_buffered_docs.load(AtomicOrdering::SeqCst)
+        self.flush_limits.max_buffered_docs()
     }
 
     /// Runs `body` holding the monitor of the two `synchronized` flush
@@ -1435,6 +1465,7 @@ impl LiveFlushSettings<'_> {
             ));
         }
         self.config
+            .flush_limits
             .ram_buffer_size_mb
             .store(ram_buffer_size_mb.to_bits(), AtomicOrdering::SeqCst);
         Ok(())
@@ -1459,6 +1490,7 @@ impl LiveFlushSettings<'_> {
             ));
         }
         self.config
+            .flush_limits
             .max_buffered_docs
             .store(max_buffered_docs, AtomicOrdering::SeqCst);
         Ok(())
