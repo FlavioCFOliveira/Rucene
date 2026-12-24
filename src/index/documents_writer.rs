@@ -1264,14 +1264,19 @@ impl FrozenBufferedUpdates {
     ///
     /// Equivalent to `FrozenBufferedUpdates.apply(
     /// BufferedUpdatesStream.SegmentState[])`, which runs the three passes in
-    /// this order: terms, queries, doc-values updates.
+    /// this order: terms, queries, doc-values updates. `info_stream` is the
+    /// writer's, which Java hands to the packet's constructor.
     ///
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`] when the packet has not been
     /// pushed yet, and propagates whatever reading a segment's terms or writing
     /// its deletions raises.
-    pub fn apply(&self, seg_states: &[SegmentState]) -> Result<i64> {
+    pub fn apply(
+        &self,
+        seg_states: &[SegmentState],
+        info_stream: &dyn crate::util::InfoStream,
+    ) -> Result<i64> {
         if self.del_gen.load(Ordering::Acquire) == -1 {
             // we were not yet pushed
             return Err(LuceneError::illegal_argument(
@@ -1287,7 +1292,7 @@ impl FrozenBufferedUpdates {
         let mut total = self.total_del_count.load(Ordering::Acquire);
         total += self.apply_term_deletes(seg_states)?;
         total += self.apply_query_deletes(seg_states)?;
-        total += self.apply_doc_values_updates(seg_states)?;
+        total += self.apply_doc_values_updates(seg_states, info_stream)?;
         self.total_del_count.store(total, Ordering::Release);
         Ok(total)
     }
@@ -1503,11 +1508,16 @@ impl FrozenBufferedUpdates {
     ///
     /// Propagates whatever reading a segment's terms or publishing the resolved
     /// updates raises.
-    fn apply_doc_values_updates(&self, seg_states: &[SegmentState]) -> Result<i64> {
+    fn apply_doc_values_updates(
+        &self,
+        seg_states: &[SegmentState],
+        info_stream: &dyn crate::util::InfoStream,
+    ) -> Result<i64> {
         let field_updates = self.updates.field_updates();
         if field_updates.is_empty() {
             return Ok(0);
         }
+        let start_ns = crate::index::merge_scheduler::now_ns();
         let del_gen = self.del_gen();
         let mut update_count = 0i64;
         for seg_state in seg_states {
@@ -1527,6 +1537,18 @@ impl FrozenBufferedUpdates {
                 del_gen,
                 is_segment_private_deletes,
             )?;
+        }
+        if info_stream.is_enabled("BD") {
+            info_stream.message(
+                "BD",
+                &format!(
+                    "applyDocValuesUpdates {:.1} msec for {} segments, {} field updates; \
+                     {update_count} new updates",
+                    (crate::index::merge_scheduler::now_ns() - start_ns) as f64 / 1_000_000.0,
+                    seg_states.len(),
+                    self.updates.num_field_updates()
+                ),
+            );
         }
         Ok(update_count)
     }
@@ -7935,13 +7957,13 @@ mod tests {
         assert_eq!(flushing.num_docs_in_ram(), 2);
     }
 
-    /// #598, the declared divergence of [`FlushByRamOrCountsPolicy`]: one
-    /// policy instance shared by two writer configs decides each writer's
-    /// flushes by that writer's own config. (Java's `FlushPolicy.init` keeps
-    /// the last config, `FlushPolicy.java:61-64`, so both writers would follow
-    /// the second one's `maxBufferedDocs` of 3.)
+    /// One policy instance shared by two writer configs follows the last
+    /// `init`, whose limits decide the flushes of both writers
+    /// (`FlushPolicy.init`, `FlushPolicy.java:61-64`): Java keeps that config
+    /// alive through the policy, so dropping the second writer and its config
+    /// changes nothing for the first.
     #[test]
-    fn flush_policy_shared_by_two_configs_follows_each_writers_own_config() {
+    fn flush_policy_shared_by_two_configs_follows_the_last_config() {
         use crate::index::IndexWriterConfig;
         ensure_default_codec();
         let policy: Arc<dyn FlushPolicy> = Arc::new(FlushByRamOrCountsPolicy::new());
@@ -7955,19 +7977,22 @@ mod tests {
         };
         let first = new_writer(live(2));
         let second = new_writer(live(3));
-        let first_control = first.writer.flush_control();
-        let mut guard = first_control.obtain_and_lock().unwrap();
-        assert!(add_and_check(first_control, &mut guard, "a").is_none());
-        let flushing =
-            add_and_check(first_control, &mut guard, "b").expect("the first config's limit of 2");
-        assert_eq!(flushing.num_docs_in_ram(), 2);
-        let second_control = second.writer.flush_control();
-        let mut guard = second_control.obtain_and_lock().unwrap();
-        assert!(add_and_check(second_control, &mut guard, "a").is_none());
-        assert!(add_and_check(second_control, &mut guard, "b").is_none());
-        let flushing =
-            add_and_check(second_control, &mut guard, "c").expect("the second config's limit of 3");
-        assert_eq!(flushing.num_docs_in_ram(), 3);
+        let flushes_at_three = |fixture: &Fixture, ids: [&str; 3]| {
+            let control = fixture.writer.flush_control();
+            let mut guard = control.obtain_and_lock().unwrap();
+            assert!(add_and_check(control, &mut guard, ids[0]).is_none());
+            assert!(
+                add_and_check(control, &mut guard, ids[1]).is_none(),
+                "the first config's limit of 2 no longer counts"
+            );
+            let flushing =
+                add_and_check(control, &mut guard, ids[2]).expect("the second config's limit of 3");
+            assert_eq!(flushing.num_docs_in_ram(), 3);
+        };
+        flushes_at_three(&first, ["a", "b", "c"]);
+        flushes_at_three(&second, ["a", "b", "c"]);
+        drop(second);
+        flushes_at_three(&first, ["d", "e", "f"]);
     }
 
     /// G-017: `BufferedUpdatesStream.push` charges `packet.bytesUsed` and
@@ -8348,107 +8373,53 @@ mod tests {
         assert!(DocumentsWriterPerThread::try_lock(&dwpt).is_some());
     }
 
-    /// The `/proc` path of the calling thread's `stat` file.
-    #[cfg(target_os = "linux")]
-    fn own_task_stat() -> std::path::PathBuf {
-        // `/proc/thread-self` links to `<pid>/task/<tid>`.
-        std::path::Path::new("/proc")
-            .join(std::fs::read_link("/proc/thread-self").unwrap())
-            .join("stat")
-    }
-
-    /// Spins (never sleeps) until `dwpt` counts `waiters` threads blocked on
-    /// `unlocked` and the thread whose `stat` file is `stat` is asleep in the
-    /// kernel, so a `notify_one` issued now reaches the kernel's queue of
-    /// waiters instead of racing a thread still on its way into `wait`.
-    ///
-    /// Once counted, the thread's only blocking call is the condition
-    /// variable's futex wait, so the sleeping state `S` means it is queued.
-    #[cfg(target_os = "linux")]
-    fn await_parked(
-        dwpt: &DocumentsWriterPerThread,
-        waiters: usize,
-        stat: &std::path::Path,
-        deadline: std::time::Instant,
-    ) {
-        loop {
-            if dwpt.unlock_waiters.load(Ordering::Relaxed) == waiters {
-                let line = std::fs::read_to_string(stat).unwrap();
-                // `pid (comm) state ...`; `comm` may itself contain `)`.
-                let state = line[line.rfind(')').unwrap() + 1..]
-                    .trim_start()
-                    .chars()
-                    .next();
-                if state == Some('S') {
-                    return;
-                }
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "waiter {waiters} never parked on the held DWPT"
-            );
-            thread::yield_now();
-        }
-    }
-
-    /// Rendering a DWPT never swallows the wake-up a blocked locker is owed
-    /// (#571). Java's `toString()` takes no lock (`DocumentsWriterPerThread.
-    /// java:736-752`), so the successor `ReentrantLock.unlock()` wakes
-    /// (`:829-831`) is always a locker. Here the renderer waits on the same
-    /// condition variable as `lock()`: the test parks a renderer and then a
-    /// locker in the kernel, in that order, so the guard's `notify_one`
-    /// reaches the renderer first (Linux queues equal-priority futex waiters
-    /// in arrival order), and requires the locker to get the DWPT.
-    #[cfg(target_os = "linux")]
+    /// `DocumentsWriterPerThread.toString()` takes no lock
+    /// (`DocumentsWriterPerThread.java:736-752`): it returns while another
+    /// thread holds the DWPT, and a locker blocked meanwhile gets the DWPT
+    /// when the guard is dropped (#571).
     #[test]
-    fn dwpt_render_passes_on_the_wake_up_a_blocked_locker_is_owed() {
+    fn dwpt_render_returns_while_a_guard_is_held() {
         let fixture = new_writer(config(2, 16.0));
         let pool = fixture.writer.per_thread_pool();
         let guard = pool.get_and_lock().unwrap();
         let dwpt = Arc::clone(guard.dwpt());
         let expected = guard.to_string();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-
-        let (stat_tx, stat_rx) = std::sync::mpsc::channel();
-        let (rendered_tx, rendered_rx) = std::sync::mpsc::channel();
-        let renderer = {
-            let dwpt = Arc::clone(&dwpt);
-            let stat_tx = stat_tx.clone();
-            thread::spawn(move || {
-                stat_tx.send(own_task_stat()).unwrap();
-                rendered_tx.send(dwpt.to_string()).unwrap();
-            })
-        };
-        await_parked(&dwpt, 1, &stat_rx.recv().unwrap(), deadline);
 
         let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
         let locker = {
             let dwpt = Arc::clone(&dwpt);
             thread::spawn(move || {
-                stat_tx.send(own_task_stat()).unwrap();
                 let guard = DocumentsWriterPerThread::lock(&dwpt);
                 acquired_tx.send(()).unwrap();
                 drop(guard);
             })
         };
-        await_parked(&dwpt, 2, &stat_rx.recv().unwrap(), deadline);
-
-        drop(guard);
-        let rendered = rendered_rx.recv_timeout(Duration::from_secs(10));
-        let acquired = acquired_rx.recv_timeout(Duration::from_secs(10));
-        if acquired.is_err() {
-            // Wake the stranded locker so that no thread outlives the test:
-            // a fresh lock finds the DWPT free and its drop notifies.
-            drop(DocumentsWriterPerThread::lock(&dwpt));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while dwpt.unlock_waiters.load(Ordering::Relaxed) == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the locker never blocked on the held DWPT"
+            );
+            thread::yield_now();
         }
+        let (rendered_tx, rendered_rx) = std::sync::mpsc::channel();
+        let renderer = {
+            let dwpt = Arc::clone(&dwpt);
+            thread::spawn(move || rendered_tx.send(dwpt.to_string()).unwrap())
+        };
+        let rendered = rendered_rx.recv_timeout(Duration::from_secs(10));
+        let acquired_early = acquired_rx.try_recv().is_ok();
+        drop(guard);
         renderer.join().unwrap();
+        acquired_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the blocked locker must get the DWPT once the guard is dropped");
         locker.join().unwrap();
         assert_eq!(
-            rendered.expect("the renderer must finish once the guard is dropped"),
+            rendered.expect("rendering must not wait for the guard"),
             expected
         );
-        acquired.expect("the blocked locker must get the DWPT once the guard is dropped");
-        assert_eq!(dwpt.unlock_waiters.load(Ordering::Relaxed), 0);
+        assert!(!acquired_early, "the DWPT was held while it was rendered");
     }
 
     // -- DocumentsWriterPerThread ------------------------------------------
@@ -9535,5 +9506,121 @@ mod tests {
             "interleaving full flushes with indexing must not lose or duplicate documents"
         );
         assert_eq!(fixture.writer.num_docs(), 0);
+    }
+
+    /// A document whose only field is the indexed string `id`.
+    fn id_doc(id: &str) -> Document {
+        let mut document = Document::new();
+        document.add(crate::document::StringField::new("id", id.to_string(), Store::NO).unwrap());
+        document
+    }
+
+    /// `DocumentsWriterPerThread.toString()` of Lucene 10.6.1 through a
+    /// document that fails, an update, a buffered query, the flush, which
+    /// clears the delete terms and keeps the query, and an abort, which
+    /// clears both.
+    #[test]
+    fn a_writer_renders_as_lucenes_after_a_flush_and_an_abort() {
+        let fixture = new_writer(config(LiveIndexWriterConfig::DISABLE_AUTO_FLUSH, 16.0));
+        let writer = &fixture.writer;
+        let add = |id: &str, replaced: Option<&str>| {
+            let node = replaced.map(|id| DeleteNode::new_term(term("id", id)));
+            writer.update_document(&id_doc(id), node).unwrap();
+        };
+        let fail = || {
+            writer
+                .update_document(&id_doc(&"x".repeat(40_000)), None)
+                .expect_err("an immense term");
+        };
+        let current = || Arc::clone(&writer.per_thread_pool.snapshot()[0]);
+        let mut actual = Vec::new();
+
+        add("0", None);
+        add("1", None);
+        let first = current();
+        actual.push(first.to_string());
+        fail();
+        actual.push(first.to_string());
+        add("2", Some("0"));
+        actual.push(first.to_string());
+        writer
+            .delete_queries(vec![Arc::new(crate::search::TermQuery::new(term(
+                "id", "1",
+            )))])
+            .unwrap();
+        add("3", None);
+        actual.push(first.to_string());
+        writer.flush_all_threads().unwrap();
+        writer.finish_full_flush(true).unwrap();
+        actual.push(first.to_string());
+
+        add("4", None);
+        fail();
+        add("5", Some("4"));
+        let second = current();
+        actual.push(second.to_string());
+        writer.abort().unwrap();
+        actual.push(second.to_string());
+
+        assert_eq!(actual, crate::census_gap_tests::run_index_oracle(&["dwpt"]));
+    }
+
+    /// The packets a flush pushes name their private segment as
+    /// `SegmentCommitInfo.toString()` does, whose `:c` or `:C` tells whether
+    /// the segment was packed into a compound file.
+    #[test]
+    fn a_pushed_packet_names_its_private_segment_as_lucene_does() {
+        #[derive(Default)]
+        struct Packets(Mutex<Vec<String>>);
+
+        impl InfoStream for Packets {
+            fn java_class_name(&self) -> &'static str {
+                "org.apache.lucene.index.RuceneFixIndexOracle$1"
+            }
+
+            fn message(&self, component: &str, message: &str) {
+                if component == "BD" && message.starts_with("push new packet") {
+                    self.0.lock().unwrap().push(message.to_string());
+                }
+            }
+
+            fn is_enabled(&self, component: &str) -> bool {
+                component == "BD"
+            }
+
+            fn close(&self) {}
+        }
+
+        ensure_default_codec();
+        let packets = Arc::new(Packets::default());
+        for compound in [false, true] {
+            let config = crate::index::IndexWriterConfig::new();
+            config
+                .set_merge_policy(Some(crate::index::merge_policy::NoMergePolicy::instance()))
+                .unwrap();
+            config.set_use_compound_file(compound).unwrap();
+            config
+                .set_info_stream(Arc::clone(&packets) as Arc<dyn InfoStream>)
+                .unwrap();
+            let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+            let writer = crate::index::index_writer::IndexWriter::new(dir, config).unwrap();
+            writer.add_document(&id_doc("0")).unwrap();
+            writer.add_document(&id_doc("1")).unwrap();
+            writer
+                .update_document(term("id", "0"), &id_doc("2"))
+                .unwrap();
+            writer
+                .delete_documents_by_queries(vec![Arc::new(crate::search::TermQuery::new(term(
+                    "id", "1",
+                )))])
+                .unwrap();
+            writer.add_document(&id_doc("3")).unwrap();
+            writer.commit().unwrap();
+            writer.close().unwrap();
+        }
+        assert_eq!(
+            *packets.0.lock().unwrap(),
+            crate::census_gap_tests::run_index_oracle(&["packet"])
+        );
     }
 }

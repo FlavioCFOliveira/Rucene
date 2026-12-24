@@ -66,6 +66,7 @@ mod core_search {
     pub mod test_doc_values_ordinal_set_iterator;
     pub mod test_doc_values_queries;
     pub mod test_doc_values_range_iterator;
+    pub mod test_doc_values_range_iterator_into_bit_set;
     pub mod test_doc_values_rewrite_method;
     pub mod test_double_values_source;
     pub mod test_double_values_source_rescorer;
@@ -456,6 +457,11 @@ fn test_disjunction_max_query() {
 #[test]
 fn test_doc_values_ordinal_range_iterator() {
     run(test_doc_values_ordinal_range_iterator::class_def);
+}
+
+#[test]
+fn test_doc_values_range_iterator_into_bit_set() {
+    run(test_doc_values_range_iterator_into_bit_set::class_def);
 }
 
 #[test]

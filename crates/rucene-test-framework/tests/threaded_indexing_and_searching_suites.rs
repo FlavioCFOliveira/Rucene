@@ -1032,14 +1032,13 @@ mod crt {
         };
         waiter.start();
         manager.maybe_refresh()?;
-        waiter.join_millis(1000);
-        if !finished.load(Ordering::SeqCst) {
-            waiter.interrupt();
-            Assert::fail("thread deadlocked on waitForGeneration");
-        }
-        // The waiter dropped its handle on the reopen thread when it ended;
+        // The waiter drops its handle on the reopen thread when it ends;
         // `close()` needs the only one.
         let _ = waiter.join();
+        Assert::assert_true_msg(
+            "waiter thread terminated abnormally",
+            finished.load(Ordering::SeqCst),
+        );
         let mut thread = Arc::try_unwrap(thread)
             .unwrap_or_else(|_| panic!("the waiter released the reopen thread"));
         thread.close();

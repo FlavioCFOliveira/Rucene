@@ -427,6 +427,14 @@ fn new_panama_provider() -> Arc<dyn VectorizationProvider> {
 mod tests {
     use super::*;
 
+    /// #757: `DEFAULT_UPPER_JAVA_FEATURE_VERSION` of Lucene 10.6.1
+    /// (`VectorizationProvider.java`), when the setting is absent.
+    #[test]
+    fn upper_java_feature_version_defaults_to_27() {
+        assert!(std::env::var_os(UPPER_JAVA_FEATURE_VERSION_SYSPROP).is_none());
+        assert_eq!(get_upper_java_feature_version(), 27);
+    }
+
     /// `THIS_FILE_IN_CRATE` names this file, so the prefix derivation holds.
     #[test]
     fn this_file_in_crate_is_a_suffix_of_file_macro() {

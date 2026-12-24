@@ -4413,6 +4413,106 @@ mod tests {
         assert!(rld.get_merging_dv_updates().is_empty());
     }
 
+    /// One finished numeric packet of generation `del_gen`: document 1 of
+    /// `field` becomes `value`.
+    fn numeric_packet(field: &str, del_gen: i64, value: i64) -> DocValuesFieldUpdates {
+        let mut update = DocValuesFieldUpdates::new(4, del_gen, field, DocValuesType::NUMERIC);
+        update.add_long(1, value).unwrap();
+        update.finish().unwrap();
+        update
+    }
+
+    /// With overlays on, `addDVUpdate` keeps no in-heap copy for the running
+    /// merge, which carries the updates over from the on-disk columns; with
+    /// overlays off it still does (`ReadersAndUpdates.addDVUpdate`, 10.6.1).
+    #[test]
+    fn overlays_keep_no_in_heap_copy_of_the_merging_updates() {
+        for (overlays, copies) in [(0, 1), (1, 0), (16, 0)] {
+            let config = crate::index::index_writer_config::IndexWriterConfig::new();
+            config.set_max_doc_values_overlays(overlays).unwrap();
+            let live = config.live().clone();
+            let rld = ReadersAndUpdates::new(10, make_sci("_0", 4), None, live);
+            rld.set_is_merging();
+            rld.add_dv_update(numeric_packet("f", 1, 9)).unwrap();
+            assert_eq!(rld.get_num_dv_updates(), 1);
+            let merging = rld.get_merging_dv_updates();
+            assert_eq!(
+                merging.get("f").map_or(0, Vec::len),
+                copies,
+                "overlays {overlays}"
+            );
+        }
+    }
+
+    /// #699: a pending field none of whose updates applies in this generation
+    /// is not registered in the field infos `writeFieldUpdates` writes: it
+    /// would be a doc-values field without doc values. Its update stays
+    /// pending, and the call that covers it registers the field.
+    #[test]
+    fn write_field_updates_skips_a_field_without_an_applicable_update() {
+        use crate::document::{Document, NumericDocValuesField, Store, StringField};
+        use crate::index::index_writer::IndexWriter;
+        use crate::index::index_writer_config::IndexWriterConfig;
+
+        for overlays in [0, 4] {
+            let _ = crate::codecs::register_codec("Lucene104", Lucene104Codec::new());
+            let dir: Arc<dyn Directory> = Arc::new(crate::store::ByteBuffersDirectory::default());
+            let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
+            for i in 0..4 {
+                let mut doc = Document::new();
+                doc.add(StringField::new("id", format!("d{i}"), Store::NO).unwrap());
+                doc.add(NumericDocValuesField::new("n", i));
+                writer.add_document(&doc).unwrap();
+            }
+            writer.close().unwrap();
+
+            let infos = crate::index::SegmentInfos::read_latest_commit(Arc::clone(&dir)).unwrap();
+            let sci = infos.info(0).clone();
+            let field_numbers = FieldNumbers::new(None, None).unwrap();
+            let config = IndexWriterConfig::new();
+            config.set_max_doc_values_overlays(overlays).unwrap();
+            let rld = ReadersAndUpdates::new(10, sci.clone(), None, config.live().clone());
+            let reader = SegmentReader::new(sci, 10, &*crate::store::DEFAULT_IO_CONTEXT)
+                .expect("the segment opens");
+            for info in reader.get_field_infos().iter() {
+                field_numbers.add_or_get(info).unwrap();
+            }
+            crate::index::IndexReader::close(&reader).unwrap();
+            field_numbers
+                .verify_or_create_dv_only_field("late", DocValuesType::NUMERIC, false)
+                .unwrap();
+            rld.add_dv_update(numeric_packet("n", 1, 70)).unwrap();
+            rld.add_dv_update(numeric_packet("late", 5, 7)).unwrap();
+
+            let field_names = || -> Vec<String> {
+                let reader = rld
+                    .get_read_only_clone(&*crate::store::DEFAULT_IO_CONTEXT)
+                    .unwrap();
+                let mut names: Vec<String> = reader
+                    .get_field_infos()
+                    .iter()
+                    .map(|info| info.name.clone())
+                    .collect();
+                names.sort();
+                crate::index::IndexReader::close(&*reader).unwrap();
+                names
+            };
+            let stream = crate::util::NoOutputInfoStream;
+            assert!(rld
+                .write_field_updates(&dir, &field_numbers, 1, &stream)
+                .unwrap());
+            assert_eq!(field_names(), ["id", "n"], "overlays {overlays}");
+            assert_eq!(rld.get_num_dv_updates(), 1, "the late update is kept");
+
+            assert!(rld
+                .write_field_updates(&dir, &field_numbers, 5, &stream)
+                .unwrap());
+            assert_eq!(field_names(), ["id", "late", "n"], "overlays {overlays}");
+            assert_eq!(rld.get_num_dv_updates(), 0);
+            rld.drop_readers().unwrap();
+        }
+    }
+
     // -----------------------------------------------------------------
     // Mock on-disk DocValues for overlay tests
     // -----------------------------------------------------------------

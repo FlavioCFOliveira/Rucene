@@ -1614,6 +1614,48 @@ mod tests {
         ))
     }
 
+    /// `setDocValuesOverlay` records, replaces and, with an empty delta list,
+    /// clears a field's entry; `clone()` copies the map
+    /// (`SegmentCommitInfo.java:157-178, 443-446`, 10.6.1).
+    #[test]
+    fn doc_values_overlays_are_set_replaced_cleared_and_cloned() {
+        let sci = SegmentCommitInfo::new(
+            test_segment_info("_0", 10),
+            0,
+            0,
+            -1,
+            -1,
+            -1,
+            StringHelper::random_id(),
+        )
+        .unwrap();
+        assert!(!sci.has_doc_values_overlays());
+        assert!(sci.get_doc_values_overlays().is_empty());
+        assert_eq!(sci.get_doc_values_overlay(3), None);
+
+        sci.set_doc_values_overlay(3, -1, &[1]);
+        sci.set_doc_values_overlay(7, 2, &[5, 4]);
+        assert!(sci.has_doc_values_overlays());
+        assert_eq!(sci.get_doc_values_overlay(3), Some(vec![-1, 1]));
+        assert_eq!(sci.get_doc_values_overlay(7), Some(vec![2, 5, 4]));
+
+        sci.set_doc_values_overlay(3, -1, &[6, 1]);
+        assert_eq!(sci.get_doc_values_overlay(3), Some(vec![-1, 6, 1]));
+
+        let copy = sci.java_clone();
+        sci.set_doc_values_overlay(3, -1, &[]);
+        copy.set_doc_values_overlay(7, 8, &[9]);
+        assert_eq!(sci.get_doc_values_overlay(3), None);
+        assert_eq!(sci.get_doc_values_overlay(7), Some(vec![2, 5, 4]));
+        assert_eq!(copy.get_doc_values_overlay(3), Some(vec![-1, 6, 1]));
+        assert_eq!(copy.get_doc_values_overlay(7), Some(vec![8, 9]));
+
+        sci.set_doc_values_overlay(7, 0, &[]);
+        assert!(!sci.has_doc_values_overlays());
+        assert!(sci.get_doc_values_overlays().is_empty());
+        assert!(copy.has_doc_values_overlays());
+    }
+
     fn test_segment_info(name: &str, max_doc: i32) -> SegmentInfo {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
         SegmentInfo::new(

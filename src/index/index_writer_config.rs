@@ -1976,3 +1976,24 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod overlays_text_tests {
+    use super::*;
+    use crate::census_gap_tests::{run_index_oracle, without_identities};
+
+    /// `LiveIndexWriterConfig.toString()` of Lucene 10.6.1, whose
+    /// `maxDocValuesOverlays=` line follows `useCompoundFile=`.
+    #[test]
+    fn a_configuration_with_overlays_reads_as_lucenes() {
+        let config = IndexWriterConfig::new();
+        config.set_max_doc_values_overlays(3).unwrap();
+        let actual: Vec<String> = config.to_string().lines().map(without_identities).collect();
+        let expected: Vec<String> = run_index_oracle(&["config"])
+            .iter()
+            .map(|line| without_identities(line))
+            .collect();
+        assert!(expected.contains(&"maxDocValuesOverlays=3".to_string()));
+        assert_eq!(actual, expected);
+    }
+}

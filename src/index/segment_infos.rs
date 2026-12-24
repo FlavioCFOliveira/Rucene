@@ -2383,3 +2383,69 @@ mod write_failure_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod info_stream_tests {
+    use super::*;
+    use crate::census_gap_tests::run_index_oracle;
+    use crate::store::ByteBuffersDirectory;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Lines(Mutex<String>);
+
+    impl PrintStream for Lines {
+        fn print(&self, s: &str) {
+            self.0.lock().unwrap().push_str(s);
+        }
+    }
+
+    /// The `SIS` lines `SegmentInfos.FindSegmentsFile.run` reports
+    /// (`SegmentInfos.java:855-915`): without a commit, with one, and with a
+    /// newer commit that cannot be read.
+    #[test]
+    fn reading_a_commit_reports_lucenes_lines() {
+        let lines = Arc::new(Lines::default());
+        SegmentInfos::set_info_stream(Some(Arc::clone(&lines) as Arc<dyn PrintStream>));
+        std::thread::Builder::new()
+            .name("reader".to_string())
+            .spawn(|| {
+                let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+                let read = || drop(SegmentInfos::read_latest_commit(Arc::clone(&dir)));
+                read();
+                SegmentInfos::new(i32::from(Version::LATEST.major))
+                    .unwrap()
+                    .commit(dir.as_ref())
+                    .unwrap();
+                read();
+                for (name, length) in [("segments_2", 20), ("segments_a", 0)] {
+                    let mut out = dir
+                        .create_output(name, &*crate::store::DEFAULT_IO_CONTEXT)
+                        .unwrap();
+                    out.write_bytes(&vec![0; length], 0, length).unwrap();
+                    out.close().unwrap();
+                    read();
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        SegmentInfos::set_info_stream(None);
+        // The stream is static: other tests may write to it.
+        let actual = lines.0.lock().unwrap().clone();
+        let actual: Vec<String> = actual
+            .lines()
+            .filter(|line| line.starts_with("SIS [reader]"))
+            .map(|line| line.replace("corrupt index: ", ""))
+            .collect();
+        // The port's error texts carry no Java class name.
+        let expected: Vec<String> = run_index_oracle(&["sis"])
+            .iter()
+            .map(|line| {
+                line.replace("org.apache.lucene.index.IndexFormatTooOldException: ", "")
+                    .replace("org.apache.lucene.index.CorruptIndexException: ", "")
+            })
+            .collect();
+        assert_eq!(actual, expected);
+    }
+}

@@ -10,6 +10,8 @@ mod hook_directory;
 
 #[path = "core_document/column/column_batch_test_util.rs"]
 mod column_batch_test_util;
+#[path = "core_index/doc_values_updates_support.rs"]
+mod doc_values_updates_support;
 #[path = "core_index/support.rs"]
 mod support;
 #[path = "core_index/test_2b_binary_doc_values.rs"]
@@ -1389,4 +1391,64 @@ mod test_stored_fields_merge_read_advice;
 #[test]
 fn test_stored_fields_merge_read_advice() {
     run(test_stored_fields_merge_read_advice::class_def);
+}
+#[path = "core_index/test_incremental_doc_values_updates.rs"]
+mod test_incremental_doc_values_updates;
+#[test]
+fn test_incremental_doc_values_updates() {
+    run(test_incremental_doc_values_updates::class_def);
+}
+#[path = "core_index/test_overlay_numeric_doc_values.rs"]
+mod test_overlay_numeric_doc_values;
+#[test]
+fn test_overlay_numeric_doc_values() {
+    run(test_overlay_numeric_doc_values::class_def);
+}
+#[path = "core_index/test_overlay_binary_doc_values.rs"]
+mod test_overlay_binary_doc_values;
+#[test]
+fn test_overlay_binary_doc_values() {
+    run(test_overlay_binary_doc_values::class_def);
+}
+#[path = "core_index/test_sorted_numeric_doc_values_updates.rs"]
+mod test_sorted_numeric_doc_values_updates;
+#[test]
+fn test_sorted_numeric_doc_values_updates() {
+    run(test_sorted_numeric_doc_values_updates::class_def);
+}
+#[path = "core_index/test_merge_carry_over_from_disk.rs"]
+mod test_merge_carry_over_from_disk;
+#[test]
+fn test_merge_carry_over_from_disk() {
+    run(test_merge_carry_over_from_disk::class_def);
+}
+#[path = "core_index/test_merge_doc_values_carry_over_race.rs"]
+mod test_merge_doc_values_carry_over_race;
+#[test]
+fn test_merge_doc_values_carry_over_race() {
+    run(test_merge_doc_values_carry_over_race::class_def);
+}
+#[path = "core_index/test_merge_during_unfinished_doc_values_update.rs"]
+mod test_merge_during_unfinished_doc_values_update;
+#[test]
+fn test_merge_during_unfinished_doc_values_update() {
+    run(test_merge_during_unfinished_doc_values_update::class_def);
+}
+#[path = "core_index/test_doc_values_overlays_regressions.rs"]
+mod test_doc_values_overlays_regressions;
+#[test]
+fn test_doc_values_overlays_regressions() {
+    run(test_doc_values_overlays_regressions::class_def);
+}
+#[test]
+fn test_merge_carry_over_regressions() {
+    run(test_merge_carry_over_from_disk::regressions_def);
+}
+#[test]
+fn test_index_sorting_regressions() {
+    run(test_index_sorting::regressions_def);
+}
+#[test]
+fn test_check_index_regressions() {
+    run(test_check_index::regressions_def);
 }

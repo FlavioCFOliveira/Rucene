@@ -4313,6 +4313,106 @@ mod intra_merge_executor_tests {
         assert!(id.parse::<u64>().is_ok(), "{id} is a thread id");
     }
 
+    /// The message of a rejection is `"Task " + r + " rejected from " +
+    /// executor` (`ThreadPoolExecutor.AbortPolicy`), with the pool's
+    /// `toString()`: full, shutting down and terminated, as the JDK's pool
+    /// renders itself, and whole for the executor a closed
+    /// `ConcurrentMergeScheduler` has handed out.
+    #[test]
+    fn rejections_read_as_the_jdk_pool_writes_them() {
+        use crate::census_gap_tests::{run_index_oracle, without_identities};
+
+        let pool =
+            CachedThreadPool::new(1, Duration::from_secs(60), NamedThreadFactory::new("test"));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        pool.execute(Box::new(move || {
+            started_tx.send(()).unwrap();
+            let _ = release_rx.recv();
+        }))
+        .unwrap();
+        started_rx.recv().unwrap();
+        let mut actual = Vec::new();
+        let mut reject =
+            |outcome: std::result::Result<(), crate::search::RejectedExecutionException>| {
+                actual.push(without_identities(
+                    &outcome.expect_err("the task was accepted").message,
+                ));
+            };
+        reject(pool.execute(Box::new(|| {})));
+        pool.shutdown();
+        reject(pool.execute(Box::new(|| {})));
+        release_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while pool.pool_size() > 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the pool never terminated"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        reject(pool.execute(Box::new(|| {})));
+
+        let cms = ConcurrentMergeScheduler::new();
+        cms.set_max_merges_and_threads(8, 4).unwrap();
+        cms.initialize(
+            Arc::new(crate::util::NoOutputInfoStream),
+            &(Arc::new(crate::store::ByteBuffersDirectory::default()) as Arc<dyn Directory>),
+        )
+        .unwrap();
+        let executor = cms
+            .get_intra_merge_executor(&one_merge(1 << 30))
+            .unwrap()
+            .unwrap();
+        MergeScheduler::close(&cms).unwrap();
+        reject(executor.execute(Box::new(|| {})));
+
+        // The first three tasks are lambdas of the oracle itself.
+        let expected: Vec<String> = run_index_oracle(&["pool"])
+            .iter()
+            .map(|line| {
+                without_identities(&line.replace(
+                    "org.apache.lucene.index.RuceneFixIndexOracle$$Lambda",
+                    "org.apache.lucene.index.ConcurrentMergeScheduler$CachedExecutor$$Lambda",
+                ))
+            })
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    /// `ConcurrentMergeScheduler.wrapForMerge` asserts that a merge thread
+    /// calls it (`ConcurrentMergeScheduler.java:289-292`).
+    #[test]
+    fn wrap_for_merge_off_a_merge_thread_fails_as_lucene_does() {
+        use crate::census_gap_tests::{run_index_oracle, without_identities};
+
+        let message = std::thread::Builder::new()
+            .name("not-a-merge".to_string())
+            .spawn(|| {
+                let dir: Arc<dyn Directory> =
+                    Arc::new(crate::store::ByteBuffersDirectory::default());
+                let cms = ConcurrentMergeScheduler::new();
+                cms.initialize(Arc::new(crate::util::NoOutputInfoStream), &dir)
+                    .unwrap();
+                let error = cms
+                    .wrap_for_merge(&one_merge(1 << 30), dir)
+                    .err()
+                    .expect("off a merge thread");
+                match &error.kind {
+                    LuceneErrorKind::AssertionError(message) => message.clone(),
+                    other => panic!("not an AssertionError: {other}"),
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let expected: Vec<String> = run_index_oracle(&["wrap"])
+            .iter()
+            .map(|line| without_identities(line))
+            .collect();
+        assert_eq!([without_identities(&message)].as_slice(), expected);
+    }
+
     /// Lets a `CachedThreadPool` be driven through [`accepts`].
     struct PoolAsExecutor<'a>(&'a CachedThreadPool);
 

@@ -276,13 +276,13 @@ impl BufferedUpdatesStream {
         debug_assert!(self.check_delete_stats(&guard));
 
         let bytes = Self::packet_bytes_used(&packet);
-        guard.push(packet);
+        guard.push(Arc::clone(&packet));
         self.bytes_used.fetch_add(bytes, Ordering::Relaxed);
         if self.info_stream.is_enabled(BD) {
             self.info_stream.message(
                 BD,
                 &format!(
-                    "push new packet, packetCount={}, bytesUsed={:.3} MB",
+                    "push new packet ({packet}), packetCount={}, bytesUsed={:.3} MB",
                     guard.len(),
                     self.bytes_used.load(Ordering::Relaxed) as f64 / 1024. / 1024.
                 ),

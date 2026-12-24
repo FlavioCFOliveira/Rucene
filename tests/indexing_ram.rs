@@ -39,7 +39,7 @@
 #[path = "jvm_fixture/mod.rs"]
 mod jvm_fixture;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -55,15 +55,12 @@ use rucene::index::merge_policy::NoMergePolicy;
 use rucene::index::merge_scheduler::SerialMergeScheduler;
 use rucene::index::terms::Term;
 use rucene::index::{DocValuesFieldUpdates, DocValuesType, IndexOptions, SegmentInfos};
+use rucene::search::{Sort, SortField, SortFieldType};
 use rucene::store::{ByteBuffersDirectory, Directory};
 use rucene::util::{Accountable, BytesRef, InfoStream};
 
 fn ensure_codec() {
     let _ = register_codec("Lucene104", Lucene104Codec::new());
-}
-
-fn lucene_jar() -> PathBuf {
-    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 /// Runs `IndexingRamFixture` with `args` and returns its standard output.
@@ -73,6 +70,11 @@ fn run_java(args: &str) -> String {
 
 /// [`run_java`] with the environment variable `key` set to `value`.
 fn run_java_with_env(args: &str, key: &str, value: &str) -> String {
+    run_java_on(jvm_fixture::DEFAULT_LUCENE, args, key, value)
+}
+
+/// [`run_java_with_env`] on the given Lucene.
+fn run_java_on(lucene: jvm_fixture::LuceneVersion, args: &str, key: &str, value: &str) -> String {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/rucene/codec/\
          IndexingRamFixture.java",
@@ -81,7 +83,7 @@ fn run_java_with_env(args: &str, key: &str, value: &str) -> String {
         Command::new("java")
             .env(key, value)
             .arg("-cp")
-            .arg(lucene_jar())
+            .arg(jvm_fixture::jar(lucene, "lucene-core"))
             .arg(fixture)
             .args(args.split(' ')),
     )
@@ -179,6 +181,16 @@ fn doc(kind: &str, id: i32) -> Document {
             d.add(SortedDocValuesField::new(
                 "sorted",
                 bytes(&format!("s{}", id % 13)),
+            ));
+        }
+        "sortedvectors" => {
+            d.add(StringField::new("id", format!("d{id}"), Store::YES).unwrap());
+            d.add(StoredField::new_string("s", format!("v{id}")).unwrap());
+            d.add(StoredField::new_number("n", NumericValue::Int(id)).unwrap());
+            d.add(Field::new("tv", text(id), tv_type()).unwrap());
+            d.add(NumericDocValuesField::new(
+                "num",
+                i64::from(id) * 7919 % 1000,
             ));
         }
         other => panic!("unknown kind {other}"),
@@ -457,6 +469,54 @@ fn ram_flushes_cut_lucenes_segments() {
             &run_java_with_env(&format!("files {args}"), "TRACE", "1"),
             &format!("{args} trace"),
         );
+    }
+    assert_no_failures(&failures);
+}
+
+/// `IndexingRamFixture.sorted(double, int)`.
+fn sorted(ram_mb: f64, docs: i32) -> String {
+    let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+    let config = IndexWriterConfig::new();
+    config
+        .set_merge_scheduler(Some(Arc::new(SerialMergeScheduler::new())))
+        .unwrap();
+    config
+        .set_merge_policy(Some(NoMergePolicy::instance()))
+        .unwrap();
+    config.set_ram_buffer_size_mb(ram_mb).unwrap();
+    let field = SortField::new(Some("num".to_string()), SortFieldType::Long).unwrap();
+    config
+        .set_index_sort(Sort::new_fields(vec![field]).unwrap())
+        .unwrap();
+    let writer = IndexWriter::new(Arc::clone(&dir), config).unwrap();
+    let mut lines = Vec::new();
+    for i in 0..docs {
+        writer.add_document(&doc("sortedvectors", i)).unwrap();
+        if i % 10 == 0 {
+            lines.push(format!("{i} ram={}", writer.ram_bytes_used().unwrap()));
+        }
+    }
+    writer.commit().unwrap();
+    for info in SegmentInfos::read_latest_commit(dir).unwrap().iter() {
+        let max_doc = info.info.max_doc().unwrap();
+        lines.push(format!("{} maxDoc={max_doc}", info.info.name));
+    }
+    writer.close().unwrap();
+    lines.join("\n")
+}
+
+/// Under an index sort the stored fields and the term vectors go to temporary
+/// outputs until the flush, so only their own buffers count: Lucene 10.6.1
+/// charges the same RAM and cuts the same segments.
+#[test]
+fn ram_flushes_of_a_sorted_index_cut_lucenes_segments() {
+    ensure_codec();
+    let mut failures = Vec::new();
+    for (ram_mb, docs) in [(0.12, 3000), (0.15, 4000), (0.2, 5000)] {
+        let args = format!("sorted {ram_mb} {docs}");
+        let expected = run_java_on(jvm_fixture::LUCENE_10_6_1, &args, "RUCENE_UNUSED", "");
+        assert!(expected.contains("_1 maxDoc="), "{args}: no RAM flush");
+        check(&mut failures, &sorted(ram_mb, docs), &expected, &args);
     }
     assert_no_failures(&failures);
 }

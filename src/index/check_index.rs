@@ -469,7 +469,12 @@ fn print_stack_trace(info_stream: Option<&dyn PrintStream>, error: &LuceneError)
         return;
     };
     stream.println(&crate::util::concurrent::throwable_to_string(error));
-    let mut cause = std::error::Error::source(error);
+    // `LuceneErrorKind::Io` and the I/O error it holds are one `IOException`:
+    // that error is not its own cause.
+    let mut cause = match error.kind() {
+        LuceneErrorKind::Io(io) => std::error::Error::source(io),
+        _ => std::error::Error::source(error),
+    };
     while let Some(current) = cause {
         stream.println(&format!("Caused by: {current}"));
         cause = current.source();
@@ -6993,7 +6998,15 @@ mod segment_check_pool_tests {
         interrupt_first: bool,
         interrupt_on: Option<&'static str>,
     ) -> (std::result::Result<bool, String>, Vec<String>, bool) {
-        let dir = index_with_segments(3);
+        check_dir_on_a_thread(index_with_segments(3), interrupt_first, interrupt_on)
+    }
+
+    /// [`check_on_a_thread`] over the index of `dir`.
+    fn check_dir_on_a_thread(
+        dir: Arc<dyn Directory>,
+        interrupt_first: bool,
+        interrupt_on: Option<&'static str>,
+    ) -> (std::result::Result<bool, String>, Vec<String>, bool) {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let stream = Arc::new(InterruptingLines {
@@ -7084,9 +7097,20 @@ mod segment_check_pool_tests {
     /// getting segment check result for segment _0",
     /// "java.lang.InterruptedException", and, after the stack trace, "1 of 3:
     /// name=_0 maxDoc=1" again.
+    ///
+    /// `CompletableFuture.get()` returns a result that is already there
+    /// without looking at the interrupt status, so the segment checks are held
+    /// where they first ask for a file's length, after whole lines only.
     #[test]
     fn interrupting_the_wait_for_a_segment_result_throws_as_lucene_does() {
-        let (outcome, lines, still_interrupted) = check_on_a_thread(true, None);
+        let gate = Arc::new(Gate::default());
+        let dir: Arc<dyn Directory> = Arc::new(FaultyDirectory {
+            inner: index_with_segments(3),
+            unreadable: None,
+            gate: Some(Arc::clone(&gate)),
+        });
+        let (outcome, lines, still_interrupted) = check_dir_on_a_thread(dir, true, None);
+        gate.open();
         assert_eq!(
             outcome,
             Err("Cannot read field \"error\" because \"segmentInfoStatus\" is null".to_string())
@@ -7109,6 +7133,285 @@ mod segment_check_pool_tests {
         let second = &lines[error + 2..];
         assert!(second.starts_with(&first[..first.len() - 1]), "{lines:?}");
         assert_eq!(second.last().map(String::as_str), Some(""), "{lines:?}");
+    }
+
+    /// Holds the segment checks' threads that open or measure a file until it
+    /// is opened.
+    #[derive(Default)]
+    struct Gate {
+        /// The number of threads waiting, and whether the gate is open.
+        state: Mutex<(usize, bool)>,
+        changed: Condvar,
+    }
+
+    impl Gate {
+        fn pass(&self) {
+            let on_the_pool = std::thread::current()
+                .name()
+                .is_some_and(|name| name.starts_with("async-check-index"));
+            if !on_the_pool {
+                return;
+            }
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.0 += 1;
+            let (mut state, _) = self
+                .changed
+                .wait_timeout_while(state, Duration::from_secs(120), |state| !state.1)
+                .unwrap_or_else(PoisonError::into_inner);
+            state.0 -= 1;
+        }
+
+        fn open(&self) {
+            self.state.lock().unwrap_or_else(PoisonError::into_inner).1 = true;
+            self.changed.notify_all();
+        }
+
+        fn waiting(&self) -> usize {
+            self.state.lock().unwrap_or_else(PoisonError::into_inner).0
+        }
+    }
+
+    /// A directory that cannot tell the length of the files whose names start
+    /// with `unreadable`, and opens inputs through `gate`.
+    struct FaultyDirectory {
+        inner: Arc<dyn Directory>,
+        unreadable: Option<&'static str>,
+        gate: Option<Arc<Gate>>,
+    }
+
+    impl Directory for FaultyDirectory {
+        fn list_all(&self) -> Result<Vec<String>> {
+            self.inner.list_all()
+        }
+
+        fn delete_file(&self, name: &str) -> Result<()> {
+            self.inner.delete_file(name)
+        }
+
+        fn file_length(&self, name: &str) -> Result<i64> {
+            if self
+                .unreadable
+                .is_some_and(|prefix| name.starts_with(prefix))
+            {
+                return Err(LuceneError::from(std::io::Error::other(format!(
+                    "unreadable {name}"
+                ))));
+            }
+            if let Some(gate) = &self.gate {
+                gate.pass();
+            }
+            self.inner.file_length(name)
+        }
+
+        fn create_output(
+            &self,
+            name: &str,
+            context: &dyn crate::store::IOContext,
+        ) -> Result<Box<dyn crate::store::IndexOutput>> {
+            self.inner.create_output(name, context)
+        }
+
+        fn create_temp_output(
+            &self,
+            prefix: &str,
+            suffix: &str,
+            context: &dyn crate::store::IOContext,
+        ) -> Result<Box<dyn crate::store::IndexOutput>> {
+            self.inner.create_temp_output(prefix, suffix, context)
+        }
+
+        fn sync(&self, names: &[&str]) -> Result<()> {
+            self.inner.sync(names)
+        }
+
+        fn sync_metadata(&self) -> Result<()> {
+            self.inner.sync_metadata()
+        }
+
+        fn rename(&self, source: &str, dest: &str) -> Result<()> {
+            self.inner.rename(source, dest)
+        }
+
+        fn open_input(
+            &self,
+            name: &str,
+            context: &dyn crate::store::IOContext,
+        ) -> Result<Box<dyn crate::store::IndexInput>> {
+            if let Some(gate) = &self.gate {
+                gate.pass();
+            }
+            self.inner.open_input(name, context)
+        }
+
+        fn open_checksum_input(
+            &self,
+            name: &str,
+        ) -> Result<Box<crate::store::BufferedChecksumIndexInput>> {
+            self.inner.open_checksum_input(name)
+        }
+
+        fn obtain_lock(&self, name: &str) -> Result<Box<dyn crate::store::Lock>> {
+            self.inner.obtain_lock(name)
+        }
+
+        fn close(&self) -> Result<()> {
+            Ok(())
+        }
+
+        fn get_pending_deletions(&self) -> Result<HashSet<String>> {
+            self.inner.get_pending_deletions()
+        }
+
+        fn as_fs_directory(&self) -> Option<&crate::store::FSDirectory> {
+            self.inner.as_fs_directory()
+        }
+
+        fn directory_type_name(&self) -> &'static str {
+            self.inner.directory_type_name()
+        }
+
+        fn directory_to_string(&self) -> String {
+            self.inner.directory_to_string()
+        }
+
+        fn ensure_open(&self) -> Result<()> {
+            self.inner.ensure_open()
+        }
+    }
+
+    /// Segments whose size cannot be read make the comparator answer `0`
+    /// (`CheckIndex.java:822-834`): which pairs `List.sort` compares decides
+    /// how many `ERROR` lines are reported and the order the segments are
+    /// checked in. Lucene 10.6.1 checks the same six segments with three
+    /// threads.
+    #[test]
+    fn unreadable_segment_sizes_report_and_order_as_lucene_does() {
+        use crate::document::StringField;
+
+        let _ = crate::codecs::register_codec("Lucene104", crate::codecs::Lucene104Codec::new());
+        for unreadable in ["_0", "_2", "_5", "_"] {
+            let inner: Arc<dyn Directory> = Arc::new(crate::store::ByteBuffersDirectory::new());
+            let config = IndexWriterConfig::new();
+            config
+                .set_merge_policy(Some(NoMergePolicy::instance()))
+                .unwrap();
+            config.set_use_compound_file(false).unwrap();
+            let writer = IndexWriter::new(Arc::clone(&inner), config).unwrap();
+            let mut id = 0;
+            for segment in [3, 0, 5, 1, 4, 2] {
+                for _ in 0..1 + segment * 200 {
+                    let mut doc = Document::new();
+                    doc.add(StringField::new("id", format!("document-{id}"), Store::NO).unwrap());
+                    writer.add_document(&doc).unwrap();
+                    id += 1;
+                }
+                writer.commit().unwrap();
+            }
+            writer.close().unwrap();
+
+            let stream = Arc::new(InterruptingLines {
+                lines: Mutex::new(Vec::new()),
+                pending: Mutex::new(String::new()),
+                interrupt_on: None,
+            });
+            let mut checker = CheckIndex::new(Arc::new(FaultyDirectory {
+                inner,
+                unreadable: Some(unreadable),
+                gate: None,
+            }))
+            .unwrap();
+            checker.set_info_stream(Arc::clone(&stream) as Arc<dyn PrintStream>);
+            checker.set_thread_count(3).unwrap();
+            let status = checker.check_index().unwrap();
+            checker.close().unwrap();
+
+            let mut actual = vec![format!(
+                "clean={} bad={}",
+                status.clean, status.num_bad_segments
+            )];
+            actual.extend(
+                stream
+                    .lines
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .filter(|line| {
+                        line.contains(" of 6: name=")
+                            || line.starts_with("ERROR")
+                            || line.contains("unreadable _")
+                    })
+                    .map(|line| {
+                        line.find("unreadable _")
+                            .map_or(line.as_str(), |at| &line[at..])
+                            .to_string()
+                    }),
+            );
+            // The port's error texts carry no Java class name.
+            let expected: Vec<String> =
+                crate::census_gap_tests::run_index_oracle(&["sizes", unreadable])
+                    .iter()
+                    .map(|line| line.replace("java.io.IOException: ", ""))
+                    .collect();
+            assert_eq!(actual, expected, "{unreadable}");
+        }
+    }
+
+    /// `executorService.awaitTermination(5, TimeUnit.SECONDS)` and
+    /// `shutdownNow()` (`CheckIndex.java:557-571`): an interrupted check
+    /// leaves a segment check that does not end behind, instead of waiting
+    /// for it.
+    #[test]
+    fn an_interrupted_check_does_not_wait_for_a_blocked_segment_check() {
+        let gate = Arc::new(Gate::default());
+        let dir: Arc<dyn Directory> = Arc::new(FaultyDirectory {
+            inner: index_with_segments(3),
+            unreadable: None,
+            gate: Some(Arc::clone(&gate)),
+        });
+        let start = Instant::now();
+        let (outcome, _, _) = check_dir_on_a_thread(dir, true, None);
+        let elapsed = start.elapsed();
+        assert!(gate.waiting() > 0, "the segment checks still wait");
+        gate.open();
+        assert_eq!(
+            outcome,
+            Err("Cannot read field \"error\" because \"segmentInfoStatus\" is null".to_string())
+        );
+        assert!(
+            (Duration::from_secs(5)..Duration::from_secs(60)).contains(&elapsed),
+            "{elapsed:?}"
+        );
+    }
+
+    /// `result.newSegments.commit(result.dir)` (`CheckIndex.exorciseIndex`):
+    /// the repaired commit goes to the directory of the status, whichever
+    /// directory the checker holds, and a status without one is Java's
+    /// `NullPointerException`.
+    #[test]
+    fn exorcise_index_writes_to_the_directory_of_the_status() {
+        let (checked, other) = (index_with_segments(2), index_with_segments(1));
+        let (checked_files, other_files) = (checked.list_all().unwrap(), other.list_all().unwrap());
+
+        let mut first = CheckIndex::new(Arc::clone(&checked)).unwrap();
+        let mut status = first.check_index().unwrap();
+        first.close().unwrap();
+
+        let mut second = CheckIndex::new(Arc::clone(&other)).unwrap();
+        second.exorcise_index(&mut status).unwrap();
+        let written: Vec<String> = checked
+            .list_all()
+            .unwrap()
+            .into_iter()
+            .filter(|name| !checked_files.contains(name))
+            .collect();
+        assert_eq!(written, ["segments_3"]);
+        assert_eq!(SegmentInfos::read_latest_commit(checked).unwrap().size(), 2);
+
+        status.dir = None;
+        let error = second.exorcise_index(&mut status).unwrap_err();
+        assert_eq!(error.to_string(), LuceneError::null_pointer().to_string());
+        second.close().unwrap();
+        assert_eq!(other.list_all().unwrap(), other_files);
     }
 }
 
@@ -7233,5 +7536,108 @@ mod options_out_tests {
             report.contains("No problems were detected with this index."),
             "{report}"
         );
+    }
+}
+
+#[cfg(test)]
+mod bulk_binary_tests {
+    use super::*;
+    use crate::index::DocValuesIterator;
+
+    /// A value for every even document below 40, single reads correct; the
+    /// bulk read answers `wrong_at` with `wrong`.
+    struct Values {
+        doc: i32,
+        wrong_at: i32,
+        wrong: Option<BytesRef>,
+    }
+
+    impl DocIdSetIterator for Values {
+        fn doc_id(&self) -> i32 {
+            self.doc
+        }
+
+        fn next_doc(&mut self) -> Result<i32> {
+            self.advance(self.doc + 1)
+        }
+
+        fn advance(&mut self, target: i32) -> Result<i32> {
+            let even = target + (target & 1);
+            self.doc = if even < 40 { even } else { NO_MORE_DOCS };
+            Ok(self.doc)
+        }
+
+        fn cost(&self) -> i64 {
+            20
+        }
+    }
+
+    impl DocValuesIterator for Values {
+        fn advance_exact(&mut self, target: i32) -> Result<bool> {
+            self.doc = target;
+            Ok(target & 1 == 0)
+        }
+    }
+
+    impl BinaryDocValues for Values {
+        fn binary_value(&self) -> Result<BytesRef> {
+            Ok(BytesRef::new(vec![self.doc as u8]))
+        }
+
+        fn binary_values(
+            &mut self,
+            size: i32,
+            docs: &[i32],
+            docs_offset: i32,
+            values: &mut [Option<BytesRef>],
+            values_offset: i32,
+        ) -> Result<()> {
+            for i in 0..size {
+                let doc = docs[(docs_offset + i) as usize];
+                let right = self.advance_exact(doc)?.then(|| self.binary_value());
+                values[(values_offset + i) as usize] = if doc == self.wrong_at {
+                    self.wrong.clone()
+                } else {
+                    right.transpose()?
+                };
+            }
+            Ok(())
+        }
+    }
+
+    /// Both failures of `CheckIndex.checkBulkFetchBinaryDocValues`
+    /// (`CheckIndex.java`, 10.6.1), from a producer whose bulk read is wrong.
+    #[test]
+    fn a_wrong_bulk_read_fails_with_lucenes_messages() {
+        let check = |wrong_at: i32, wrong: Option<&[u8]>| {
+            let values = |wrong_at| Values {
+                doc: -1,
+                wrong_at,
+                wrong: wrong.map(|bytes| BytesRef::new(bytes.to_vec())),
+            };
+            check_bulk_fetch_binary_doc_values("f", &mut values(wrong_at), &mut values(-1), 40)
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(check(-1, None), Ok(()));
+        for (wrong_at, wrong, message) in [
+            (
+                2,
+                Some(&[0xab][..]),
+                "field f #binaryValues reports different value: [ab] != [2]",
+            ),
+            (
+                2,
+                None,
+                "field f #binaryValues reports different value: null != [2]",
+            ),
+            (
+                5,
+                Some(&[0xab][..]),
+                "field f #binaryValues reports non-null for missing doc: [ab]",
+            ),
+        ] {
+            let error = check(wrong_at, wrong).unwrap_err();
+            assert!(error.ends_with(message), "{error}");
+        }
     }
 }

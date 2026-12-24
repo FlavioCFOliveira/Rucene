@@ -2,7 +2,7 @@
 //!
 //! Every test drives the same document table through Rucene's indexing chain
 //! and through a Java harness that indexes the identical documents with
-//! Apache Lucene Core 10.5.0, then asserts three ways:
+//! Apache Lucene Core 10.6.1, then asserts three ways:
 //!
 //! 1. the `.dvd`, `.dvm`, `.dvs` and `.dvp` files the two sides write are **byte for byte
 //!    identical**;
@@ -132,6 +132,15 @@ struct JavaSegment {
 }
 
 fn run_java_fixture(out_dir: &Path, case: &str) -> Result<JavaSegment, String> {
+    run_java_fixture_on(jvm_fixture::LUCENE_10_6_1, out_dir, case)
+}
+
+/// [`run_java_fixture`] with the segment written by the given Lucene.
+fn run_java_fixture_on(
+    lucene: jvm_fixture::LuceneVersion,
+    out_dir: &Path,
+    case: &str,
+) -> Result<JavaSegment, String> {
     let _guard = HARNESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
     let harness = harness_dir();
@@ -144,6 +153,7 @@ fn run_java_fixture(out_dir: &Path, case: &str) -> Result<JavaSegment, String> {
             .arg("-q")
             .arg("compile")
             .arg("exec:java")
+            .arg(lucene.maven_property())
             .arg("-Dexec.mainClass=org.apache.lucene.rucene.codec.DocValuesFixture")
             .arg(format!("-Dexec.args={} {}", out_dir.display(), case))
             .current_dir(&harness),
@@ -276,6 +286,7 @@ fn read_with_java(
             .arg("-q")
             .arg("compile")
             .arg("exec:java")
+            .arg(jvm_fixture::LUCENE_10_6_1.maven_property())
             .arg("-Dexec.mainClass=org.apache.lucene.rucene.codec.DocValuesReaderFixture")
             .arg(format!(
                 "-Dexec.args={} {} {} {} {}",
@@ -1065,6 +1076,25 @@ fn assert_case_matches_lucene(case: &str) {
     // 1. Rucene writes what Lucene writes.
     assert_doc_values_bytes_equal(java_tmp.path(), rust_tmp.path(), &segment.name, case);
 
+    // `IndexedDISI`s, and nothing else, go to the `.dvp`: without a sparse
+    // field it holds an index header and a footer.
+    let suffix = "Lucene90_0";
+    let envelope = 4 + 1 + "Lucene90DocValuesDISI".len() + 4 + 16 + 1 + suffix.len() + 16;
+    let disi = find_doc_values_file(rust_tmp.path(), &segment.name, "dvp", case);
+    let disi = std::fs::metadata(disi).expect("the .dvp").len() as usize;
+    let carried = |field: usize| {
+        documents
+            .iter()
+            .filter(|values| values.iter().any(|(f, _)| *f == field))
+            .count()
+    };
+    let sparse = (0..fields(case).len()).any(|field| carried(field) < documents.len());
+    if sparse {
+        assert!(disi > envelope, "[{case}] {disi} <= {envelope}");
+    } else {
+        assert_eq!(disi, envelope, "[{case}]");
+    }
+
     // 2. Rucene reads what Lucene wrote.
     assert_eq!(
         read_java_index(java_tmp.path()),
@@ -1215,6 +1245,27 @@ fn per_block_savings_just_over_the_threshold_match_lucene() {
 #[test]
 fn extreme_values_in_blocks_match_lucene() {
     assert_case_matches_lucene("extremeblocks");
+}
+
+/// A segment Lucene 10.5.0 wrote, whose `IndexedDISI`s are in the `.dvd` and
+/// which has no `.dvp`, still reads as Lucene 10.5.0 reads it.
+#[test]
+fn doc_values_of_a_10_5_0_segment_read_as_lucene_reads_them() {
+    require_maven();
+    for case in ["sparse", "dense", "binary", "mixed", "blocks"] {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let segment = run_java_fixture_on(jvm_fixture::LUCENE_10_5_0, tmp.path(), case)
+            .expect("java fixture");
+        let disi_files = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().ends_with(".dvp")
+            })
+            .count();
+        assert_eq!(disi_files, 0, "[{case}] 10.5.0 writes no .dvp");
+        assert_eq!(read_java_index(tmp.path()), segment.dump, "[{case}]");
+    }
 }
 
 // ---------------------------------------------------------------------------

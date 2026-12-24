@@ -10368,7 +10368,7 @@ impl IndexWriter {
             // deletes/updates concurrently. The states are closed by
             // `finish_apply` whether or not resolving succeeded, as Java's
             // try-with-resources does.
-            let outcome = updates.apply(&seg_states);
+            let outcome = updates.apply(&seg_states, &*self.info_stream);
             let finalized = self.finish_apply(&seg_states, outcome.is_ok(), &del_files);
             // `try (Closeable finalizer = ...)` (`IndexWriter.java:6391-6397`):
             // the body's exception stays primary and the finalizer's is added

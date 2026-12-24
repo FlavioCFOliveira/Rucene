@@ -27,6 +27,7 @@ mod column {
     pub mod test_column_batch_multi_column_field;
     pub mod test_column_batch_token_stream_column;
     pub mod test_column_batch_vector_column;
+    pub mod test_failed_finish_regressions;
 }
 #[path = "core_document/test_binary_document.rs"]
 mod test_binary_document;
@@ -385,4 +386,14 @@ fn test_xy_shape() {
 #[test]
 fn test_shape_doc_values() {
     run(test_shape_doc_values::class_def);
+}
+
+#[test]
+fn test_failed_finish_regressions() {
+    run(column::test_failed_finish_regressions::class_def);
+}
+
+#[test]
+fn test_column_batch_vector_column_regressions() {
+    run(column::test_column_batch_vector_column::regressions_def);
 }

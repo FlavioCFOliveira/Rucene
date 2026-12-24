@@ -39,10 +39,13 @@ use rucene_test_framework::util::LuceneTestCase;
 
 use crate::core_search::base_doc_values_skipper_tests::{doc_values, doc_values_skipper};
 use crate::core_search::support::{fixture_class, ftest, set_up, tear_down};
+use crate::core_search::test_doc_values_range_iterator_into_bit_set::{
+    encoded_range_methods, sorted_numeric_gcd_methods,
+};
 use crate::core_support::{assert_equals, assert_equals_msg, random};
 
 // Use enough docs to span at least 4 skip blocks (default skip block size = 4096 docs).
-const DOC_COUNT: i32 = 4096 * 4;
+pub(super) const DOC_COUNT: i32 = 4096 * 4;
 
 /// The instance of `TestSkipBlockRangeIteratorBitSetOperations`.
 #[derive(Default)]
@@ -65,157 +68,258 @@ impl IntoBitSet {
 
 /// `TestSkipBlockRangeIteratorBitSetOperations`.
 pub fn class_def() -> Arc<Class> {
+    // The methods of 10.6.1 over encoded values.
+    let mut methods = encoded_range_methods();
+    methods.extend(sorted_numeric_gcd_methods());
+    methods.extend(vec![
+        set_up(into_bit_set_set_up),
+        tear_down(into_bit_set_tear_down),
+        ftest(
+            "testTwoPhaseIteratorIsWired",
+            test_two_phase_iterator_is_wired,
+        ),
+        ftest(
+            "testMultiValuedTwoPhaseIteratorIsWired",
+            test_multi_valued_two_phase_iterator_is_wired,
+        ),
+        ftest(
+            "testSingleFieldRangeCorrectness",
+            test_single_field_range_correctness,
+        ),
+        ftest(
+            "testMultiFieldRangeCorrectness",
+            test_multi_field_range_correctness,
+        ),
+        ftest("testResultsAreRepeatable", test_results_are_repeatable),
+        ftest(
+            "testSingleFieldWithRestrictiveSecondClause",
+            test_single_field_with_restrictive_second_clause,
+        ),
+        ftest(
+            "testIntoBitSetAdvancesWhenUpToIsBlockBoundary",
+            test_into_bit_set_advances_when_up_to_is_block_boundary,
+        ),
+        ftest(
+            "testIntoBitSetMatchesLinearScan",
+            test_into_bit_set_matches_linear_scan,
+        ),
+        ftest(
+            "testIntoBitSetMatchesLinearScanHuge",
+            test_into_bit_set_matches_linear_scan_huge,
+        )
+        .annotate(Nightly),
+        ftest(
+            "testIntoBitSetAllMatchRange",
+            test_into_bit_set_all_match_range,
+        ),
+        ftest(
+            "testIntoBitSetAllMatchRangeHuge",
+            test_into_bit_set_all_match_range_huge,
+        )
+        .annotate(Nightly),
+        ftest(
+            "testIntoBitSetNoMatchRange",
+            test_into_bit_set_no_match_range,
+        ),
+        ftest(
+            "testIntoBitSetNoMatchRangeHuge",
+            test_into_bit_set_no_match_range_huge,
+        )
+        .annotate(Nightly),
+        ftest("testIntoBitSetSparseField", test_into_bit_set_sparse_field),
+        ftest(
+            "testIntoBitSetSparseFieldHuge",
+            test_into_bit_set_sparse_field_huge,
+        )
+        .annotate(Nightly),
+        ftest("testIterationCorrectness", test_iteration_correctness),
+        ftest(
+            "testIterationCorrectnessHuge",
+            test_iteration_correctness_huge,
+        )
+        .annotate(Nightly),
+        ftest(
+            "testAllBlockTypesWithFakeSkipper",
+            test_all_block_types_with_fake_skipper,
+        ),
+        ftest(
+            "testRangeIntoBitSetMatchesPerDocEvaluation",
+            test_range_into_bit_set_matches_per_doc_evaluation,
+        ),
+        ftest(
+            "testSortedNumericRangeIntoBitSetDenseFixedCardinality",
+            test_sorted_numeric_range_into_bit_set_dense_fixed_cardinality,
+        ),
+        ftest(
+            "testSortedNumericRangeIntoBitSetDenseVariableCardinality",
+            test_sorted_numeric_range_into_bit_set_dense_variable_cardinality,
+        ),
+        ftest(
+            "testSortedNumericRangeIntoBitSetSparseFixedCardinality",
+            test_sorted_numeric_range_into_bit_set_sparse_fixed_cardinality,
+        ),
+        ftest(
+            "testSortedNumericRangeIntoBitSetSparseVariableCardinality",
+            test_sorted_numeric_range_into_bit_set_sparse_variable_cardinality,
+        ),
+        ftest(
+            "testApplyMaskWithFullCandidateSetMatchesIntoBitSet",
+            test_apply_mask_with_full_candidate_set_matches_into_bit_set,
+        ),
+        ftest(
+            "testApplyMaskNeverSetsBitsOutsideInitialCandidates",
+            test_apply_mask_never_sets_bits_outside_initial_candidates,
+        ),
+        ftest(
+            "testApplyMaskMatchesLinearScanRestrictedToCandidates",
+            test_apply_mask_matches_linear_scan_restricted_to_candidates,
+        ),
+        ftest(
+            "testApplyMaskLeavesYesBlockCandidatesSet",
+            test_apply_mask_leaves_yes_block_candidates_set,
+        ),
+        ftest(
+            "testApplyMaskClearsAbsentCandidatesInYesIfPresentBlock",
+            test_apply_mask_clears_absent_candidates_in_yes_if_present_block,
+        ),
+        ftest(
+            "testApplyMaskConfirmsIndividualCandidatesInMaybeBlock",
+            test_apply_mask_confirms_individual_candidates_in_maybe_block,
+        ),
+        ftest(
+            "testApplyMaskTouchesNoDocValuesWhenNoCandidates",
+            test_apply_mask_touches_no_doc_values_when_no_candidates,
+        ),
+        ftest(
+            "testApplyMaskAdvancesApproximationToUpTo",
+            test_apply_mask_advances_approximation_to_up_to,
+        ),
+        ftest(
+            "testApplyMaskClearsLeadingNoGap",
+            test_apply_mask_clears_leading_no_gap,
+        ),
+        ftest(
+            "testApplyMaskWhenApproximationStartsAtOrPastUpTo",
+            test_apply_mask_when_approximation_starts_at_or_past_up_to,
+        ),
+        ftest(
+            "testApplyMaskMaybeBlockUsesVectorizedPath",
+            test_apply_mask_maybe_block_uses_vectorized_path,
+        ),
+        ftest(
+            "testApplyMaskMatchesPerDocEvaluationOnRealIndex",
+            test_apply_mask_matches_per_doc_evaluation_on_real_index,
+        ),
+        ftest(
+            "testSingletonDelegatesRangeIntoBitSet",
+            test_singleton_delegates_range_into_bit_set,
+        ),
+    ]);
     fixture_class::<IntoBitSet>(
         "org.apache.lucene.search.TestSkipBlockRangeIteratorBitSetOperations",
-        vec![
-            set_up(into_bit_set_set_up),
-            tear_down(into_bit_set_tear_down),
-            ftest(
-                "testTwoPhaseIteratorIsWired",
-                test_two_phase_iterator_is_wired,
-            ),
-            ftest(
-                "testMultiValuedTwoPhaseIteratorIsWired",
-                test_multi_valued_two_phase_iterator_is_wired,
-            ),
-            ftest(
-                "testSingleFieldRangeCorrectness",
-                test_single_field_range_correctness,
-            ),
-            ftest(
-                "testMultiFieldRangeCorrectness",
-                test_multi_field_range_correctness,
-            ),
-            ftest("testResultsAreRepeatable", test_results_are_repeatable),
-            ftest(
-                "testSingleFieldWithRestrictiveSecondClause",
-                test_single_field_with_restrictive_second_clause,
-            ),
-            ftest(
-                "testIntoBitSetAdvancesWhenUpToIsBlockBoundary",
-                test_into_bit_set_advances_when_up_to_is_block_boundary,
-            ),
-            ftest(
-                "testIntoBitSetMatchesLinearScan",
-                test_into_bit_set_matches_linear_scan,
-            ),
-            ftest(
-                "testIntoBitSetMatchesLinearScanHuge",
-                test_into_bit_set_matches_linear_scan_huge,
-            )
-            .annotate(Nightly),
-            ftest(
-                "testIntoBitSetAllMatchRange",
-                test_into_bit_set_all_match_range,
-            ),
-            ftest(
-                "testIntoBitSetAllMatchRangeHuge",
-                test_into_bit_set_all_match_range_huge,
-            )
-            .annotate(Nightly),
-            ftest(
-                "testIntoBitSetNoMatchRange",
-                test_into_bit_set_no_match_range,
-            ),
-            ftest(
-                "testIntoBitSetNoMatchRangeHuge",
-                test_into_bit_set_no_match_range_huge,
-            )
-            .annotate(Nightly),
-            ftest("testIntoBitSetSparseField", test_into_bit_set_sparse_field),
-            ftest(
-                "testIntoBitSetSparseFieldHuge",
-                test_into_bit_set_sparse_field_huge,
-            )
-            .annotate(Nightly),
-            ftest("testIterationCorrectness", test_iteration_correctness),
-            ftest(
-                "testIterationCorrectnessHuge",
-                test_iteration_correctness_huge,
-            )
-            .annotate(Nightly),
-            ftest(
-                "testAllBlockTypesWithFakeSkipper",
-                test_all_block_types_with_fake_skipper,
-            ),
-            ftest(
-                "testRangeIntoBitSetMatchesPerDocEvaluation",
-                test_range_into_bit_set_matches_per_doc_evaluation,
-            ),
-            ftest(
-                "testSortedNumericRangeIntoBitSetDenseFixedCardinality",
-                test_sorted_numeric_range_into_bit_set_dense_fixed_cardinality,
-            ),
-            ftest(
-                "testSortedNumericRangeIntoBitSetDenseVariableCardinality",
-                test_sorted_numeric_range_into_bit_set_dense_variable_cardinality,
-            ),
-            ftest(
-                "testSortedNumericRangeIntoBitSetSparseFixedCardinality",
-                test_sorted_numeric_range_into_bit_set_sparse_fixed_cardinality,
-            ),
-            ftest(
-                "testSortedNumericRangeIntoBitSetSparseVariableCardinality",
-                test_sorted_numeric_range_into_bit_set_sparse_variable_cardinality,
-            ),
-            ftest(
-                "testApplyMaskWithFullCandidateSetMatchesIntoBitSet",
-                test_apply_mask_with_full_candidate_set_matches_into_bit_set,
-            ),
-            ftest(
-                "testApplyMaskNeverSetsBitsOutsideInitialCandidates",
-                test_apply_mask_never_sets_bits_outside_initial_candidates,
-            ),
-            ftest(
-                "testApplyMaskMatchesLinearScanRestrictedToCandidates",
-                test_apply_mask_matches_linear_scan_restricted_to_candidates,
-            ),
-            ftest(
-                "testApplyMaskLeavesYesBlockCandidatesSet",
-                test_apply_mask_leaves_yes_block_candidates_set,
-            ),
-            ftest(
-                "testApplyMaskClearsAbsentCandidatesInYesIfPresentBlock",
-                test_apply_mask_clears_absent_candidates_in_yes_if_present_block,
-            ),
-            ftest(
-                "testApplyMaskConfirmsIndividualCandidatesInMaybeBlock",
-                test_apply_mask_confirms_individual_candidates_in_maybe_block,
-            ),
-            ftest(
-                "testApplyMaskTouchesNoDocValuesWhenNoCandidates",
-                test_apply_mask_touches_no_doc_values_when_no_candidates,
-            ),
-            ftest(
-                "testApplyMaskAdvancesApproximationToUpTo",
-                test_apply_mask_advances_approximation_to_up_to,
-            ),
-            ftest(
-                "testApplyMaskClearsLeadingNoGap",
-                test_apply_mask_clears_leading_no_gap,
-            ),
-            ftest(
-                "testApplyMaskWhenApproximationStartsAtOrPastUpTo",
-                test_apply_mask_when_approximation_starts_at_or_past_up_to,
-            ),
-            ftest(
-                "testApplyMaskMaybeBlockUsesVectorizedPath",
-                test_apply_mask_maybe_block_uses_vectorized_path,
-            ),
-            ftest(
-                "testApplyMaskMatchesPerDocEvaluationOnRealIndex",
-                test_apply_mask_matches_per_doc_evaluation_on_real_index,
-            ),
-            ftest(
-                "testSingletonDelegatesRangeIntoBitSet",
-                test_singleton_delegates_range_into_bit_set,
-            ),
-        ],
+        methods,
     )
 }
 
+/// The methods `TestDocValuesRangeIteratorIntoBitSet` declares with the same
+/// body, `setUp` and `tearDown` included.
+pub(super) fn into_bit_set_methods() -> Vec<randomizedtesting::jdk::reflect::Method> {
+    vec![
+        set_up(into_bit_set_set_up),
+        tear_down(into_bit_set_tear_down),
+        ftest(
+            "testTwoPhaseIteratorIsWired",
+            test_two_phase_iterator_is_wired,
+        ),
+        ftest(
+            "testMultiValuedTwoPhaseIteratorIsWired",
+            test_multi_valued_two_phase_iterator_is_wired,
+        ),
+        ftest(
+            "testSingleFieldRangeCorrectness",
+            test_single_field_range_correctness,
+        ),
+        ftest(
+            "testMultiFieldRangeCorrectness",
+            test_multi_field_range_correctness,
+        ),
+        ftest("testResultsAreRepeatable", test_results_are_repeatable),
+        ftest(
+            "testSingleFieldWithRestrictiveSecondClause",
+            test_single_field_with_restrictive_second_clause,
+        ),
+        ftest(
+            "testIntoBitSetAdvancesWhenUpToIsBlockBoundary",
+            test_into_bit_set_advances_when_up_to_is_block_boundary,
+        ),
+        ftest(
+            "testIntoBitSetMatchesLinearScan",
+            test_into_bit_set_matches_linear_scan,
+        ),
+        ftest(
+            "testIntoBitSetMatchesLinearScanHuge",
+            test_into_bit_set_matches_linear_scan_huge,
+        )
+        .annotate(Nightly),
+        ftest(
+            "testIntoBitSetAllMatchRange",
+            test_into_bit_set_all_match_range,
+        ),
+        ftest(
+            "testIntoBitSetAllMatchRangeHuge",
+            test_into_bit_set_all_match_range_huge,
+        )
+        .annotate(Nightly),
+        ftest(
+            "testIntoBitSetNoMatchRange",
+            test_into_bit_set_no_match_range,
+        ),
+        ftest(
+            "testIntoBitSetNoMatchRangeHuge",
+            test_into_bit_set_no_match_range_huge,
+        )
+        .annotate(Nightly),
+        ftest("testIntoBitSetSparseField", test_into_bit_set_sparse_field),
+        ftest(
+            "testIntoBitSetSparseFieldHuge",
+            test_into_bit_set_sparse_field_huge,
+        )
+        .annotate(Nightly),
+        ftest("testIterationCorrectness", test_iteration_correctness),
+        ftest(
+            "testIterationCorrectnessHuge",
+            test_iteration_correctness_huge,
+        )
+        .annotate(Nightly),
+        ftest(
+            "testAllBlockTypesWithFakeSkipper",
+            test_all_block_types_with_fake_skipper,
+        ),
+        ftest(
+            "testRangeIntoBitSetMatchesPerDocEvaluation",
+            test_range_into_bit_set_matches_per_doc_evaluation,
+        ),
+        ftest(
+            "testSortedNumericRangeIntoBitSetDenseFixedCardinality",
+            test_sorted_numeric_range_into_bit_set_dense_fixed_cardinality,
+        ),
+        ftest(
+            "testSortedNumericRangeIntoBitSetDenseVariableCardinality",
+            test_sorted_numeric_range_into_bit_set_dense_variable_cardinality,
+        ),
+        ftest(
+            "testSortedNumericRangeIntoBitSetSparseFixedCardinality",
+            test_sorted_numeric_range_into_bit_set_sparse_fixed_cardinality,
+        ),
+        ftest(
+            "testSortedNumericRangeIntoBitSetSparseVariableCardinality",
+            test_sorted_numeric_range_into_bit_set_sparse_variable_cardinality,
+        ),
+    ]
+}
+
 /// `new IndexWriterConfig().setCodec(new Lucene104Codec())`.
-fn lucene104_config() -> Result<IndexWriterConfig> {
+pub(super) fn lucene104_config() -> Result<IndexWriterConfig> {
     let iwc = IndexWriterConfig::new();
     iwc.set_codec(Arc::new(Lucene104Codec::new()))?;
     Ok(iwc)
@@ -271,16 +375,26 @@ fn leaves_of(r: &Arc<dyn DirectoryReader>) -> Result<Vec<Arc<LeafReaderContext>>
 }
 
 /// `NullPointerException` for a `null` the test dereferences.
-fn npe<T>() -> T {
+pub(super) fn npe<T>() -> T {
     randomizedtesting::jdk::exception::throw_without_message("java.lang.NullPointerException")
 }
 
 /// The shared body of `testTwoPhaseIteratorIsWired` and
 /// `testMultiValuedTwoPhaseIteratorIsWired`.
 fn assert_two_phase_is_wired(f: &IntoBitSet, q: &Arc<dyn Query>, message: &str) -> Result<()> {
-    let leaves = leaves_of(f.reader())?;
+    assert_two_phase_is_wired_in(f.reader(), f.searcher(), q, message)
+}
+
+/// [`assert_two_phase_is_wired`] over the given reader and searcher.
+pub(super) fn assert_two_phase_is_wired_in(
+    reader: &Arc<dyn DirectoryReader>,
+    searcher: &IndexSearcher,
+    q: &Arc<dyn Query>,
+    message: &str,
+) -> Result<()> {
+    let leaves = leaves_of(reader)?;
     let ctx = &leaves[0];
-    let weight = Arc::clone(q).create_weight(f.searcher(), ScoreMode::COMPLETE_NO_SCORES, 1.0)?;
+    let weight = Arc::clone(q).create_weight(searcher, ScoreMode::COMPLETE_NO_SCORES, 1.0)?;
     let ss = weight.scorer_supplier(ctx)?;
     Assert::assert_true_msg("ScorerSupplier must not be null", ss.is_some());
     let mut ss = ss.unwrap_or_else(npe);

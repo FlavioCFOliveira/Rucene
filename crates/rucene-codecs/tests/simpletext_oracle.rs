@@ -44,7 +44,7 @@ use oracle::jvm_fixture;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rucene::codecs::Codec;
 use rucene::index::directory_reader;
@@ -70,14 +70,76 @@ fn simpletext() -> Arc<dyn Codec> {
     Arc::new(SimpleTextCodec::new())
 }
 
+/// The rows of the file `name` that `SimpleTextOracle` writes on Lucene
+/// 10.6.1, run once per process: the recorded files are those of 10.5.0.
+fn rows(name: &str) -> Vec<Vec<String>> {
+    static OUT: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    let files = OUT.get_or_init(|| {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../randomizedtesting/tests/fixtures/oracle/src/org/apache/lucene/codecs/simpletext/\
+             SimpleTextOracle.java",
+        );
+        let dir = TempDir::new("simpletext-oracle");
+        let output = jvm_fixture::launch(
+            Command::new("java")
+                .arg("-ea")
+                .arg("-cp")
+                .arg(classpath())
+                .arg(&source)
+                .arg(&dir.0),
+        )
+        .output()
+        .expect("a JDK is required to run the Lucene oracle");
+        assert!(
+            output.status.success(),
+            "SimpleTextOracle failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        read_dir(&dir.0.join("rucene-codecs"))
+            .into_iter()
+            .map(|(name, bytes)| (name, String::from_utf8(bytes).unwrap()))
+            .collect()
+    });
+    files[name]
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .map(|l| l.split('\t').map(str::to_string).collect())
+        .collect()
+}
+
+/// `lucene-core` and `lucene-codecs` 10.6.1.
+fn classpath() -> String {
+    ["lucene-core", "lucene-codecs"]
+        .map(|artifact| {
+            jvm_fixture::jar(jvm_fixture::LUCENE_10_6_1, artifact)
+                .display()
+                .to_string()
+        })
+        .join(":")
+}
+
 /// `oracle::java_files` of `simpletext_files.tsv`.
 fn java_files(case: &str) -> BTreeMap<String, Vec<u8>> {
-    oracle::java_files("simpletext", case)
+    let files: BTreeMap<String, Vec<u8>> = rows("simpletext_files.tsv")
+        .into_iter()
+        .filter(|row| row[0] == case)
+        .map(|row| {
+            let bytes = unescape(&row[4]);
+            assert_eq!(bytes.len().to_string(), row[2], "{case} {}", row[1]);
+            (row[1].clone(), bytes)
+        })
+        .collect();
+    assert!(!files.is_empty(), "no rows for {case}");
+    files
 }
 
 /// `oracle::java_reads` of `simpletext_reads.tsv`.
 fn java_reads(case: &str) -> Vec<String> {
-    oracle::java_reads("simpletext", case)
+    rows("simpletext_reads.tsv")
+        .into_iter()
+        .filter(|row| row[0] == case)
+        .map(|row| String::from_utf8(unescape(&row[1])).unwrap())
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -604,11 +666,7 @@ fn lucene_reads_what_rucene_writes() {
         "../randomizedtesting/tests/fixtures/oracle/src/org/apache/lucene/codecs/simpletext/\
          SimpleTextReadOracle.java",
     );
-    let classpath = format!(
-        "{}:{}",
-        lucene_jar("lucene-core").display(),
-        lucene_jar("lucene-codecs").display()
-    );
+    let classpath = classpath();
     for case in ["nocfs", "cfs", "edge"] {
         let rust_dir = TempDir::new(&format!("simpletext-forjava-{case}"));
         write_case(case, &rust_dir.0);
@@ -700,6 +758,17 @@ fn corrupted_files_raise_lucenes_errors() {
             Ok(_) => ("none".to_string(), "-".to_string()),
             Err(e) => {
                 let class = match &e {
+                    __lerr
+                        if matches!(
+                            &__lerr.kind,
+                            rucene::error::LuceneErrorKind::CorruptIndex {
+                                segment_name: Some(_),
+                                ..
+                            }
+                        ) =>
+                    {
+                        "org.apache.lucene.index.CorruptSegmentInfoException".to_string()
+                    }
                     __lerr
                         if matches!(
                             &__lerr.kind,

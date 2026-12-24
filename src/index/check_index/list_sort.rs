@@ -440,3 +440,124 @@ impl<T: Copy, C: FnMut(T, T) -> Ordering> RunMerger<'_, T, C> {
 fn inconsistent_comparator() -> LuceneError {
     LuceneError::illegal_argument("Comparison method violates its general contract!".to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::census_gap_tests::run_index_oracle;
+
+    /// The comparator `RuceneFixIndexOracle.compare` defines, with the digest
+    /// of the pairs it is asked about.
+    struct Probe<'a> {
+        mode: i32,
+        values: &'a [i64],
+        comparisons: i32,
+        digest: i64,
+    }
+
+    impl Probe<'_> {
+        fn compare(&mut self, a: i32, b: i32) -> Ordering {
+            self.comparisons += 1;
+            self.digest = self
+                .digest
+                .wrapping_mul(1_000_003)
+                .wrapping_add(i64::from(a))
+                .wrapping_mul(1_000_003)
+                .wrapping_add(i64::from(b));
+            if self.mode < 0 {
+                return ((a * 7 + b * 13) % 5 - 2).cmp(&0);
+            }
+            if self.mode > 0 && (a * 31 + b * 17) % self.mode == 0 {
+                return Ordering::Equal;
+            }
+            self.values[a as usize].cmp(&self.values[b as usize])
+        }
+    }
+
+    /// Lists of random, sorted, reversed, nearly equal and run-shaped values.
+    fn values(shape: usize, len: usize) -> Vec<i64> {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ ((shape as u64) << 32) ^ len as u64;
+        let mut next = |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % bound) as i64
+        };
+        (0..len as i64)
+            .map(|i| match shape {
+                0 => next(1_000_000),
+                1 => i,
+                2 => -i,
+                3 => next(4),
+                // Runs of 100 that interleave, so that merges gallop.
+                _ => i % 100 * 10 + i / 100 % 7 + next(2),
+            })
+            .collect()
+    }
+
+    /// `java.util.List.sort` of the JDK that runs the oracle asks its
+    /// comparator about the same pairs in the same sequence, leaves the same
+    /// order and reports an inconsistent comparator in the same cases: for
+    /// every size up to 200 and four above 1,000, with a consistent
+    /// comparator, with two that answer `0` for some pairs, as `CheckIndex`'s
+    /// does for a segment whose size it cannot read, and with one that is no
+    /// order at all.
+    #[test]
+    fn sorts_with_the_comparisons_of_java_util_list_sort() {
+        let sizes = (0..=200).chain([1024, 1500, 2777, 5000]);
+        let mut cases = Vec::new();
+        for (n, len) in sizes.enumerate() {
+            for mode in [0i32, 3, 11, -1] {
+                for shape in 0..5 {
+                    // Every shape for the long lists, one in turn for the others.
+                    if len > 200 || (n + mode.unsigned_abs() as usize) % 5 == shape {
+                        cases.push((mode, values(shape, len)));
+                    }
+                }
+            }
+        }
+        let input: String = cases
+            .iter()
+            .map(|(mode, values)| {
+                let texts: Vec<String> = values.iter().map(i64::to_string).collect();
+                format!("{mode} {}\n", texts.join(","))
+            })
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sort.txt");
+        std::fs::write(&file, input).unwrap();
+        let expected = run_index_oracle(&["sort", file.to_str().unwrap()]);
+        assert_eq!(expected.len(), cases.len());
+
+        let mut contract_errors = 0;
+        for ((mode, values), expected) in cases.iter().zip(&expected) {
+            let mut list: Vec<i32> = (0..values.len() as i32).collect();
+            let mut probe = Probe {
+                mode: *mode,
+                values,
+                comparisons: 0,
+                digest: 0,
+            };
+            let outcome = match list_sort(&mut list, |a, b| probe.compare(a, b)) {
+                Ok(()) => format!("{list:?}").replace(' ', ""),
+                Err(error) => {
+                    contract_errors += 1;
+                    let text = error.to_string();
+                    assert_eq!(
+                        text,
+                        "illegal argument: Comparison method violates its \
+                         general contract!"
+                    );
+                    text.split_once(": ").unwrap().1.to_string()
+                }
+            };
+            assert_eq!(
+                &format!("{} {} {outcome}", probe.comparisons, probe.digest),
+                expected,
+                "mode {mode}, {} values",
+                values.len()
+            );
+        }
+        assert!(contract_errors > 0, "no input raised the contract error");
+    }
+}

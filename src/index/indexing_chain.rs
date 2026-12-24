@@ -6589,9 +6589,15 @@ mod tests {
     #[test]
     fn indexing_chain_child_resources_are_its_three_consumers() {
         let unbound = DefaultIndexingChain::new(config());
-        assert!(
-            unbound.child_resources().is_empty(),
-            "before a segment is bound there is no consumer to report"
+        let children = unbound.child_resources();
+        assert_eq!(
+            children
+                .iter()
+                .map(|c| c.ram_bytes_used())
+                .collect::<Vec<_>>(),
+            [0, 0, 0],
+            "`List.of(storedFieldsConsumer.accountable, termVectorsWriter.accountable, \
+             vectorValuesConsumer.getAccountable())` holds `NULL_ACCOUNTABLE`s at first"
         );
 
         let (chain, _tracking, _info) = bound_chain(1);

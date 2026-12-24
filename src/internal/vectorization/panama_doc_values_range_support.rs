@@ -37,7 +37,56 @@ impl DocValuesRangeSupport for PanamaDocValuesRangeSupport {
         bit_set: &mut FixedBitSet,
         offset: i32,
     ) {
-        let vector_len = PanamaVectorConstants::long_lanes() as i32;
+        Self::range(
+            PanamaVectorConstants::long_lanes() as i32,
+            values,
+            from_doc,
+            to_doc,
+            min_value,
+            max_value,
+            bit_set,
+            offset,
+        );
+    }
+
+    fn sorted_numeric_range_into_bit_set(
+        &self,
+        values: &dyn LongValues,
+        from_doc: i32,
+        to_doc: i32,
+        cardinality: i32,
+        min_value: i64,
+        max_value: i64,
+        bit_set: &mut FixedBitSet,
+        offset: i32,
+    ) {
+        Self::sorted_numeric_range(
+            PanamaVectorConstants::long_lanes() as i32,
+            values,
+            from_doc,
+            to_doc,
+            cardinality,
+            min_value,
+            max_value,
+            bit_set,
+            offset,
+        );
+    }
+}
+
+impl PanamaDocValuesRangeSupport {
+    /// `rangeIntoBitSet` over vectors of `vector_len` lanes.
+    #[allow(clippy::too_many_arguments)]
+    fn range(
+        vector_len: i32,
+        values: &dyn LongValues,
+        from_doc: i32,
+        to_doc: i32,
+        min_value: i64,
+        max_value: i64,
+        bit_set: &mut FixedBitSet,
+        offset: i32,
+    ) {
         // VectorSpecies.loopBound(length) is `length & -lanes`.
         let loop_bound = from_doc + ((to_doc - from_doc) & -vector_len);
 
@@ -68,8 +117,10 @@ impl DocValuesRangeSupport for PanamaDocValuesRangeSupport {
         }
     }
 
-    fn sorted_numeric_range_into_bit_set(
-        &self,
+    /// `sortedNumericRangeIntoBitSet` over vectors of `vector_len` lanes.
+    #[allow(clippy::too_many_arguments)]
+    fn sorted_numeric_range(
+        vector_len: i32,
         values: &dyn LongValues,
         from_doc: i32,
         to_doc: i32,
@@ -83,7 +134,6 @@ impl DocValuesRangeSupport for PanamaDocValuesRangeSupport {
             cardinality > 0,
             "cardinality must be positive: {cardinality}"
         );
-        let vector_len = PanamaVectorConstants::long_lanes() as i32;
         let docs_per_vector = vector_len / cardinality;
         if docs_per_vector == 0 || vector_len % cardinality != 0 {
             sorted_numeric_scalar_range_into_bit_set(
@@ -147,4 +197,94 @@ fn collapse_to_doc_mask(value_mask: u64, cardinality: i32, docs_per_vector: i32)
         }
     }
     doc_mask
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::internal::vectorization::DefaultDocValuesRangeSupport;
+
+    struct Values(Vec<i64>);
+
+    impl LongValues for Values {
+        fn get(&self, index: i64) -> i64 {
+            self.0[index as usize]
+        }
+    }
+
+    /// #757: for every lane count [`PanamaVectorConstants::long_lanes`] can
+    /// return (vectors of 64 to 512 bits), both methods set the bits of the
+    /// default support.
+    #[test]
+    fn every_lane_count_sets_the_bits_of_the_default_support() {
+        let docs = 157;
+        let default = DefaultDocValuesRangeSupport::INSTANCE;
+        for lanes in [1, 2, 4, 8] {
+            for cardinality in [1i32, 2, 3, 4, 5, 8, 9] {
+                let mut values: Vec<i64> = (0..i64::from(docs * cardinality))
+                    .map(|i| (i * i * 31 + i * 7) % 61 - 30)
+                    .collect();
+                values
+                    .chunks_mut(cardinality as usize)
+                    .for_each(<[i64]>::sort_unstable);
+                let values = Values(values);
+                for (from, to, offset) in [(0, docs, 0), (3, docs, 2), (13, 14, 13), (5, 5, 0)] {
+                    for (min, max) in [(-3, 4), (100, 200), (i64::MIN, i64::MAX), (7, 6)] {
+                        let bits = || FixedBitSet::new(docs as usize);
+                        let (mut expected, mut actual) = (bits(), bits());
+                        default.sorted_numeric_range_into_bit_set(
+                            &values,
+                            from,
+                            to,
+                            cardinality,
+                            min,
+                            max,
+                            &mut expected,
+                            offset,
+                        );
+                        PanamaDocValuesRangeSupport::sorted_numeric_range(
+                            lanes,
+                            &values,
+                            from,
+                            to,
+                            cardinality,
+                            min,
+                            max,
+                            &mut actual,
+                            offset,
+                        );
+                        assert!(
+                            expected == actual,
+                            "{lanes} lanes, cardinality {cardinality}, {from}..{to}, {min}..={max}"
+                        );
+
+                        let (mut expected, mut actual) = (bits(), bits());
+                        default.range_into_bit_set(
+                            &values,
+                            from,
+                            to,
+                            min,
+                            max,
+                            &mut expected,
+                            offset,
+                        );
+                        PanamaDocValuesRangeSupport::range(
+                            lanes,
+                            &values,
+                            from,
+                            to,
+                            min,
+                            max,
+                            &mut actual,
+                            offset,
+                        );
+                        assert!(
+                            expected == actual,
+                            "{lanes} lanes, {from}..{to}, {min}..={max}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

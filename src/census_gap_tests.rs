@@ -226,6 +226,50 @@ pub(crate) fn run_oracle(jvm_args: &[&str], case_args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Runs one case of `RuceneFixIndexOracle` against `lucene-core-10.6.1.jar`
+/// and returns the lines it prints.
+pub(crate) fn run_index_oracle(args: &[&str]) -> Vec<String> {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/index/\
+         RuceneFixIndexOracle.java",
+    );
+    let output = jvm_fixture::launch(
+        std::process::Command::new("java")
+            .arg("--enable-native-access=ALL-UNNAMED")
+            .arg("-cp")
+            .arg(jvm_fixture::jar(jvm_fixture::LUCENE_10_6_1, "lucene-core"))
+            .arg(fixture)
+            .args(args),
+    )
+    .output()
+    .expect("a JDK is required to run the Lucene oracle");
+    assert!(
+        output.status.success(),
+        "RuceneFixIndexOracle {args:?} failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.lines().map(str::to_string).collect()
+}
+
+/// `text` with every identity hash (`@<hex>`), hidden-class address
+/// (`0x<hex>`) and thread number (`#<n>`) replaced by its mark alone: they
+/// differ from one JVM run to the next.
+pub(crate) fn without_identities(text: &str) -> String {
+    let mut out = String::new();
+    let mut masked = false;
+    let mut previous = ' ';
+    for c in text.chars() {
+        if masked && c.is_ascii_hexdigit() {
+            continue;
+        }
+        masked = matches!(c, '@' | '#') || (c == 'x' && previous == '0');
+        previous = c;
+        out.push(c);
+    }
+    out
+}
+
 /// `Throwable.toString()` of the Java exception `error` stands for, for the
 /// kinds the oracle cases compare.
 fn java_to_string(error: &LuceneError) -> String {
@@ -1253,7 +1297,18 @@ mod corrupt_files {
             let at = index_header_length("Lucene90SegmentInfo", "") + 12;
             bytes[at] = 2;
         });
-        assert_eq!(corrupt_message(&error), "Illegal boolean value 2");
+        // 10.6.1 names the segment and keeps the reader's exception as the
+        // cause (`SegmentInfos.java`, `CorruptSegmentInfoException`).
+        let LuceneErrorKind::CorruptIndex {
+            segment_name,
+            cause: Some(cause),
+            ..
+        } = &error.kind
+        else {
+            panic!("expected CorruptSegmentInfoException, got {error:?}");
+        };
+        assert_eq!(segment_name.as_deref(), Some("_0"));
+        assert_eq!(corrupt_message(cause), "Illegal boolean value 2");
     }
 
     /// G-109: `Lucene90PointsReader` (`Lucene90PointsReader.java:100-107`):

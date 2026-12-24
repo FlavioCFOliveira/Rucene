@@ -19,7 +19,8 @@ use super::column_batch_test_util::{
     ArrayDenseFloatVectorColumn, ArrayFloatVectorColumn, ArrayLongColumn, Ctx,
 };
 use crate::core_support::{
-    assert_array_equals, assert_array_equals_f32, assert_equals, assert_not_null, class, test, IAE,
+    assert_array_equals, assert_array_equals_f32, assert_equals, assert_not_null, class, random,
+    test, IAE,
 };
 
 /// `TestColumnBatchVectorColumn`.
@@ -75,6 +76,30 @@ pub fn class_def() -> Arc<Class> {
             ),
             test("testVectorWithDeletes", test_vector_with_deletes),
             test("testVectorForceMerge", test_vector_force_merge),
+            test(
+                "testFloatVectorValueValidation",
+                test_float_vector_value_validation,
+            ),
+            test(
+                "testByteVectorValueValidation",
+                test_byte_vector_value_validation,
+            ),
+        ],
+    )
+}
+
+/// The full messages of the vector value checks and the cases
+/// `TestColumnBatchVectorColumn` leaves out.
+pub fn regressions_def() -> Arc<Class> {
+    class(
+        "org.apache.lucene.document.column.TestRuceneColumnBatchVectorRegressions",
+        vec![
+            test("testFullMessages", test_vector_value_full_messages),
+            test("testNegativeZeroIsZero", test_negative_zero_is_zero),
+            test(
+                "testZeroVectorAcceptedWithEuclidean",
+                test_zero_vector_accepted_with_euclidean,
+            ),
         ],
     )
 }
@@ -494,5 +519,172 @@ fn test_vector_force_merge() -> Result<()> {
         count += 1;
     }
     assert_equals(&5, &count);
+    c.close(Some(r))
+}
+
+/// `expectThrows(IllegalArgumentException.class, () ->
+/// w.addBatch(simpleBatch(numDocs, column))).getMessage()`.
+fn add_batch_message(c: &Ctx, num_docs: i32, column: impl Into<AnyColumn>) -> String {
+    expect_throws(IAE, || {
+        c.add_batch(&simple_batch(num_docs, vec![column.into()]))
+    })
+    .message()
+    .unwrap_or_default()
+    .to_string()
+}
+
+/// `assertTrue(message, message.contains(part))`.
+fn assert_message_contains(message: &str, part: &str) {
+    Assert::assert_true_msg(message, message.contains(part));
+}
+
+/// Port of `testFloatVectorValueValidation`.
+fn test_float_vector_value_validation() -> Result<()> {
+    let c = Ctx::open()?;
+    let euclidean = euclid_float(2)?;
+    let cosine = float_vector_type(2, VectorSimilarityFunction::COSINE)?;
+
+    // non-finite, dense
+    let bad = if random().next_boolean() {
+        f32::NAN
+    } else {
+        f32::INFINITY
+    };
+    let dense_vectors = vec![vec![1f32, 2.0], vec![3f32, bad]];
+    let message = add_batch_message(
+        &c,
+        2,
+        ArrayDenseFloatVectorColumn::new("euc", ft(&euclidean), dense_vectors)?,
+    );
+    assert_message_contains(&message, "non-finite value at vector[1]");
+    assert_message_contains(&message, "at batch doc 1");
+
+    // non-finite, sparse
+    let sparse_vectors = vec![vec![1f32, 2.0], vec![f32::NEG_INFINITY, 4.0]];
+    let message = add_batch_message(
+        &c,
+        3,
+        ArrayFloatVectorColumn::new("euc", ft(&euclidean), vec![0, 2], sparse_vectors)?,
+    );
+    assert_message_contains(&message, "non-finite value at vector[0]");
+    assert_message_contains(&message, "at batch doc 2");
+
+    // zero vector with COSINE
+    let zero_vectors = vec![vec![1f32, 2.0], vec![0f32, 0.0]];
+    let message = add_batch_message(
+        &c,
+        2,
+        ArrayDenseFloatVectorColumn::new("cos", ft(&cosine), zero_vectors)?,
+    );
+    assert_message_contains(&message, "zero vector at batch doc 1");
+
+    c.w.rollback()?;
+    c.dir.close()
+}
+
+/// Port of `testByteVectorValueValidation`.
+fn test_byte_vector_value_validation() -> Result<()> {
+    let c = Ctx::open()?;
+    let cosine = byte_vector_type(2, VectorSimilarityFunction::COSINE)?;
+
+    // zero vector with COSINE
+    let zero_vectors = vec![vec![0u8, 0], vec![1u8, 2]];
+    let message = add_batch_message(
+        &c,
+        2,
+        ArrayDenseByteVectorColumn::new("cos", ft(&cosine), zero_vectors)?,
+    );
+    assert_message_contains(&message, "zero vector at batch doc 0");
+
+    c.w.rollback()?;
+    c.dir.close()
+}
+
+/// The full messages of `ColumnValidation.checkFloatVectorValue` and
+/// `checkByteVectorValue`, for `NaN`, both infinities and a zero vector of each
+/// encoding.
+fn test_vector_value_full_messages() -> Result<()> {
+    let c = Ctx::open()?;
+    let euclidean = euclid_float(2)?;
+    for (bad, text) in [
+        (f32::NAN, "NaN"),
+        (f32::INFINITY, "Infinity"),
+        (f32::NEG_INFINITY, "-Infinity"),
+    ] {
+        let message = add_batch_message(
+            &c,
+            2,
+            ArrayDenseFloatVectorColumn::new(
+                "euc",
+                ft(&euclidean),
+                vec![vec![1f32, 2.0], vec![3f32, bad]],
+            )?,
+        );
+        assert_equals(
+            &format!(
+                "VectorColumn \"euc\" has non-finite value at vector[1]={text} at batch doc 1"
+            ),
+            &message,
+        );
+    }
+    let zero = "VectorColumn \"cos\" has a zero vector at batch doc 1, which is not allowed with \
+                cosine similarity function"
+        .to_string();
+    let float_cosine = float_vector_type(2, VectorSimilarityFunction::COSINE)?;
+    let message = add_batch_message(
+        &c,
+        2,
+        ArrayDenseFloatVectorColumn::new(
+            "cos",
+            ft(&float_cosine),
+            vec![vec![1f32, 2.0], vec![0f32, 0.0]],
+        )?,
+    );
+    assert_equals(&zero, &message);
+    c.w.rollback()?;
+    c.dir.close()?;
+
+    // A writer of its own: the rejected batch may have registered "cos" as FLOAT32.
+    let c = Ctx::open()?;
+    let byte_cosine = byte_vector_type(2, VectorSimilarityFunction::COSINE)?;
+    let message = add_batch_message(
+        &c,
+        2,
+        ArrayDenseByteVectorColumn::new("cos", ft(&byte_cosine), vec![vec![1u8, 2], vec![0u8, 0]])?,
+    );
+    assert_equals(&zero, &message);
+    c.w.rollback()?;
+    c.dir.close()
+}
+
+/// `value == 0f` holds for `-0.0f`, so a vector of negative zeros is a zero
+/// vector.
+fn test_negative_zero_is_zero() -> Result<()> {
+    let c = Ctx::open()?;
+    let cosine = float_vector_type(2, VectorSimilarityFunction::COSINE)?;
+    let message = add_batch_message(
+        &c,
+        1,
+        ArrayDenseFloatVectorColumn::new("cos", ft(&cosine), vec![vec![-0.0f32, 0.0]])?,
+    );
+    assert_message_contains(&message, "zero vector at batch doc 0");
+    c.w.rollback()?;
+    c.dir.close()
+}
+
+/// A zero vector is only rejected with `COSINE`.
+fn test_zero_vector_accepted_with_euclidean() -> Result<()> {
+    let c = Ctx::open()?;
+    let float_type = euclid_float(2)?;
+    let byte_type = byte_vector_type(2, VectorSimilarityFunction::EUCLIDEAN)?;
+    c.add_batch(&simple_batch(
+        1,
+        vec![
+            ArrayDenseFloatVectorColumn::new("f", ft(&float_type), vec![vec![0f32, 0.0]])?.into(),
+            ArrayDenseByteVectorColumn::new("b", ft(&byte_type), vec![vec![0u8, 0]])?.into(),
+        ],
+    ))?;
+    let r = c.reader()?;
+    assert_equals(&1, &r.num_docs());
     c.close(Some(r))
 }

@@ -3740,6 +3740,49 @@ mod tests {
         assert_eq!(values.next_value().unwrap(), 300);
     }
 
+    /// `DocValues.unwrapSingleton` (`DocValues.java`, 10.6.1): the empty views
+    /// unwrap too, and an advanced view of either kind throws
+    /// `IllegalStateException`.
+    #[test]
+    fn empty_views_unwrap_and_advanced_ones_fail() {
+        let numeric =
+            DocValues::unwrap_singleton_numeric(Box::new(DocValues::empty_sorted_numeric()))
+                .unwrap()
+                .expect("a singleton");
+        assert_eq!((numeric.doc_id(), numeric.cost()), (-1, 0));
+        let sorted = DocValues::unwrap_singleton_sorted(Box::new(DocValues::empty_sorted_set()))
+            .unwrap()
+            .expect("a singleton");
+        assert_eq!(
+            (sorted.doc_id(), sorted.get_value_count().unwrap()),
+            (-1, 0)
+        );
+
+        let inner = Box::new(VecNumericDocValues::new(vec![(1, 100)]));
+        let mut numeric = DocValues::singleton_numeric(inner).unwrap();
+        numeric.next_doc().unwrap();
+        let error = DocValues::unwrap_singleton_numeric(Box::new(numeric))
+            .err()
+            .expect("an advanced view");
+        assert_eq!(
+            error.to_string(),
+            "illegal state: iterator has already been used: docID=1"
+        );
+        let inner = Box::new(VecSortedDocValues::new(
+            vec![b"x".to_vec()],
+            vec![-1, -1, 0],
+        ));
+        let mut sorted = DocValues::singleton_sorted(inner).unwrap();
+        sorted.next_doc().unwrap();
+        let error = DocValues::unwrap_singleton_sorted(Box::new(sorted))
+            .err()
+            .expect("an advanced view");
+        assert_eq!(
+            error.to_string(),
+            "illegal state: iterator has already been used: docID=2"
+        );
+    }
+
     #[test]
     fn singleton_sorted_wrapper() {
         let dict = vec![b"x".to_vec(), b"y".to_vec()];
