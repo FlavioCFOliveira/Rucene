@@ -152,7 +152,7 @@ fn visit_all(directory: &Arc<dyn Directory>, info: &SegmentInfo, docs: i32) {
 /// against is an abort.
 fn visit_all_unguarded(directory: &Arc<dyn Directory>, info: &SegmentInfo, docs: i32) {
     let reader = match codec().stored_fields_format().fields_reader(
-        &directory,
+        directory,
         info,
         &field_infos(),
         &*DEFAULT_IO_CONTEXT,

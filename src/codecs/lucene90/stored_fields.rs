@@ -5242,12 +5242,7 @@ mod tests {
         segment_info: &SegmentInfo,
     ) -> Box<dyn StoredFieldsReader> {
         merge_test_format()
-            .fields_reader(
-                &dir,
-                segment_info,
-                &make_field_infos(),
-                &*DEFAULT_IO_CONTEXT,
-            )
+            .fields_reader(dir, segment_info, &make_field_infos(), &*DEFAULT_IO_CONTEXT)
             .unwrap()
             .get_merge_instance()
             .unwrap()
