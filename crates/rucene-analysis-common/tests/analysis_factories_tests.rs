@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of `org.apache.lucene.analysis.core.TestFactories` of Lucene 10.5.0
+//! Port of `org.apache.lucene.analysis.core.TestFactories` of Lucene 10.6.1
 //! `lucene/analysis/common/src/test` (rmp #473), run as a suite by the
 //! ported runner: every factory of the registry (`TokenizerFactory`,
 //! `TokenFilterFactory` and `CharFilterFactory` `available*()`, the
@@ -47,7 +47,7 @@ use rucene::analysis::factories::{
     char_filter_lookup_class, token_filter_lookup_class, tokenizer_lookup_class,
     AnalysisFactoryClass, CharFilterFactory, TokenFilterFactory, TokenizerFactory,
 };
-use rucene::analysis::{Analyzer, TokenStream};
+use rucene::analysis::{Analyzer, StringCharReader, TokenStream};
 use rucene::error::Result;
 use rucene::util::atomic_ref_cell::AtomicRefCell;
 use rucene::util::extra::Version;
@@ -249,4 +249,57 @@ fn factories_class() -> Arc<Class> {
 #[test]
 fn test_factories() {
     run(factories_class);
+}
+
+/// `CaseFoldingFilterFactory` (rmp #745), which has no test class in Lucene:
+/// found by its SPI name, refuses every argument, has no default constructor,
+/// and folds in `create` and in `normalize`.
+fn the_case_folding_factory() -> Result<()> {
+    use rucene_analysis_common::analysis::core::case_folding_filter_factory::CaseFoldingFilterFactory;
+
+    support::ensure_spi();
+    const PACKAGE: &str = "org.apache.lucene.analysis.core";
+    assert_eq!(
+        token_filter_lookup_class("caseFolding")
+            .expect("registered")
+            .get_name(),
+        "org.apache.lucene.analysis.core.CaseFoldingFilterFactory"
+    );
+    assert_eq!(CaseFoldingFilterFactory::NAME, "caseFolding");
+    assert!(CaseFoldingFilterFactory::new_without_args().is_err());
+    assert_eq!(
+        support::iae_message(|| support::token_filter_factory(
+            PACKAGE,
+            "caseFolding",
+            &["bogusArg", "bogusValue"]
+        )),
+        "Unknown parameters: {bogusArg=bogusValue}"
+    );
+    let factory =
+        support::token_filter_factory(PACKAGE, "caseFolding", &[]).expect("no argument needed");
+    let input = || -> Box<dyn TokenStream> {
+        Box::new(
+            B::whitespace_mock_tokenizer(Box::new(StringCharReader::new("ABcΣσς ſµİ")))
+                .expect("a tokenizer"),
+        )
+    };
+    for mut stream in [
+        factory.create(input()).expect("create"),
+        factory.normalize(input()).expect("normalize"),
+    ] {
+        B::assert_token_stream_contents(&mut *stream, &["abcσσσ", "sμİ"])
+            .expect("the folded terms");
+    }
+    Ok(())
+}
+
+fn the_case_folding_factory_class() -> Arc<Class> {
+    btstc_class("rucene.CaseFoldingFactory")
+        .method(t("testCaseFoldingFactory", the_case_folding_factory))
+        .build()
+}
+
+#[test]
+fn test_the_case_folding_factory() {
+    run(the_case_folding_factory_class);
 }

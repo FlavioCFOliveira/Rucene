@@ -1,5 +1,6 @@
 //! Bidirectional index acceptance between Rucene and Apache Lucene Core
-//! 10.5.0 (rmp task #270).
+//! 10.6.1 (rmp task #270), and the reading of an index written by Lucene
+//! 10.5.0 (rmp task #694).
 //!
 //! The same fixed corpus and operations are written by both sides into two
 //! on-disk indexes: `R` by Rucene with its default codec, `L` by Lucene
@@ -25,12 +26,17 @@
 //!   with the other side's on its own index.
 //! * The file listing of the latest commit of both indexes is compared and
 //!   reported; it does not fail the test, as file bytes carry segment ids.
+//! * Every segment of `R` records the version 10.6.1.
+//! * An index Lucene 10.5.0 wrote from the same corpus is opened, checked and
+//!   queried by Rucene as Lucene 10.5.0 does. The other direction does not
+//!   exist: 10.5.0 refuses `segments_N` of version 11, which 10.6.1 writes.
 //! * Positive control: one flipped byte in a copy of `R` makes Lucene's
 //!   `CheckIndex` report the index as not clean.
 
 #[path = "../jvm_fixture/mod.rs"]
 mod jvm_fixture;
 
+use jvm_fixture::{LuceneVersion, LUCENE_10_5_0, LUCENE_10_6_1};
 use rucene::util::atomic_ref_cell::AtomicRefCell;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -56,8 +62,8 @@ use rucene::index::index_writer_config::{IndexWriterConfig, OpenMode};
 use rucene::index::merge_policy::TieredMergePolicy;
 use rucene::index::merge_scheduler::SerialMergeScheduler;
 use rucene::index::{
-    sub_index_from_leaves, IndexOptions, IndexReader, LeafReaderContext, StoredFields, Term,
-    VectorSimilarityFunction, POSTINGS_ENUM_ALL,
+    sub_index_from_leaves, IndexOptions, IndexReader, LeafReaderContext, SegmentInfos,
+    StoredFields, Term, VectorSimilarityFunction, POSTINGS_ENUM_ALL,
 };
 use rucene::search::{
     BooleanQueryBuilder, FieldDoc, IndexSearcher, KnnByteVectorQuery, KnnFloatVectorQuery,
@@ -65,7 +71,7 @@ use rucene::search::{
     SortValue, TermQuery, TopFieldCollectorManager, TotalHits, TotalHitsRelation, NO_MORE_DOCS,
 };
 use rucene::store::{Directory, FSDirectory};
-use rucene::util::{AttributeSource, ByteArrayPrintStream, BytesRef, PrintStream};
+use rucene::util::{AttributeSource, ByteArrayPrintStream, BytesRef, PrintStream, Version};
 
 // ---------------------------------------------------------------------------
 // Corpus: the formulas of IndexInteropFixture
@@ -913,7 +919,7 @@ fn rucene_check(path: &Path) -> CheckOutcome {
 
 /// Parses the output of `IndexInteropFixture check`.
 fn java_check(path: &Path) -> CheckOutcome {
-    let (ok, out, err) = run_java("check", path);
+    let (ok, out, err) = run_java(LUCENE_10_6_1, "check", path);
     let mut outcome = CheckOutcome {
         report: format!("{out}\n{}", java_errors(&err)),
         ..CheckOutcome::default()
@@ -943,12 +949,9 @@ fn java_check(path: &Path) -> CheckOutcome {
 // Java oracle
 // ---------------------------------------------------------------------------
 
-fn lucene_jar() -> PathBuf {
-    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
-}
-
-/// Runs `IndexInteropFixture <mode> <dir>`: `(success, stdout, stderr)`.
-fn run_java(mode: &str, dir: &Path) -> (bool, String, String) {
+/// Runs `IndexInteropFixture <mode> <dir>` on `lucene`: `(success, stdout,
+/// stderr)`.
+fn run_java(lucene: LuceneVersion, mode: &str, dir: &Path) -> (bool, String, String) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/rucene/codec/\
          IndexInteropFixture.java",
@@ -956,7 +959,7 @@ fn run_java(mode: &str, dir: &Path) -> (bool, String, String) {
     let output = jvm_fixture::launch(
         Command::new("java")
             .arg("-cp")
-            .arg(lucene_jar())
+            .arg(jvm_fixture::jar(lucene, "lucene-core"))
             .arg(fixture)
             .arg(mode)
             .arg(dir),
@@ -1173,7 +1176,7 @@ fn rucene_and_lucene_accept_each_others_indexes() {
 
     // Both sides write the corpus.
     write_corpus(&r);
-    let (ok, _, err) = run_java("write", &l);
+    let (ok, _, err) = run_java(LUCENE_10_6_1, "write", &l);
     assert!(ok, "Lucene failed to write the corpus:\n{err}");
 
     // Direction 1: Lucene's CheckIndex on the Rucene index.
@@ -1213,7 +1216,7 @@ fn rucene_and_lucene_accept_each_others_indexes() {
 
     // The query set, from both sides over both indexes.
     let mut java_query = |dir: &Path, name: &str| -> Option<String> {
-        let (ok, out, err) = run_java("query", dir);
+        let (ok, out, err) = run_java(LUCENE_10_6_1, "query", dir);
         if ok {
             Some(out)
         } else {
@@ -1330,10 +1333,17 @@ fn rucene_and_lucene_accept_each_others_indexes() {
     }
 
     // File listings: reported, never failed on.
-    let (ok_r, files_r, err_r) = run_java("files", &r);
-    let (ok_l, files_l, err_l) = run_java("files", &l);
+    let (ok_r, files_r, err_r) = run_java(LUCENE_10_6_1, "files", &r);
+    let (ok_l, files_l, err_l) = run_java(LUCENE_10_6_1, "files", &l);
     if ok_r && ok_l {
         for (name, listing) in [("R", &files_r), ("L", &files_l)] {
+            for line in listing.lines().filter(|l| l.starts_with("segment ")) {
+                if !line.ends_with(" version=10.6.1") {
+                    failures.push(format!(
+                        "files({name}): a segment does not record 10.6.1: {line}"
+                    ));
+                }
+            }
             let has_dv_gen = listing.lines().any(|l| {
                 l.split(' ')
                     .find_map(|t| t.strip_prefix("dvGen="))
@@ -1415,6 +1425,39 @@ fn rucene_and_lucene_accept_each_others_indexes() {
     );
 }
 
+/// Rucene opens an index whose segments record 10.5.0, finds it clean and
+/// answers the query set as Lucene 10.5.0, its writer, does.
+#[test]
+fn rucene_reads_an_index_of_lucene_10_5_0() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("index_interop");
+    let l = fresh_dir(&root, "lucene-10-5-0");
+    let (ok, _, err) = run_java(LUCENE_10_5_0, "write", &l);
+    assert!(ok, "Lucene 10.5.0 failed to write the corpus:\n{err}");
+    let (ok, expected, err) = run_java(LUCENE_10_5_0, "query", &l);
+    assert!(ok, "the query set failed:\n{}", java_errors(&err));
+    assert!(
+        expected.contains("  hit ") && expected.contains("  dv dv_num 777"),
+        "the oracle report is not the one of the corpus:\n{expected}"
+    );
+
+    let _ = register_codec("Lucene104", Lucene104Codec::new());
+    let dir: Arc<dyn Directory> = Arc::new(FSDirectory::open(&l).unwrap());
+    let infos = SegmentInfos::read_latest_commit(dir).unwrap();
+    assert_eq!(infos.commit_lucene_version(), Version::LUCENE_10_5_0);
+    let versions: Vec<Version> = infos.iter().map(|sci| sci.info.version()).collect();
+    assert!(versions.len() >= 2, "{versions:?}");
+    assert!(
+        versions.iter().all(|v| *v == Version::LUCENE_10_5_0),
+        "{versions:?}"
+    );
+
+    let check = rucene_check(&l);
+    assert!(check.completed && check.clean, "{}", check.report);
+    if let Some(d) = diff("Lucene 10.5.0", &expected, "Rucene", &query_report(&l)) {
+        panic!("{d}");
+    }
+}
+
 /// `IndexWriter.forceMergeDeletes()` under `TieredMergePolicy` selects the
 /// merges Lucene selects (`TieredMergePolicy.java:964-1018`). Only the five
 /// segments with deletions are eligible; `findForcedDeletesMerges` bounds each
@@ -1428,13 +1471,13 @@ fn force_merge_deletes_selects_the_merges_lucene_selects() {
     let r = fresh_dir(&root, "forced-deletes-rucene");
     let l = fresh_dir(&root, "forced-deletes-lucene");
 
-    let (ok, java_listing, err) = run_java("forced-deletes", &l);
+    let (ok, java_listing, err) = run_java(LUCENE_10_6_1, "forced-deletes", &l);
     assert!(
         ok,
         "Lucene failed to write the forced-deletes corpus:\n{err}"
     );
     write_forced_deletes(&r);
-    let (ok, rucene_listing, err) = run_java("files", &r);
+    let (ok, rucene_listing, err) = run_java(LUCENE_10_6_1, "files", &r);
     assert!(
         ok,
         "Lucene cannot list the Rucene commit:\n{}",

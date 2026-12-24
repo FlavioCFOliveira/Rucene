@@ -561,3 +561,49 @@ fn store_and_analysis_contracts_match_lucene() {
             .expect("file len"),
     );
 }
+
+/// `ByteBuffersDataOutput.writeString` (Lucene 10.6.0) takes a fast path up to
+/// `UnicodeUtil.MAX_CHARS_FOR_1_BYTE_VINT` characters that fit in the current
+/// block. The bytes are those of `DataOutput.writeString` (the length as a
+/// VInt, then UTF-8) on both sides of that limit, 42 and 43 bytes, on both
+/// sides of the one-byte length, 127 and 128, and at every distance from the
+/// end of a block.
+#[test]
+fn write_string_lays_down_the_same_bytes_at_its_limits_and_at_a_block_end() {
+    assert_eq!(rucene::util::unicode_util::MAX_CHARS_FOR_1_BYTE_VINT, 42);
+    let block = ByteBuffersDataOutput::new_resettable_instance().block_size();
+    let mut crossed = 0;
+    for len in [0, 1, 41, 42, 43, 44, 126, 127, 128, 129, 300] {
+        // one byte per character, and three
+        for text in [
+            "a".repeat(len),
+            "\u{4e2d}".repeat(len / 3) + &"b".repeat(len % 3),
+        ] {
+            assert_eq!(text.len(), len);
+            for start in (block - len - 4)..=(block + 1) {
+                let mut out = ByteBuffersDataOutput::new_resettable_instance();
+                let mut expected = vec![7u8; start];
+                out.write_bytes(&expected, 0, start).expect("write_bytes");
+                out.write_string(&text).expect("write_string");
+                out.write_byte(9).expect("write_byte");
+                if len < 128 {
+                    expected.push(len as u8);
+                } else {
+                    expected.extend([(len & 0x7F) as u8 | 0x80, (len >> 7) as u8]);
+                }
+                expected.extend_from_slice(text.as_bytes());
+                expected.push(9);
+                assert_eq!(
+                    out.to_array_copy().expect("the bytes"),
+                    expected,
+                    "{len} bytes at {start}"
+                );
+                let mut input = out.to_data_input().expect("an input");
+                input.skip_bytes(start as i64).expect("skip_bytes");
+                assert_eq!(input.read_string().expect("read_string"), text);
+                crossed += usize::from(start < block && start + 1 + len > block);
+            }
+        }
+    }
+    assert!(crossed > 1000, "{crossed} strings cross a block end");
+}

@@ -68,8 +68,9 @@ use std::fmt::Display;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use analysis_oracle::jvm_fixture::LUCENE_10_6_1;
 use analysis_oracle::{
     corpus, escape_str, escape_units, java_errors, run_java_file, Chain, Oracle, Spec,
 };
@@ -93,11 +94,15 @@ use rucene_analysis_common::analysis::compound::hyphenation::pattern_consumer::{
 };
 use rucene_analysis_common::analysis::compound::hyphenation::pattern_parser::PatternParser;
 use rucene_analysis_common::analysis::hunspell::dictionary::{Dictionary, DictionarySubclass};
+use rucene_analysis_common::analysis::hunspell::fragment_checker::everything_possible;
 use rucene_analysis_common::analysis::hunspell::hunspell::{no_check_canceled, Hunspell};
 use rucene_analysis_common::analysis::hunspell::sorting_strategy::SortingStrategy;
 use rucene_analysis_common::analysis::hunspell::stemmer::Stemmer;
 use rucene_analysis_common::analysis::hunspell::suggester::Suggester;
+use rucene_analysis_common::analysis::hunspell::suggestible_entry_cache::SuggestibleEntryCache;
+use rucene_analysis_common::analysis::hunspell::suggestion::Suggestion;
 use rucene_analysis_common::analysis::hunspell::timeout_policy::TimeoutPolicy;
+use rucene_analysis_common::analysis::hunspell::word_case::WordCase;
 use rucene_analysis_common::analysis::morph::binary_dictionary::{
     BinaryDictionary, BinaryDictionarySubclass,
 };
@@ -144,9 +149,10 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// The jar of `artifact` in the default oracle version.
+/// The jar of `artifact` in Lucene 10.6.1, for the oracles compiled against
+/// it.
 fn lucene_jar(artifact: &str) -> PathBuf {
-    analysis_oracle::jvm_fixture::jar(analysis_oracle::jvm_fixture::DEFAULT_LUCENE, artifact)
+    analysis_oracle::jvm_fixture::jar(LUCENE_10_6_1, artifact)
 }
 
 /// The fixture directory of the Java oracles.
@@ -386,8 +392,86 @@ fn safe<T>(r: Result<T>, show: impl FnOnce(T) -> String) -> String {
     }
 }
 
-/// Rucene's lines for one `dict` record and the words the Java dump lists.
-fn hunspell_rust_section(header: &str, words: &[(String, String)], out: &mut Vec<String>) {
+/// `escape(s)` of the lines whose fields are split at spaces.
+fn field(units: &[u16]) -> String {
+    escape_units(units).replace(' ', "\\u0020")
+}
+
+/// `HunspellOracle.clean`.
+fn clean(dictionary: &Dictionary, word: &[u16]) -> String {
+    let mut cleaned = Vec::new();
+    dictionary
+        .clean_input(word, &mut cleaned)
+        .expect("the ICONV table applies");
+    format!(
+        "{} {}",
+        dictionary.needs_input_cleaning(word),
+        field(&cleaned)
+    )
+}
+
+/// A `WordCase` constant's Java name.
+fn case_name(word_case: WordCase) -> String {
+    format!("{word_case:?}").to_uppercase()
+}
+
+/// `HunspellOracle.custom`.
+fn hunspell_custom(dictionary: &Arc<Dictionary>, out: &mut Vec<String>) {
+    for w in ["apac", "Apac", "APAC", "aPac", "qqzx", "QQZX", "Foo-apac"] {
+        for variant in ["plain", "cache", "checker", "rep"] {
+            let seen = Arc::new(Mutex::new(String::new()));
+            let log = Arc::clone(&seen);
+            let custom = move |speller: &Hunspell,
+                               cache: Option<&SuggestibleEntryCache>,
+                               lower: &[u16],
+                               word_case: WordCase,
+                               suggestions: &[Suggestion]|
+                  -> Result<Vec<Vec<u16>>> {
+                let raw: Vec<String> = suggestions.iter().map(ToString::to_string).collect();
+                let results: Vec<String> = suggestions
+                    .iter()
+                    .flat_map(|s| s.get_result())
+                    .map(|r| to_rust_string(r))
+                    .collect();
+                log.lock().unwrap().push_str(&format!(
+                    "{} {} {} {} {} {} ",
+                    escape_units(lower),
+                    case_name(word_case),
+                    cache.is_some(),
+                    speller.spell("lucene")?,
+                    list(&raw),
+                    list(&results),
+                ));
+                Ok(["lucene", "zzqq", "lucene"]
+                    .iter()
+                    .map(|s| s.encode_utf16().collect())
+                    .collect())
+            };
+            let s =
+                Suggester::new(Arc::clone(dictionary)).with_dictionary_suggester(Arc::new(custom));
+            let suggester = match variant {
+                "cache" => s.with_suggestible_entry_cache(),
+                "checker" => s.with_fragment_checker(everything_possible()),
+                "rep" => s.proceed_past_rep(),
+                _ => s,
+            };
+            let result = safe(suggester.suggest_no_timeout(w, no_check_canceled()), |v| {
+                list(&v)
+            });
+            let seen = seen.lock().unwrap();
+            out.push(format!("custom {w} {variant} {seen}-> {result}"));
+        }
+    }
+}
+
+/// Rucene's lines for one `dict` record, the words the Java dump lists and
+/// the words of its `clean` lines.
+fn hunspell_rust_section(
+    header: &str,
+    words: &[(String, String)],
+    clean_words: &[Vec<u16>],
+    out: &mut Vec<String>,
+) {
     out.push(header.to_string());
     let p: Vec<&str> = header["dict ".len()..].split('\t').collect();
     let (aff, dic, mode) = (Path::new(p[1]), Path::new(p[2]), p[3]);
@@ -408,13 +492,15 @@ fn hunspell_rust_section(header: &str, words: &[(String, String)], out: &mut Vec
     let dictionary = Arc::new(dictionary);
     out.push(format!("charset {}", dictionary.decoder.charset().name()));
     let stemmer = Stemmer::new(Arc::clone(&dictionary));
-    let stemmer_ic = Stemmer::new(Arc::new(ignore_case));
+    let ignore_case = Arc::new(ignore_case);
+    let stemmer_ic = Stemmer::new(Arc::clone(&ignore_case));
     let hunspell = Hunspell::with_policy(
         Arc::clone(&dictionary),
         TimeoutPolicy::NoTimeout,
         no_check_canceled(),
     );
     let suggester = Suggester::new(Arc::clone(&dictionary));
+    let cached = suggester.with_suggestible_entry_cache();
     for (flags, word) in words {
         let units: Vec<u16> = word.encode_utf16().collect();
         out.push(format!("w {flags} {}", escape_str(word)));
@@ -438,13 +524,15 @@ fn hunspell_rust_section(header: &str, words: &[(String, String)], out: &mut Vec
             safe(hunspell.analyze_simple_word(word), |v| list(&v))
         ));
         if flags.contains('S') {
-            out.push(format!(
-                " sug {}",
-                safe(
-                    suggester.suggest_no_timeout(word, no_check_canceled()),
-                    |v| list(&v)
-                )
-            ));
+            for (name, suggester) in [("sug", &suggester), ("sugCache", &cached)] {
+                out.push(format!(
+                    " {name} {}",
+                    safe(
+                        suggester.suggest_no_timeout(word, no_check_canceled()),
+                        |v| list(&v)
+                    )
+                ));
+            }
         }
         if flags.contains('F') {
             out.push(format!(
@@ -464,6 +552,34 @@ fn hunspell_rust_section(header: &str, words: &[(String, String)], out: &mut Vec
                 })
             ));
         }
+    }
+    if p[0] == "simple" {
+        hunspell_custom(&dictionary, out);
+    }
+    SuggestibleEntryCache::build_cache(&dictionary.words, &no_check_canceled())
+        .and_then(|cache| {
+            cache.process_suggestible_words(1, i32::MAX, &mut |e| {
+                let mut lower = Vec::new();
+                e.lower_case_root().append_to(&mut lower);
+                let forms: Vec<String> = e.forms().iter().map(ToString::to_string).collect();
+                out.push(format!(
+                    "entry {} {} {} {}",
+                    field(e.root()),
+                    field(&lower),
+                    e.has_title_case(),
+                    forms.join(",")
+                ));
+                Ok(())
+            })
+        })
+        .expect("the cache of the entries");
+    for w in clean_words {
+        out.push(format!(
+            "clean {} {} {}",
+            field(w),
+            clean(&dictionary, w),
+            clean(&ignore_case, w)
+        ));
     }
 }
 
@@ -490,15 +606,29 @@ fn hunspell_api_oracle() {
     let mut rust = Vec::new();
     let mut header: Option<String> = None;
     let mut words: Vec<(String, String)> = Vec::new();
+    let mut clean_words: Vec<Vec<u16>> = Vec::new();
     let mut dicts = 0;
     let mut checked = 0;
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for line in java.lines() {
-        if line.starts_with("dict ") {
+        let kind = line.trim_start().split(' ').next().expect("a field");
+        *counts.entry(kind).or_default() += 1;
+        if let Some(rest) = line.strip_prefix("case ") {
+            let (word, _) = rest.rsplit_once(' ').expect("case <word> <case>");
+            rust.push(format!(
+                "case {word} {}",
+                case_name(WordCase::case_of(&unescape(word)))
+            ));
+        } else if let Some(rest) = line.strip_prefix("clean ") {
+            // the empty word is the empty field
+            clean_words.push(unescape(rest.split(' ').next().expect("a word")));
+        } else if line.starts_with("dict ") {
             if let Some(h) = header.take() {
-                hunspell_rust_section(&h, &words, &mut rust);
+                hunspell_rust_section(&h, &words, &clean_words, &mut rust);
             }
             header = Some(line.to_string());
             words.clear();
+            clean_words.clear();
             dicts += 1;
         } else if let Some(rest) = line.strip_prefix("w ") {
             let (flags, word) = rest.split_once(' ').expect("w <flags> <word>");
@@ -510,7 +640,7 @@ fn hunspell_api_oracle() {
         }
     }
     if let Some(h) = header.take() {
-        hunspell_rust_section(&h, &words, &mut rust);
+        hunspell_rust_section(&h, &words, &clean_words, &mut rust);
     }
     let mut rust = rust.join("\n");
     rust.push('\n');
@@ -519,6 +649,17 @@ fn hunspell_api_oracle() {
         dicts > 100 && checked > 4000,
         "the oracle checked too little"
     );
+    println!("lines by kind: {counts:?}");
+    for (kind, least) in [
+        ("case", 13 + 13 * 13 + 13 * 13 * 13),
+        ("sugCache", 100),
+        ("custom", 28),
+        ("entry", 700),
+        ("clean", 400),
+    ] {
+        let n = counts.get(kind).copied().unwrap_or(0);
+        assert!(n >= least, "{n} `{kind}` lines");
+    }
     compare("hunspell", &java, &rust);
 }
 
@@ -617,6 +758,8 @@ fn token_stream_oracle() {
     let mut c = corpus::standard(0x5EED_7005, 120);
     c.extend(texts.iter().map(|s| s.encode_utf16().collect::<Vec<u16>>()));
     let mut oracle = Oracle::new(c);
+    // #749: the subword type is new in 10.6
+    oracle.lucene(LUCENE_10_6_1);
 
     // hunspellStem
     for d in STEM_DICTIONARIES {
@@ -804,6 +947,34 @@ fn token_stream_oracle() {
                         .filter("hyphenationCompoundWord", &p),
                 ));
             }
+        }
+    }
+
+    // both compound filters over tokens whose type is not `word`: the
+    // compound keeps its type, its subwords are `subword` (#749)
+    for dict in [
+        "compoundDictionary.txt",
+        "da_compoundDictionary.txt",
+        "compoundDictionary_lucene8183.txt",
+    ] {
+        for tokenizer in ["standard", "uax29UrlEmail"] {
+            oracle.spec(Spec::factories(
+                &format!("dcw-{dict}-{tokenizer}"),
+                Chain::new()
+                    .config_dir(&cdir)
+                    .tokenizer(tokenizer, &[])
+                    .filter("dictionaryCompoundWord", &[("dictionary", dict)]),
+            ));
+            oracle.spec(Spec::factories(
+                &format!("hcw-{dict}-{tokenizer}"),
+                Chain::new()
+                    .config_dir(&cdir)
+                    .tokenizer(tokenizer, &[])
+                    .filter(
+                        "hyphenationCompoundWord",
+                        &[("hyphenator", "da_UTF8.xml"), ("dictionary", dict)],
+                    ),
+            ));
         }
     }
 

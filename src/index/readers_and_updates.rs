@@ -4379,8 +4379,8 @@ mod tests {
         let codec: Arc<dyn crate::codecs::Codec> = Arc::new(Lucene104Codec::new());
         let info = crate::index::SegmentInfo::new(
             Arc::clone(dir),
-            Version::LUCENE_10_5_0,
-            Some(Version::LUCENE_10_5_0),
+            Version::LATEST,
+            Some(Version::LATEST),
             name.to_string(),
             max_doc,
             false,
@@ -4776,8 +4776,8 @@ mod tests {
             let codec: Arc<dyn crate::codecs::Codec> = Arc::new(Lucene104Codec::new());
             let si = crate::index::SegmentInfo::new(
                 dir2,
-                Version::LUCENE_10_5_0,
-                Some(Version::LUCENE_10_5_0),
+                Version::LATEST,
+                Some(Version::LATEST),
                 "_0".to_string(),
                 100,
                 false,
@@ -5149,9 +5149,9 @@ mod tests {
     fn readers_and_updates_ref_count_assertions_name_the_segment() {
         let rld = ReadersAndUpdates::new(10, make_sci("_2", 3), None, live_config());
         rld.dec_ref();
-        assert_eq!(panic_message(|| rld.inc_ref()), "seg=_2(10.5.0):C3");
+        assert_eq!(panic_message(|| rld.inc_ref()), "seg=_2(10.6.1):C3");
         rld.dec_ref();
-        assert_eq!(panic_message(|| rld.dec_ref()), "seg=_2(10.5.0):C3");
+        assert_eq!(panic_message(|| rld.dec_ref()), "seg=_2(10.6.1):C3");
     }
 
     /// `PendingSoftDeletes.delete` fetches its mutable bits before it asks

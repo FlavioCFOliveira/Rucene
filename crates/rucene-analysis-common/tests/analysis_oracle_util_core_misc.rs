@@ -19,8 +19,9 @@
 //! #448), `analysis.core` (#449) and `analysis.miscellaneous` (#450,
 //! #451): every analyzer, tokenizer, filter and factory of each task, with
 //! representative parameterisations of each factory's documented
-//! parameters, analyses the same corpus on Lucene 10.5.0 and Rucene through
-//! the harness of #446 ([`analysis_oracle`]), and every token attribute is
+//! parameters, analyses the same corpus on Lucene 10.5.0 (10.6.1 for the
+//! case folding of rmp #745, which 10.5.0 has not) and Rucene through the
+//! harness of #446 ([`analysis_oracle`]), and every token attribute is
 //! compared. The corpus is the harness's standard one (its fixed edge cases
 //! and seeded random inputs) plus inputs that reach each task's filters
 //! (dates, `|` frequencies, hyphenated line ends, Scandinavian spellings,
@@ -40,9 +41,13 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use analysis_oracle::{corpus, Arg, Chain, Oracle, Spec};
+use analysis_oracle::jvm_fixture::LUCENE_10_6_1;
+use analysis_oracle::{corpus, fixture, java_errors, run_java_file_on, Arg, Chain, Oracle, Spec};
+use randomizedtesting::jdk::random::{JdkRandom, Random};
+use rucene::analysis::character_utils::{simple_case_fold, to_lower_case};
 use rucene::analysis::{Analyzer, CharArraySet};
 use rucene::util::java_collections::JavaHashMap;
+use rucene::util::unicode_util::UnicodeUtil;
 use rucene_analysis_common::analysis::core::keyword_analyzer::KeywordAnalyzer;
 use rucene_analysis_common::analysis::core::simple_analyzer::SimpleAnalyzer;
 use rucene_analysis_common::analysis::core::stop_analyzer::StopAnalyzer;
@@ -282,6 +287,140 @@ fn oracle_448_util() {
                 .filter("lowercase", &[]),
         ));
     assert_oracle(&o);
+}
+
+/// The strings of #745: words of several scripts with their case variants,
+/// characters outside the Basic Multilingual Plane, and `count` random ones
+/// of 0 to 20 units: ASCII, letters below U+2000, pairs of the cased
+/// supplementary blocks, and lone surrogates when `lone`.
+fn case_strings(seed: i64, count: usize, lone: bool) -> Vec<Vec<u16>> {
+    let mut out: Vec<Vec<u16>> = [
+        "",
+        "ABcΣσς ΌΣΟΣ ὈΔΥΣΣΕΎΣ",
+        "µ Μ μ ſ S s K \u{212a} Å \u{212b} Ω \u{2126}",
+        "İstanbul ISPARTA ısparta Straße STRAẞE ß ẞ",
+        "Ǆ ǅ ǆ Ǉ ǈ ǉ ǲ ﬀ ﬆ ᾳ ᾼ ΐ Ӏ ӏ Ꙋ ꙋ ᲀ ᲈ",
+        "Ꭰ ꭰ Ᏸ ᏸ Ა ა ჰ Ⴀ ⴀ",
+        "𐐀𐐨 𞤀𞤢 𑢠𑣀 𖹀𖹠 𐲀𐳀",
+        "ПРИВЕТ Привет МИР Ёлка ЩЁ",
+    ]
+    .iter()
+    .map(|s| s.encode_utf16().collect())
+    .collect();
+    let random = JdkRandom::new(seed);
+    let kinds = if lone { 5 } else { 4 };
+    for _ in 0..count {
+        let mut s = Vec::new();
+        for _ in 0..random.next_int_bound(21) {
+            match random.next_int_bound(kinds) {
+                0 => s.push(0x20 + random.next_int_bound(0x5F) as u16),
+                1 | 2 => s.push(0x20 + random.next_int_bound(0x1FE0) as u16),
+                3 => {
+                    let base = [0x10400, 0x104B0, 0x10C80, 0x118A0, 0x16E40, 0x1E900]
+                        [random.next_int_bound(6) as usize];
+                    let c = char::from_u32(base + random.next_int_bound(0x80) as u32)
+                        .expect("a scalar value");
+                    s.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+                }
+                _ => s.push(0xD800 + random.next_int_bound(0x800) as u16),
+            }
+        }
+        out.push(s);
+    }
+    out
+}
+
+/// rmp #745: `CaseFoldingFilter` through its factory, over mixed scripts, the
+/// empty term (the keyword tokenizer) and characters outside the Basic
+/// Multilingual Plane.
+#[test]
+fn oracle_745_case_folding_filter() {
+    let dir = config_dir("745");
+    let mut c = task_corpus();
+    c.extend(case_strings(0x0745, 500, false));
+    let mut o = Oracle::new(c);
+    o.lucene(LUCENE_10_6_1);
+    o.spec(ws("case-folding", &dir, &[("caseFolding", &[])]))
+        .spec(kw("case-folding-keyword", &dir, &[("caseFolding", &[])]))
+        .spec(ws(
+            "case-folding-after-upper",
+            &dir,
+            &[("uppercase", &[]), ("caseFolding", &[])],
+        ))
+        .spec(Spec::custom(
+            "custom-standard-case-folding",
+            Chain::new()
+                .tokenizer("standard", &[])
+                .filter("caseFolding", &[]),
+        ));
+    assert_oracle(&o);
+}
+
+/// rmp #745: `UnicodeUtil.foldCase` and `CharacterUtils.toLowerCase` on every
+/// code point, and `toLowerCase` and `simpleCaseFold` on strings with paired
+/// and lone surrogates, equal Lucene's.
+#[test]
+fn oracle_745_folding_and_lower_casing_of_every_code_point() {
+    let hex = |units: &[u16]| -> String { units.iter().map(|u| format!("{u:04x}")).collect() };
+    let strings: Vec<Vec<u16>> = case_strings(0x0746, 5000, true)
+        .into_iter()
+        // an empty line is no string
+        .filter(|s| !s.is_empty())
+        .collect();
+    let file = config_dir("745-strings").join("strings.txt");
+    let lines: Vec<String> = strings.iter().map(|s| hex(s)).collect();
+    std::fs::write(&file, lines.join("\n")).expect("write the strings");
+    let (ok, stdout, stderr) = run_java_file_on(
+        LUCENE_10_6_1,
+        &fixture().with_file_name("CaseFoldingOracle.java"),
+        &[file.to_str().expect("a UTF-8 path")],
+    );
+    assert!(ok, "CaseFoldingOracle failed:\n{}", java_errors(&stderr));
+
+    let lower = |c: i32| -> i32 {
+        let (mut units, n) = match u16::try_from(c) {
+            Ok(u) => ([u, 0], 1),
+            Err(_) => {
+                let c = char::from_u32(c as u32).expect("a scalar value");
+                let mut pair = [0; 2];
+                c.encode_utf16(&mut pair);
+                (pair, 2)
+            }
+        };
+        to_lower_case(&mut units, 0, n);
+        if n == 1 {
+            i32::from(units[0])
+        } else {
+            0x10000 + ((i32::from(units[0]) - 0xD800) << 10) + (i32::from(units[1]) - 0xDC00)
+        }
+    };
+    let mut rust = Vec::new();
+    let mut runs = |name: &str, f: &dyn Fn(i32) -> i32| {
+        let (mut first, mut delta) = (0, f(0));
+        for c in 1..=0x10FFFF {
+            let d = f(c) - c;
+            if d != delta {
+                rust.push(format!("{name} {first:x} {:x} {delta}", c - 1));
+                (first, delta) = (c, d);
+            }
+        }
+        rust.push(format!("{name} {first:x} 10ffff {delta}"));
+    };
+    runs("fold", &UnicodeUtil::fold_case);
+    runs("lower", &lower);
+    for s in &strings {
+        let (mut l, mut f) = (s.clone(), s.clone());
+        let n = s.len();
+        to_lower_case(&mut l, 0, n);
+        simple_case_fold(&mut f, 0, n);
+        rust.push(format!("string {} {}", hex(&l), hex(&f)));
+    }
+    let java: Vec<&str> = stdout.lines().collect();
+    assert!(java.len() > 5000 + 1000, "{} lines", java.len());
+    for (i, (j, r)) in java.iter().zip(&rust).enumerate() {
+        assert_eq!(j, r, "line {}", i + 1);
+    }
+    assert_eq!(java.len(), rust.len());
 }
 
 /// rmp #449, `analysis.core`: the analyzers (`KeywordAnalyzer`,

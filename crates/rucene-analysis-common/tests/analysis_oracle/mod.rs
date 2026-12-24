@@ -972,7 +972,8 @@ pub fn compare(java: &str, rust: &str, oracle: &Oracle) -> std::result::Result<(
         }
     }
     Err(format!(
-        "Rucene's analysis differs from Lucene 10.5.0's in {differing} spec(s):\n{report}"
+        "Rucene's analysis differs from Lucene {}'s in {differing} spec(s):\n{report}",
+        oracle.lucene
     ))
 }
 

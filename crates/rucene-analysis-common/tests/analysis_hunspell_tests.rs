@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test classes of Lucene 10.5.0
+//! Port of the test classes of Lucene 10.6.1
 //! `lucene/analysis/common/src/test/org/apache/lucene/analysis/hunspell`
 //! that rmp tasks #462 (`TestAffixCondition`) and #463 (the other 46) list,
 //! each run as a suite by the ported runner. The dictionaries and their
@@ -45,7 +45,7 @@ mod support;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use randomizedtesting::jdk::reflect::{modifier, Class, Method};
@@ -66,7 +66,7 @@ use rucene_analysis_common::analysis::hunspell::dictionary::{
     extract_language_code, get_flag_parsing_strategy, Dictionary, DictionarySubclass, FLAG_UNSET,
     MAX_PROLOGUE_SCAN_WINDOW,
 };
-use rucene_analysis_common::analysis::hunspell::fragment_checker::FragmentChecker;
+use rucene_analysis_common::analysis::hunspell::fragment_checker::{self, FragmentChecker};
 use rucene_analysis_common::analysis::hunspell::generating_suggester::ngram_score;
 use rucene_analysis_common::analysis::hunspell::hunspell::{
     no_check_canceled, CheckCanceled, Hunspell, SUGGEST_TIME_LIMIT,
@@ -79,9 +79,11 @@ use rucene_analysis_common::analysis::hunspell::sorting_strategy::SortingStrateg
 use rucene_analysis_common::analysis::hunspell::stemmer::Stemmer;
 use rucene_analysis_common::analysis::hunspell::suggester::Suggester;
 use rucene_analysis_common::analysis::hunspell::suggestible_entry_cache::SuggestibleEntryCache;
+use rucene_analysis_common::analysis::hunspell::suggestion::Suggestion;
 use rucene_analysis_common::analysis::hunspell::suggestion_timeout_exception::SuggestionTimeoutException;
 use rucene_analysis_common::analysis::hunspell::timeout_policy::TimeoutPolicy;
 use rucene_analysis_common::analysis::hunspell::trigram_automaton::TrigramAutomaton;
+use rucene_analysis_common::analysis::hunspell::word_case::WordCase;
 use rucene_analysis_common::analysis::hunspell::word_form_generator::WordFormGenerator;
 use rucene_analysis_common::analysis::miscellaneous::set_keyword_marker_filter::new_set_keyword_marker_filter;
 use rucene_analysis_common::jdk::character::{is_letter, is_whitespace};
@@ -1709,6 +1711,23 @@ fn td_test_custom_morphological_data() -> Result<()> {
     Ok(())
 }
 
+fn td_test_iconv_key_starting_with_common_letter_does_not_flag_clean_words() -> Result<()> {
+    // the keys and words are Cyrillic; "\u{430}\u{301}" is an accented a
+    let dictionary = load_dictionary_streams(
+        false,
+        &mut Cursor::new("SET UTF-8\nICONV 1\nICONV \u{430}\u{301} \u{430}\n"),
+        vec![&mut Cursor::new("1\n\u{43c}\u{430}\u{43c}\u{430}")],
+    )?;
+    let clean = units("\u{43c}\u{430}\u{43c}\u{430}");
+    let accented = units("\u{43c}\u{430}\u{301}\u{43c}\u{430}");
+    Assert::assert_false(dictionary.needs_input_cleaning(&clean));
+    Assert::assert_true(dictionary.needs_input_cleaning(&accented));
+    let mut cleaned = Vec::new();
+    dictionary.clean_input(&accented, &mut cleaned)?;
+    eq_str("\u{43c}\u{430}\u{43c}\u{430}", &to_rust_string(&cleaned));
+    Ok(())
+}
+
 fn dictionary_class() -> Arc<Class> {
     lucene_class(&format!("{PACKAGE}.TestDictionary"))
         .method(t("testSimpleDictionary", td_test_simple_dictionary))
@@ -1745,6 +1764,10 @@ fn dictionary_class() -> Arc<Class> {
         .method(t(
             "testFlagWithCrazyWhitespace",
             td_test_flag_with_crazy_whitespace,
+        ))
+        .method(t(
+            "testIconvKeyStartingWithCommonLetterDoesNotFlagCleanWords",
+            td_test_iconv_key_starting_with_common_letter_does_not_flag_clean_words,
         ))
         .method(t("testUtf8Flag", td_test_utf8_flag).annotate(Test::new()))
         .method(
@@ -3545,4 +3568,304 @@ fn test_all_dictionaries() {
 #[test]
 fn test_performance() {
     support::run_allowing(performance_class, 10, true);
+}
+
+// -----------------------------------------------------------------------------
+// The replaceable last phase and the lazy cache of `Suggester` (rmp #750),
+// which Lucene does not test. `hunspell_api_oracle` compares the arguments and
+// the results of a custom suggester, and the cached entries, with Java.
+// -----------------------------------------------------------------------------
+
+/// What one call of a [`Recorder`] received.
+#[derive(Debug, Clone, PartialEq)]
+struct Call {
+    lower_case: Vec<u16>,
+    word_case: WordCase,
+    earlier: Vec<String>,
+    /// The roots of the cache, or `None` without one.
+    cached_roots: Option<Vec<String>>,
+}
+
+/// The calls of a custom suggester.
+type Calls = Arc<Mutex<Vec<Call>>>;
+
+/// A custom suggester that answers `answer` and records its calls.
+fn recording(suggester: &Suggester, answer: Vec<Vec<u16>>) -> (Suggester, Calls) {
+    let calls: Calls = Arc::default();
+    let log = Arc::clone(&calls);
+    let custom = move |_: &Hunspell,
+                       cache: Option<&SuggestibleEntryCache>,
+                       lower_case: &[u16],
+                       word_case: WordCase,
+                       earlier: &[Suggestion]|
+          -> Result<Vec<Vec<u16>>> {
+        let cached_roots = match cache {
+            Some(cache) => {
+                let mut roots = Vec::new();
+                cache.process_suggestible_words(1, i32::MAX, &mut |e| {
+                    roots.push(to_rust_string(e.root()));
+                    Ok(())
+                })?;
+                Some(roots)
+            }
+            None => None,
+        };
+        log.lock().unwrap().push(Call {
+            lower_case: lower_case.to_vec(),
+            word_case,
+            earlier: earlier.iter().map(ToString::to_string).collect(),
+            cached_roots,
+        });
+        Ok(answer.clone())
+    };
+    (suggester.with_dictionary_suggester(Arc::new(custom)), calls)
+}
+
+fn simple_dictionary() -> Arc<Dictionary> {
+    Arc::new(load_dictionary_names(false, "simple.aff", &["simple.dic"]).expect("simple"))
+}
+
+/// A check that counts its calls, and raises `CancellationException` from
+/// call `limit` on.
+fn counting_check(limit: usize) -> (CheckCanceled, Arc<AtomicUsize>) {
+    let count = Arc::new(AtomicUsize::new(0));
+    let c = Arc::clone(&count);
+    let check: CheckCanceled = Arc::new(move || {
+        if c.fetch_add(1, Ordering::SeqCst) + 1 >= limit {
+            return Err(cancellation_exception());
+        }
+        Ok(())
+    });
+    (check, count)
+}
+
+/// Whether `suggester` holds a built cache, from its `Debug` form.
+fn has_cache(suggester: &Suggester) -> bool {
+    let s = format!("{suggester:?}");
+    assert!(s.contains("suggestible_cache: "), "{s}");
+    s.contains("suggestible_cache: true")
+}
+
+/// `count` words no edit of `qqzx` reaches, in memory.
+fn large_dictionary(count: usize) -> Arc<Dictionary> {
+    let mut dic = format!("{count}\n");
+    for i in 0..count {
+        let letter = |n: usize| char::from(b'a' + (n % 16) as u8);
+        dic.push_str(&format!(
+            "word{}{}{}\n",
+            letter(i),
+            letter(i / 16),
+            letter(i / 256)
+        ));
+    }
+    Arc::new(
+        load_dictionary_streams(
+            false,
+            &mut Cursor::new("SET UTF-8\nTRY abcdefghij\n"),
+            vec![&mut Cursor::new(dic)],
+        )
+        .expect("a dictionary"),
+    )
+}
+
+#[test]
+fn a_custom_dictionary_suggester_gets_the_word_its_case_and_the_earlier_suggestions() {
+    let base = Suggester::new(simple_dictionary());
+    let answer = vec![units("lucene")];
+    for (word, lower, word_case, earlier, expected) in [
+        (
+            "apac",
+            "apac",
+            WordCase::Lower,
+            &["apach"][..],
+            &["apach", "lucene"][..],
+        ),
+        (
+            "Apac",
+            "apac",
+            WordCase::Title,
+            &["apach"],
+            &["Apach", "Lucene"],
+        ),
+        (
+            "APAC",
+            "apac",
+            WordCase::Upper,
+            &["apach"],
+            &["APACH", "LUCENE"],
+        ),
+        ("qqzx", "qqzx", WordCase::Lower, &[], &["lucene"]),
+    ] {
+        let (suggester, calls) = recording(&base, answer.clone());
+        let result = suggester
+            .suggest_no_timeout(word, noop())
+            .expect("suggestions");
+        assert_eq!(result, expected, "{word}");
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [Call {
+                lower_case: units(lower),
+                word_case,
+                earlier: list(earlier),
+                cached_roots: None,
+            }],
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn every_with_method_keeps_the_custom_suggester_and_the_built_cache() {
+    let dictionary = simple_dictionary();
+    let mut roots = Vec::new();
+    SuggestibleEntryCache::build_cache(&dictionary.words, &noop())
+        .and_then(|cache| {
+            cache.process_suggestible_words(1, i32::MAX, &mut |e| {
+                roots.push(to_rust_string(e.root()));
+                Ok(())
+            })
+        })
+        .expect("the entries");
+    assert!(roots.len() > 5, "{roots:?}");
+
+    let (custom, calls) = recording(
+        &Suggester::new(Arc::clone(&dictionary)),
+        vec![units("lucene")],
+    );
+    type With = fn(&Suggester) -> Suggester;
+    let withs: [(&str, With); 4] = [
+        ("cache", |s| s.with_suggestible_entry_cache()),
+        ("checker", |s| {
+            s.with_fragment_checker(fragment_checker::everything_possible())
+        }),
+        ("rep", |s| s.proceed_past_rep()),
+        ("clone", |s| s.clone()),
+    ];
+    let mut checked = 0;
+    for (a, first) in &withs {
+        for (b, second) in &withs {
+            for (c, third) in &withs {
+                let chain = [*a, *b, *c];
+                let suggester = third(&second(&first(&custom)));
+                calls.lock().unwrap().clear();
+                let result = suggester
+                    .suggest_no_timeout("qqzx", noop())
+                    .expect("a list");
+                assert_eq!(result, ["lucene"], "{chain:?}");
+                let calls = calls.lock().unwrap();
+                assert_eq!(calls.len(), 1, "{chain:?}");
+                let expected = chain.contains(&"cache").then(|| roots.clone());
+                assert_eq!(calls[0].cached_roots, expected, "{chain:?}");
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 64);
+
+    // a cache already built goes to the copies, except that of
+    // `withSuggestibleEntryCache()`, which starts without one
+    let cached = custom.with_suggestible_entry_cache();
+    assert!(!has_cache(&cached));
+    cached.suggest_no_timeout("qqzx", noop()).expect("a list");
+    assert!(has_cache(&cached));
+    for (name, with) in &withs {
+        assert_eq!(has_cache(&with(&cached)), *name != "cache", "{name}");
+    }
+    let (other, _) = recording(&cached, Vec::new());
+    assert!(has_cache(&other), "with_dictionary_suggester");
+}
+
+#[test]
+fn the_suggestible_cache_is_lazy_cancellable_and_built_again() {
+    const WORDS: usize = 3000;
+    let dictionary = large_dictionary(WORDS);
+    let (plain, _) = recording(&Suggester::new(dictionary), Vec::new());
+
+    // the checks of the phases before the cache
+    let (check, count) = counting_check(usize::MAX);
+    plain.suggest_no_timeout("qqzx", check).expect("a list");
+    let before = count.load(Ordering::SeqCst);
+
+    // asking for the cache reads no entry
+    let cached = plain.with_suggestible_entry_cache();
+    assert!(!has_cache(&cached));
+
+    // a build cancelled after a few entries leaves none
+    let (check, count) = counting_check(before + 10);
+    let error = cached.suggest_no_timeout("qqzx", check).unwrap_err();
+    assert_eq!(
+        rucene_test_framework::util::java_exceptions::java_class_name(&error),
+        "java.util.concurrent.CancellationException"
+    );
+    assert_eq!(count.load(Ordering::SeqCst), before + 10);
+    assert!(!has_cache(&cached));
+
+    // the next call builds it, one check per entry, and the one after uses it
+    let (check, count) = counting_check(usize::MAX);
+    cached.suggest_no_timeout("qqzx", check).expect("a list");
+    assert!(has_cache(&cached));
+    assert_eq!(count.load(Ordering::SeqCst), before + WORDS);
+    let (check, count) = counting_check(usize::MAX);
+    cached.suggest_no_timeout("qqzx", check).expect("a list");
+    assert_eq!(count.load(Ordering::SeqCst), before);
+}
+
+#[test]
+fn eight_threads_build_the_suggestible_cache_once() {
+    const WORDS: usize = 3000;
+    let (plain, _) = recording(&Suggester::new(large_dictionary(WORDS)), Vec::new());
+    let (check, count) = counting_check(usize::MAX);
+    plain.suggest_no_timeout("qqzx", check).expect("a list");
+    let before = count.load(Ordering::SeqCst);
+
+    let (cached, calls) = recording(&plain.with_suggestible_entry_cache(), Vec::new());
+    let (check, count) = counting_check(usize::MAX);
+    let barrier = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                barrier.wait();
+                cached
+                    .suggest_no_timeout("qqzx", Arc::clone(&check))
+                    .expect("a list");
+            });
+        }
+    });
+    assert_eq!(count.load(Ordering::SeqCst), 8 * before + WORDS);
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 8);
+    for call in calls.iter() {
+        assert_eq!(call.cached_roots.as_ref().map(Vec::len), Some(WORDS));
+    }
+}
+
+/// A Java `String` may hold a lone surrogate: a custom suggester receives it,
+/// and may answer one, which reaches the final list unchanged.
+#[test]
+fn a_lone_surrogate_goes_through_a_custom_suggester() {
+    let lone = |prefix: &str| {
+        let mut word = units(prefix);
+        word.push(0xD801);
+        word
+    };
+    let (suggester, calls) = recording(&Suggester::new(simple_dictionary()), vec![lone("zz")]);
+    let limit = 24 * 60 * 60 * 1000;
+    assert_eq!(
+        suggester
+            .suggest_no_timeout_units(&lone("qq"), noop())
+            .expect("a list"),
+        [lone("zz")]
+    );
+    assert_eq!(
+        suggester
+            .suggest_with_timeout_units(&lone("qq"), limit, noop())
+            .expect("a list"),
+        [lone("zz")]
+    );
+    for call in calls.lock().unwrap().iter() {
+        assert_eq!(call.lower_case, lone("qq"));
+    }
+    let hunspell = Hunspell::with_policy(simple_dictionary(), TimeoutPolicy::NoTimeout, noop());
+    assert!(!hunspell.spell_units(&lone("lucene")).expect("a verdict"));
+    assert!(hunspell.spell_units(&units("lucene")).expect("a verdict"));
 }

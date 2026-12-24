@@ -13559,8 +13559,8 @@ mod tests {
         assert_eq!(
             merges,
             vec![
-                "_0(10.5.0):c1 _1(10.5.0):c1".to_string(),
-                "_1(10.5.0):c1 _2(10.5.0):c1".to_string()
+                "_0(10.6.1):c1 _1(10.6.1):c1".to_string(),
+                "_1(10.6.1):c1 _2(10.6.1):c1".to_string()
             ]
         );
         assert_eq!(writer.state().unwrap().pending_merges.len(), 1);
@@ -13621,7 +13621,7 @@ mod tests {
             .map(ToString::to_string)
             .collect();
         merging.sort();
-        assert_eq!(merging, vec!["_0(10.5.0):c1", "_1(10.5.0):c1"]);
+        assert_eq!(merging, vec!["_0(10.6.1):c1", "_1(10.6.1):c1"]);
         // Put the infos back as they were, so the rollback sees a writer
         // whose document count adds up.
         writer.state().unwrap().segment_infos.add(left).unwrap();
@@ -15410,9 +15410,9 @@ mod tests {
         assert_eq!(
             logged,
             vec![
-                "add merge to pendingMerges: _0(10.5.0):c1 _1(10.5.0):c1 [total 1 pending]",
-                "merge seg=_2 _0(10.5.0):c1 _1(10.5.0):c1",
-                "commitMerge: _0(10.5.0):c1 _1(10.5.0):c1 index=_0(10.5.0):c1 _1(10.5.0):c1",
+                "add merge to pendingMerges: _0(10.6.1):c1 _1(10.6.1):c1 [total 1 pending]",
+                "merge seg=_2 _0(10.6.1):c1 _1(10.6.1):c1",
+                "commitMerge: _0(10.6.1):c1 _1(10.6.1):c1 index=_0(10.6.1):c1 _1(10.6.1):c1",
             ]
         );
     }
@@ -15456,7 +15456,7 @@ mod tests {
         writer.flush().unwrap();
         assert_eq!(
             writer.seg_string().unwrap(),
-            "_0(10.5.0):c1 _1(10.5.0):c2/1"
+            "_0(10.6.1):c1 _1(10.6.1):c2/1"
         );
         // A segment of the writer's directory the index does not hold.
         let absent = SegmentCommitInfo::new(
@@ -15502,7 +15502,7 @@ mod tests {
             aborted
         };
         assert!(
-            matches!(&aborted, Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::MergeAborted(message) if message == "merge is aborted: _1(10.5.0):c2/1")),
+            matches!(&aborted, Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::MergeAborted(message) if message == "merge is aborted: _1(10.6.1):c2/1")),
             "{aborted:?}"
         );
         let logged: Vec<String> = stream
@@ -15516,10 +15516,10 @@ mod tests {
         assert_eq!(
             logged,
             vec![
-                "add merge to pendingMerges: _0(10.5.0):c1 [total 1 pending]",
-                "reject merge _0(10.5.0):c1 _1(10.5.0):c2/1: segment _0(10.5.0):c1 is already \
+                "add merge to pendingMerges: _0(10.6.1):c1 [total 1 pending]",
+                "reject merge _0(10.6.1):c1 _1(10.6.1):c2/1: segment _0(10.6.1):c1 is already \
                  marked for merge",
-                "reject merge _1(10.5.0):c2/1 _9(10.5.0):C1: segment _9(10.5.0):C1 does not \
+                "reject merge _1(10.6.1):c2/1 _9(10.6.1):C1: segment _9(10.6.1):C1 does not \
                  exist in live infos",
             ]
         );

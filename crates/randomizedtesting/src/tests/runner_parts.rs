@@ -579,7 +579,7 @@ fn run_failures(class: &std::sync::Arc<crate::jdk::reflect::Class>) -> Vec<Strin
 /// count fails each test with Java's wrapped reflective error
 /// (`RandomizedRunner.java:1613-1616`). Expected lines observed on JDK 25
 /// with randomizedtesting 2.8.1 (a `Runner529$Arity` suite: `Arity(String)`,
-/// rows `{"x", "y"}`).
+/// rows `{"x", "y"}`); 2.9.2 only changed the brackets of the test name.
 #[test]
 fn constructor_argument_count_mismatch_is_wrapped_as_java() {
     if !in_own_process("constructor_argument_count_mismatch_is_wrapped_as_java") {
@@ -611,7 +611,7 @@ fn constructor_argument_count_mismatch_is_wrapped_as_java() {
     assert_eq!(
         run_failures(&class),
         vec![
-            "t {p0=x}(Runner529$Arity)\tjava.lang.IllegalArgumentException: Constructor \
+            "t[p0=x](Runner529$Arity)\tjava.lang.IllegalArgumentException: Constructor \
              arguments do not match provider parameters? <- \
              java.lang.IllegalArgumentException: wrong number of arguments: 2 expected: 1"
                 .to_string()

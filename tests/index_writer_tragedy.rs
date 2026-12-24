@@ -1,5 +1,5 @@
 //! How `IndexWriter` reacts to tragedies and aborts, compared with Apache
-//! Lucene Core 10.5.0.
+//! Lucene Core 10.6.1.
 //!
 //! * `flush-failure` (Java oracle `WriterTragedyFixture flush-failure`): a
 //!   failing flush is an aborting exception of the per-thread writer, which
@@ -82,7 +82,7 @@ fn ensure_codec() {
 }
 
 fn lucene_jar() -> PathBuf {
-    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
+    jvm_fixture::jar(jvm_fixture::LUCENE_10_6_1, "lucene-core")
 }
 
 /// Runs one case of `WriterTragedyFixture` and returns its standard output.
@@ -1416,7 +1416,7 @@ fn a_rollback_logs_each_pending_merge_as_the_writer_renders_its_segments() {
         .collect();
     assert_eq!(
         aborted,
-        vec!["now abort pending merge _0(10.5.0):c1 _1(10.5.0):c1".to_string()]
+        vec!["now abort pending merge _0(10.6.1):c1 _1(10.6.1):c1".to_string()]
     );
 }
 
@@ -1496,8 +1496,8 @@ fn a_rollback_aborts_every_pending_merge_and_raises_the_first_failure() {
     assert_eq!(
         registered,
         vec![
-            "add merge to pendingMerges: _0(10.5.0):c1 _1(10.5.0):c1 [total 1 pending]".to_string(),
-            "add merge to pendingMerges: _2(10.5.0):c1 _3(10.5.0):c1 [total 2 pending]".to_string(),
+            "add merge to pendingMerges: _0(10.6.1):c1 _1(10.6.1):c1 [total 1 pending]".to_string(),
+            "add merge to pendingMerges: _2(10.6.1):c1 _3(10.6.1):c1 [total 2 pending]".to_string(),
         ]
     );
     assert!(writer.has_pending_merges_pub().unwrap());
@@ -1518,8 +1518,8 @@ fn a_rollback_aborts_every_pending_merge_and_raises_the_first_failure() {
     assert_eq!(
         aborted,
         vec![
-            "now abort pending merge _0(10.5.0):c1 _1(10.5.0):c1".to_string(),
-            "now abort pending merge _2(10.5.0):c1 _3(10.5.0):c1".to_string(),
+            "now abort pending merge _0(10.6.1):c1 _1(10.6.1):c1".to_string(),
+            "now abort pending merge _2(10.6.1):c1 _3(10.6.1):c1".to_string(),
         ]
     );
     assert_eq!(
@@ -2673,10 +2673,10 @@ fn a_point_in_time_merge_calls_the_on_merge_complete_of_the_merge_it_wraps() {
     });
     assert_eq!(
         events,
-        "[onMergeComplete _0(10.5.0):c1 _1(10.5.0):c1 into _2, \
-         mergeFinished _0(10.5.0):c1 _1(10.5.0):c1 into _2 success=true]"
+        "[onMergeComplete _0(10.6.1):c1 _1(10.6.1):c1 into _2, \
+         mergeFinished _0(10.6.1):c1 _1(10.6.1):c1 into _2 success=true]"
     );
-    assert_eq!(committed, "[_2(10.5.0):c2]");
+    assert_eq!(committed, "[_2(10.6.1):c2]");
 }
 
 // ---------------------------------------------------------------------------

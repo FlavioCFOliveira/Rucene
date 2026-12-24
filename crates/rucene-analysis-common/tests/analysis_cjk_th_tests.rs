@@ -22,7 +22,11 @@
 //! `TestCJKWidthCharFilter`, `TestCJKWidthCharFilterFactory`,
 //! `TestCJKWidthFilter` and `TestCJKWidthFilterFactory`, the
 //! `org.apache.lucene.analysis.th` classes `TestThaiAnalyzer` and
-//! `TestThaiTokenizerFactory`, and
+//! `TestThaiTokenizerFactory`, those Lucene 10.6.1 adds to that package
+//! (`TestThaiCharFilter`, `TestThaiCharFilterFactory`, `TestThaiNormalizer`,
+//! `TestThaiNormalizationFilterFactory`, `TestThaiRepeatFilter`,
+//! `TestThaiRepeatFilterFactory` and `TestThaiTokenizer`; rmp tasks #747 and
+//! #748), and
 //! `org.apache.lucene.analysis.synonym.TestSynonymFilterFactory` (it loads
 //! `CJKAnalyzer` by class name).
 //!
@@ -61,7 +65,14 @@ use rucene_analysis_common::analysis::cjk::cjk_width_char_filter::CJKWidthCharFi
 use rucene_analysis_common::analysis::cjk::cjk_width_filter::new_cjk_width_filter;
 use rucene_analysis_common::analysis::en::english_analyzer::ENGLISH_STOP_WORDS_SET;
 use rucene_analysis_common::analysis::th::thai_analyzer::ThaiAnalyzer;
-use rucene_analysis_common::analysis::th::thai_tokenizer::DBBI_AVAILABLE;
+use rucene_analysis_common::analysis::th::thai_char_filter::ThaiCharFilter;
+use rucene_analysis_common::analysis::th::thai_normalization_filter::new_thai_normalization_filter;
+use rucene_analysis_common::analysis::th::thai_repeat_filter::new_thai_repeat_filter;
+use rucene_analysis_common::analysis::th::thai_tokenizer::{
+    new_thai_tokenizer, new_thai_tokenizer_with_dictionary, ThaiTokenizer, DBBI_AVAILABLE,
+    DEFAULT_BUFFER_SIZE,
+};
+use rucene_analysis_common::analysis::th::thai_tokenizer_factory::ThaiTokenizerFactory;
 use rucene_test_framework::analysis::mock_tokenizer::{MockTokenizer, WHITESPACE};
 use rucene_test_framework::analysis::{
     tokenizer_components, BaseTokenStreamFactoryTestCase, BaseTokenStreamTestCase,
@@ -1152,6 +1163,60 @@ fn tha_test_two_sentences() -> Result<()> {
     Ok(())
 }
 
+fn tha_test_maiyamok() -> Result<()> {
+    let analyzer = ThaiAnalyzer::with_stop_words(CharArraySet::empty_set());
+    B::assert_analyzes_to(&analyzer, "วิ่งเร็วๆ", &["วิ่ง", "เร็ว", "เร็ว"])?;
+    B::assert_analyzes_to(&analyzer, "พูดมากๆ นะ", &["พูด", "มาก", "มาก", "นะ"])?;
+    analyzer.close();
+    Ok(())
+}
+
+/// LUCENE-4253, #14730: Test that common content words in compounds are not
+/// over-filtered
+fn tha_test_compound_and_content_words_not_over_filtered() -> Result<()> {
+    let analyzer = ThaiAnalyzer::new();
+    // Issue #14730: "ที่ผ่านมา" should retain "ผ่าน" and "มา"
+    B::assert_analyzes_to(&analyzer, "ที่ผ่านมา", &["ผ่าน", "มา"])?;
+    // "เปิดตัวสินค้า" should retain "เปิด"
+    B::assert_analyzes_to(&analyzer, "เปิดตัวสินค้า", &["เปิด", "ตัว", "สินค้า"])?;
+    // "ส่งออก" should retain both "ส่ง" and "ออก"
+    B::assert_analyzes_to(&analyzer, "ส่งออก", &["ส่ง", "ออก"])?;
+    // "วันหยุด" should retain "วัน"
+    B::assert_analyzes_to(&analyzer, "วันหยุด", &["วัน", "หยุด"])?;
+    // "ผลการเรียน" should retain "ผล" and "เรียน"
+    B::assert_analyzes_to(&analyzer, "ผลการเรียน", &["ผล", "เรียน"])?;
+    analyzer.close();
+    Ok(())
+}
+
+fn tha_test_normalization() -> Result<()> {
+    let analyzer = ThaiAnalyzer::with_stop_words(CharArraySet::empty_set());
+    // Double Sara E -> Sara Ae
+    B::assert_analyzes_to(
+        &analyzer,
+        "\u{0E40}\u{0E40}\u{0E1B}\u{0E25}\u{0E01}",
+        &["\u{0E41}\u{0E1B}\u{0E25}\u{0E01}"],
+    )?;
+    // Decomposed Sara Am -> Sara Am (pre-tokenization allows BreakIterator to
+    // properly segment the two words)
+    B::assert_analyzes_to(
+        &analyzer,
+        "\u{0E17}\u{0E4D}\u{0E32}\u{0E07}\u{0E32}\u{0E19}",
+        &["\u{0E17}\u{0E33}", "\u{0E07}\u{0E32}\u{0E19}"],
+    )?;
+    // Sentence with double Sara E properly segmented into individual words
+    // thanks to ThaiCharFilter
+    B::assert_analyzes_to(
+        &analyzer,
+        "ฉันรัก\u{0E40}\u{0E40}มวมาก",
+        &["ฉัน", "รัก", "แมว", "มาก"],
+    )?;
+    // Duplicate vowels
+    B::assert_analyzes_to(&analyzer, "\u{0E14}\u{0E35}\u{0E35}", &["\u{0E14}\u{0E35}"])?;
+    analyzer.close();
+    Ok(())
+}
+
 fn thai_analyzer_class() -> Arc<Class> {
     btstc_class("org.apache.lucene.analysis.th.TestThaiAnalyzer")
         .method(hook("setUp", tha_set_up))
@@ -1164,6 +1229,12 @@ fn thai_analyzer_class() -> Arc<Class> {
         .method(t("testAttributeReuse", tha_test_attribute_reuse))
         .method(t("testDigits", tha_test_digits))
         .method(t("testTwoSentences", tha_test_two_sentences))
+        .method(t("testMaiyamok", tha_test_maiyamok))
+        .method(t(
+            "testCompoundAndContentWordsNotOverFiltered",
+            tha_test_compound_and_content_words_not_over_filtered,
+        ))
+        .method(t("testNormalization", tha_test_normalization))
         .build()
 }
 
@@ -1197,10 +1268,585 @@ fn thf_test_bogus_arguments() -> Result<()> {
     Ok(())
 }
 
+fn thf_test_custom_dictionary() -> Result<()> {
+    LuceneTestCase::assume_true(
+        "JRE does not support Thai dictionary-based BreakIterator",
+        *DBBI_AVAILABLE,
+    );
+    let mut tokenizer = tokenizer_factory(TH, "Thai", &["dictionary", "customThaiDictionary.txt"])?
+        .create_with_factory(B::new_attribute_factory())?;
+    tokenizer.set_reader(Box::new(StringCharReader::new("ไปพารากอน")))?;
+    B::assert_token_stream_contents(&mut tokenizer, &["ไป", "พารากอน"])
+}
+
 fn thai_tokenizer_factory_class() -> Arc<Class> {
     factory_class("org.apache.lucene.analysis.th.TestThaiTokenizerFactory")
         .method(t("testWordBreak", thf_test_word_break))
+        .method(t("testCustomDictionary", thf_test_custom_dictionary))
         .method(t("testBogusArguments", thf_test_bogus_arguments))
+        .build()
+}
+
+// -----------------------------------------------------------------------------
+// TestThaiTokenizer
+// -----------------------------------------------------------------------------
+
+/// `new CharArraySet(List.of(words...), false)`.
+fn user_dict(words: &[&str]) -> Option<Arc<CharArraySet>> {
+    Some(Arc::new(CharArraySet::from_iter(
+        words.iter().copied(),
+        false,
+    )))
+}
+
+/// `new ThaiTokenizer(userDict)` over `text`.
+fn thai_tokenizer_with(words: &[&str], text: &str) -> Result<ThaiTokenizer> {
+    let mut tokenizer = new_thai_tokenizer_with_dictionary(user_dict(words), DEFAULT_BUFFER_SIZE)?;
+    tokenizer.set_reader(Box::new(StringCharReader::new(text)))?;
+    Ok(tokenizer)
+}
+
+fn tht_test_default_segmentation() -> Result<()> {
+    let mut tokenizer = new_thai_tokenizer()?;
+    tokenizer.set_reader(Box::new(StringCharReader::new("ภาษาไทย")))?;
+    B::assert_token_stream_contents(&mut tokenizer, &["ภาษา", "ไทย"])
+}
+
+fn tht_test_user_dictionary() -> Result<()> {
+    let mut tokenizer = thai_tokenizer_with(&["พารากอน", "คนขับรถ"], "ไปพารากอนกัน")?;
+    B::assert_token_stream_contents(&mut tokenizer, &["ไป", "พารากอน", "กัน"])
+}
+
+// empty string in a segmentation dictionary REALLY does not make sense...
+// but don't crash on it
+fn tht_test_user_dictionary_empty_string() -> Result<()> {
+    let mut tokenizer = thai_tokenizer_with(&["", "พารากอน"], "ไปพารากอนกัน")?;
+    B::assert_token_stream_contents(&mut tokenizer, &["ไป", "พารากอน", "กัน"])
+}
+
+fn tht_test_multiple_user_dictionary_terms_and_offsets() -> Result<()> {
+    let mut tokenizer = thai_tokenizer_with(&["พารากอน", "คนขับรถ"], "เขาเป็นคนขับรถไปพารากอน")?;
+    B::assert_token_stream_contents_offsets(
+        &mut tokenizer,
+        &["เขา", "เป็น", "คนขับรถ", "ไป", "พารากอน"],
+        &[0, 3, 7, 14, 16],
+        &[3, 7, 14, 16, 23],
+    )
+}
+
+fn tht_test_empty_user_dictionary() -> Result<()> {
+    let mut tokenizer = thai_tokenizer_with(&[], "ภาษาไทย")?;
+    B::assert_token_stream_contents(&mut tokenizer, &["ภาษา", "ไทย"])
+}
+
+fn tht_test_long_text_across_buffer_boundary() -> Result<()> {
+    // Generate long Thai text (> 1024 chars) with spaces as clause boundaries
+    let mut sb = String::new();
+    for _ in 0..110 {
+        sb.push_str("ภาษาไทย ");
+    }
+    // add words spanning across index 1024
+    sb.push_str("มหาวิทยาลัย ");
+    sb.push_str("กรุงเทพมหานคร ");
+    sb.push_str("ประเทศไทย");
+
+    let mut tokenizer = new_thai_tokenizer()?;
+    tokenizer.set_reader(Box::new(StringCharReader::new(&sb)))?;
+    tokenizer.reset()?;
+    let mut found_crossing_word = false;
+    while tokenizer.increment_token()? {
+        let term = support::term(&tokenizer);
+        if term == "ประเทศ" {
+            found_crossing_word = true;
+        }
+        Assert::assert_false_msg(
+            "Word should not be truncated into fragment 'ประ'",
+            term == "ประ",
+        );
+        Assert::assert_false_msg(
+            "Word should not be truncated into fragment 'เทศ'",
+            term == "เทศ",
+        );
+    }
+    tokenizer.end()?;
+    tokenizer.close()?;
+    Assert::assert_true_msg("Should find intact term 'ประเทศ'", found_crossing_word);
+    Ok(())
+}
+
+fn tht_test_custom_buffer_size() -> Result<()> {
+    // Tiny buffer size of 32 chars
+    let mut tokenizer = new_thai_tokenizer_with_dictionary(None, 32)?;
+    tokenizer.set_reader(Box::new(StringCharReader::new(
+        "การทดสอบ ภาษาไทย มหาวิทยาลัย",
+    )))?;
+    B::assert_token_stream_contents(
+        &mut tokenizer,
+        &["การ", "ทดสอบ", "ภาษา", "ไทย", "มหาวิทยาลัย"],
+    )
+}
+
+fn tht_test_factory_with_buffer_size() -> Result<()> {
+    let mut args = support::make_args(&["bufferSize", "2048"]);
+    let factory = ThaiTokenizerFactory::new(&mut args)?;
+    let mut tokenizer = rucene::analysis::factories::TokenizerFactory::create(&factory)?;
+    tokenizer.set_reader(Box::new(StringCharReader::new("ภาษาไทย")))?;
+    B::assert_token_stream_contents(&mut tokenizer, &["ภาษา", "ไทย"])
+}
+
+fn thai_tokenizer_class() -> Arc<Class> {
+    btstc_class("org.apache.lucene.analysis.th.TestThaiTokenizer")
+        .method(hook("setUp", tha_set_up))
+        .method(t("testDefaultSegmentation", tht_test_default_segmentation))
+        .method(t("testUserDictionary", tht_test_user_dictionary))
+        .method(t(
+            "testUserDictionaryEmptyString",
+            tht_test_user_dictionary_empty_string,
+        ))
+        .method(t(
+            "testMultipleUserDictionaryTermsAndOffsets",
+            tht_test_multiple_user_dictionary_terms_and_offsets,
+        ))
+        .method(t("testEmptyUserDictionary", tht_test_empty_user_dictionary))
+        .method(t(
+            "testLongTextAcrossBufferBoundary",
+            tht_test_long_text_across_buffer_boundary,
+        ))
+        .method(t("testCustomBufferSize", tht_test_custom_buffer_size))
+        .method(t(
+            "testFactoryWithBufferSize",
+            tht_test_factory_with_buffer_size,
+        ))
+        .build()
+}
+
+// -----------------------------------------------------------------------------
+// TestThaiCharFilter
+// -----------------------------------------------------------------------------
+
+/// `whitespaceMockTokenizer(new ThaiCharFilter(new StringReader(text)))`.
+fn thai_char_stream(text: &str) -> Result<Box<dyn TokenStream>> {
+    let reader = ThaiCharFilter::new(Box::new(StringCharReader::new(text)));
+    Ok(boxed(B::whitespace_mock_tokenizer(Box::new(reader))?))
+}
+
+/// `assertTokenStreamContents(ts, output, startOffsets, endOffsets,
+/// finalOffset)` over [`thai_char_stream`].
+fn assert_thai_char(
+    text: &str,
+    output: &[&str],
+    start: &[i32],
+    end: &[i32],
+    final_offset: i32,
+) -> Result<()> {
+    B::assert_token_stream_contents_offsets_final_offset(
+        &mut *thai_char_stream(text)?,
+        output,
+        start,
+        end,
+        Some(final_offset),
+    )
+}
+
+/// Double Sara E normalized to Sara Ae with offset correction
+fn thcf_test_double_sara_e() -> Result<()> {
+    assert_thai_char("เเมว", &["แมว"], &[0], &[4], 4)
+}
+
+/// Sara Am recomposition
+fn thcf_test_sara_am_recomposition() -> Result<()> {
+    assert_thai_char("น\u{0E4D}\u{0E49}\u{0E32}", &["น้ำ"], &[0], &[4], 4)?;
+    assert_thai_char("ท\u{0E4D}\u{0E32}", &["ทำ"], &[0], &[3], 3)
+}
+
+/// Consecutive repeated diacritics / tone marks deduplication
+fn thcf_test_duplicate_diacritics() -> Result<()> {
+    assert_thai_char("ดีี", &["ดี"], &[0], &[3], 3)?;
+    assert_thai_char("ไม้้", &["ไม้"], &[0], &[4], 4)
+}
+
+/// Zero-width space and joiner removal
+fn thcf_test_zero_width() -> Result<()> {
+    assert_thai_char("สวัส\u{200B}ดี", &["สวัสดี"], &[0], &[7], 7)
+}
+
+/// Misplaced tone mark before above/below vowel swapped to canonical order
+fn thcf_test_tone_reordering() -> Result<()> {
+    assert_thai_char("บ\u{0E48}\u{0E31}น", &["บั่น"], &[0], &[4], 4)
+}
+
+/// Lakkhangyao converted to Sara Aa except after Ru or Lu
+fn thcf_test_lakkhangyao() -> Result<()> {
+    assert_thai_char("ฤๅ ฦๅ กๅ", &["ฤๅ", "ฦๅ", "กา"], &[0, 3, 6], &[2, 5, 8], 8)
+}
+
+/// Demonstrates that pre-tokenization char filtering allows BreakIterator to
+/// segment words correctly that would otherwise be mistakenly merged into one
+/// huge token.
+fn thcf_test_break_iterator_segmentation_with_char_filter() -> Result<()> {
+    LuceneTestCase::assume_true(
+        "JRE does not support Thai dictionary-based BreakIterator",
+        *DBBI_AVAILABLE,
+    );
+    let reader = ThaiCharFilter::new(Box::new(StringCharReader::new("ฉันรักเเมวมาก")));
+    let mut tokenizer = new_thai_tokenizer()?;
+    tokenizer.set_reader(Box::new(reader))?;
+    B::assert_token_stream_contents_offsets_final_offset(
+        &mut tokenizer,
+        &["ฉัน", "รัก", "แมว", "มาก"],
+        &[0, 3, 6, 10],
+        &[3, 6, 10, 13],
+        Some(13),
+    )
+}
+
+fn thcf_test_empty() -> Result<()> {
+    B::assert_token_stream_contents(&mut *thai_char_stream("")?, &[])
+}
+
+fn thcf_test_random() -> Result<()> {
+    let analyzer = FnAnalyzer::new("org.apache.lucene.analysis.th.TestThaiCharFilter$1", |_| {
+        let tokenizer = Arc::new(rucene::util::atomic_ref_cell::AtomicRefCell::new(
+            MockTokenizer::new(Arc::clone(&WHITESPACE), false)?,
+        ));
+        Ok(tokenizer_components(tokenizer))
+    })
+    .init_reader(|_, reader| Box::new(ThaiCharFilter::new(reader)))
+    .arc();
+    B::check_random_data(&*random(), &analyzer, 200 * mult())?;
+    analyzer.close();
+    Ok(())
+}
+
+fn thai_char_filter_class() -> Arc<Class> {
+    btstc_class("org.apache.lucene.analysis.th.TestThaiCharFilter")
+        .method(t("testDoubleSaraE", thcf_test_double_sara_e))
+        .method(t(
+            "testSaraAmRecomposition",
+            thcf_test_sara_am_recomposition,
+        ))
+        .method(t("testDuplicateDiacritics", thcf_test_duplicate_diacritics))
+        .method(t("testZeroWidth", thcf_test_zero_width))
+        .method(t("testToneReordering", thcf_test_tone_reordering))
+        .method(t("testLakkhangyao", thcf_test_lakkhangyao))
+        .method(t(
+            "testBreakIteratorSegmentationWithCharFilter",
+            thcf_test_break_iterator_segmentation_with_char_filter,
+        ))
+        .method(t("testEmpty", thcf_test_empty))
+        .method(t("testRandom", thcf_test_random))
+        .build()
+}
+
+// -----------------------------------------------------------------------------
+// TestThaiCharFilterFactory
+// -----------------------------------------------------------------------------
+
+/// `charFilterFactory("Thai", keysAndValues...)`.
+fn thai_char_filter_factory(
+    keys_and_values: &[&str],
+) -> Result<Arc<dyn rucene::analysis::factories::CharFilterFactory>> {
+    F::char_filter_factory_with_loader(
+        "Thai",
+        Some(Version::LATEST),
+        &test_class_loader(TH),
+        keys_and_values,
+    )
+}
+
+fn thcff_test_char_filter() -> Result<()> {
+    let reader = thai_char_filter_factory(&[])?.create(Box::new(StringCharReader::new("เเมว")))?;
+    let mut ts = B::whitespace_mock_tokenizer(reader)?;
+    B::assert_token_stream_contents(&mut ts, &["แมว"])
+}
+
+/// Test that bogus arguments result in exception
+fn thcff_test_bogus_arguments() -> Result<()> {
+    let expected = iae_message(|| thai_char_filter_factory(&["bogusArg", "bogusValue"]));
+    Assert::assert_true(expected.contains("Unknown parameters"));
+    Ok(())
+}
+
+fn thai_char_filter_factory_class() -> Arc<Class> {
+    factory_class("org.apache.lucene.analysis.th.TestThaiCharFilterFactory")
+        .method(t("testCharFilter", thcff_test_char_filter))
+        .method(t("testBogusArguments", thcff_test_bogus_arguments))
+        .build()
+}
+
+// -----------------------------------------------------------------------------
+// TestThaiNormalizer
+// -----------------------------------------------------------------------------
+
+/// `whitespaceMockTokenizer(text)`.
+fn whitespace_mock(text: &str) -> Result<Box<dyn TokenStream>> {
+    Ok(boxed(B::whitespace_mock_tokenizer(Box::new(
+        StringCharReader::new(text),
+    ))?))
+}
+
+/// `TestThaiNormalizer.check(String, String)`.
+fn thn_check(input: &str, output: &str) -> Result<()> {
+    let mut tf = new_thai_normalization_filter(whitespace_mock(input)?)?;
+    B::assert_token_stream_contents(&mut tf, &[output])
+}
+
+fn thn_test_double_sara_e() -> Result<()> {
+    // Two Sara E (U+0E40 U+0E40) should become Sara Ae (U+0E41)
+    thn_check(
+        "\u{0E40}\u{0E40}\u{0E1B}\u{0E25}\u{0E01}",
+        "\u{0E41}\u{0E1B}\u{0E25}\u{0E01}",
+    )
+}
+
+fn thn_test_sara_am_decomposition() -> Result<()> {
+    // Nikhahit (U+0E4D) + Sara Aa (U+0E32) -> Sara Am (U+0E33)
+    thn_check(
+        "\u{0E17}\u{0E4D}\u{0E32}\u{0E07}\u{0E32}\u{0E19}",
+        "\u{0E17}\u{0E33}\u{0E07}\u{0E32}\u{0E19}",
+    )?;
+    // Nikhahit + Tone (U+0E49) + Sara Aa -> Tone + Sara Am
+    thn_check(
+        "\u{0E19}\u{0E4D}\u{0E49}\u{0E32}",
+        "\u{0E19}\u{0E49}\u{0E33}",
+    )?;
+    // Tone + Nikhahit + Sara Aa -> Tone + Sara Am
+    thn_check(
+        "\u{0E19}\u{0E49}\u{0E4D}\u{0E32}",
+        "\u{0E19}\u{0E49}\u{0E33}",
+    )
+}
+
+fn thn_test_sara_am_with_followed_tone() -> Result<()> {
+    // Sara Am followed by Tone mark -> Tone mark + Sara Am
+    thn_check("\u{0E19}\u{0E33}\u{0E49}", "\u{0E19}\u{0E49}\u{0E33}")
+}
+
+fn thn_test_reorder_tone_and_above_vowel() -> Result<()> {
+    // Tone mark before Above Vowel (Mai Tho before Sara I) -> Sara I before
+    // Mai Tho
+    thn_check("\u{0E01}\u{0E49}\u{0E34}", "\u{0E01}\u{0E34}\u{0E49}")
+}
+
+fn thn_test_duplicate_vowels_and_tones() -> Result<()> {
+    // Duplicate Sara Ii
+    thn_check("\u{0E14}\u{0E35}\u{0E35}", "\u{0E14}\u{0E35}")?;
+    // Duplicate Mai Tho
+    thn_check(
+        "\u{0E41}\u{0E21}\u{0E49}\u{0E49}",
+        "\u{0E41}\u{0E21}\u{0E49}",
+    )?;
+    // Duplicate Sara Aa
+    thn_check("\u{0E19}\u{0E32}\u{0E32}", "\u{0E19}\u{0E32}")
+}
+
+fn thn_test_consecutive_different_tones() -> Result<()> {
+    // When multiple different tone marks are typed, keep the last one
+    thn_check(
+        "\u{0E44}\u{0E21}\u{0E48}\u{0E49}",
+        "\u{0E44}\u{0E21}\u{0E49}",
+    )
+}
+
+fn thn_test_zero_width_characters() -> Result<()> {
+    thn_check(
+        "\u{0E20}\u{0E32}\u{0E29}\u{0E32}\u{200B}\u{0E44}\u{0E17}\u{0E22}",
+        "\u{0E20}\u{0E32}\u{0E29}\u{0E32}\u{0E44}\u{0E17}\u{0E22}",
+    )?;
+    thn_check(
+        "\u{0E20}\u{0E32}\u{0E29}\u{0E32}\u{200C}\u{0E44}\u{0E17}\u{0E22}",
+        "\u{0E20}\u{0E32}\u{0E29}\u{0E32}\u{0E44}\u{0E17}\u{0E22}",
+    )
+}
+
+fn thn_test_lakkhangyao() -> Result<()> {
+    // Preceded by Ru: preserve
+    thn_check("\u{0E24}\u{0E45}", "\u{0E24}\u{0E45}")?;
+    // Not preceded by Ru or Lu: normalize to Sara Aa
+    thn_check("\u{0E01}\u{0E45}", "\u{0E01}\u{0E32}")
+}
+
+fn thn_test_dangling_mark() -> Result<()> {
+    // Leading dangling tone mark without consonant
+    thn_check("\u{0E49}\u{0E01}\u{0E32}", "\u{0E01}\u{0E32}")
+}
+
+fn thn_test_empty_term() -> Result<()> {
+    let a = keyword_tokenizer_analyzer("org.apache.lucene.analysis.th.TestThaiNormalizer$1", |t| {
+        Ok(boxed(new_thai_normalization_filter(t)?))
+    });
+    B::check_one_term(&*a, "", "")?;
+    a.close();
+    Ok(())
+}
+
+fn thai_normalizer_class() -> Arc<Class> {
+    btstc_class("org.apache.lucene.analysis.th.TestThaiNormalizer")
+        .method(t("testDoubleSaraE", thn_test_double_sara_e))
+        .method(t("testSaraAmDecomposition", thn_test_sara_am_decomposition))
+        .method(t(
+            "testSaraAmWithFollowedTone",
+            thn_test_sara_am_with_followed_tone,
+        ))
+        .method(t(
+            "testReorderToneAndAboveVowel",
+            thn_test_reorder_tone_and_above_vowel,
+        ))
+        .method(t(
+            "testDuplicateVowelsAndTones",
+            thn_test_duplicate_vowels_and_tones,
+        ))
+        .method(t(
+            "testConsecutiveDifferentTones",
+            thn_test_consecutive_different_tones,
+        ))
+        .method(t("testZeroWidthCharacters", thn_test_zero_width_characters))
+        .method(t("testLakkhangyao", thn_test_lakkhangyao))
+        .method(t("testDanglingMark", thn_test_dangling_mark))
+        .method(t("testEmptyTerm", thn_test_empty_term))
+        .build()
+}
+
+// -----------------------------------------------------------------------------
+// TestThaiNormalizationFilterFactory
+// -----------------------------------------------------------------------------
+
+fn thnf_test_normalization() -> Result<()> {
+    let stream = whitespace_mock(
+        "\u{0E40}\u{0E40}\u{0E1B}\u{0E25}\u{0E01} \u{0E17}\u{0E4D}\u{0E32}\u{0E07}\u{0E32}\u{0E19}",
+    )?;
+    let mut stream = token_filter_factory(TH, "ThaiNormalization", &[])?.create(stream)?;
+    B::assert_token_stream_contents(
+        &mut *stream,
+        &[
+            "\u{0E41}\u{0E1B}\u{0E25}\u{0E01}",
+            "\u{0E17}\u{0E33}\u{0E07}\u{0E32}\u{0E19}",
+        ],
+    )
+}
+
+/// Test that bogus arguments result in exception
+fn thnf_test_bogus_arguments() -> Result<()> {
+    let expected =
+        iae_message(|| token_filter_factory(TH, "ThaiNormalization", &["bogusArg", "bogusValue"]));
+    Assert::assert_true(expected.contains("Unknown parameters"));
+    Ok(())
+}
+
+fn thai_normalization_filter_factory_class() -> Arc<Class> {
+    factory_class("org.apache.lucene.analysis.th.TestThaiNormalizationFilterFactory")
+        .method(t("testNormalization", thnf_test_normalization))
+        .method(t("testBogusArguments", thnf_test_bogus_arguments))
+        .build()
+}
+
+// -----------------------------------------------------------------------------
+// TestThaiRepeatFilter
+// -----------------------------------------------------------------------------
+
+/// `assertTokenStreamContents(new ThaiRepeatFilter(whitespaceMockTokenizer(
+/// text)), output, startOffsets, endOffsets)`.
+fn assert_repeat(text: &str, output: &[&str], start: &[i32], end: &[i32]) -> Result<()> {
+    let mut ts = new_thai_repeat_filter(whitespace_mock(text)?)?;
+    B::assert_token_stream_contents_offsets(&mut ts, output, start, end)
+}
+
+fn thr_test_standalone_maiyamok() -> Result<()> {
+    // Standalone mark after a word
+    assert_repeat("เร็ว ๆ", &["เร็ว", "เร็ว"], &[0, 5], &[4, 6])
+}
+
+fn thr_test_attached_maiyamok() -> Result<()> {
+    // Attached mark at the end of a word
+    assert_repeat("เร็วๆ", &["เร็ว", "เร็ว"], &[0, 4], &[4, 5])
+}
+
+fn thr_test_multiple_maiyamok() -> Result<()> {
+    // Double Maiyamok
+    assert_repeat("มากๆๆ", &["มาก", "มาก", "มาก"], &[0, 3, 4], &[3, 4, 5])?;
+    // Separate tokens
+    assert_repeat("มาก ๆ ๆ", &["มาก", "มาก", "มาก"], &[0, 4, 6], &[3, 5, 7])
+}
+
+fn thr_test_in_sentence() -> Result<()> {
+    assert_repeat(
+        "เด็ก ๆ กำลัง วิ่ง เล่น",
+        &["เด็ก", "เด็ก", "กำลัง", "วิ่ง", "เล่น"],
+        &[0, 5, 7, 13, 18],
+        &[4, 6, 12, 17, 22],
+    )
+}
+
+fn thr_test_leading_dangling_maiyamok() -> Result<()> {
+    // Maiyamok at stream start with no preceding token
+    let mut ts = new_thai_repeat_filter(whitespace_mock("ๆ ครับ")?)?;
+    B::assert_token_stream_contents(&mut ts, &["ครับ"])
+}
+
+fn thr_test_empty() -> Result<()> {
+    let mut ts = new_thai_repeat_filter(whitespace_mock("")?)?;
+    B::assert_token_stream_contents(&mut ts, &[])
+}
+
+fn thr_test_with_thai_tokenizer() -> Result<()> {
+    LuceneTestCase::assume_true(
+        "JRE does not support Thai dictionary-based BreakIterator",
+        *DBBI_AVAILABLE,
+    );
+    let mut tokenizer = new_thai_tokenizer()?;
+    tokenizer.set_reader(Box::new(StringCharReader::new("วิ่งเร็วๆ")))?;
+    let mut ts = new_thai_repeat_filter(boxed(tokenizer))?;
+    B::assert_token_stream_contents_offsets(&mut ts, &["วิ่ง", "เร็ว", "เร็ว"], &[0, 4, 8], &[4, 8, 9])
+}
+
+fn thr_test_random_strings() -> Result<()> {
+    let a = whitespace_analyzer(
+        "org.apache.lucene.analysis.th.TestThaiRepeatFilter$1",
+        |t| Ok(boxed(new_thai_repeat_filter(t)?)),
+    );
+    B::check_random_data(&*random(), &a, 200 * mult())?;
+    a.close();
+    Ok(())
+}
+
+fn thai_repeat_filter_class() -> Arc<Class> {
+    btstc_class("org.apache.lucene.analysis.th.TestThaiRepeatFilter")
+        .method(t("testStandaloneMaiyamok", thr_test_standalone_maiyamok))
+        .method(t("testAttachedMaiyamok", thr_test_attached_maiyamok))
+        .method(t("testMultipleMaiyamok", thr_test_multiple_maiyamok))
+        .method(t("testInSentence", thr_test_in_sentence))
+        .method(t(
+            "testLeadingDanglingMaiyamok",
+            thr_test_leading_dangling_maiyamok,
+        ))
+        .method(t("testEmpty", thr_test_empty))
+        .method(t("testWithThaiTokenizer", thr_test_with_thai_tokenizer))
+        .method(t("testRandomStrings", thr_test_random_strings))
+        .build()
+}
+
+// -----------------------------------------------------------------------------
+// TestThaiRepeatFilterFactory
+// -----------------------------------------------------------------------------
+
+fn thrf_test_repeat() -> Result<()> {
+    let mut stream =
+        token_filter_factory(TH, "ThaiRepeat", &[])?.create(whitespace_mock("เร็ว ๆ")?)?;
+    B::assert_token_stream_contents(&mut *stream, &["เร็ว", "เร็ว"])
+}
+
+/// Test that bogus arguments result in exception
+fn thrf_test_bogus_arguments() -> Result<()> {
+    let expected =
+        iae_message(|| token_filter_factory(TH, "ThaiRepeat", &["bogusArg", "bogusValue"]));
+    Assert::assert_true(expected.contains("Unknown parameters"));
+    Ok(())
+}
+
+fn thai_repeat_filter_factory_class() -> Arc<Class> {
+    factory_class("org.apache.lucene.analysis.th.TestThaiRepeatFilterFactory")
+        .method(t("testRepeat", thrf_test_repeat))
+        .method(t("testBogusArguments", thrf_test_bogus_arguments))
         .build()
 }
 
@@ -1417,6 +2063,123 @@ fn test_thai_analyzer() {
 #[test]
 fn test_thai_tokenizer_factory() {
     run(thai_tokenizer_factory_class);
+}
+
+/// Beyond Lucene's tests (#748): a buffer size below 1 is refused before any
+/// dictionary is looked at, and by a factory only when it creates a tokenizer.
+fn a_thai_buffer_size_below_one_is_refused() -> Result<()> {
+    support::ensure_spi();
+    for size in [0, -1] {
+        assert_eq!(
+            iae_message(|| new_thai_tokenizer_with_dictionary(None, size)),
+            "bufferSize must be > 0"
+        );
+        let factory = tokenizer_factory(TH, "thai", &["bufferSize", &size.to_string()])
+            .expect("the constructor accepts any integer");
+        assert_eq!(
+            iae_message(|| factory.create_with_factory(B::new_attribute_factory())),
+            "bufferSize must be > 0"
+        );
+    }
+    Ok(())
+}
+
+fn a_thai_buffer_size_below_one_is_refused_class() -> Arc<Class> {
+    btstc_class("rucene.ThaiBufferSize")
+        .method(t(
+            "testBufferSizeBelowOneIsRefused",
+            a_thai_buffer_size_below_one_is_refused,
+        ))
+        .build()
+}
+
+#[test]
+fn test_a_thai_buffer_size_below_one_is_refused() {
+    run(a_thai_buffer_size_below_one_is_refused_class);
+}
+
+/// Beyond Lucene's tests (#747): the two no-argument constructors that throw
+/// `defaultCtorException()`, the one that does not, and `normalize` of the
+/// factories (`thaiRepeat` has none, so it returns its input).
+fn thai_factories_default_constructors_and_normalize() -> Result<()> {
+    use rucene_analysis_common::analysis::th::thai_char_filter_factory::ThaiCharFilterFactory;
+    use rucene_analysis_common::analysis::th::thai_normalization_filter_factory::ThaiNormalizationFilterFactory;
+    use rucene_analysis_common::analysis::th::thai_repeat_filter_factory::ThaiRepeatFilterFactory;
+
+    support::ensure_spi();
+    assert!(ThaiCharFilterFactory::new_without_args().is_ok());
+    assert!(ThaiNormalizationFilterFactory::new_without_args().is_err());
+    assert!(ThaiRepeatFilterFactory::new_without_args().is_err());
+
+    let mut reader = thai_char_filter_factory(&[])
+        .unwrap()
+        .normalize(Box::new(StringCharReader::new("เเมว")))
+        .unwrap();
+    let mut units = [0u16; 16];
+    let n = reader.read(&mut units).unwrap();
+    assert_eq!(String::from_utf16(&units[..n]).unwrap(), "แมว");
+
+    let normalized = |name: &str, text: &str| {
+        let mut stream = token_filter_factory(TH, name, &[])
+            .unwrap()
+            .normalize(whitespace_mock(text).unwrap())
+            .unwrap();
+        stream.reset().unwrap();
+        assert!(stream.increment_token().unwrap());
+        support::term(&*stream)
+    };
+    assert_eq!(normalized("thaiNormalization", "เเมว"), "แมว");
+    assert_eq!(normalized("thaiRepeat", "มากๆ"), "มากๆ");
+    Ok(())
+}
+
+fn thai_factories_default_constructors_and_normalize_class() -> Arc<Class> {
+    btstc_class("rucene.ThaiFactories")
+        .method(t(
+            "testDefaultConstructorsAndNormalize",
+            thai_factories_default_constructors_and_normalize,
+        ))
+        .build()
+}
+
+#[test]
+fn test_thai_factories_default_constructors_and_normalize() {
+    run(thai_factories_default_constructors_and_normalize_class);
+}
+
+#[test]
+fn test_thai_tokenizer() {
+    run(thai_tokenizer_class);
+}
+
+#[test]
+fn test_thai_char_filter() {
+    run(thai_char_filter_class);
+}
+
+#[test]
+fn test_thai_char_filter_factory() {
+    run(thai_char_filter_factory_class);
+}
+
+#[test]
+fn test_thai_normalizer() {
+    run(thai_normalizer_class);
+}
+
+#[test]
+fn test_thai_normalization_filter_factory() {
+    run(thai_normalization_filter_factory_class);
+}
+
+#[test]
+fn test_thai_repeat_filter() {
+    run(thai_repeat_filter_class);
+}
+
+#[test]
+fn test_thai_repeat_filter_factory() {
+    run(thai_repeat_filter_factory_class);
 }
 
 #[test]

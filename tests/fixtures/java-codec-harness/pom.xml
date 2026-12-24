@@ -56,6 +56,18 @@
     <directory>${project.basedir}/target/lucene-${lucene.version}</directory>
     <plugins>
       <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <!-- Oracles that call members Lucene 10.6.1 adds: their tests compile
+               them alone against 10.6.1, and the harness still builds on 10.5.0. -->
+          <excludes>
+            <exclude>org/apache/lucene/analysis/hunspell/HunspellOracle.java</exclude>
+            <exclude>org/apache/lucene/rucene/codec/CaseFoldingOracle.java</exclude>
+          </excludes>
+        </configuration>
+      </plugin>
+      <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>exec-maven-plugin</artifactId>
         <version>3.5.0</version>

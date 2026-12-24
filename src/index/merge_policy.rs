@@ -6681,8 +6681,8 @@ mod reader_variant_forwarding_tests {
         let dir: Arc<dyn Directory> = Arc::new(crate::store::ByteBuffersDirectory::default());
         let info = crate::index::SegmentInfo::new(
             dir,
-            Version::LUCENE_10_5_0,
-            Some(Version::LUCENE_10_5_0),
+            Version::LATEST,
+            Some(Version::LATEST),
             "_0".to_string(),
             10,
             false,
@@ -6788,8 +6788,8 @@ mod log_merge_policy_size_tests {
         out.close().unwrap();
         let info = crate::index::SegmentInfo::new(
             dir,
-            Version::LUCENE_10_5_0,
-            Some(Version::LUCENE_10_5_0),
+            Version::LATEST,
+            Some(Version::LATEST),
             "_0".to_string(),
             max_doc,
             false,
@@ -7019,8 +7019,8 @@ mod tiered_merge_policy_selection_tests {
         out.close().unwrap();
         let info = crate::index::SegmentInfo::new(
             dir,
-            Version::LUCENE_10_5_0,
-            Some(Version::LUCENE_10_5_0),
+            Version::LATEST,
+            Some(Version::LATEST),
             name.to_string(),
             max_doc,
             false,
@@ -7168,7 +7168,7 @@ mod tiered_merge_policy_selection_tests {
         );
         assert!(
             lines.iter().any(|l| l
-                == "  add merge=_3(10.5.0):C10/5 size=0.000 MB score=0.307 skew=1.000 nonDelRatio=0.500"),
+                == "  add merge=_3(10.6.1):C10/5 size=0.000 MB score=0.307 skew=1.000 nonDelRatio=0.500"),
             "{lines:?}"
         );
     }

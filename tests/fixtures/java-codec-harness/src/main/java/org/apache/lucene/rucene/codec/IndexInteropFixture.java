@@ -655,7 +655,9 @@ public final class IndexInteropFixture {
               + " compound="
               + sci.info.getUseCompoundFile()
               + " codec="
-              + sci.info.getCodec().getName());
+              + sci.info.getCodec().getName()
+              + " version="
+              + sci.info.getVersion());
       List<String> names = new ArrayList<>(sci.files());
       names.sort(null);
       for (String name : names) {

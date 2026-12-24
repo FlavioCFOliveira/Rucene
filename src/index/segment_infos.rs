@@ -2051,7 +2051,7 @@ mod tests {
         let cases: [(&str, Patch); 4] = [
             (
                 "Creation version [10.x] can't be greater than the version that wrote the \
-                 segment infos: [9.5.0]",
+                 segment infos: [9.6.1]",
                 Box::new(move |bytes| bytes[header] = 9),
             ),
             (
@@ -2113,7 +2113,7 @@ mod tests {
             error.to_string(),
             format!(
                 "Format version is not supported (resource {resource}): Index has segments \
-                 derived from Lucene version 10.x and is not supported by Lucene 10.5.0. This \
+                 derived from Lucene version 10.x and is not supported by Lucene 10.6.1. This \
                  Lucene version only supports indexes with major version 11 or later (found: \
                  10, minimum supported: 11). To resolve this issue re-index your data using \
                  Lucene 11.x or later.. This version of Lucene only supports indexes created \
@@ -2171,7 +2171,7 @@ mod tests {
         // The header's version follows the magic and the codec name
         // `segments`, a length byte and eight bytes.
         let mut bytes = original;
-        assert_eq!(bytes[13..17], [0, 0, 0, 10]);
+        assert_eq!(bytes[13..17], [0, 0, 0, 11]);
         bytes[16] = 8;
         let (error, resource) = read_as_written(&dir, bytes);
         assert!(
@@ -2182,7 +2182,7 @@ mod tests {
             error.to_string(),
             format!(
                 "Format version is not supported (resource {resource}): 8 (needs to be between 9 \
-                 and 10). This version of Lucene only supports indexes created with release 9.0 \
+                 and 11). This version of Lucene only supports indexes created with release 9.0 \
                  and later."
             )
         );

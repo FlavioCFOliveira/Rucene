@@ -1526,3 +1526,36 @@ fn test_uax29_url_email_tokenizer_nightly() {
 fn test_uax29_url_email_tokenizer_factory() {
     run(uax29_url_email_tokenizer_factory_class);
 }
+
+/// Beyond Lucene's tests (rmp #696): the top-level domains Lucene 10.6.1 adds
+/// are URLs, and those it removes are not; `oracle_465_email` compares the
+/// tokens of both with Java.
+fn the_top_level_domains_of_lucene_10_6_1() -> Result<()> {
+    let analyzer = tokenizer_analyzer("rucene.TopLevelDomains");
+    for url in ["example.web", "example.merck", "example.aaa"] {
+        B::assert_analyzes_to_types_only(&*analyzer, url, &[url], &["<URL>"]).expect(url);
+    }
+    for host in ["example.shaw", "example.goo"] {
+        B::assert_analyzes_to_types_only(&*analyzer, host, &[host], &["<ALPHANUM>"]).expect(host);
+    }
+    let tlds = String::from_utf8(resource("TLDs.txt").to_vec()).expect("UTF-8");
+    assert!(
+        tlds.lines().any(|l| l == "aaa"),
+        "`testExampleURLs` covers `aaa`: it stands on a line of its own"
+    );
+    Ok(())
+}
+
+fn the_top_level_domains_of_lucene_10_6_1_class() -> Arc<Class> {
+    btstc_class("rucene.TopLevelDomains")
+        .method(t(
+            "testTopLevelDomains",
+            the_top_level_domains_of_lucene_10_6_1,
+        ))
+        .build()
+}
+
+#[test]
+fn test_the_top_level_domains_of_lucene_10_6_1() {
+    run(the_top_level_domains_of_lucene_10_6_1_class);
+}

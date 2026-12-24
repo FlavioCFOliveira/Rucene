@@ -43,7 +43,9 @@ use rucene_analysis_common::analysis::util::csv_util::CSVUtil;
 use rucene_analysis_common::analysis::util::filesystem_resource_loader::FilesystemResourceLoader;
 use rucene_analysis_common::analysis::util::rolling_char_buffer::RollingCharBuffer;
 use rucene_analysis_common::analysis::util::segmenting_tokenizer_base::{
-    new_segmenting_tokenizer_base, segmenting_tokenizer_base_source, SegmentingTokenizerBaseLogic,
+    new_segmenting_tokenizer_base, new_segmenting_tokenizer_base_with_buffer_size,
+    segmenting_tokenizer_base_source, SegmentingTokenizerBase, SegmentingTokenizerBaseLogic,
+    BUFFERMAX,
 };
 use rucene_analysis_common::jdk::break_iterator::{
     get_sentence_instance, get_word_instance, BreakIterator, DONE as BI_DONE,
@@ -632,22 +634,26 @@ fn correct_offset(input: Option<&dyn CharReader>, current_off: i32) -> i32 {
     >::correct_offset_of(input, current_off)
 }
 
-/// `new WholeSentenceTokenizer()`: `super(newAttributeFactory(),
-/// BreakIterator.getSentenceInstance(Locale.ROOT))`, then its fields
-/// `termAtt` and `offsetAtt`.
-fn whole_sentence_tokenizer() -> Result<
-    rucene_analysis_common::analysis::util::segmenting_tokenizer_base::SegmentingTokenizerBase<
-        WholeSentenceTokenizer,
-    >,
-> {
+/// `new WholeSentenceTokenizer()`: `this(BUFFERMAX)`.
+fn whole_sentence_tokenizer() -> Result<SegmentingTokenizerBase<WholeSentenceTokenizer>> {
+    whole_sentence_tokenizer_with_buffer_size(BUFFERMAX as i32)
+}
+
+/// `new WholeSentenceTokenizer(bufferSize)`: `super(newAttributeFactory(),
+/// BreakIterator.getSentenceInstance(Locale.ROOT), bufferSize)`, then its
+/// fields `termAtt` and `offsetAtt`.
+fn whole_sentence_tokenizer_with_buffer_size(
+    buffer_size: i32,
+) -> Result<SegmentingTokenizerBase<WholeSentenceTokenizer>> {
     let mut source = segmenting_tokenizer_base_source(B::new_attribute_factory())?;
     source.add_attribute_interface::<dyn CharTermAttribute>()?;
     source.add_attribute_interface::<dyn OffsetAttribute>()?;
-    Ok(new_segmenting_tokenizer_base(
+    new_segmenting_tokenizer_base_with_buffer_size(
         source,
         get_sentence_instance(&Locale::of_parts("", "", "", "")),
         WholeSentenceTokenizer::default(),
-    ))
+        buffer_size,
+    )
 }
 
 /// `new SentenceAndWordTokenizer()`.
@@ -787,6 +793,28 @@ fn stb_test_end() -> Result<()> {
     )
 }
 
+/// Test customizable buffer size with tiny buffer
+fn stb_test_custom_buffer_size() -> Result<()> {
+    let a = FnAnalyzer::new(
+        "org.apache.lucene.analysis.util.TestSegmentingTokenizerBase$3",
+        |_| {
+            Ok(tokenizer_components(Arc::new(
+                rucene::util::atomic_ref_cell::AtomicRefCell::new(
+                    whole_sentence_tokenizer_with_buffer_size(16)?,
+                ),
+            )))
+        },
+    )
+    .arc();
+    B::assert_analyzes_to(
+        &*a,
+        "Sentence one.\nSentence two.",
+        &["Sentence one.\n", "Sentence two."],
+    )?;
+    a.close();
+    Ok(())
+}
+
 /// Tests terms which span across boundaries
 fn stb_test_huge_doc() -> Result<()> {
     let mut sb = "\n".repeat(4094);
@@ -820,6 +848,7 @@ fn segmenting_tokenizer_base_class() -> Arc<Class> {
         .method(t("testHugeDoc", stb_test_huge_doc))
         .method(t("testHugeTerm", stb_test_huge_term))
         .method(t("testRandomStrings", stb_test_random_strings))
+        .method(t("testCustomBufferSize", stb_test_custom_buffer_size))
         .build()
 }
 
