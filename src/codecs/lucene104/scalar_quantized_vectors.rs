@@ -30,6 +30,7 @@ use crate::index::{
     segment_file_name, ByteVectorValues, DenseDocIndexIterator, DocIndexIterator, FieldInfo,
     FloatVectorValues, KnnVectorValues, MergeState, VectorEncoding, VectorSimilarityFunction,
 };
+use crate::internal::hppc::FloatArrayList;
 use crate::search::vector_scorer::OffHeapVectorScorer;
 use crate::search::NO_MORE_DOCS;
 use crate::store::SharedIndexInput;
@@ -3164,7 +3165,7 @@ struct SqFieldWriter {
     /// normalise without recomputing them.
     ///
     /// Equivalent to Lucene's `FloatArrayList magnitudes`.
-    magnitudes: Vec<f32>,
+    magnitudes: FloatArrayList,
 }
 
 impl SqFieldWriter {
@@ -3179,7 +3180,7 @@ impl SqFieldWriter {
             finished: false,
             flat_field_vectors_writer,
             dimension_sums: vec![0f32; field_info.vector_dimension.max(0) as usize],
-            magnitudes: Vec::new(),
+            magnitudes: FloatArrayList::new(),
         }
     }
 
@@ -3208,10 +3209,13 @@ impl SqFieldWriter {
         vector.clear();
         vector.extend_from_slice(&vectors.get(ord)?);
         if self.field_info.vector_similarity_function == VectorSimilarityFunction::COSINE {
-            let magnitude = *self
-                .magnitudes
-                .get(ord as usize)
-                .ok_or_else(|| list_index_out_of_bounds(ord, self.magnitudes.len()))?;
+            if ord < 0 || ord >= self.magnitudes.size() {
+                return Err(list_index_out_of_bounds(
+                    ord,
+                    self.magnitudes.size() as usize,
+                ));
+            }
+            let magnitude = self.magnitudes.get(ord);
             for value in vector.iter_mut() {
                 // Java divides; multiplying by the reciprocal is a different
                 // float, which would show in the quantized bytes.
@@ -3229,7 +3233,7 @@ impl SqFieldWriter {
     /// twice.
     fn quantization_overhead_bytes_used(&self) -> i64 {
         FIELD_WRITER_SHALLOW_SIZE
-            + crate::util::RamUsageEstimator::shallow_size_of_array::<f32>(self.magnitudes.len())
+            + crate::util::Accountable::ram_bytes_used(&self.magnitudes)
             + crate::util::RamUsageEstimator::shallow_size_of_array::<f32>(
                 self.dimension_sums.len(),
             )
@@ -3261,7 +3265,7 @@ impl KnnFieldVectorsWriter<Vec<f32>> for SqFieldWriter {
         if self.field_info.vector_similarity_function == VectorSimilarityFunction::COSINE {
             let dp = vector_util::dot_product_f32(&vector_value, &vector_value)?;
             let divisor = dp.sqrt();
-            self.magnitudes.push(divisor);
+            self.magnitudes.add(divisor);
             for (i, &v) in vector_value.iter().enumerate() {
                 if let Some(slot) = self.dimension_sums.get_mut(i) {
                     *slot += v / divisor;
@@ -3997,8 +4001,8 @@ impl KnnVectorsWriter for Lucene104ScalarQuantizedVectorsWriter {
     /// their metadata are written.
     fn flush(&mut self, max_doc: i32, sort_map: Option<&SorterDocMap>) -> Result<()> {
         self.delegate()?.flush(max_doc, sort_map)?;
-        let fields = std::mem::take(&mut self.fields);
-        for field in fields {
+        for index in 0..self.fields.len() {
+            let field = Arc::clone(&self.fields[index]);
             let mut field = field
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -4932,6 +4936,266 @@ mod tests {
             .expect("the field has quantized vectors")
     }
 
+    /// Writes a segment of one eight-dimensional field with `encoding` and
+    /// `similarity`, every document when `dense` and two of three otherwise,
+    /// and opens its reader twice: over its raw vectors, and over a raw reader
+    /// of the same field that holds none. Also returns the vectors, as the
+    /// field compares them: normalised for `COSINE`.
+    fn readers_with_and_without_raw_vectors(
+        encoding: ScalarEncoding,
+        similarity: VectorSimilarityFunction,
+        dense: bool,
+    ) -> ([Lucene104ScalarQuantizedVectorsReader; 2], Vec<Vec<f32>>) {
+        use crate::codecs::knn_vectors::FieldVectorWriter;
+        use crate::codecs::stub::BufferedUpdates;
+        use crate::index::{FieldInfos, SegmentInfo};
+        use crate::store::{ByteBuffersDirectory, Directory, DEFAULT_IO_CONTEXT};
+        use crate::util::Version;
+
+        let _ = crate::codecs::register_codec("Lucene104", crate::codecs::Lucene104Codec::new());
+        let directory: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let max_doc = 30;
+        let mut field_info = FieldInfo::new("v", 0);
+        field_info.vector_dimension = 8;
+        field_info.vector_encoding = VectorEncoding::FLOAT32;
+        field_info.vector_similarity_function = similarity;
+        let infos = FieldInfos::new(vec![field_info.clone()]).unwrap();
+        let segment = |name: &str| {
+            SegmentInfo::new(
+                Arc::clone(&directory),
+                Version::LATEST,
+                Some(Version::LATEST),
+                name.to_string(),
+                max_doc,
+                false,
+                false,
+                crate::codecs::default_codec().unwrap(),
+                HashMap::new(),
+                [7u8; 16],
+                HashMap::new(),
+                Default::default(),
+            )
+            .unwrap()
+        };
+        let (info, empty_info) = (segment("_v"), segment("_e"));
+        let mut expected = Vec::new();
+        for (info, format) in [
+            (
+                &info,
+                Box::new(Lucene104ScalarQuantizedVectorsFormat::with_encoding(
+                    encoding,
+                )) as Box<dyn FlatVectorsFormat>,
+            ),
+            (&empty_info, Box::new(raw_vector_format())),
+        ] {
+            let write_state = SegmentWriteState::new(
+                &crate::util::NoOutputInfoStream,
+                Arc::clone(&directory),
+                info,
+                &infos,
+                Box::leak(Box::new(BufferedUpdates::default())),
+                &*DEFAULT_IO_CONTEXT,
+            );
+            let mut writer = format
+                .fields_writer_flat(&crate::codecs::state::owned_state(&write_state))
+                .unwrap();
+            let FieldVectorWriter::Float(mut field_writer) =
+                KnnVectorsWriter::add_field(writer.as_mut(), &field_info).unwrap()
+            else {
+                panic!("a float field writer");
+            };
+            for doc in 0..max_doc {
+                if info.name == "_e" || (!dense && doc % 3 == 1) {
+                    continue;
+                }
+                let mut vector: Vec<f32> = (0..8)
+                    .map(|i| ((doc * 31 + i * 17) % 23) as f32 / 4.0 - 2.5)
+                    .collect();
+                if similarity == VectorSimilarityFunction::DOT_PRODUCT {
+                    vector_util::l2normalize(&mut vector, true).unwrap();
+                }
+                field_writer.add_value(doc, vector.clone()).unwrap();
+                if similarity == VectorSimilarityFunction::COSINE {
+                    vector_util::l2normalize(&mut vector, true).unwrap();
+                }
+                expected.push(vector);
+            }
+            writer.flush(max_doc, None).unwrap();
+            writer.finish().unwrap();
+            writer.close().unwrap();
+        }
+        let readers = [&info, &empty_info].map(|raw_info| {
+            let state =
+                |info| SegmentReadState::new(directory.clone(), info, &infos, &*DEFAULT_IO_CONTEXT);
+            let raw = raw_vector_format()
+                .fields_reader_flat(&state(raw_info))
+                .unwrap();
+            Lucene104ScalarQuantizedVectorsReader::new(
+                &state(&info),
+                raw,
+                Arc::new(Lucene104ScalarQuantizedVectorScorer::new(
+                    crate::codecs::hnsw::flat_vectors::FlatVectorScorerUtil::get_lucene99_flat_vectors_scorer(),
+                )),
+            )
+            .unwrap()
+        });
+        (readers, expected)
+    }
+
+    /// Every document `scorer` visits, with the bits of its score.
+    fn all_scores(scorer: Option<Box<dyn crate::search::VectorScorer>>) -> Vec<(i32, u32)> {
+        let mut scorer = scorer.expect("a scorer");
+        let mut scores = Vec::new();
+        loop {
+            let doc = scorer.iterator().next_doc().unwrap();
+            if doc == crate::search::NO_MORE_DOCS {
+                return scores;
+            }
+            scores.push((doc, scorer.score().unwrap().to_bits()));
+        }
+    }
+
+    /// rmp #724: a field whose raw vectors were dropped scores like one that
+    /// has them, for every encoding, similarity, and dense and sparse fields.
+    /// Its `vector_value` is the dequantized vector and `rescorer` scores with
+    /// it.
+    #[test]
+    fn scores_are_the_same_without_raw_vectors() {
+        let mut query: Vec<f32> = (0..8).map(|i| 1.5 - i as f32 * 0.4).collect();
+        vector_util::l2normalize(&mut query, true).unwrap();
+        for (encoding, tolerance) in [
+            (ScalarEncoding::UnsignedByte, 0.02),
+            (ScalarEncoding::SevenBit, 0.04),
+            (ScalarEncoding::PackedNibble, 0.4),
+            (ScalarEncoding::DibitQueryNibble, 2.0),
+            (ScalarEncoding::SingleBitQueryNibble, 3.0),
+        ] {
+            for similarity in [
+                VectorSimilarityFunction::EUCLIDEAN,
+                VectorSimilarityFunction::DOT_PRODUCT,
+                VectorSimilarityFunction::COSINE,
+                VectorSimilarityFunction::MAXIMUM_INNER_PRODUCT,
+            ] {
+                for dense in [true, false] {
+                    let what = format!("{encoding:?} {similarity:?} dense={dense}");
+                    let (readers, vectors) =
+                        readers_with_and_without_raw_vectors(encoding, similarity, dense);
+                    let [with_raw, without_raw] =
+                        readers.map(|r| r.get_float_vector_values("v").unwrap().expect("vectors"));
+                    let expected = all_scores(with_raw.scorer(&query).unwrap());
+                    assert_eq!(expected.len(), vectors.len(), "{what}");
+                    assert_eq!(
+                        all_scores(without_raw.scorer(&query).unwrap()),
+                        expected,
+                        "{what}: the scores"
+                    );
+
+                    let mut rescored = Vec::new();
+                    for (ord, vector) in vectors.iter().enumerate() {
+                        let value = without_raw.vector_value(ord as i32).unwrap();
+                        for (a, b) in value.iter().zip(vector) {
+                            assert!(
+                                (a - b).abs() <= tolerance,
+                                "{what}: ordinal {ord} is {value:?}, not {vector:?}"
+                            );
+                        }
+                        let score = similarity.compare_f32(&query, &value).unwrap();
+                        rescored.push((without_raw.ord_to_doc(ord as i32), score.to_bits()));
+                    }
+                    assert_eq!(
+                        all_scores(without_raw.rescorer(&query).unwrap()),
+                        rescored,
+                        "{what}: the rescorer"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Quantized values are read inside the field's own slice
+    /// (`OffHeapScalarQuantizedVectorValues.java:55-57`), so the ordinal past
+    /// the last is an `EOFException` and not the bytes that follow the field;
+    /// and the corrections of an ordinal are its own, whichever vector was
+    /// loaded before.
+    #[test]
+    fn a_bad_ordinal_is_past_eof_and_corrections_follow_their_ordinal() {
+        for encoding in [
+            ScalarEncoding::UnsignedByte,
+            ScalarEncoding::PackedNibble,
+            ScalarEncoding::SingleBitQueryNibble,
+        ] {
+            let ([reader, _], _) = readers_with_and_without_raw_vectors(
+                encoding,
+                VectorSimilarityFunction::EUCLIDEAN,
+                true,
+            );
+            let open = || reader.get_quantized_vector_values("v").unwrap().unwrap();
+            let mut values = open();
+            let size = QuantizedByteVectorValues::size(&values);
+            let error = QuantizedByteVectorValues::vector_value(&mut values, size).unwrap_err();
+            let LuceneErrorKind::Io(io) = error.kind() else {
+                panic!("{encoding:?}: {error:?}");
+            };
+            assert_eq!(io.kind(), std::io::ErrorKind::UnexpectedEof, "{encoding:?}");
+
+            let corrections = |values: &mut OffHeapScalarQuantizedVectorValues, ord| {
+                let r = values.get_corrective_terms(ord).unwrap();
+                [
+                    r.lower_interval.to_bits(),
+                    r.upper_interval.to_bits(),
+                    r.additional_correction.to_bits(),
+                    r.quantized_component_sum as u32,
+                ]
+            };
+            let alone: Vec<_> = (0..size).map(|ord| corrections(&mut open(), ord)).collect();
+            assert_ne!(alone[3], alone[4], "{encoding:?}: the ordinals differ");
+            for ord in 0..size {
+                let mut values = open();
+                QuantizedByteVectorValues::vector_value(&mut values, (ord + 1) % size).unwrap();
+                assert_eq!(corrections(&mut values, ord), alone[ord as usize]);
+            }
+        }
+    }
+
+    /// rmp #734: `unpackNibbles` runs the vector implementation when the
+    /// provider has one, and the scalar one when it does not. The provider is
+    /// chosen once per process, so each case is a child of this test.
+    #[cfg(feature = "mmap")]
+    #[test]
+    fn unpack_nibbles_runs_the_vector_implementation() {
+        use crate::internal::vectorization::panama_vector_util_support::INT4_UNPACK_CALLS;
+        const CHILD: &str = "RUCENE_TEST_UNPACK_NIBBLES_CHILD";
+        if let Ok(expected) = std::env::var(CHILD) {
+            let mut unpacked = [0; 6];
+            OffHeapScalarQuantizedVectorValues::unpack_nibbles(&[0x12, 0x34, 0x5F], &mut unpacked)
+                .unwrap();
+            assert_eq!(unpacked, [1, 3, 5, 2, 4, 15]);
+            assert_eq!(INT4_UNPACK_CALLS.get().to_string(), expected);
+            return;
+        }
+        let test_name = concat!(
+            module_path!(),
+            "::unpack_nibbles_runs_the_vector_implementation"
+        )
+        .split_once("::")
+        .expect("INVARIANT: module_path! starts with the crate name")
+        .1;
+        for (module, calls) in [("true", "1"), ("false", "0")] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([test_name, "--exact", "--nocapture", "--test-threads=1"])
+                .env(CHILD, calls)
+                .env(
+                    crate::internal::vectorization::ADD_VECTOR_MODULE_SYSPROP,
+                    module,
+                )
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "module {module}: {output:?}");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(stdout.contains("1 passed"), "module {module}: {stdout}");
+        }
+    }
+
     /// `Lucene104ScalarQuantizedVectorsReader` does not override
     /// `getMergeInstance()`, so its merge instance is the reader itself and
     /// the raw `.vec` is never re-advised (`FlatVectorsReader.java:90-93`),
@@ -4995,16 +5259,12 @@ mod tests {
         let read_state =
             SegmentReadState::new(directory.clone(), &info, &infos, &*DEFAULT_IO_CONTEXT);
         let reader = format.fields_reader_flat(&read_state).unwrap();
-        // The `.veq` is opened with `FileTypeHint.DATA`,
-        // `FileDataHint.KNN_VECTORS` and `DataAccessHint.RANDOM`
-        // (`Lucene104ScalarQuantizedVectorsReader.java:85-137`).
+        // The `.veq` is opened with `FileTypeHint.DATA` and
+        // `FileDataHint.KNN_VECTORS`; since 10.6 the flat reader claims no
+        // access pattern (`Lucene104ScalarQuantizedVectorsReader.java:126`).
         assert_eq!(
             recording.events(".veq", "open"),
-            vec![vec![
-                "Data".to_string(),
-                "KnnVectors".to_string(),
-                "Random".to_string()
-            ]]
+            vec![vec!["Data".to_string(), "KnnVectors".to_string()]]
         );
         let _merge_instance = reader.get_merge_instance().unwrap();
         assert!(

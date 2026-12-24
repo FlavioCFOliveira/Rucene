@@ -43,10 +43,6 @@ impl BaseIndexFileFormatTestCase for TestSimpleTextKnnVectorsFormat {
         self.knn_add_random_fields(doc);
     }
 
-    fn merge_is_stable(&self) -> bool {
-        self.knn_merge_is_stable()
-    }
-
     fn as_knn_vectors(&self) -> Option<&dyn BaseKnnVectorsFormatTestCase> {
         Some(self)
     }

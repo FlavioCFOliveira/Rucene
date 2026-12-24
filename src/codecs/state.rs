@@ -455,3 +455,51 @@ pub(crate) fn owned_state(state: &SegmentWriteState<'_>) -> OwnedSegmentWriteSta
     owned.segment_suffix = state.segment_suffix.clone();
     owned
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{ByteBuffersDirectory, DEFAULT_IO_CONTEXT};
+    use crate::util::Version;
+
+    /// Both copy constructors of `SegmentWriteState` copy `delCountOnFlush` and
+    /// leave `softDelCountOnFlush` at 0 (`SegmentWriteState.java:100-130`).
+    #[test]
+    fn copies_of_a_write_state_drop_the_soft_delete_count() {
+        let directory: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let info = SegmentInfo::new_without_codec(
+            Arc::clone(&directory),
+            Version::LATEST,
+            None,
+            "_0".to_string(),
+            10,
+            false,
+            false,
+            Default::default(),
+            [0; 16],
+            Default::default(),
+            None,
+        )
+        .unwrap();
+        let mut owned = OwnedSegmentWriteState::new(
+            Arc::new(crate::util::NoOutputInfoStream),
+            directory,
+            info,
+            FieldInfos::new(Vec::new()).unwrap(),
+            BufferedUpdates::default(),
+            Arc::new(crate::store::DefaultIOContext::default()),
+        );
+        owned.del_count_on_flush = 3;
+        owned.soft_del_count_on_flush = 2;
+        let state = owned.borrow();
+        assert_eq!(state.soft_del_count_on_flush, 2);
+        for copy in [
+            state.with_new_suffix("Lucene99_0".to_string()),
+            state.with_context(&*DEFAULT_IO_CONTEXT),
+            owned.with_new_suffix("Lucene99_0".to_string()).borrow(),
+        ] {
+            assert_eq!(copy.del_count_on_flush, 3);
+            assert_eq!(copy.soft_del_count_on_flush, 0);
+        }
+    }
+}

@@ -12,6 +12,9 @@
 
 mod core_support;
 mod hook_directory;
+#[path = "core_index/support.rs"]
+mod index_support;
+mod vector_support;
 
 mod core_codecs {
     pub mod support;
@@ -23,6 +26,7 @@ mod core_codecs {
     pub mod test_flat_vector_scorer;
     pub mod test_for_util;
     pub mod test_indexed_disi;
+    pub mod test_lucene104_scalar_quantized_merge_scorer;
     pub mod test_merged_vector_values;
     pub mod test_minimal_codec;
     pub mod test_off_heap_vector_values;
@@ -33,6 +37,7 @@ mod core_codecs {
     pub mod test_stored_fields_int;
     pub mod test_trie;
     pub mod test_vector_access_hints;
+    pub mod test_vectors_merge_read_advice;
 }
 
 use core_codecs::*;
@@ -136,4 +141,14 @@ fn test_per_field_postings_format2() {
 #[test]
 fn test_vector_access_hints() {
     run(test_vector_access_hints::class_def);
+}
+
+#[test]
+fn test_lucene104_scalar_quantized_merge_scorer() {
+    run(test_lucene104_scalar_quantized_merge_scorer::class_def);
+}
+
+#[test]
+fn test_vectors_merge_read_advice() {
+    run(test_vectors_merge_read_advice::class_def);
 }

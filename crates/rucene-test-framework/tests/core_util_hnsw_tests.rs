@@ -27,6 +27,8 @@ mod test_hnsw_byte_vector_graph;
 mod test_hnsw_float_vector_graph;
 #[path = "core_util_hnsw/test_hnsw_util.rs"]
 mod test_hnsw_util;
+#[path = "core_util_hnsw/test_incremental_hnsw_graph_merger_base_selection.rs"]
+mod test_incremental_hnsw_graph_merger_base_selection;
 #[path = "core_util_hnsw/test_neighbor_array.rs"]
 mod test_neighbor_array;
 #[path = "core_util_hnsw/test_neighbor_queue.rs"]
@@ -54,6 +56,11 @@ fn test_hnsw_byte_vector_graph() {
 #[test]
 fn test_hnsw_float_vector_graph() {
     run(test_hnsw_float_vector_graph::class_def);
+}
+
+#[test]
+fn test_incremental_hnsw_graph_merger_base_selection() {
+    run(test_incremental_hnsw_graph_merger_base_selection::class_def);
 }
 
 #[test]

@@ -128,3 +128,26 @@ fn decode_value1(encoded: i64) -> i32 {
 fn decode_value2(encoded: i64) -> i32 {
     (encoded & 0xFFFF_FFFF) as i32
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `UpdateGraphsUtils.coverage(int)` of Lucene 10.6.1: `k` is capped at the
+    /// degree, which 10.5.0 did not do.
+    #[test]
+    fn coverage_never_exceeds_the_degree() {
+        for (degree, expected) in [
+            (0, 0),
+            (1, 1),
+            (2, 2),
+            (8, 2),
+            (9, 3),
+            (12, 3),
+            (13, 4),
+            (32, 8),
+        ] {
+            assert_eq!(coverage(degree), expected, "degree {degree}");
+        }
+    }
+}

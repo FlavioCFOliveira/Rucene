@@ -7,6 +7,7 @@
 
 mod core_support;
 mod hook_directory;
+mod vector_support;
 
 #[path = "core_document/column/column_batch_test_util.rs"]
 mod column_batch_test_util;
@@ -165,6 +166,12 @@ mod test_for_too_much_cloning;
 mod test_force_merge_forever;
 #[path = "core_index/test_frozen_buffered_updates.rs"]
 mod test_frozen_buffered_updates;
+#[path = "core_index/test_get_vector_count_codec_wrappers.rs"]
+mod test_get_vector_count_codec_wrappers;
+#[path = "core_index/test_hnsw_graph_reuse_during_merge.rs"]
+mod test_hnsw_graph_reuse_during_merge;
+#[path = "core_index/test_hnsw_merge_abort.rs"]
+mod test_hnsw_merge_abort;
 #[path = "core_index/test_index_commit.rs"]
 mod test_index_commit;
 #[path = "core_index/test_index_file_deleter.rs"]
@@ -1451,4 +1458,51 @@ fn test_index_sorting_regressions() {
 #[test]
 fn test_check_index_regressions() {
     run(test_check_index::regressions_def);
+}
+
+#[test]
+fn test_get_vector_count_codec_wrappers() {
+    run(test_get_vector_count_codec_wrappers::class_def);
+}
+
+#[test]
+fn test_hnsw_graph_reuse_during_merge() {
+    run(test_hnsw_graph_reuse_during_merge::class_def);
+}
+
+#[test]
+fn test_hnsw_merge_abort() {
+    run(test_hnsw_merge_abort::class_def);
+}
+
+#[test]
+fn the_empty_vectors_reader_refuses_to_count() {
+    test_get_vector_count_codec_wrappers::the_empty_reader_refuses_to_count();
+}
+
+#[test]
+fn vector_counts_of_an_unknown_field() {
+    test_get_vector_count_codec_wrappers::an_unknown_field_is_named_in_the_error().unwrap();
+}
+
+#[test]
+fn vector_counts_of_a_byte_field_of_a_quantized_format() {
+    test_get_vector_count_codec_wrappers::a_byte_field_of_a_quantized_format_is_counted().unwrap();
+}
+
+#[test]
+fn vector_counts_of_the_slow_wrapper_without_a_segment_reader() {
+    test_get_vector_count_codec_wrappers::the_slow_wrapper_counts_without_a_segment_reader()
+        .unwrap();
+}
+
+#[test]
+fn vector_counts_of_a_composite_with_a_segment_without_the_field() {
+    test_get_vector_count_codec_wrappers::the_composite_skips_a_segment_without_the_field()
+        .unwrap();
+}
+
+#[test]
+fn vector_counts_open_no_vector_values() {
+    test_get_vector_count_codec_wrappers::the_count_opens_no_vector_values().unwrap();
 }

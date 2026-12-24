@@ -70,6 +70,13 @@ pub struct ConcurrentHnswMerger {
 }
 
 impl ConcurrentHnswMerger {
+    /// The base graph reader chosen so far, a field Java inherits from
+    /// `IncrementalHnswGraphMerger`.
+    #[doc(hidden)]
+    pub fn largest_graph_reader(&self) -> Option<&super::GraphReader> {
+        self.inner.largest_graph_reader.as_ref()
+    }
+
     /// Creates a merger driving `num_worker` merge workers on `task_executor`.
     ///
     /// Equivalent to `ConcurrentHnswMerger(FieldInfo, RandomVectorScorerSupplier,

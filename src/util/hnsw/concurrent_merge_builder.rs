@@ -151,8 +151,9 @@ impl HnswConcurrentMergeBuilder {
     /// # Errors
     ///
     /// As [`new`](Self::new).
+    #[doc(hidden)]
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn with_pruned_graph(
+    pub fn with_pruned_graph(
         task_executor: Arc<TaskExecutor>,
         num_worker: i32,
         scorer_supplier: &dyn RandomVectorScorerSupplier,

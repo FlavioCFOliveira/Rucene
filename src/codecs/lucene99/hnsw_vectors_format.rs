@@ -3419,13 +3419,102 @@ mod tests {
         assert_eq!(format.get_max_dimensions("any"), 1024);
     }
 
+    /// rmp #728: with a dense and a sparse field, over the plain and over the
+    /// scalar-quantized flat writer, the writer's memory is its shallow size,
+    /// the flat writer's memory and what each field holds itself: Lucene
+    /// 10.6.1's number after every fiftieth document (`CensusGapFixture
+    /// hnswRamFields`).
+    #[test]
+    fn ram_counts_the_flat_writer_once_as_lucene_does() -> Result<()> {
+        use crate::codecs::lucene104::scalar_quantized_vectors::Lucene104HnswScalarQuantizedVectorsFormat;
+
+        let n = 1000;
+        for kind in ["plain", "quantized"] {
+            let dir = Arc::new(ByteBuffersDirectory::new()) as Arc<dyn crate::store::Directory>;
+            let seg_info = make_segment_info(&dir, n)?;
+            let infos = [
+                float_field_info("dense", 0, 4)?,
+                float_field_info("sparse", 1, 4)?,
+            ];
+            let field_infos = FieldInfos::new(infos.to_vec())?;
+            let seg_updates = BufferedUpdates::default();
+            let io_ctx = DefaultIOContext::default();
+            let (write_state, read_state) =
+                make_states(&dir, &seg_info, &field_infos, &seg_updates, &io_ctx);
+            let format: Box<dyn KnnVectorsFormat> = if kind == "plain" {
+                Box::new(Lucene99HnswVectorsFormat::new())
+            } else {
+                Box::new(Lucene104HnswScalarQuantizedVectorsFormat::new())
+            };
+            let mut writer = format.fields_writer(&write_state)?;
+            let mut lines = Vec::new();
+            let mut previous = writer.ram_bytes_used();
+            let mut fields = Vec::new();
+            for (info, line) in infos.iter().zip(["one field", "two fields"]) {
+                let FieldVectorWriter::Float(field) = writer.add_field(info)? else {
+                    panic!("expected a float field writer");
+                };
+                fields.push(field);
+                lines.push(format!("{line}={}", writer.ram_bytes_used()));
+            }
+            for i in 0..n {
+                let vector = vec![
+                    (i * 37 % 101) as f32 / 7.0,
+                    (i * 53 % 97) as f32 / 3.0,
+                    (i % 13) as f32 * 0.5,
+                    i as f32 * 0.25,
+                ];
+                if i % 3 == 1 {
+                    fields[1].add_value(i, vector.clone())?;
+                }
+                fields[0].add_value(i, vector)?;
+                if i % 50 == 0 {
+                    let ram = writer.ram_bytes_used();
+                    assert!(
+                        ram > previous,
+                        "{kind}, document {i}: {ram} after {previous}"
+                    );
+                    previous = ram;
+                    lines.push(format!("doc{i}={ram}"));
+                }
+            }
+            drop(fields);
+            writer.flush(n, None)?;
+            lines.push(format!("flushed={}", writer.ram_bytes_used()));
+            writer.finish()?;
+            writer.close()?;
+            let java = crate::census_gap_tests::run_oracle_10_6_1(&[], &["hnswRamFields", kind]);
+            assert_eq!(lines, java.lines().collect::<Vec<_>>(), "{kind}");
+
+            // `Lucene99HnswVectorsReader.getFlatVectorsReader()`: the reader
+            // that serves the vectors of both fields.
+            let reader = format.fields_reader(&read_state)?;
+            let hnsw = reader
+                .as_any()
+                .and_then(|r| r.downcast_ref::<Lucene99HnswVectorsReader>())
+                .expect("the HNSW reader");
+            let flat = hnsw.get_flat_vectors_reader();
+            for name in ["dense", "sparse"] {
+                let served = reader.get_float_vector_values(name)?.expect("vectors");
+                let raw = flat.get_float_vector_values(name)?.expect("vectors");
+                assert_eq!(raw.size(), served.size(), "{kind} {name}");
+                for ord in 0..raw.size() {
+                    assert_eq!(raw.vector_value(ord)?, served.vector_value(ord)?);
+                }
+            }
+            reader.close()?;
+        }
+        Ok(())
+    }
+
     /// G-005, G-016 and G-406: the writer's `ramBytesUsed()` is its 72-byte
     /// shallow size plus, per field, the 56-byte `FieldWriter`, the flat field
     /// writer and the graph `addValue` builds vector by vector once the tiny
-    /// segment threshold is crossed (`Lucene99HnswVectorsWriter.java:242-249,
-    /// 765-782, 807-813`); the reader's is its shallow size, the field map and
+    /// segment threshold is crossed (`Lucene99HnswVectorsWriter.java:256-263,
+    /// 857-863`); the reader's is its shallow size, the field map and
     /// the flat reader (`Lucene99HnswVectorsReader.java:264-268`). Compared
-    /// with `lucene-core-10.5.0.jar` (`CensusGapFixture hnswRam`).
+    /// with `lucene-core-10.6.1.jar` (`CensusGapFixture hnswRam`): 10.5.0 left
+    /// the flat writer's own memory out (rmp #728).
     #[test]
     fn gap_g005_g016_g406_hnsw_ram_matches_lucene() -> Result<()> {
         use crate::util::Accountable;
@@ -3472,7 +3561,7 @@ mod tests {
             .and_then(|r| r.downcast_ref::<Lucene99HnswVectorsReader>())
             .expect("the HNSW reader");
         lines.push(format!("reader={}", hnsw.ram_bytes_used()));
-        let java: Vec<String> = crate::census_gap_tests::run_oracle(&[], &["hnswRam"])
+        let java: Vec<String> = crate::census_gap_tests::run_oracle_10_6_1(&[], &["hnswRam"])
             .lines()
             .map(str::to_string)
             .collect();

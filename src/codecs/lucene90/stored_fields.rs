@@ -313,7 +313,8 @@ impl StoredFieldsInts {
         if count == 0 {
             return Ok(());
         }
-        let bpv = input.read_byte()?;
+        // a Java `byte`, which the message prints with its sign
+        let bpv = input.read_byte()? as i8;
         match bpv {
             0 => {
                 let v = input.read_v_int()? as i64;
@@ -401,7 +402,9 @@ impl StoredFieldsInts {
             k += STORED_FIELDS_INTS_BLOCK_SIZE;
         }
         for k in k..count {
-            values[offset + k] = Self::read_le_int(input)? as i64;
+            // `StoredFieldsInts.java:191`: `readInt()`, sign-extended, unlike
+            // the values of the blocks above
+            values[offset + k] = i64::from(input.read_int()?);
         }
         Ok(())
     }
@@ -4909,6 +4912,77 @@ mod tests {
         let mut out = crate::store::VecDataOutput::new();
         Lucene90CompressingStoredFieldsWriter::write_z_float(&mut out, -1.0).unwrap();
         assert_eq!(out.into_inner(), vec![0x80]);
+    }
+
+    /// `Lucene90CompressingStoredFieldsWriter.BULK_MERGE_ENABLED` follows its
+    /// system property, `true` by default. A bulk merge copies the chunks of
+    /// each segment as they are, the short last one of the first segment
+    /// included; merging document by document joins it with what follows. The
+    /// flag is read once per process, so each value is a child of this test.
+    #[test]
+    fn bulk_merges_are_switched_by_their_property() {
+        use crate::codecs::{register_codec, Lucene104Codec};
+        use crate::document::{Document, StoredField};
+        use crate::index::index_writer::IndexWriter;
+        use crate::index::index_writer_config::IndexWriterConfig;
+        use crate::store::Directory;
+
+        const CHILD: &str = "RUCENE_TEST_BULK_MERGE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let _ = register_codec("Lucene104", Lucene104Codec::new());
+            let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+            let config = IndexWriterConfig::new();
+            config.set_use_compound_file(false).unwrap();
+            let writer = IndexWriter::new(Arc::clone(&dir), config).unwrap();
+            for _ in 0..2 {
+                // Each large document is a chunk; the last, small one leaves a
+                // dirty chunk, below the 1 % of dirty documents that would
+                // switch bulk copying off.
+                for i in 0..121 {
+                    let length = if i < 120 { 90_000 } else { 10 };
+                    let mut doc = Document::new();
+                    doc.add(StoredField::new_string("f", "x".repeat(length)).unwrap());
+                    writer.add_document(&doc).unwrap();
+                }
+                writer.commit().unwrap();
+            }
+            writer.force_merge(1).unwrap();
+            writer.close().unwrap();
+            let fdt = dir
+                .list_all()
+                .unwrap()
+                .into_iter()
+                .filter(|name| name.ends_with(".fdt"))
+                .collect::<Vec<_>>();
+            assert_eq!(fdt.len(), 1);
+            println!("fdt {}", dir.file_length(&fdt[0]).unwrap());
+            return;
+        }
+        let test_name = concat!(
+            module_path!(),
+            "::bulk_merges_are_switched_by_their_property"
+        )
+        .split_once("::")
+        .expect("INVARIANT: module_path! starts with the crate name")
+        .1;
+        let length = |value: Option<&str>| -> i64 {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([test_name, "--exact", "--nocapture", "--test-threads=1"])
+                .env(CHILD, "1")
+                .env_remove(BULK_MERGE_ENABLED_SYSPROP);
+            if let Some(value) = value {
+                child.env(BULK_MERGE_ENABLED_SYSPROP, value);
+            }
+            let output = child.output().unwrap();
+            assert!(output.status.success(), "{value:?}: {output:?}");
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let at = stdout.find("fdt ").expect("the length") + 4;
+            stdout[at..].lines().next().unwrap().parse().unwrap()
+        };
+        let default = length(None);
+        assert_eq!(length(Some("true")), default);
+        assert_ne!(length(Some("false")), default);
     }
 
     /// Regression test: a chunk large enough to be *sliced* must read back.

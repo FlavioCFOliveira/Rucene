@@ -17,12 +17,12 @@
 
 //! rmp #513: an HNSW merge reuses the graph of every source reader that is an
 //! `HnswGraphProvider`, `AssertingKnnVectorsReader` included, exactly as
-//! Lucene 10.5.0 does (`IncrementalHnswGraphMerger.addReader`,
+//! Lucene 10.6.1 does (`IncrementalHnswGraphMerger.addReader`,
 //! `IncrementalHnswGraphMerger.java:85-121`).
 //!
 //! Two segments of 300 and 200 two-dimensional float vectors are written and
-//! force-merged, once by Rucene and once by Lucene 10.5.0 (the program
-//! [`FIXTURE`], run on the local JDK 25 with the Lucene 10.5.0 jars of the
+//! force-merged, once by Rucene and once by Lucene 10.6.1 (the program
+//! [`FIXTURE`], run on the local JDK 25 with the Lucene 10.6.1 jars of the
 //! local Maven repository, in a work directory of its own), under two codecs:
 //!
 //! * **direct** — a `FilterCodec` whose `knnVectorsFormat()` is an
@@ -33,9 +33,10 @@
 //!   and rebuilt the graph from scratch (`build graph from 500 vectors`),
 //!   writing a different `.vex`/`.vem`.
 //! * **per-field** — `AssertingCodec`, whose `knnVectorsFormat()` is a
-//!   `PerFieldKnnVectorsFormat`. `addReader` tests the per-field reader it is
-//!   handed, which is not a provider, so Lucene 10.5.0 rebuilds the graph
-//!   (`build graph from 500 vectors`); the port must too.
+//!   `PerFieldKnnVectorsFormat`. Since Lucene 10.6 `addReader` asks the reader
+//!   for the field's own reader first, so the two graphs are merged as well;
+//!   up to 10.5.0 it tested the per-field reader, which is not a provider, and
+//!   rebuilt the graph (`build graph from 500 vectors`, rmp #721).
 //!
 //! In both cases the `HNSW` info-stream messages and every byte of the merged
 //! vector files must be Lucene's, once Lucene's random segment id is replaced
@@ -65,7 +66,7 @@ use rucene_test_framework::codecs::asserting::{AssertingCodec, AssertingKnnVecto
 /// The documents of the first and of the second source segment.
 const SEGMENT_SIZES: [i32; 2] = [300, 200];
 
-/// The Lucene 10.5.0 side: the same documents, codec and merge, printing the
+/// The Lucene 10.6.1 side: the same documents, codec and merge, printing the
 /// `HNSW` `build graph` messages, the merged segment's name and id, and every
 /// byte of its vector files.
 const FIXTURE: &str = r#"
@@ -223,7 +224,7 @@ fn lucene(case: &str) -> Merged {
     std::fs::create_dir_all(&index).expect("create the index directory");
     let jars: Vec<PathBuf> = JARS
         .iter()
-        .map(|artifact| jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, artifact))
+        .map(|artifact| jvm_fixture::jar(jvm_fixture::LUCENE_10_6_1, artifact))
         .collect();
     let output = jvm_fixture::launch(
         Command::new("java")
@@ -516,10 +517,13 @@ fn a_direct_asserting_merge_starts_from_the_source_graphs() {
     );
 }
 
-/// Lucene 10.5.0 tests the per-field reader it is handed, which is not a
-/// provider (`IncrementalHnswGraphMerger.java:89-95`), so under
-/// `AssertingCodec` the merge rebuilds the graph, and so does Rucene.
+/// Since Lucene 10.6 `addReader` looks up the field's own reader when it is
+/// handed a per-field one (`IncrementalHnswGraphMerger.java:112-116`), so under
+/// `AssertingCodec` the merge starts from the source graphs too.
 #[test]
-fn a_per_field_asserting_merge_rebuilds_the_graph_as_lucene_does() {
-    assert_merges_like_lucene("per-field", "build graph from 500 vectors");
+fn a_per_field_asserting_merge_starts_from_the_source_graphs() {
+    assert_merges_like_lucene(
+        "per-field",
+        "build graph from merging 2 graphs of 500 vectors, graph sizes:300 200 ",
+    );
 }

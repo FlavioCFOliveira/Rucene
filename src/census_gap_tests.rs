@@ -202,7 +202,21 @@ mod search {
 /// Runs one case of the Java oracle `CensusGapFixture` against
 /// `lucene-core-10.5.0.jar` and returns its standard output.
 pub(crate) fn run_oracle(jvm_args: &[&str], case_args: &[&str]) -> String {
-    let jar = jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core");
+    run_oracle_on(jvm_fixture::DEFAULT_LUCENE, jvm_args, case_args)
+}
+
+/// [`run_oracle`] against `lucene-core-10.6.1.jar`, for behaviour that 10.6
+/// changed.
+pub(crate) fn run_oracle_10_6_1(jvm_args: &[&str], case_args: &[&str]) -> String {
+    run_oracle_on(jvm_fixture::LUCENE_10_6_1, jvm_args, case_args)
+}
+
+fn run_oracle_on(
+    lucene: jvm_fixture::LuceneVersion,
+    jvm_args: &[&str],
+    case_args: &[&str],
+) -> String {
+    let jar = jvm_fixture::jar(lucene, "lucene-core");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/rucene/codec/\
          CensusGapFixture.java",

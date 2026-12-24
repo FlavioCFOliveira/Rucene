@@ -14,7 +14,7 @@ use crate::index::codec_reader::CodecReader;
 use crate::index::segment_info::SegmentCommitInfo;
 use crate::index::segment_infos::SegmentInfos;
 use crate::index::segment_reader::SegmentReader;
-use crate::util::java_fmt::{double_to_string, format_fixed};
+use crate::util::java_fmt::{double_to_string, float_to_string, format_fixed};
 use crate::util::{Bits, InfoStream};
 
 /// Why a merge is being considered.
@@ -4271,8 +4271,11 @@ impl MergePolicy for LogMergePolicy {
         merge_context: &dyn MergeContext,
     ) -> Result<Option<MergeSpecification>> {
         let num_segments = segment_infos.size();
-        if num_segments == 0 {
-            return Ok(None);
+        if mp_verbose(merge_context) {
+            mp_message(
+                &format!("findMerges: {num_segments} segments"),
+                merge_context,
+            );
         }
         let merging = merge_context.get_merging_segments();
 
@@ -4285,10 +4288,31 @@ impl MergePolicy for LogMergePolicy {
             let info = segment_infos.info(index);
             total_doc_count += self.size_docs(info, merge_context)?;
             let size = self.size(info, merge_context)?.max(1);
-            levels.push(SegmentInfoAndLevel {
-                index,
-                level: (size as f64).ln() as f32 / norm,
-            });
+            let level = (size as f64).ln() as f32 / norm;
+            levels.push(SegmentInfoAndLevel { index, level });
+
+            if mp_verbose(merge_context) {
+                // The byte size is asked for even when the policy counts
+                // documents (`LogMergePolicy.java:524-539`), which reads the
+                // length of every file of a segment not measured yet.
+                let seg_bytes = self.size_bytes(info, merge_context)?;
+                let mut extra = String::new();
+                if merging.contains(&info.info.name) {
+                    extra.push_str(" [merging]");
+                }
+                if size >= self.max_merge_size.get() {
+                    extra.push_str(" [skip: too large]");
+                }
+                mp_message(
+                    &format!(
+                        "seg={} level={} size={} MB{extra}",
+                        seg_string(merge_context, [info])?,
+                        float_to_string(level),
+                        format_fixed(seg_bytes as f64 / 1024. / 1024., 3)
+                    ),
+                    merge_context,
+                );
+            }
         }
 
         let level_floor = if self.min_merge_size <= 0 {
@@ -4328,6 +4352,17 @@ impl MergePolicy for LogMergePolicy {
                 }
                 upto -= 1;
             }
+            if mp_verbose(merge_context) {
+                mp_message(
+                    &format!(
+                        "  level {} to {}: {} segments",
+                        float_to_string(level_bottom),
+                        float_to_string(max_level),
+                        1 + upto - start as i64
+                    ),
+                    merge_context,
+                );
+            }
 
             let concurrency = self.target_search_concurrency.max(1);
             let per_slice = total_doc_count.div_euclid(i64::from(concurrency))
@@ -4353,7 +4388,19 @@ impl MergePolicy for LogMergePolicy {
                         || merge_docs + segment_docs > max_merge_docs
                     {
                         // The merge is full; stop adding to it.
-                        end = if i == start { i + 1 } else { i };
+                        end = if i == start {
+                            if mp_verbose(merge_context) {
+                                mp_message(
+                                    &format!(
+                                        "    {i} is larger than the max merge size/docs; ignoring"
+                                    ),
+                                    merge_context,
+                                );
+                            }
+                            i + 1
+                        } else {
+                            i
+                        };
                         break;
                     }
                     merge_size += segment_size;
@@ -4390,6 +4437,15 @@ impl MergePolicy for LogMergePolicy {
                     let segments: Vec<SegmentCommitInfo> = (start..end)
                         .map(|i| segment_infos.info(levels[i].index).clone())
                         .collect();
+                    if mp_verbose(merge_context) {
+                        mp_message(
+                            &format!(
+                                "  add merge={} start={start} end={end}",
+                                seg_string(merge_context, &segments)?
+                            ),
+                            merge_context,
+                        );
+                    }
                     spec.get_or_insert_with(MergeSpecification::new)
                         .add(OneMerge::new(segments)?);
                 }
@@ -7054,6 +7110,38 @@ mod tiered_merge_policy_selection_tests {
             .iter()
             .map(|m| m.segments.iter().map(|s| s.info.name.clone()).collect())
             .collect()
+    }
+
+    /// `LogMergePolicy.findMerges` logs each segment with its byte size even
+    /// when the policy counts documents, which measures the segment's files
+    /// (`LogMergePolicy.java:498-540, 596-600, 676-685`).
+    #[test]
+    fn log_doc_merge_policy_logs_as_lucene_does() {
+        let recording = Arc::new(Recording::default());
+        let context = Context(Arc::clone(&recording));
+        let policy = LogMergePolicy::by_doc_count();
+        policy.set_merge_factor(2).unwrap();
+        let infos = infos(vec![
+            segment("_0", 1, 0, 1024 * 1024),
+            segment("_1", 1, 0, 2 * 1024 * 1024),
+        ]);
+        let spec = policy
+            .find_merges(MergeTrigger::SegmentFlush, &infos, &context)
+            .unwrap()
+            .unwrap();
+        assert_eq!(names(&spec), vec![vec!["_0", "_1"]]);
+        let first = seg_string(&context, [infos.info(0)]).unwrap();
+        let second = seg_string(&context, [infos.info(1)]).unwrap();
+        assert_eq!(
+            *recording.0.lock().unwrap(),
+            vec![
+                "findMerges: 2 segments".to_string(),
+                format!("seg={first} level=0.0 size=1.000 MB"),
+                format!("seg={second} level=0.0 size=2.000 MB"),
+                "  level -1.5 to 0.0: 2 segments".to_string(),
+                format!("  add merge={first} {second} start=0 end=2"),
+            ]
+        );
     }
 
     /// Five 1-byte segments, floor 1 byte, `segmentsPerTier` 2.5: Java's

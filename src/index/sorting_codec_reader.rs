@@ -4910,7 +4910,10 @@ mod tests {
     #[test]
     fn slow_codec_reader_norms_pass_null_through() {
         let readers = two_segments();
-        let leaf: Arc<dyn LeafReader> = readers[0].clone();
+        // A filter, since `wrap` returns a codec reader as it is.
+        let leaf: Arc<dyn LeafReader> = Arc::new(
+            crate::index::filter_reader::FilterLeafReader::new(readers[0].clone()).unwrap(),
+        );
         let codec =
             crate::index::filter_directory_reader::SlowCodecReaderWrapper::wrap(leaf).unwrap();
         let id = codec.get_field_infos().field_info("id").unwrap().clone();

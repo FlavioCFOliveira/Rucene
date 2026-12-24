@@ -59,19 +59,21 @@ pub struct InitializedHnswGraphBuilder {
 /// [`InitializedHnswGraphBuilder::prune_graph`] produces. Repair and rebalance
 /// are deferred so a caller can parallelize the repair phase; the builder is
 /// retained because the serial rebalance runs on it.
-pub(crate) struct PrunedGraph {
+#[doc(hidden)]
+pub struct PrunedGraph {
     pub(crate) builder: InitializedHnswGraphBuilder,
     /// The nodes to repair by level, shared with the repair tasks; `None`
     /// means no node needs repair at that level.
-    pub(crate) disconnected_nodes_by_level: Vec<Option<Arc<Vec<i32>>>>,
-    pub(crate) has_deletes: bool,
+    pub disconnected_nodes_by_level: Vec<Option<Arc<Vec<i32>>>>,
+    /// Equivalent to `PrunedGraph.hasDeletes()`.
+    pub has_deletes: bool,
 }
 
 impl PrunedGraph {
     /// The pruned graph, shared with the builder that keeps it.
     ///
     /// Equivalent to `PrunedGraph.graph()`.
-    pub(crate) fn graph(&self) -> Arc<OnHeapHnswGraph> {
+    pub fn graph(&self) -> Arc<OnHeapHnswGraph> {
         Arc::clone(&self.builder.inner.hnsw)
     }
 
@@ -246,7 +248,8 @@ impl InitializedHnswGraphBuilder {
     ///
     /// Returns an error if the abort check, reading the initializer graph or
     /// scoring fails.
-    pub(crate) fn prune_graph(
+    #[doc(hidden)]
+    pub fn prune_graph(
         scorer_supplier: &dyn RandomVectorScorerSupplier,
         beam_width: i32,
         initializer_graph: &mut dyn HnswGraph,

@@ -2877,19 +2877,17 @@ impl SlowCodecReaderWrapper {
     /// Returns a codec-reader view of `reader`.
     ///
     /// Equivalent to `SlowCodecReaderWrapper.wrap(LeafReader)`
-    /// (`SlowCodecReaderWrapper.java:51-60`): the reader is checked for
+    /// (`SlowCodecReaderWrapper.java:51-60`): a reader that already is a
+    /// [`CodecReader`] is returned as it is; any other is checked for
     /// integrity once and then served slowly over its own leaf-reader API.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java first returns a reader that
-    /// already is a `CodecReader` unchanged (`reader instanceof CodecReader`).
-    /// A `dyn LeafReader` cannot be asked that, so this always builds the slow
-    /// view; a caller that holds a [`CodecReader`] uses it as it is, which is
-    /// what that branch returns.
     ///
     /// # Errors
     ///
     /// Propagates whatever the integrity check raises.
     pub fn wrap(reader: Arc<dyn LeafReader>) -> Result<Arc<dyn CodecReader>> {
+        if let Some(codec_reader) = Arc::clone(&reader).as_codec_reader() {
+            return Ok(codec_reader);
+        }
         // Simulate it slowly, over the leaf-reader API.
         reader.check_integrity()?;
         Ok(Arc::new(SlowCodecReader::new(reader)))
@@ -4405,6 +4403,100 @@ mod tests {
     use crate::index::point_values::InMemoryPointValues;
     use crate::index::vector_values::from_floats;
     use std::sync::atomic::AtomicUsize;
+
+    /// `SlowCodecReaderWrapper.wrap` returns a reader that already is a
+    /// `CodecReader` (`SlowCodecReaderWrapper.java:52-53`): a merge fed by
+    /// `addIndexes` then reuses the segment's graph, bulk copies its stored
+    /// fields and so on.
+    #[test]
+    fn wrap_returns_a_codec_reader_as_it_is() {
+        use crate::codecs::{register_codec, Lucene104Codec};
+        use crate::document::Document;
+        use crate::index::filter_reader::FilterLeafReader;
+        use crate::index::index_writer::IndexWriter;
+        use crate::index::index_writer_config::IndexWriterConfig;
+        use crate::store::ByteBuffersDirectory;
+
+        let _ = register_codec("Lucene104", Lucene104Codec::new());
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
+        writer.add_document(&Document::new()).unwrap();
+        writer.close().unwrap();
+        let reader: Arc<dyn IndexReader> =
+            crate::index::directory_reader::open(Arc::clone(&dir)).unwrap();
+        let leaf = Arc::clone(&reader).leaves().unwrap()[0].leaf_reader();
+        let same = SlowCodecReaderWrapper::wrap(Arc::clone(&leaf)).unwrap();
+        assert!(std::ptr::addr_eq(Arc::as_ptr(&same), Arc::as_ptr(&leaf)));
+        let slow =
+            SlowCodecReaderWrapper::wrap(Arc::new(FilterLeafReader::new(leaf).unwrap())).unwrap();
+        assert!(slow.as_segment_reader().is_none());
+        reader.close().unwrap();
+    }
+
+    /// `SlowCodecReaderWrapper.readerToVectorReader(..).getOffHeapByteSize`
+    /// asks the segment reader below any `FilterLeafReader` and
+    /// `FilterCodecReader`; the segment then has no reader for a field it does
+    /// not know, which Java dereferences, and a leaf that wraps no segment is
+    /// an `AssertionError`.
+    #[test]
+    fn slow_vector_readers_ask_the_segment_for_the_off_heap_size() {
+        use crate::codecs::{register_codec, Lucene104Codec};
+        use crate::document::{Document, KnnFloatVectorField};
+        use crate::index::filter_reader::{FilterCodecReader, FilterLeafReader};
+        use crate::index::index_writer::IndexWriter;
+        use crate::index::index_writer_config::IndexWriterConfig;
+        use crate::store::ByteBuffersDirectory;
+
+        let _ = register_codec("Lucene104", Lucene104Codec::new());
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
+        for i in 0..3 {
+            let mut doc = Document::new();
+            doc.add(KnnFloatVectorField::with_euclidean("v", [i as f32, 1.0]).unwrap());
+            writer.add_document(&doc).unwrap();
+        }
+        writer.close().unwrap();
+        let reader: Arc<dyn IndexReader> =
+            crate::index::directory_reader::open(Arc::clone(&dir)).unwrap();
+        let leaf = Arc::clone(&reader).leaves().unwrap()[0].leaf_reader();
+        let known = leaf.get_field_infos().field_info("v").unwrap().clone();
+        let unknown = crate::index::FieldInfo::new("unknown", 9);
+
+        let codec_reader = Arc::clone(&leaf).as_codec_reader().unwrap();
+        let wrappers: [Arc<dyn LeafReader>; 3] = [
+            Arc::clone(&leaf),
+            Arc::new(FilterLeafReader::new(Arc::clone(&leaf)).unwrap()),
+            Arc::new(FilterCodecReader::new(codec_reader)),
+        ];
+        for wrapped in wrappers {
+            let slow = SlowKnnVectorsReader { reader: wrapped };
+            let sizes = slow.get_off_heap_byte_size(&known).unwrap();
+            assert_eq!(sizes.get("vec"), Some(&24), "three vectors of two floats");
+            let error = slow.get_off_heap_byte_size(&unknown).unwrap_err();
+            assert!(
+                matches!(
+                    error.kind(),
+                    LuceneErrorKind::Unchecked {
+                        class: "java.lang.NullPointerException",
+                        ..
+                    }
+                ),
+                "{error:?}"
+            );
+        }
+
+        let no_segment: Arc<dyn LeafReader> = Arc::new(
+            crate::index::parallel_reader::ParallelLeafReader::new(vec![Arc::clone(&leaf)])
+                .unwrap(),
+        );
+        let expected = format!("unexpected reader [{no_segment}]");
+        let slow = SlowKnnVectorsReader { reader: no_segment };
+        let error = slow.get_off_heap_byte_size(&known).unwrap_err();
+        assert!(
+            matches!(error.kind(), LuceneErrorKind::AssertionError(message) if *message == expected),
+            "{error:?} is not {expected}"
+        );
+    }
 
     /// Regression for rmp #663: `SoftDeletesDirectoryReaderWrapper` finds the
     /// soft-deleted documents with `FieldExistsQuery.getDocValuesDocIdSetIterator`

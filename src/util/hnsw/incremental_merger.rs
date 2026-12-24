@@ -29,7 +29,8 @@ use super::HnswGraph;
 /// they may have degraded connectivity. A value of 40 means that if more than 40% of
 /// the graph's original vectors have been deleted, the graph is not selected as the
 /// base.
-pub(crate) const DELETE_PCT_THRESHOLD: i32 = 40;
+#[doc(hidden)]
+pub const DELETE_PCT_THRESHOLD: i32 = 40;
 
 /// Represents a vector reader that contains graph info.
 ///
@@ -99,7 +100,8 @@ pub struct IncrementalHnswGraphMerger {
     beam_width: i32,
     abort_check: Option<AbortCheck>,
     pub(crate) graph_readers: Vec<GraphReader>,
-    pub(crate) largest_graph_reader: Option<GraphReader>,
+    #[doc(hidden)]
+    pub largest_graph_reader: Option<GraphReader>,
     num_readers: usize,
 }
 

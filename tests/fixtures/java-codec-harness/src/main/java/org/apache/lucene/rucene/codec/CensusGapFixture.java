@@ -23,8 +23,10 @@ import java.util.Set;
 import org.apache.lucene.codecs.Codec;
 import org.apache.lucene.codecs.CodecUtil;
 import org.apache.lucene.codecs.KnnFieldVectorsWriter;
+import org.apache.lucene.codecs.KnnVectorsFormat;
 import org.apache.lucene.codecs.KnnVectorsReader;
 import org.apache.lucene.codecs.KnnVectorsWriter;
+import org.apache.lucene.codecs.lucene104.Lucene104HnswScalarQuantizedVectorsFormat;
 import org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsFormat;
 import org.apache.lucene.index.DocValuesSkipIndexType;
 import org.apache.lucene.index.DocValuesType;
@@ -63,10 +65,10 @@ import org.apache.lucene.util.fst.PositiveIntOutputs;
 import org.apache.lucene.util.fst.Util;
 
 /**
- * Prints what Lucene 10.5.0 does for the behaviours the sprint 7 census gaps closed, one case per
+ * Prints what Lucene does for the behaviours the sprint 7 census gaps closed, one case per
  * argument, so the Rust tests can compare their own output line by line.
  *
- * <p>Command-line usage: {@code java -cp lucene-core-10.5.0.jar CensusGapFixture.java <case>
+ * <p>Command-line usage: {@code java -cp <lucene-core jar> CensusGapFixture.java <case>
  * [args]}.
  */
 public final class CensusGapFixture {
@@ -76,6 +78,7 @@ public final class CensusGapFixture {
   public static void main(String[] args) throws Exception {
     switch (args[0]) {
       case "hnswRam" -> hnswRam();
+      case "hnswRamFields" -> hnswRamFields(args[1]);
       case "fst" -> fst();
       case "termCollector" -> termCollector();
       case "fma" -> fma();
@@ -173,6 +176,77 @@ public final class CensusGapFixture {
         System.out.println(
             "reader=" + ((org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsReader) r).ramBytesUsed());
       }
+    }
+  }
+
+  /** Writer {@code ramBytesUsed()} of a dense and a sparse field, plain or quantized. */
+  static void hnswRamFields(String kind) throws Exception {
+    int n = 1000;
+    try (Directory dir = new ByteBuffersDirectory()) {
+      SegmentInfo si =
+          new SegmentInfo(
+              dir,
+              Version.LATEST,
+              Version.LATEST,
+              "_0",
+              n,
+              false,
+              false,
+              Codec.getDefault(),
+              Map.of(),
+              new byte[16],
+              Map.of(),
+              null);
+      FieldInfo[] infos = new FieldInfo[2];
+      for (int i = 0; i < 2; i++) {
+        infos[i] =
+            new FieldInfo(
+                i == 0 ? "dense" : "sparse",
+                i,
+                false,
+                false,
+                false,
+                IndexOptions.NONE,
+                DocValuesType.NONE,
+                DocValuesSkipIndexType.NONE,
+                -1,
+                Map.of(),
+                0,
+                0,
+                0,
+                4,
+                VectorEncoding.FLOAT32,
+                VectorSimilarityFunction.EUCLIDEAN,
+                false,
+                false);
+      }
+      SegmentWriteState ws =
+          new SegmentWriteState(
+              InfoStream.NO_OUTPUT, dir, si, new FieldInfos(infos), null, IOContext.DEFAULT);
+      KnnVectorsFormat format =
+          kind.equals("plain")
+              ? new Lucene99HnswVectorsFormat()
+              : new Lucene104HnswScalarQuantizedVectorsFormat();
+      KnnVectorsWriter w = format.fieldsWriter(ws);
+      @SuppressWarnings("unchecked")
+      KnnFieldVectorsWriter<float[]> dense = (KnnFieldVectorsWriter<float[]>) w.addField(infos[0]);
+      System.out.println("one field=" + w.ramBytesUsed());
+      @SuppressWarnings("unchecked")
+      KnnFieldVectorsWriter<float[]> sparse = (KnnFieldVectorsWriter<float[]>) w.addField(infos[1]);
+      System.out.println("two fields=" + w.ramBytesUsed());
+      for (int i = 0; i < n; i++) {
+        dense.addValue(i, vector(i));
+        if (i % 3 == 1) {
+          sparse.addValue(i, vector(i));
+        }
+        if (i % 50 == 0) {
+          System.out.println("doc" + i + "=" + w.ramBytesUsed());
+        }
+      }
+      w.flush(n, null);
+      System.out.println("flushed=" + w.ramBytesUsed());
+      w.finish();
+      w.close();
     }
   }
 

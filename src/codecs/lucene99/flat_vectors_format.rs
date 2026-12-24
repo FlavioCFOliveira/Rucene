@@ -234,6 +234,7 @@ fn default_field_writer(field_info: &FieldInfo) -> Result<FlatFieldVectorWriter>
 
 /// Java's `record FieldData(FlatFieldVectorsWriter<?> fieldWriter, FieldInfo
 /// fieldInfo)`, split by element type.
+#[derive(Clone)]
 enum FieldWriterEntry {
     Float(SharedFlatFieldVectorsWriter<Vec<f32>>, FieldInfo),
     Byte(SharedFlatFieldVectorsWriter<Vec<u8>>, FieldInfo),
@@ -634,8 +635,10 @@ impl KnnVectorsWriter for Lucene99FlatVectorsWriter {
     }
 
     fn flush(&mut self, max_doc: i32, sort_map: Option<&SorterDocMap>) -> Result<()> {
-        let entries = std::mem::take(&mut self.fields);
-        for entry in entries {
+        // As in Java, the writer keeps its fields: `ramBytesUsed` still counts
+        // them afterwards.
+        for index in 0..self.fields.len() {
+            let entry = self.fields[index].clone();
             match entry {
                 FieldWriterEntry::Float(writer, info) => {
                     let mut guard = writer
@@ -2600,9 +2603,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// The data file is opened with `FileTypeHint.DATA`,
-    /// `FileDataHint.KNN_VECTORS` and `DataAccessHint.RANDOM`
-    /// (`Lucene99FlatVectorsReader.java:70-93`).
+    /// The data file is opened with `FileTypeHint.DATA` and
+    /// `FileDataHint.KNN_VECTORS` added to the state's hints
+    /// (`Lucene99FlatVectorsReader.java:93`). Up to 10.5.0 the flat reader
+    /// also claimed `DataAccessHint.RANDOM`; since 10.6 only the format that
+    /// walks the vectors does.
     #[test]
     fn vector_data_is_opened_with_the_hints_lucene_gives_it() -> Result<()> {
         let recording = Arc::new(RecordingDirectory::default());
@@ -2631,11 +2636,48 @@ pub(crate) mod tests {
         let _reader = format.fields_reader_flat(&read_state)?;
         assert_eq!(
             recording.events(".vec", "open"),
-            vec![vec![
-                "Data".to_string(),
-                "KnnVectors".to_string(),
-                "Random".to_string()
-            ]]
+            vec![vec!["Data".to_string(), "KnnVectors".to_string()]]
+        );
+        Ok(())
+    }
+
+    /// `Lucene99FlatVectorsReader.getOffHeapByteSize` goes through
+    /// `getFieldEntryOrThrow`: a field the segment does not have is an
+    /// `IllegalArgumentException`, not an empty map.
+    #[test]
+    fn off_heap_byte_size_refuses_an_unknown_field() -> Result<()> {
+        let dir = Arc::new(ByteBuffersDirectory::new()) as Arc<dyn crate::store::Directory>;
+        let seg_info = make_segment_info(&dir, 1)?;
+        let field_info = float_field_info("float_field", 0, 2)?;
+        let field_infos = FieldInfos::new(vec![field_info.clone()])?;
+        let seg_updates = BufferedUpdates::default();
+        let io_ctx = DefaultIOContext::default();
+        let (write_state, read_state) =
+            make_states(&dir, &seg_info, &field_infos, &seg_updates, &io_ctx);
+        let format = Lucene99FlatVectorsFormat::new(DefaultFlatVectorScorer::INSTANCE);
+        let mut writer =
+            format.fields_writer_flat(&crate::codecs::state::owned_state(&write_state))?;
+        let FieldVectorWriter::Float(mut field) =
+            KnnVectorsWriter::add_field(writer.as_mut(), &field_info)?
+        else {
+            panic!("expected a float field writer");
+        };
+        field.add_value(0, vec![1.0, 2.0])?;
+        writer.flush(1, None)?;
+        writer.finish()?;
+        writer.close()?;
+        let reader = format.fields_reader_flat(&read_state)?;
+        assert_eq!(
+            reader.get_off_heap_byte_size(&field_info)?,
+            HashMap::from([("vec".to_string(), 8)])
+        );
+        let error = reader
+            .get_off_heap_byte_size(&float_field_info("unknown", 1, 2)?)
+            .unwrap_err();
+        assert!(
+            matches!(error.kind(), LuceneErrorKind::IllegalArgument { message, .. }
+                if message == "field=\"unknown\" not found"),
+            "{error:?}"
         );
         Ok(())
     }
