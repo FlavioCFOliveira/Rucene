@@ -83,6 +83,7 @@ fn rows(name: &str) -> Vec<Vec<String>> {
         let output = jvm_fixture::launch(
             Command::new("java")
                 .arg("-ea")
+                .arg(SCALAR_FMA_OFF)
                 .arg("-cp")
                 .arg(classpath())
                 .arg(&source)
@@ -673,6 +674,7 @@ fn lucene_reads_what_rucene_writes() {
         let output = jvm_fixture::launch(
             Command::new("java")
                 .arg("-ea")
+                .arg(SCALAR_FMA_OFF)
                 .arg("-cp")
                 .arg(&classpath)
                 .arg(&source)

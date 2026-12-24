@@ -173,12 +173,27 @@ impl Drop for TempDir {
     }
 }
 
+/// The JVM flag of every oracle run whose vector scores are compared with
+/// recorded ones, or with Rucene's.
+///
+/// `Constants.HAS_FAST_SCALAR_FMA` depends on the processor, and a fused
+/// multiply-add changes the last bits of a float score: Lucene itself answers
+/// `3f103a78` on Intel where it answers `3f103a77` on an AMD Zen 3. The
+/// recorded fixtures hold the values without it (`regenerate.sh` passes the
+/// same flag), and [`install_codecs`] gives Rucene the same setting.
+pub const SCALAR_FMA_OFF: &str = "-Dlucene.useScalarFMA=false";
+
 /// Puts the test binary's class loader (`crate::test_class_loader`) on the
 /// "class path", as Java does at start-up: its codecs, postings formats and
 /// kNN-vectors formats become visible to `forName`.
+///
+/// It also sets the environment variable `lucene.useScalarFMA`, this port's
+/// form of the system property of [`SCALAR_FMA_OFF`], before any vector
+/// computation reads `Constants.HAS_FAST_SCALAR_FMA`, which is evaluated once.
 pub fn install_codecs() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        std::env::set_var("lucene.useScalarFMA", "false");
         let loader: &Arc<ClassLoader> = crate::test_class_loader();
         rucene::codecs::reload_codecs(loader).unwrap();
         rucene::codecs::postings::reload_postings_formats(loader).unwrap();
@@ -2373,6 +2388,7 @@ impl FormatOracle {
         let output = jvm_fixture::launch(
             std::process::Command::new("java")
                 .arg("-ea")
+                .arg(SCALAR_FMA_OFF)
                 .arg("-cp")
                 .arg(&classpath)
                 .arg(&source)

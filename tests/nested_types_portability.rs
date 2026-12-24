@@ -134,6 +134,9 @@ fn run_java(case: &str, variant: &str) -> JavaRun {
     let dir = tmp.path().join("index");
     let mut command = Command::new("java");
     command
+        // `Math.pow` and `Math.log` as `rucene::util::java_math` computes them:
+        // HotSpot's LIBM intrinsics, its declared divergence, are off.
+        .args(["-XX:+UnlockDiagnosticVMOptions", "-XX:-UseLibmIntrinsic"])
         .arg("-cp")
         .arg(lucene_jar())
         .arg(&fixture)
@@ -960,7 +963,17 @@ fn assert_dv_update(variant: &str) {
         .keys()
         .filter(|f| f.starts_with("_0_1"))
         .collect();
-    assert_eq!(generation.len(), 4, "the .fnm and three doc-values files");
+    assert_eq!(
+        generation,
+        [
+            "_0_1.fnm",
+            "_0_1_Lucene90_0.dvd",
+            "_0_1_Lucene90_0.dvm",
+            "_0_1_Lucene90_0.dvp",
+            "_0_1_Lucene90_0.dvs",
+        ],
+        "the .fnm and four doc-values files Lucene writes"
+    );
     for name in generation {
         let (lucene, rucene) = compare_file(&java, dir.as_ref(), &rust_id, name)
             .unwrap_or_else(|difference| panic!("{variant}: {difference}"));
@@ -1063,10 +1076,17 @@ fn dv_update_of_several_fields_follows_java_hash_map_order() {
         .keys()
         .filter(|f| f.starts_with("_0_") && !f.starts_with("_0_Lucene"))
         .collect();
+    let mut expected_files: Vec<String> = (1..=6)
+        .flat_map(|generation| {
+            ["dvd", "dvm", "dvp", "dvs"].map(|ext| format!("_0_{generation}_Lucene90_0.{ext}"))
+        })
+        .collect();
+    expected_files.push("_0_1.fnm".to_string());
+    expected_files.sort();
     assert_eq!(
-        generation_files.len(),
-        19,
-        "one .fnm and six times three doc-values files"
+        generation_files,
+        expected_files.iter().collect::<Vec<_>>(),
+        "one .fnm and six times four doc-values files, as Lucene writes them"
     );
     for run in 0..6 {
         let dir = rust_dv_update_multi_field();

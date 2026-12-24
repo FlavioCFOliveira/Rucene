@@ -97,8 +97,10 @@ grep -v '^#' "$here/oracles.txt" | while read -r main extra; do
   fi
   # --add-opens: ZigguratOracle reads RandomSupport.DoubleZigguratTables,
   # TimeZoneOracle the transition table of sun.util.calendar.ZoneInfo.
+  # useScalarFMA: Lucene fuses the scalar vector kernels on some processors
+  # only; without it the recorded scores do not depend on the machine.
   # shellcheck disable=SC2086 # `extra` holds the further arguments.
-  java -ea --add-opens java.base/jdk.internal.util.random=ALL-UNNAMED \
+  java -ea -Dlucene.useScalarFMA=false --add-opens java.base/jdk.internal.util.random=ALL-UNNAMED \
     --add-opens java.base/sun.util.calendar=ALL-UNNAMED \
     -cp "$work/classes:$main_cp" "$main" "$work/out" $extra 2>/dev/null
 done

@@ -86,9 +86,8 @@
 //! * `disiall` — one full 65536-document block in which every document carries
 //!   the field, followed by a sparse tail: the only shape that reaches the ALL
 //!   encoding, and the only one with more than one block and therefore a jump
-//!   table. Its values are constant, so its data file is the documents-with-field
-//!   stream and nothing else, which is what makes a 66048-document shape cheap
-//!   enough to sweep at all.
+//!   table. Its values are constant, so its data file holds no value, which is
+//!   what makes a 66048-document shape cheap enough to sweep at all.
 //!
 //! [`every_fixture_writes_the_shape_it_exists_for`] asserts each of those
 //! claims against the bytes the fixture actually wrote, through a second
@@ -132,8 +131,8 @@
 //! * **A corrupt `.si`.** `maxDoc` reaches the reader from the segment info,
 //!   not from the doc-values files, so it is trusted here.
 //! * **The whole data region of the two large fixtures.** `denseblock` and
-//!   `disiall` are swept over a window at each end of the file, which is where
-//!   every structural field lives; the middle of a bitmap is pure data, and
+//!   `disiall` are swept over a window at each end of `.dvd` and of `.dvp`,
+//!   which is where every structural field lives; the middle of a bitmap is pure data, and
 //!   flipping a bit there adds or removes a document and reaches no branch the
 //!   ends do not.
 //!
@@ -483,8 +482,8 @@ fn disi_all_fixture() -> Fixture {
         name: "disiall",
         max_doc,
         // The value is constant, so `bitsPerValue` is zero and the data file
-        // holds the documents-with-field stream and nothing else. That keeps
-        // the ALL block the fixture exists for while leaving a data file small
+        // holds no value: the documents-with-field stream is in `.dvp`. That
+        // keeps the ALL block the fixture exists for while leaving files small
         // enough to sweep, and it is the only shape in which an ALL block and a
         // metadata-resident constant meet.
         fields: vec![Values::Numeric(
@@ -1188,9 +1187,15 @@ enum BlockMethod {
     All,
 }
 
-fn first_block_method(dvd: &[u8], offset: i64) -> BlockMethod {
+///
+/// The stream is in `.dvp`, and `offset` counts from the start of that file
+/// (`Lucene90DocValuesConsumer.java:171-175`). Block 0 must have documents in
+/// every fixture, so its index is checked: bytes that are not a block header
+/// do not pass for one.
+fn first_block_method(dvp: &[u8], offset: i64) -> BlockMethod {
     let at = offset as usize;
-    let cardinality = i32::from(u16::from_le_bytes([dvd[at + 2], dvd[at + 3]])) + 1;
+    assert_eq!(dvp[at..at + 2], [0, 0], "the first block has index 0");
+    let cardinality = i32::from(u16::from_le_bytes([dvp[at + 2], dvp[at + 3]])) + 1;
     // `IndexedDISI.MAX_ARRAY_LENGTH` is `(1 << 12) - 1` and `BLOCK_SIZE` is
     // 65536 (`IndexedDISI.java:105-111`).
     const MAX_ARRAY_LENGTH: i32 = (1 << 12) - 1;
@@ -1215,8 +1220,8 @@ fn every_fixture_writes_the_shape_it_exists_for() {
         .map(|fixture| {
             let (directory, _, _) = build(fixture);
             let dvm = read_file(&directory, "_0.dvm");
-            let dvd = read_file(&directory, "_0.dvd");
-            (fixture.name, (shapes(&dvm), dvd))
+            let dvp = read_file(&directory, "_0.dvp");
+            (fixture.name, (shapes(&dvm), dvp))
         })
         .collect();
 
@@ -1227,6 +1232,28 @@ fn every_fixture_writes_the_shape_it_exists_for() {
         let numbers: Vec<i32> = shapes.iter().map(|shape| shape.field).collect();
         let expected: Vec<i32> = (0..numbers.len() as i32).collect();
         assert_eq!(numbers, expected, "[{name}] entry order");
+    }
+
+    // Which file a sweep finds bytes in: the documents-with-field streams are
+    // in `.dvp`, the values in `.dvd`.
+    for fixture in fixtures() {
+        let (directory, _, _) = build(&fixture);
+        let name = fixture.name;
+        let dvd = read_file(&directory, "_0.dvd");
+        let dvp = read_file(&directory, "_0.dvp");
+        assert_eq!(
+            body_length(&dvd, "Lucene90DocValuesData") > 0,
+            name != "disiall",
+            "[{name}] values in the data file"
+        );
+        assert_eq!(
+            body_length(&dvp, "Lucene90DocValuesDISI") > 0,
+            by_name[name]
+                .0
+                .iter()
+                .any(|shape| shape.docs_with_field_offset >= 0),
+            "[{name}] documents-with-field streams"
+        );
     }
 
     // `numeric`: four fields over every document, one per encoding.
@@ -1259,7 +1286,7 @@ fn every_fixture_writes_the_shape_it_exists_for() {
     );
 
     // `sparse`: a SPARSE stream, both binary layouts, and an empty field.
-    let (sparse, sparse_data) = &by_name["sparse"];
+    let (sparse, sparse_disi) = &by_name["sparse"];
     assert_eq!(sparse.len(), 4);
     for entry in &sparse[..3] {
         assert!(
@@ -1267,7 +1294,7 @@ fn every_fixture_writes_the_shape_it_exists_for() {
             "the three present fields each write a documents-with-field stream"
         );
         assert_eq!(
-            first_block_method(sparse_data, entry.docs_with_field_offset),
+            first_block_method(sparse_disi, entry.docs_with_field_offset),
             BlockMethod::Sparse,
             "field {} must use the SPARSE block encoding",
             entry.field
@@ -1327,14 +1354,14 @@ fn every_fixture_writes_the_shape_it_exists_for() {
     );
 
     // `denseblock` and `disiall`: the other two block encodings.
-    let (dense, dense_data) = &by_name["denseblock"];
+    let (dense, dense_disi) = &by_name["denseblock"];
     assert_eq!(
-        first_block_method(dense_data, dense[0].docs_with_field_offset),
+        first_block_method(dense_disi, dense[0].docs_with_field_offset),
         BlockMethod::Dense
     );
-    let (all, all_data) = &by_name["disiall"];
+    let (all, all_disi) = &by_name["disiall"];
     assert_eq!(
-        first_block_method(all_data, all[0].docs_with_field_offset),
+        first_block_method(all_disi, all[0].docs_with_field_offset),
         BlockMethod::All
     );
     assert!(
@@ -1343,7 +1370,7 @@ fn every_fixture_writes_the_shape_it_exists_for() {
     );
     assert_eq!(
         all[0].bits_per_value, 0,
-        "the ALL fixture is constant-valued, so its data file is the stream alone"
+        "the ALL fixture is constant-valued, so its data file holds no value"
     );
 }
 
@@ -1478,17 +1505,19 @@ fn resign(body: &[u8]) -> Vec<u8> {
 // Sweeps
 // ---------------------------------------------------------------------------
 
-#[test]
-fn every_value_at_every_byte_of_the_data_file_is_survived() {
+/// The bytes between the index header and the footer of `_0.<extension>`.
+fn body_length(file: &[u8], codec: &str) -> usize {
+    file.len()
+        - codec_util::index_header_length(codec, "") as usize
+        - codec_util::footer_length() as usize
+}
+
+/// Tries every value of the sweep at every swept byte of `file`, which is not
+/// protected by a checksum the reader verifies on open.
+fn sweep_every_byte(file: &str) {
     for fixture in fixtures() {
         let (directory, _, id) = build(&fixture);
-        let original = read_file(&directory, "_0.dvd");
-        assert!(
-            original.len() > 48,
-            "[{}] the fixture must produce a real data file, got {} bytes",
-            fixture.name,
-            original.len()
-        );
+        let original = read_file(&directory, file);
 
         let swept = positions(fixture.name, original.len());
         let values = sweep_values(fixture.name);
@@ -1501,7 +1530,7 @@ fn every_value_at_every_byte_of_the_data_file_is_survived() {
                     continue;
                 }
                 expected += 1;
-                let corrupt = corrupt_copy(&directory, "_0.dvd", at, value);
+                let corrupt = corrupt_copy(&directory, file, at, value);
                 let corrupt_info = segment_info(&corrupt, fixture.max_doc, id);
                 decoded += visit_all(&corrupt, &corrupt_info, &fixture);
                 survived += 1;
@@ -1527,7 +1556,20 @@ fn every_value_at_every_byte_of_the_data_file_is_survived() {
             fixture.name
         );
     }
+}
+
+#[test]
+fn every_value_at_every_byte_of_the_data_file_is_survived() {
+    sweep_every_byte("_0.dvd");
     report_merge_instance_assertions("every_value_at_every_byte_of_the_data_file_is_survived");
+}
+
+#[test]
+fn every_value_at_every_byte_of_the_documents_with_field_file_is_survived() {
+    sweep_every_byte("_0.dvp");
+    report_merge_instance_assertions(
+        "every_value_at_every_byte_of_the_documents_with_field_file_is_survived",
+    );
 }
 
 #[test]
@@ -1570,26 +1612,39 @@ fn every_value_at_every_byte_of_the_metadata_file_is_survived() {
     report_merge_instance_assertions("every_value_at_every_byte_of_the_metadata_file_is_survived");
 }
 
-#[test]
-fn a_truncated_data_file_is_survived_at_every_length() {
+/// Reads every fixture with `file` cut at every length (every 17th in a file
+/// above 1024 bytes).
+fn truncate_at_every_length(file: &str) {
     for fixture in fixtures() {
         let (directory, _, id) = build(&fixture);
-        let original = read_file(&directory, "_0.dvd");
-        let meta = read_file(&directory, "_0.dvm");
-        let skip = read_file(&directory, "_0.dvs");
-        let disi = read_file(&directory, "_0.dvp");
+        let original = read_file(&directory, file);
         let step = if original.len() > 1_024 { 17 } else { 1 };
         for length in (0..original.len()).step_by(step) {
             let corrupt: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
-            write_file(&corrupt, "_0.dvd", &original[..length]);
-            write_file(&corrupt, "_0.dvm", &meta);
-            write_file(&corrupt, "_0.dvs", &skip);
-            write_file(&corrupt, "_0.dvp", &disi);
+            for extension in ALL_EXTENSIONS {
+                let name = format!("_0.{extension}");
+                let bytes = read_file(&directory, &name);
+                let kept = if name == file { length } else { bytes.len() };
+                write_file(&corrupt, &name, &bytes[..kept]);
+            }
             let corrupt_info = segment_info(&corrupt, fixture.max_doc, id);
             visit_all(&corrupt, &corrupt_info, &fixture);
         }
     }
+}
+
+#[test]
+fn a_truncated_data_file_is_survived_at_every_length() {
+    truncate_at_every_length("_0.dvd");
     report_merge_instance_assertions("a_truncated_data_file_is_survived_at_every_length");
+}
+
+#[test]
+fn a_truncated_documents_with_field_file_is_survived_at_every_length() {
+    truncate_at_every_length("_0.dvp");
+    report_merge_instance_assertions(
+        "a_truncated_documents_with_field_file_is_survived_at_every_length",
+    );
 }
 
 #[test]

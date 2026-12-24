@@ -596,6 +596,74 @@ fn step(
     );
 }
 
+/// `line` with the entries of each directory stream in name order.
+///
+/// `Files.walkFileTree` visits the entries of a directory in the order the
+/// file system returns them, which differs between two directories with the
+/// same files. The calls made for one entry stay together and in their order,
+/// and every other call stays where it was.
+fn with_sorted_directory_entries(line: &str) -> String {
+    let (outcome, trace) = line.split_once('\t').expect("outcome and trace");
+    let mut out: Vec<&str> = Vec::new();
+    let mut calls = trace.split(" | ");
+    while let Some(call) = calls.next() {
+        out.push(call);
+        let Some(dir) = call.strip_prefix("newDirectoryStream ") else {
+            continue;
+        };
+        let end = format!("close DirectoryStream {dir}");
+        let mut entries: Vec<Vec<&str>> = Vec::new();
+        loop {
+            let call = calls.next().expect("the stream is closed");
+            assert!(
+                !call.starts_with("newDirectoryStream "),
+                "nested directory: {line}"
+            );
+            if call == end {
+                entries.sort();
+                out.extend(entries.iter().flatten());
+                out.push(call);
+                break;
+            }
+            // `walkFileTree` reads the attributes of an entry first.
+            if call.starts_with("readAttributes ") {
+                entries.push(Vec::new());
+            }
+            entries
+                .last_mut()
+                .expect("an entry starts with readAttributes")
+                .push(call);
+        }
+    }
+    format!("{outcome}\t{}", out.join(" | "))
+}
+
+/// Only the order of the entries is normalised: a missing, repeated or
+/// reordered call for one entry, and a call after the stream, still differ.
+#[test]
+fn sorting_directory_entries_keeps_every_other_difference() {
+    let sorted = |trace: &str| with_sorted_directory_entries(&format!("OK\t{trace}"));
+    let lucene = "newDirectoryStream d | readAttributes d/b | delete d/b | \
+                  readAttributes d/a | delete d/a | close DirectoryStream d | delete d";
+    assert_eq!(
+        sorted(lucene),
+        "OK\tnewDirectoryStream d | readAttributes d/a | delete d/a | \
+         readAttributes d/b | delete d/b | close DirectoryStream d | delete d"
+    );
+    for other in [
+        "newDirectoryStream d | readAttributes d/a | delete d/a | \
+         close DirectoryStream d | delete d",
+        "newDirectoryStream d | readAttributes d/b | delete d/b | \
+         readAttributes d/a | delete d/a | delete d/a | close DirectoryStream d | delete d",
+        "newDirectoryStream d | readAttributes d/b | delete d/a | \
+         readAttributes d/a | delete d/b | close DirectoryStream d | delete d",
+        "newDirectoryStream d | readAttributes d/a | delete d/a | \
+         readAttributes d/b | delete d/b | close DirectoryStream d",
+    ] {
+        assert_ne!(sorted(other), sorted(lucene), "{other}");
+    }
+}
+
 #[test]
 fn store_calls_match_lucene_over_a_recording_provider() {
     let tmp = TempDir::new("nio-trace");
@@ -671,7 +739,11 @@ fn store_calls_match_lucene_over_a_recording_provider() {
             root.resolve_str("s"),
         ])
     });
-    let expected = labelled("nio_store_trace.tsv");
+    let mut expected = labelled("nio_store_trace.tsv");
+    for rows in [&mut expected, &mut *r] {
+        let line = rows.get_mut("IOUtils.rm").expect("the IOUtils.rm row");
+        *line = with_sorted_directory_entries(line);
+    }
     assert_same("store trace", &expected, r);
 
     // Positive control: every step but `close` reached the provider.

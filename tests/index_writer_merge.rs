@@ -82,7 +82,17 @@ use rucene::search::{
 use rucene::store::{ByteBuffersDirectory, Directory, DEFAULT_IO_CONTEXT};
 use rucene::util::Version;
 
+/// Registers the codec and fixes `lucene.useScalarFMA` to `false`.
+///
+/// `Constants.HAS_FAST_SCALAR_FMA` depends on the processor, and a fused
+/// multiply-add changes the quantized vectors Lucene writes. The recorded
+/// checksums are those of Lucene with `-Dlucene.useScalarFMA=false`; the
+/// environment variable is this port's form of that system property. It is
+/// set before any vector computation reads the constant, which is evaluated
+/// once.
 fn ensure_codec() {
+    static PIN: std::sync::Once = std::sync::Once::new();
+    PIN.call_once(|| std::env::set_var("lucene.useScalarFMA", "false"));
     let _ = rucene::codecs::register_codec("Lucene104", Lucene104Codec::new());
 }
 
