@@ -12,6 +12,7 @@ use std::sync::Arc;
 use randomizedtesting::jdk::reflect::Class;
 use randomizedtesting::junit::Assert;
 use rucene::codecs::lucene104::codec::Lucene104Codec;
+use rucene::document::doc_values_queries::OrdinalRangeIteratorSupplier;
 use rucene::document::{Document, NumericDocValuesField, SortedNumericDocValuesField};
 use rucene::error::Result;
 use rucene::index::directory_reader::{self, DirectoryReader};
@@ -399,17 +400,22 @@ pub(super) fn assert_two_phase_is_wired_in(
     Assert::assert_true_msg("ScorerSupplier must not be null", ss.is_some());
     let mut ss = ss.unwrap_or_else(npe);
 
-    let css = ss
-        .as_any_mut()
-        .and_then(|a| a.downcast_mut::<ConstantScoreScorerSupplier<SingleIteratorSupplier>>());
+    // Java's anonymous `ConstantScoreScorerSupplier`s are two types here.
+    let iter = ss.as_any_mut().and_then(|a| {
+        if let Some(css) = a.downcast_mut::<ConstantScoreScorerSupplier<SingleIteratorSupplier>>() {
+            Some(css.iterator(i64::MAX))
+        } else {
+            a.downcast_mut::<ConstantScoreScorerSupplier<OrdinalRangeIteratorSupplier>>()
+                .map(|css| css.iterator(i64::MAX))
+        }
+    });
     Assert::assert_true_msg(
         "ScorerSupplier must be a ConstantScoreScorerSupplier",
-        css.is_some(),
+        iter.is_some(),
     );
-    let css = css.unwrap_or_else(|| {
+    let iter = iter.unwrap_or_else(|| {
         randomizedtesting::jdk::exception::throw_without_message("java.lang.ClassCastException")
-    });
-    let iter = css.iterator(i64::MAX)?;
+    })?;
     // `TwoPhaseIterator.unwrap(iter)`.
     let two_phase = match &iter {
         ScorerIterator::TwoPhase(two_phase) => Some(two_phase),
