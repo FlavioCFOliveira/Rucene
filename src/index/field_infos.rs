@@ -757,6 +757,12 @@ impl FieldInfo {
         old_value
     }
 
+    /// Replaces the attribute map, for `ReadersAndUpdates.cloneFieldInfo`,
+    /// which passes the copy it makes to the constructor.
+    pub(crate) fn set_attributes(&mut self, attributes: JavaStringMap) {
+        self.attributes = RwLock::new(Arc::new(attributes));
+    }
+
     /// Whether `self` and `other` hold the very same attribute map, as two
     /// Java fields holding one `Map` reference do.
     #[cfg(test)]

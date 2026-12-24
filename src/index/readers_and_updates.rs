@@ -58,7 +58,7 @@ use crate::store::{
     flush_io_context, Directory, FlushInfo, IOContext, TrackingDirectoryWrapper,
     DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
 };
-use crate::util::java_collections::{JavaHashMap, JavaHashSet, JavaIntHashMap};
+use crate::util::java_collections::{JavaHashMap, JavaHashSet, JavaIntHashMap, JavaStringMap};
 use crate::util::{
     Accountable, Bits, BytesRef, FixedBitSet, IOUtils, InfoStream, NoOutputInfoStream,
 };
@@ -2394,7 +2394,7 @@ impl ReadersAndUpdates {
                 for fi in field_infos.iter() {
                     let fi = match written_field_infos.remove(&fi.name) {
                         Some(written) => written,
-                        None => Self::clone_field_info(fi, fi.get_field_number()),
+                        None => fi.clone(),
                     };
                     updated.push(fi);
                 }
@@ -2733,6 +2733,11 @@ impl ReadersAndUpdates {
     fn clone_field_info(fi: &FieldInfo, field_number: i32) -> FieldInfo {
         let mut cloned = fi.clone();
         cloned.number = field_number;
+        // `new HashMap<>(fi.attributes())`: attributes read from a file are
+        // sorted by key, and the copy, which is what the new generation of
+        // field infos is written from, is in hash order.
+        let attributes = JavaStringMap::Hash(cloned.attributes_shared().to_java_hash_map());
+        cloned.set_attributes(attributes);
         cloned
     }
 

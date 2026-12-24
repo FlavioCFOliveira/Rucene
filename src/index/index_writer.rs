@@ -8838,18 +8838,16 @@ impl IndexWriter {
             let next_gen = self.buffered_updates_stream.get_next_gen();
             let outcome = (|| -> Result<()> {
                 let max_doc = rld.info().info.max_doc()?;
-                let mut field_updates_map: HashMap<String, DocValuesFieldUpdates> = HashMap::new();
+                let mut field_updates_map: JavaHashMap<DocValuesFieldUpdates> = JavaHashMap::new();
                 for update in &dv_updates {
-                    let entry = field_updates_map
-                        .entry(update.field.clone())
-                        .or_insert_with(|| {
-                            DocValuesFieldUpdates::new(
-                                max_doc,
-                                next_gen,
-                                update.field.clone(),
-                                update.doc_values_type,
-                            )
-                        });
+                    let entry = field_updates_map.compute_if_absent(&update.field, || {
+                        DocValuesFieldUpdates::new(
+                            max_doc,
+                            next_gen,
+                            update.field.clone(),
+                            update.doc_values_type,
+                        )
+                    });
                     match &update.value {
                         DocValuesUpdateValue::Numeric(value) => {
                             entry.add_long(leaf_doc_id, *value)?

@@ -1,7 +1,7 @@
 //! Incremental doc-values updates against Lucene 10.6.1, file by file.
 //!
-//! `DocValuesOverlaysFixture` (`tests/fixtures/java-codec-harness`) and this
-//! test run the same operations, read from one text file, with an
+//! `DocValuesOverlaysFixture` (`tests/fixtures/java-codec-harness`) and
+//! `index_ops` run the same operations, read from one text file, with an
 //! `IndexWriter` of each side. After every commit both copy the index
 //! directory, so each case compares, commit by commit:
 //!
@@ -14,6 +14,8 @@
 //! Then both sides read both indexes: the four dumps of every document must be
 //! equal, and `CheckIndex` of both sides must report both indexes clean.
 
+#[path = "index_ops/mod.rs"]
+mod index_ops;
 #[path = "jvm_fixture/mod.rs"]
 mod jvm_fixture;
 
@@ -25,730 +27,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use jvm_fixture::{LuceneVersion, LUCENE_10_5_0, LUCENE_10_6_1};
+use index_ops::{
+    assert_lines, bytes, check, document, dump, java, listing, overlays, term, write, Case,
+};
+use jvm_fixture::{LUCENE_10_5_0, LUCENE_10_6_1};
 use rucene::codecs::{register_codec, Lucene104Codec};
 use rucene::document::{
-    BinaryDocValuesField, Document, Field, FieldType, NumericDocValuesField, SortedDocValuesField,
-    SortedNumericDocValuesField, SortedSetDocValuesField, Store, StringField,
+    BinaryDocValuesField, Field, NumericDocValuesField, SortedNumericDocValuesField,
 };
-use rucene::error::{LuceneErrorKind, Result};
-use rucene::index::check_index::{CheckIndex, Level};
+use rucene::error::Result;
 use rucene::index::directory_reader;
 use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
-use rucene::index::indexing_chain::FieldInvertState;
-use rucene::index::merge_policy::{LogMergePolicy, NoMergePolicy, TieredMergePolicy};
-use rucene::index::merge_scheduler::{ConcurrentMergeScheduler, SerialMergeScheduler};
-use rucene::index::{
-    DocValuesType, FieldInfo, IndexOptions, LeafReader, SegmentInfos, Term, POSTINGS_ENUM_FREQS,
-};
-use rucene::search::similarities::{
-    BM25Similarity, CollectionStatistics, SimScorer, Similarity, TermStatistics,
-};
-use rucene::search::NO_MORE_DOCS;
+use rucene::index::merge_policy::TieredMergePolicy;
+use rucene::index::merge_scheduler::ConcurrentMergeScheduler;
+use rucene::index::SegmentInfos;
 use rucene::store::{Directory, FSDirectory};
-use rucene::util::BytesRef;
-
-// ---------------------------------------------------------------------------
-// The Java side
-// ---------------------------------------------------------------------------
-
-/// Runs `DocValuesOverlaysFixture` and splits its output into the cases.
-fn java(lucene: LuceneVersion, mode: &str, paths: &[PathBuf]) -> Vec<Vec<String>> {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(
-        "tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/rucene/codec/\
-         DocValuesOverlaysFixture.java",
-    );
-    let output = jvm_fixture::launch(
-        Command::new("java")
-            .arg("-cp")
-            .arg(jvm_fixture::jar(lucene, "lucene-core"))
-            .arg(&fixture)
-            .arg(mode)
-            .args(paths),
-    )
-    .output()
-    .expect("a JDK is required to run the Lucene oracle");
-    assert!(
-        output.status.success(),
-        "DocValuesOverlaysFixture {mode} failed on Lucene {}:\n{}",
-        lucene.as_str(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let mut cases: Vec<Vec<String>> = Vec::new();
-    for line in stdout.lines() {
-        if line.starts_with("case ") {
-            cases.push(Vec::new());
-        } else {
-            cases.last_mut().unwrap().push(line.trim_end().to_string());
-        }
-    }
-    assert_eq!(cases.len(), paths.len());
-    cases
-}
-
-// ---------------------------------------------------------------------------
-// The Rucene side: a line for line counterpart of the fixture
-// ---------------------------------------------------------------------------
-
-/// `DocValuesOverlaysFixture.BadSimilarity`.
-#[derive(Debug)]
-struct BadSimilarity {
-    inner: BM25Similarity,
-    field: String,
-}
-
-impl Similarity for BadSimilarity {
-    fn java_class_name(&self) -> &'static str {
-        "org.apache.lucene.rucene.codec.DocValuesOverlaysFixture$BadSimilarity"
-    }
-
-    fn to_java_string(&self) -> String {
-        "BadSimilarity".to_string()
-    }
-
-    fn compute_norm(&self, state: &FieldInvertState) -> Result<i64> {
-        if state.name() == self.field {
-            Ok(0)
-        } else {
-            self.inner.compute_norm(state)
-        }
-    }
-
-    fn scorer<'a>(
-        &'a self,
-        boost: f32,
-        collection_stats: &CollectionStatistics,
-        term_stats: &[TermStatistics],
-    ) -> Box<dyn SimScorer + 'a> {
-        self.inner.scorer(boost, collection_stats, term_stats)
-    }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn bytes(text: &str) -> BytesRef {
-    BytesRef::new(text.as_bytes().to_vec())
-}
-
-fn term(text: &str) -> Term {
-    let (field, text) = text.split_once(':').unwrap();
-    Term::from_text(field.to_string(), text)
-}
-
-fn text_type() -> Arc<FieldType> {
-    let t = FieldType::new();
-    t.set_index_options(IndexOptions::DOCS_AND_FREQS_AND_POSITIONS)
-        .unwrap();
-    t.set_tokenized(true).unwrap();
-    t.set_stored(true).unwrap();
-    t.set_store_term_vectors(true).unwrap();
-    t.set_store_term_vector_positions(true).unwrap();
-    t.freeze();
-    Arc::new(t)
-}
-
-fn document(op: &[&str]) -> Result<Document> {
-    let mut doc = Document::new();
-    doc.add(StringField::new("id", op[1].to_string(), Store::YES)?);
-    doc.add(StringField::new("grp", op[2].to_string(), Store::NO)?);
-    for part in &op[3..] {
-        let parts: Vec<&str> = part.splitn(3, ':').collect();
-        let (name, value) = (parts[0].to_string(), parts[2]);
-        match parts[1] {
-            "N" => doc.add(NumericDocValuesField::new(name, value.parse().unwrap())),
-            "B" => doc.add(BinaryDocValuesField::new(name, bytes(value))),
-            "S" => {
-                for v in value.split(',') {
-                    doc.add(SortedNumericDocValuesField::new(
-                        name.clone(),
-                        v.parse().unwrap(),
-                    ));
-                }
-            }
-            "O" => doc.add(SortedDocValuesField::new(name, bytes(value))),
-            "T" => {
-                for v in value.split(',') {
-                    doc.add(SortedSetDocValuesField::new(name.clone(), bytes(v)));
-                }
-            }
-            "X" => doc.add(Field::new(name, value.replace('_', " "), text_type())?),
-            other => panic!("{other}"),
-        }
-    }
-    Ok(doc)
-}
-
-fn run_op(writer: &IndexWriter, op: &[&str]) -> Result<()> {
-    let empty =
-        |field_type: &FieldType| Field::new_with_type(op[2].to_string(), field_type.clone());
-    match op[0] {
-        "doc" => writer.add_document(&document(op)?).map(drop),
-        "un" => writer
-            .update_numeric_doc_value(term(op[1]), op[2], op[3].parse().unwrap())
-            .map(drop),
-        "ub" => writer
-            .update_binary_doc_value(term(op[1]), op[2], bytes(op[3]))
-            .map(drop),
-        "us" => writer
-            .update_sorted_numeric_doc_value(term(op[1]), op[2], op[3].parse().unwrap())
-            .map(drop),
-        "rn" => writer
-            .update_doc_values(term(op[1]), &[empty(NumericDocValuesField::type_())?])
-            .map(drop),
-        "rb" => writer
-            .update_doc_values(term(op[1]), &[empty(BinaryDocValuesField::type_())?])
-            .map(drop),
-        "rs" => writer
-            .update_doc_values(term(op[1]), &[empty(SortedNumericDocValuesField::type_())?])
-            .map(drop),
-        "del" => writer
-            .delete_documents_by_terms(vec![term(op[1])])
-            .map(drop),
-        "merge" => writer.force_merge(op[1].parse().unwrap()),
-        "commit" => writer.commit().map(drop),
-        other => panic!("{other}"),
-    }
-}
-
-/// `DocValuesOverlaysFixture.write`.
-fn write(case: &Path) -> Vec<String> {
-    let _ = register_codec("Lucene104", Lucene104Codec::new());
-    let ops = std::fs::read_to_string(case.join("ops")).unwrap();
-    let ops: Vec<Vec<&str>> = ops.lines().map(|line| line.split(' ').collect()).collect();
-    let config = IndexWriterConfig::new();
-    config.set_use_compound_file(false).unwrap();
-    config
-        .set_merge_policy(Some(NoMergePolicy::instance()))
-        .unwrap();
-    config
-        .set_merge_scheduler(Some(Arc::new(SerialMergeScheduler::new())))
-        .unwrap();
-    let mut at = 0;
-    loop {
-        match ops[at][0] {
-            "overlays" => {
-                config
-                    .set_max_doc_values_overlays(ops[at][1].parse().unwrap())
-                    .unwrap();
-            }
-            "merges" => {
-                let policy = LogMergePolicy::by_doc_count();
-                rucene::index::merge_policy::MergePolicy::set_no_cfs_ratio(&policy, 0.0).unwrap();
-                config.set_merge_policy(Some(Arc::new(policy))).unwrap();
-            }
-            "badsim" => {
-                config
-                    .set_similarity(Some(Arc::new(BadSimilarity {
-                        inner: BM25Similarity::new(),
-                        field: ops[at][1].to_string(),
-                    })))
-                    .unwrap();
-            }
-            _ => break,
-        }
-        at += 1;
-    }
-    let mut out = Vec::new();
-    let mut commits = 0;
-    let index = case.join("index");
-    let dir: Arc<dyn Directory> = Arc::new(FSDirectory::open(&index).unwrap());
-    let writer = IndexWriter::new(Arc::clone(&dir), config).unwrap();
-    for (at, op) in ops.iter().enumerate().skip(at) {
-        if let Err(e) = run_op(&writer, op) {
-            let (class, message) = match e.kind() {
-                LuceneErrorKind::IllegalArgument { message, .. } => {
-                    ("IllegalArgumentException", message)
-                }
-                LuceneErrorKind::IllegalState { message, .. } => ("IllegalStateException", message),
-                other => panic!("operation {at} {op:?}: {other:?}"),
-            };
-            out.push(format!("error {at} java.lang.{class}: {message}"));
-        }
-        if op[0] == "commit" {
-            let snapshot = case.join("snapshots").join(commits.to_string());
-            std::fs::create_dir_all(&snapshot).unwrap();
-            for name in dir.list_all().unwrap() {
-                if name != "write.lock" {
-                    std::fs::copy(index.join(&name), snapshot.join(&name)).unwrap();
-                }
-            }
-            state(&mut out, commits, &snapshot);
-            commits += 1;
-        }
-    }
-    writer.close().unwrap();
-    out
-}
-
-/// `DocValuesOverlaysFixture.state`.
-fn state(out: &mut Vec<String>, commit: usize, path: &Path) {
-    let dir: Arc<dyn Directory> = Arc::new(FSDirectory::open(path).unwrap());
-    let infos = SegmentInfos::read_latest_commit(dir).unwrap();
-    out.push(format!(
-        "commit {commit} {} {}",
-        infos.segments_file_name().unwrap(),
-        hex(&infos.id())
-    ));
-    for info in infos.iter() {
-        let name = &info.info.name;
-        out.push(format!(
-            "segment {commit} {name} {} {}",
-            hex(&info.info.id()),
-            hex(&info.id())
-        ));
-        out.push(format!(
-            "gens {commit} {name} fnm={} dv={} del={}/{}",
-            info.get_field_infos_gen(),
-            info.get_doc_values_gen(),
-            info.get_del_gen(),
-            info.get_del_count()
-        ));
-        let mut overlays: Vec<(i32, Vec<i64>)> = info
-            .get_doc_values_overlays()
-            .iter()
-            .map(|(field, gens)| (field, gens.clone()))
-            .collect();
-        overlays.sort();
-        for (field, gens) in overlays {
-            out.push(format!("overlay {commit} {name} {field} {gens:?}"));
-        }
-    }
-}
-
-/// `DocValuesOverlaysFixture.dump`.
-fn dump(index: &Path) -> Vec<String> {
-    let _ = register_codec("Lucene104", Lucene104Codec::new());
-    let dir: Arc<dyn Directory> = Arc::new(FSDirectory::open(index).unwrap());
-    let mut checker = CheckIndex::new(Arc::clone(&dir)).unwrap();
-    checker.set_level(Level::MAX_VALUE).unwrap();
-    let status = checker.check_index().unwrap();
-    checker.close().unwrap();
-    let mut out = vec![format!("clean={}", status.clean)];
-    let reader = directory_reader::open(dir).unwrap();
-    out.push(format!("docs={}/{}", reader.num_docs(), reader.max_doc()));
-    for (ord, context) in Arc::clone(&reader).leaves().unwrap().iter().enumerate() {
-        dump_leaf(&mut out, ord, &context.leaf_reader()).unwrap();
-    }
-    reader.close().unwrap();
-    out
-}
-
-fn dump_leaf(out: &mut Vec<String>, ord: usize, leaf: &Arc<dyn LeafReader>) -> Result<()> {
-    let live = leaf.get_live_docs();
-    let max_doc = LeafReader::max_doc(&**leaf);
-    let stored = LeafReader::stored_fields(&**leaf)?;
-    let vectors = LeafReader::term_vectors(&**leaf)?;
-    for doc in 0..max_doc {
-        let alive = live.as_ref().is_none_or(|bits| bits.get(doc as usize));
-        let mut b = format!("doc {ord} {doc} {}", if alive { "live" } else { "deleted" });
-        for f in stored.document(doc)?.get_fields() {
-            write!(
-                b,
-                " {}={}",
-                f.name(),
-                f.string_value().unwrap().replace(' ', "_")
-            )
-            .unwrap();
-        }
-        if let Some(fields) = vectors.get(doc)? {
-            let names: Vec<String> = fields.iterator().collect();
-            for name in names {
-                write!(b, " tv:{name}").unwrap();
-                let mut te = fields.terms(&name)?.unwrap().iterator()?;
-                while let Some(text) = te.next()? {
-                    let text = text.utf8_to_string()?;
-                    write!(b, ",{text}/{}", te.total_term_freq()?).unwrap();
-                }
-            }
-        }
-        out.push(b);
-    }
-    for info in leaf.get_field_infos().iter() {
-        if let Some(terms) = leaf.terms(&info.name)? {
-            let mut te = terms.iterator()?;
-            while let Some(text) = te.next()? {
-                let mut b = format!("term {ord} {} {}", info.name, text.utf8_to_string()?);
-                let mut pe = te.postings(None, POSTINGS_ENUM_FREQS)?.unwrap();
-                loop {
-                    let doc = pe.next_doc()?;
-                    if doc == NO_MORE_DOCS {
-                        break;
-                    }
-                    write!(b, " {doc}/{}", pe.freq()?).unwrap();
-                }
-                out.push(b);
-            }
-        }
-        if let Some(mut norms) = leaf.get_norm_values(&info.name)? {
-            let mut b = format!("norm {ord} {}", info.name);
-            loop {
-                let doc = norms.next_doc()?;
-                if doc == NO_MORE_DOCS {
-                    break;
-                }
-                write!(b, " {doc}={}", norms.long_value()?).unwrap();
-            }
-            out.push(b);
-        }
-        if info.doc_values_type != DocValuesType::NONE {
-            dump_values(out, ord, leaf, info)?;
-        }
-    }
-    Ok(())
-}
-
-/// The doc values of one field, whatever their type.
-trait Values {
-    fn next(&mut self) -> Result<i32>;
-    fn advance(&mut self, target: i32) -> Result<i32>;
-    fn exact(&mut self, target: i32) -> Result<bool>;
-    fn value(&mut self) -> Result<String>;
-}
-
-macro_rules! values {
-    ($name:ident, $trait:ident, |$dv:ident| $value:expr) => {
-        struct $name(Box<dyn rucene::index::$trait>);
-        impl Values for $name {
-            fn next(&mut self) -> Result<i32> {
-                self.0.next_doc()
-            }
-            fn advance(&mut self, target: i32) -> Result<i32> {
-                self.0.advance(target)
-            }
-            fn exact(&mut self, target: i32) -> Result<bool> {
-                self.0.advance_exact(target)
-            }
-            fn value(&mut self) -> Result<String> {
-                let $dv = &mut self.0;
-                $value
-            }
-        }
-    };
-}
-
-values!(Numeric, NumericDocValues, |dv| Ok(dv
-    .long_value()?
-    .to_string()));
-values!(Binary, BinaryDocValues, |dv| dv
-    .binary_value()?
-    .utf8_to_string());
-values!(SortedNumeric, SortedNumericDocValues, |dv| {
-    let mut out = Vec::new();
-    for _ in 0..dv.doc_value_count()? {
-        out.push(dv.next_value()?.to_string());
-    }
-    Ok(out.join(","))
-});
-values!(Sorted, SortedDocValues, |dv| {
-    let ord = dv.ord_value()?;
-    dv.lookup_ord(ord)?.utf8_to_string()
-});
-values!(SortedSet, SortedSetDocValues, |dv| {
-    let mut out = Vec::new();
-    for _ in 0..dv.doc_value_count()? {
-        let ord = dv.next_ord()?;
-        out.push(dv.lookup_ord(ord)?.utf8_to_string()?);
-    }
-    Ok(out.join(","))
-});
-
-fn values(leaf: &Arc<dyn LeafReader>, info: &FieldInfo) -> Result<Option<Box<dyn Values>>> {
-    let name = &info.name;
-    Ok(match info.doc_values_type {
-        DocValuesType::NONE => None,
-        DocValuesType::NUMERIC => leaf
-            .get_numeric_doc_values(name)?
-            .map(|dv| Box::new(Numeric(dv)) as Box<dyn Values>),
-        DocValuesType::BINARY => leaf
-            .get_binary_doc_values(name)?
-            .map(|dv| Box::new(Binary(dv)) as Box<dyn Values>),
-        DocValuesType::SORTED_NUMERIC => leaf
-            .get_sorted_numeric_doc_values(name)?
-            .map(|dv| Box::new(SortedNumeric(dv)) as Box<dyn Values>),
-        DocValuesType::SORTED => leaf
-            .get_sorted_doc_values(name)?
-            .map(|dv| Box::new(Sorted(dv)) as Box<dyn Values>),
-        DocValuesType::SORTED_SET => leaf
-            .get_sorted_set_doc_values(name)?
-            .map(|dv| Box::new(SortedSet(dv)) as Box<dyn Values>),
-    })
-}
-
-fn dump_values(
-    out: &mut Vec<String>,
-    ord: usize,
-    leaf: &Arc<dyn LeafReader>,
-    info: &FieldInfo,
-) -> Result<()> {
-    let max_doc = LeafReader::max_doc(&**leaf);
-    let mut next = Vec::new();
-    let mut exact = Vec::new();
-    let mut skips = Vec::new();
-    if let Some(mut it) = values(leaf, info)? {
-        loop {
-            let doc = it.next()?;
-            if doc == NO_MORE_DOCS {
-                break;
-            }
-            next.push(format!("{doc}={}", it.value()?));
-        }
-        let mut it = values(leaf, info)?.unwrap();
-        let mut doc = 0;
-        while doc < max_doc {
-            let value = if it.exact(doc)? {
-                it.value()?
-            } else {
-                "-".to_string()
-            };
-            exact.push(format!("{doc}={value}"));
-            doc += 1 + doc % 3;
-        }
-        let mut it = values(leaf, info)?.unwrap();
-        let mut doc = it.advance(1 % max_doc)?;
-        while doc != NO_MORE_DOCS {
-            skips.push(format!("{doc}={}", it.value()?));
-            doc = if doc + 5 >= max_doc {
-                NO_MORE_DOCS
-            } else {
-                it.advance(doc + 5)?
-            };
-        }
-    } else {
-        next.push("null".to_string());
-    }
-    let head = format!("{ord} {} gen={}", info.name, info.get_doc_values_gen());
-    for (kind, list) in [("next", next), ("exact", exact), ("skip", skips)] {
-        out.push(
-            format!("{kind} {head} {}", list.join(" "))
-                .trim_end()
-                .to_string(),
-        );
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// The comparison
-// ---------------------------------------------------------------------------
-
-/// The random ids of a `state` report, in order.
-fn ids(report: &[String]) -> Vec<[u8; 16]> {
-    report
-        .iter()
-        .filter(|line| line.starts_with("commit ") || line.starts_with("segment "))
-        .flat_map(|line| line.split(' ').skip(3))
-        .map(|text| {
-            let decoded: Vec<u8> = (0..text.len())
-                .step_by(2)
-                .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
-                .collect();
-            decoded.try_into().unwrap()
-        })
-        .collect()
-}
-
-/// `report` without its random ids.
-fn without_ids(report: &[String]) -> Vec<String> {
-    report
-        .iter()
-        .map(|line| {
-            if line.starts_with("commit ") || line.starts_with("segment ") {
-                line.split(' ').take(3).collect::<Vec<_>>().join(" ")
-            } else {
-                line.clone()
-            }
-        })
-        .collect()
-}
-
-/// The body of an index file, its ids replaced through `ids`, after checking
-/// its footer.
-fn body(path: &Path, ids: &BTreeMap<[u8; 16], [u8; 16]>) -> Vec<u8> {
-    let mut file = std::fs::read(path).unwrap();
-    let end = file.len() - 8;
-    let stored = u64::from_be_bytes(file[end..].try_into().unwrap());
-    assert_eq!(
-        stored,
-        u64::from(crc32fast::hash(&file[..end])),
-        "footer of {}",
-        path.display()
-    );
-    file.truncate(end);
-    let mut at = 0;
-    while at + 16 <= file.len() {
-        let key: [u8; 16] = file[at..at + 16].try_into().unwrap();
-        if let Some(id) = ids.get(&key) {
-            file[at..at + 16].copy_from_slice(id);
-            at += 16;
-        } else {
-            at += 1;
-        }
-    }
-    file
-}
-
-fn listing(path: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(path)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    names
-}
-
-/// Compares the snapshots of commit `commit` of both sides.
-fn compare_snapshots(
-    label: &str,
-    commit: usize,
-    java: &Path,
-    rust: &Path,
-    ids: &BTreeMap<[u8; 16], [u8; 16]>,
-) -> usize {
-    let java = java.join("snapshots").join(commit.to_string());
-    let rust = rust.join("snapshots").join(commit.to_string());
-    let names = listing(&java);
-    assert_eq!(listing(&rust), names, "{label}: files of commit {commit}");
-    let mut compared = 0;
-    for name in names {
-        if name.ends_with(".si") {
-            continue;
-        }
-        let expected = body(&java.join(&name), ids);
-        let actual = body(&rust.join(&name), &BTreeMap::new());
-        if expected != actual {
-            let at = expected
-                .iter()
-                .zip(&actual)
-                .position(|(a, b)| a != b)
-                .unwrap_or(expected.len().min(actual.len()));
-            let window = |b: &[u8]| hex(&b[at.saturating_sub(12)..(at + 24).min(b.len())]);
-            panic!(
-                "{label}: {name} of commit {commit} differs at {at} ({} vs {} bytes)\n \
-                 lucene {}\n rucene {}",
-                expected.len(),
-                actual.len(),
-                window(&expected),
-                window(&actual)
-            );
-        }
-        compared += 1;
-    }
-    compared
-}
-
-/// Asserts that two dumps are equal, naming the first line that differs.
-fn assert_lines(label: &str, expected: &[String], actual: &[String]) {
-    for (at, (e, a)) in expected.iter().zip(actual).enumerate() {
-        assert_eq!(e, a, "{label}: line {at}");
-    }
-    assert_eq!(expected.len(), actual.len(), "{label}: lines");
-}
-
-/// One case: its name, its operations, and an index both sides start from.
-struct Case {
-    name: String,
-    ops: String,
-    start: Option<PathBuf>,
-}
-
-impl Case {
-    fn new(name: impl Into<String>, ops: impl Into<String>) -> Self {
-        Case {
-            name: name.into(),
-            ops: ops.into(),
-            start: None,
-        }
-    }
-}
-
-/// What a checked case reported.
-struct Outcome {
-    /// The report of `write`, ids left out.
-    report: Vec<String>,
-    /// The dump of the final index.
-    dump: Vec<String>,
-    /// The files compared.
-    files: usize,
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for name in listing(from) {
-        if name != "write.lock" {
-            std::fs::copy(from.join(&name), to.join(&name)).unwrap();
-        }
-    }
-}
-
-/// Runs the cases on both sides and compares everything.
-fn check(cases: &[Case]) -> Vec<Outcome> {
-    let tmp = tempfile::tempdir().unwrap();
-    let roots: Vec<[PathBuf; 2]> = (0..cases.len())
-        .map(|i| ["java", "rust"].map(|side| tmp.path().join(side).join(i.to_string())))
-        .collect();
-    for (case, sides) in cases.iter().zip(&roots) {
-        for side in sides {
-            std::fs::create_dir_all(side.join("index")).unwrap();
-            std::fs::write(side.join("ops"), &case.ops).unwrap();
-            if let Some(start) = &case.start {
-                copy_dir(start, &side.join("index"));
-            }
-        }
-    }
-    let java_roots: Vec<PathBuf> = roots.iter().map(|[java, _]| java.clone()).collect();
-    let java_reports = java(LUCENE_10_6_1, "write", &java_roots);
-    let mut outcomes = Vec::new();
-    for ((case, [java, rust]), java_report) in cases.iter().zip(&roots).zip(&java_reports) {
-        let label = &case.name;
-        let rust_report = write(rust);
-        let report = without_ids(java_report);
-        assert_lines(label, &report, &without_ids(&rust_report));
-        let ids: BTreeMap<_, _> = self::ids(java_report)
-            .into_iter()
-            .zip(self::ids(&rust_report))
-            .collect();
-        let commits = report.iter().filter(|l| l.starts_with("commit ")).count();
-        assert!(commits > 0, "{label} commits");
-        let files = (0..commits)
-            .map(|commit| compare_snapshots(label, commit, java, rust, &ids))
-            .sum();
-        outcomes.push(Outcome {
-            report,
-            dump: Vec::new(),
-            files,
-        });
-    }
-    // Both sides read both indexes.
-    let indexes: Vec<PathBuf> = roots
-        .iter()
-        .flatten()
-        .map(|side| side.join("index"))
-        .collect();
-    let java_dumps = java(LUCENE_10_6_1, "dump", &indexes);
-    for (at, index) in indexes.iter().enumerate() {
-        let case = at / 2;
-        let label = format!("{} read from {}", cases[case].name, index.display());
-        let expected = &java_dumps[case * 2];
-        assert_eq!(expected[0], "clean=true", "{label}");
-        assert_lines(&format!("lucene: {label}"), expected, &java_dumps[at]);
-        assert_lines(&format!("rucene: {label}"), expected, &dump(index));
-        outcomes[case].dump = expected.clone();
-    }
-    outcomes
-}
-
-/// The overlay lines a report holds for commit `commit`.
-fn overlays(outcome: &Outcome, commit: usize) -> Vec<&str> {
-    outcome
-        .report
-        .iter()
-        .filter_map(|line| line.strip_prefix(&format!("overlay {commit} ")))
-        .collect()
-}
 
 // ---------------------------------------------------------------------------
 // Fixed cases
@@ -869,6 +163,50 @@ fn sorted_numeric_ops(overlays: i32) -> String {
         "us id:d1 o 5\nus id:d1 n 5\nus id:d1 absent 5\nun id:d1 s 5\nub id:d1 s v\ncommit\n",
     );
     ops
+}
+
+/// The fields of one `tryUpdateDocValue` get their generations in the order of
+/// the `HashMap`s Lucene keeps them in, which for names of one hash code is
+/// the order they are given in; and the field infos of an updated segment list
+/// the attributes, read back sorted, in the order of the `HashMap` they are
+/// copied to. `both` has the attributes of postings and of doc values.
+///
+/// A buffered update has no such order: `FrozenBufferedUpdates` walks the
+/// fields of a `Map.copyOf`, whose order differs from one JVM to the next.
+#[test]
+fn fields_and_attributes_keep_javas_hash_map_order() {
+    let mut ops = "overlays 4\n".to_string();
+    for i in 0..40 {
+        writeln!(
+            ops,
+            "doc d{i} g{} AaAa:N:{i} AaBB:N:{i} BBAa:N:{i} BBBB:N:{i} both:X:w both:N:{i}",
+            i % 4
+        )
+        .unwrap();
+    }
+    ops.push_str("commit\n");
+    ops.push_str("try 5 BBBB:8 AaBB:8 AaAa:8 BBAa:8\ncommit\n");
+    ops.push_str("try 6 BBAa:8 BBBB:8 AaBB:8 AaAa:8\ncommit\n");
+    let outcome = &check(&[Case::new("order", ops)])[0];
+    // `id` and `grp` are fields 0 and 1.
+    assert_eq!(
+        overlays(outcome, 1),
+        [
+            "_0 2 [-1, 3]",
+            "_0 3 [-1, 2]",
+            "_0 4 [-1, 4]",
+            "_0 5 [-1, 1]"
+        ]
+    );
+    assert_eq!(
+        overlays(outcome, 2),
+        [
+            "_0 2 [-1, 8, 3]",
+            "_0 3 [-1, 7, 2]",
+            "_0 4 [-1, 5, 4]",
+            "_0 5 [-1, 6, 1]"
+        ]
+    );
 }
 
 #[test]
