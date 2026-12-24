@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.100"
 authors = ["Flavio CF Oliveira"]
 license = "MIT"
-description = "Rust port of spatial4j 0.8, limited to the types Apache Lucene 10.5.0 spatial-extras and benchmark use."
+description = "Rust port of spatial4j 0.8, limited to the types Apache Lucene 10.6.1 spatial-extras and benchmark use."
 repository = "https://github.com/FlavioCFOliveira/Rucene"
 publish = false
 
@@ -27,5 +27,5 @@ rucene-analysis-common = { path = "../rucene-analysis-common" }
 randomizedtesting = { path = "../randomizedtesting", optional = true }
 
 [features]
-# The spatial4j 0.8 test sources Lucene 10.5.0 spatial-extras' tests import.
+# The spatial4j 0.8 test sources Lucene 10.6.1 spatial-extras' tests import.
 test-helpers = ["dep:randomizedtesting"]

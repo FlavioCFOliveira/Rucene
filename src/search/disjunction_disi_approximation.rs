@@ -24,7 +24,7 @@ const WINDOW_SIZE: usize = 4096;
 /// Equivalent to the `final class
 /// org.apache.lucene.search.DisjunctionDISIApproximation`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java holds every clause twice: the heap
+/// **Divergence from Lucene 10.6.1.** Java holds every clause twice: the heap
 /// and the linear list hold `DisiWrapper` references, and the caller that built
 /// them keeps its own. Rust forbids that, so this type owns the wrappers and
 /// the heap and the linear list hold **positions** into them; see

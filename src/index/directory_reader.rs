@@ -47,7 +47,7 @@ pub trait IndexWriter: Send + Sync + Debug {
     ///
     /// # Errors
     ///
-    /// Returns [`LuceneErrorKind::AlreadyClosed`](crate::error::LuceneErrorKind::AlreadyClosed)
+    /// Returns [`LuceneErrorKind::AlreadyClosed`]
     /// when the writer is closed or hit a tragic event.
     fn nrt_is_current(&self, infos: &SegmentInfos) -> Result<bool>;
 

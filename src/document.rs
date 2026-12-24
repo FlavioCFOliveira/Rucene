@@ -8664,7 +8664,7 @@ impl std::fmt::Display for KnnFloatVectorField {
     /// is a bare `float[]`, whose `toString()` is `java.lang.Object`'s over the
     /// JVM's array class name `[F`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Only the hexadecimal identity differs,
+    /// **Divergence from Lucene 10.6.1.** Only the hexadecimal identity differs,
     /// for the reason given on
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string);
     /// the `[F@` prefix is reproduced exactly.

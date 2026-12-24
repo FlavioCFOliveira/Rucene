@@ -743,7 +743,7 @@ impl Lz4WithPresetDictDecompressor {
     /// [`Decompressor::decompress`] from an `IndexInput`, the
     /// `fieldsStream` of a stored-fields reader of [`BEST_SPEED_MODE`].
     ///
-    /// **Internal deviation from Lucene 10.5.0, no observable difference.**
+    /// **Internal deviation from Lucene 10.6.1, no observable difference.**
     /// Java decodes with `fieldsStream.readByte()`/`readShort()`/`readBytes()`
     /// calls the JIT inlines; through `&mut dyn DataInput` each is a dynamic
     /// call, which made `Warm` LZ4-dispatch-bound (rmp #676). When `input` is

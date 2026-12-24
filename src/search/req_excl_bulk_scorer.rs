@@ -27,7 +27,7 @@ const WINDOW_SIZE: i32 = 4096;
 /// accepted documents, and hands the result to the required clause as its
 /// accept docs.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's three constructors store the
+/// **Divergence from Lucene 10.6.1.** Java's three constructors store the
 /// prohibited clause as an approximation plus an optional two-phase view — the
 /// same pair a [`ConjunctionMember`] holds — so this port keeps it in one, which
 /// is also what lets the scorer, iterator and two-phase forms share the code.

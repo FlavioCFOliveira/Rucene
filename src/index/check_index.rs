@@ -461,7 +461,7 @@ fn print(info_stream: Option<&dyn PrintStream>, text: &str) {
 /// `e.printStackTrace(infoStream)`: the throwable's `toString()` and its
 /// causes.
 ///
-/// **Divergence from Lucene 10.5.0.** Java also prints one `\tat` line per
+/// **Divergence from Lucene 10.6.1.** Java also prints one `\tat` line per
 /// stack frame of the JVM; a Rust error carries no Java frames, so only the
 /// `Throwable.toString()` line and its `Caused by: ` lines are printed.
 fn print_stack_trace(info_stream: Option<&dyn PrintStream>, error: &LuceneError) {

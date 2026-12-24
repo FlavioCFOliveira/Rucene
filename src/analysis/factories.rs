@@ -34,7 +34,7 @@ pub const SPI_NAME: &str = "name";
 ///
 /// Equivalent to `org.apache.lucene.analysis.AbstractAnalysisFactory`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java makes this an abstract class every
+/// **Divergence from Lucene 10.6.1.** Java makes this an abstract class every
 /// factory extends, inheriting the `require`/`get` accessors. Rust has no
 /// implementation inheritance, so the port is a struct each factory holds. The
 /// accessors consume the argument they read, exactly as Java's do, so a
@@ -1306,7 +1306,7 @@ impl<T: ?Sized + 'static> AnalysisSPILoader<T> {
     /// [`LuceneErrorKind::NoSuchMethod`] `getConstructor(Map.class)` throws, whose
     /// message is `<class>.<init>(java.util.Map)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java wraps a checked exception the
+    /// **Divergence from Lucene 10.6.1.** Java wraps a checked exception the
     /// constructor throws in a `RuntimeException`; a factory's `Map`
     /// constructor declares none, and the port returns the constructor's
     /// error as it is.

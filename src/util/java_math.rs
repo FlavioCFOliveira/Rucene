@@ -2,7 +2,7 @@
 //!
 //! | Rucene | JDK |
 //! | --- | --- |
-//! | [`sin`], [`cos`], [`tan`], [`asin`], [`acos`], [`atan`], [`atan2`], [`pow`], [`sqrt`], [`ieee_remainder`], [`exp`], [`tanh`], [`log`] | `java.lang.Math` |
+//! | [`sin`], [`cos`], [`tan`], [`asin`], [`acos`], [`atan`], [`atan2`], [`pow`], [`sqrt`], [`ieee_remainder`], [`exp`], [`tanh`], [`log()`] | `java.lang.Math` |
 //!
 //! `java.lang.Math` may use any algorithm within 1 ulp; each function here is
 //! the matching [`StrictMath`] (fdlibm) function. Measured on JDK 25.0.5

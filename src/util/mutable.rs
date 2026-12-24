@@ -51,7 +51,7 @@ pub enum MutableValueObject {
 impl std::fmt::Display for MutableValueObject {
     /// Renders the value the way `Object.toString()` would.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// `Float`/`Double` follow Java's convention of always showing a decimal point
     /// (`1.0`, not `1`), but the digits come from Rust's shortest round-trip

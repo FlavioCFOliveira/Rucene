@@ -16,7 +16,7 @@ use crate::error::Result;
 /// [`VectorizationProvider`](super::VectorizationProvider). Only the scalar one
 /// exists in this port; see the [module docs](super) for why.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * **Overload split.** Java overloads `dotProduct`, `cosine` and
 ///   `squareDistance` on `float[]` and `byte[]`. Rust has no overloading, so

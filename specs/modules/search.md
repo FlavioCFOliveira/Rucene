@@ -26,6 +26,6 @@ Implement the search engine: query execution, scoring, collectors, sorting, and 
 
 ## 4. Acceptance criteria
 
-- A Rucene-built index yields the same top-N results and scores as Java Lucene 10.5.0 for the same query.
+- A Rucene-built index yields the same top-N results and scores as Java Lucene 10.6.1 for the same query.
 - Boolean, term, and range queries pass parity tests.
 - `BM25Similarity` and `ClassicSimilarity` produce identical scores for identical statistics.

@@ -366,7 +366,7 @@ pub fn get_instance() -> Arc<dyn VectorizationProvider> {
 /// 5. the Panama provider's constructor, which refuses a preferred vector
 ///    size below 128 bits (`PanamaVectorizationProvider.java:75`).
 ///
-/// **Divergence from Lucene 10.5.0, declared.** Java's first gate refuses
+/// **Divergence from Lucene 10.6.1, declared.** Java's first gate refuses
 /// the Panama provider on any VM that is not HotSpot. A Rust binary is not
 /// one, so here the gate also passes when [`ADD_VECTOR_MODULE_SYSPROP`] is
 /// `true`, the setting that stands in for adding the vector module (see

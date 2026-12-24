@@ -6,7 +6,7 @@
 
 ## 1. Purpose
 
-Abstract all index file I/O through `Directory`, `IndexInput`, and `IndexOutput`, and provide the concrete implementations required for Lucene 10.5.0 index-file compatibility.
+Abstract all index file I/O through `Directory`, `IndexInput`, and `IndexOutput`, and provide the concrete implementations required for Lucene 10.6.1 index-file compatibility.
 
 ## 2. Key classes / concepts to port
 
@@ -34,4 +34,4 @@ Abstract all index file I/O through `Directory`, `IndexInput`, and `IndexOutput`
 
 - All directory types compile and pass unit tests.
 - A RAMDirectory round-trip test writes and reads bytes correctly.
-- Checksum behavior matches Lucene 10.5.0 for the same payload.
+- Checksum behavior matches Lucene 10.6.1 for the same payload.

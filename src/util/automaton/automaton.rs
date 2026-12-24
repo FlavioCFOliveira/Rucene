@@ -135,7 +135,7 @@ pub trait TransitionAccessor {
 /// then dest) and reduced (transitions with adjacent labels going to the same dest
 /// are combined).
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Lucene stores the accept states in a `java.util.BitSet` and exposes it through
 /// `getAcceptStates()`. This port stores them in a growable `Vec<bool>` and exposes

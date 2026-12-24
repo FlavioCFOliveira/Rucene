@@ -1,10 +1,10 @@
 # rucene-test-framework
 
-Rust port of Apache Lucene 10.5.0 `lucene/test-framework`.
+Rust port of Apache Lucene 10.6.1 `lucene/test-framework`.
 
 ## Java-oracle harness of the sprint-17 modules
 
-`tests/sprint17_oracle/mod.rs` (repository root) runs Lucene 10.5.0 `memory`,
+`tests/sprint17_oracle/mod.rs` (repository root) runs Lucene 10.6.1 `memory`,
 `facet`, `highlighter`, `spatial3d`, `spatial-extras` and `benchmark` side by
 side with Rucene on one seed (rmp #628). It follows the harness of the query
 modules (`crates/rucene-queries/tests/query_oracle/mod.rs`, rmp #475).
@@ -18,26 +18,26 @@ file Maven Central publishes beside it:
 
 | Artifact | Version |
 |---|---|
-| `org.apache.lucene:lucene-{core,codecs,analysis-common,queries,queryparser,test-framework}` | 10.5.0 |
-| `org.apache.lucene:lucene-{memory,highlighter,facet,spatial3d,spatial-extras,benchmark,analysis-icu}` | 10.5.0 |
+| `org.apache.lucene:lucene-{core,codecs,analysis-common,queries,queryparser,test-framework}` | 10.6.1 |
+| `org.apache.lucene:lucene-{memory,highlighter,facet,spatial3d,spatial-extras,benchmark,analysis-icu}` | 10.6.1 |
 | `org.locationtech.spatial4j:spatial4j` | 0.8 |
 | `io.sgr:s2-geometry-library-java` | 1.0.0 |
 | `org.apache.commons:commons-compress` | 1.19 |
 | `com.ibm.icu:icu4j` | 77.1 |
 | `net.sourceforge.nekohtml:nekohtml` | 1.9.17 |
 | `xerces:xercesImpl` | 2.12.2 |
-| `com.carrotsearch.randomizedtesting:randomizedtesting-runner` | 2.8.1 |
+| `com.carrotsearch.randomizedtesting:randomizedtesting-runner` | 2.9.2 |
 | `junit:junit` | 4.13.1 |
 | `org.hamcrest:hamcrest` | 2.2 |
 
 Fetch a missing one from Maven Central, for example:
 
 ```bash
-d=~/.m2/repository/org/apache/lucene/lucene-memory/10.5.0
+d=~/.m2/repository/org/apache/lucene/lucene-memory/10.6.1
 mkdir -p $d
 for ext in jar jar.sha1 pom pom.sha1; do
-  curl -sf -o $d/lucene-memory-10.5.0.$ext \
-    https://repo1.maven.org/maven2/org/apache/lucene/lucene-memory/10.5.0/lucene-memory-10.5.0.$ext
+  curl -sf -o $d/lucene-memory-10.6.1.$ext \
+    https://repo1.maven.org/maven2/org/apache/lucene/lucene-memory/10.6.1/lucene-memory-10.6.1.$ext
 done
 ```
 

@@ -1,4 +1,4 @@
-//! This crate ports Apache Lucene 10.5.0 `lucene/benchmark` to Rust: the
+//! This crate ports Apache Lucene 10.6.1 `lucene/benchmark` to Rust: the
 //! `byTask` benchmark framework (algorithms, content sources, query makers,
 //! tasks and reports) and the `quality` search-quality evaluation with its TREC
 //! readers.
@@ -19,12 +19,12 @@
 //! own name is a name of the Rust prelude or the name of another item of that
 //! module, and the Java kind is appended when the prefixed name is itself taken.
 //!
-//! # Comparing with Lucene 10.5.0
+//! # Comparing with Lucene
 //!
 //! The `benchmark` executable runs a byTask algorithm file as
 //! `java org.apache.lucene.benchmark.byTask.Benchmark <alg>` does. The script
 //! `tools/bench-compare/run.sh` (see `tools/bench-compare/README.md`) runs
-//! Lucene's `gradle run` default, `conf/micro-standard.alg`, with Lucene 10.5.0
+//! Lucene's `gradle run` default, `conf/micro-standard.alg`, with Lucene
 //! and with this executable on the same Reuters-21578 `reuters-out` dataset,
 //! extracted as Lucene's `getReuters` task extracts it, and prints the
 //! `RepSumByName` and `RepSumByPrefRound` reports side by side:

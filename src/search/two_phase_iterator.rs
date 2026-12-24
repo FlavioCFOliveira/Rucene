@@ -18,7 +18,7 @@ use crate::util::{BitSet, FixedBitSet};
 /// must be checked in order to know whether the returned doc ID actually
 /// matches.
 ///
-/// **Divergence from Lucene 10.5.0.** Java stores the approximation in a
+/// **Divergence from Lucene 10.6.1.** Java stores the approximation in a
 /// `protected final` field and exposes it through a single `approximation()`
 /// accessor that callers use both to read and to advance. Rust needs the two
 /// uses kept apart, so this trait declares the shared-borrow

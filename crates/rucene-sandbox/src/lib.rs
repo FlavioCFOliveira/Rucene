@@ -1,4 +1,4 @@
-//! This crate ports, from Apache Lucene 10.5.0 `lucene/sandbox`, only
+//! This crate ports, from Apache Lucene 10.6.1 `lucene/sandbox`, only
 //! `FuzzyLikeThisQuery.java`, which the XML query parser's
 //! `FuzzyLikeThisQueryBuilder` needs. The rest of the module is out of scope
 //! (user decision, sprint 13).

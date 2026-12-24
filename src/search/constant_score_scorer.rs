@@ -30,7 +30,7 @@ const BATCH_SIZE: usize = 4096;
 /// Equivalent to the private
 /// `ConstantScoreScorer.DocIdSetIteratorWrapper`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java short-circuits by replacing the
+/// **Divergence from Lucene 10.6.1.** Java short-circuits by replacing the
 /// wrapper's `delegate` field with `DocIdSetIterator.empty()`. Rust cannot swap
 /// an owned trait object out from under an existing borrow chain, so the
 /// wrapper carries an `exhausted` flag instead. The observable behaviour is

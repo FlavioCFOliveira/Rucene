@@ -1,10 +1,10 @@
 Rucene
 Copyright (c) 2026 Flávio CF Oliveira
 
-Rucene is a Rust port of Apache Lucene 10.5.0. It contains code translated
+Rucene is a Rust port of Apache Lucene 10.6.1. It contains code translated
 from Apache Lucene and resources copied from it, together with the third-party
 material listed below. The attributions for Apache Lucene are taken from the
-NOTICE.txt file of Apache Lucene 10.5.0, limited to the material Rucene embeds.
+NOTICE.txt file of Apache Lucene 10.6.1, limited to the material Rucene embeds.
 
 Apache Lucene, spatial4j, s2-geometry-library-java, NekoHTML and Apache
 Xerces-J are licensed under the Apache License, Version 2.0, whose full text is
@@ -137,14 +137,14 @@ ICU4J
 ===========================================================================
 
 crates/icu4j/ is a Rust translation of the ICU4J 77.1 classes that Apache
-Lucene 10.5.0 lucene/analysis/icu reaches (com.ibm.icu:icu4j:77.1, tag
+Lucene 10.6.1 lucene/analysis/icu reaches (com.ibm.icu:icu4j:77.1, tag
 release-77-1). Each translated file keeps its ICU copyright line:
 
   © 2016 and later: Unicode, Inc. and others.
   License & terms of use: http://www.unicode.org/copyright.html
 
 crates/icu4j/data/ embeds 3476 ICU data files, byte-identical to the
-icu4j-77.1.jar that Lucene 10.5.0 uses (SHA-1
+icu4j-77.1.jar that Lucene 10.6.1 uses (SHA-1
 38693cf0b1d7362a8b726af74dc06026a7c23809), among them the break-iterator
 dictionaries burmesedict, cjdict, khmerdict, laodict and thaidict.
 
@@ -160,7 +160,7 @@ spatial4j
 
 crates/spatial4j/ is a Rust translation of the part of LocationTech spatial4j
 0.8 (org.locationtech.spatial4j:spatial4j:0.8, tag spatial4j-0.8) that Apache
-Lucene 10.5.0 lucene/spatial-extras and lucene/benchmark use. Each translated
+Lucene 10.6.1 lucene/spatial-extras and lucene/benchmark use. Each translated
 file keeps its upstream copyright notice, for example:
 
   Copyright (c) 2015 Voyager Search and MITRE
@@ -178,7 +178,7 @@ s2-geometry-library-java
 
 crates/s2-geometry/ is a Rust translation of the part of
 s2-geometry-library-java 1.0.0 (io.sgr:s2-geometry-library-java:1.0.0, tag
-v1.0.0) that Apache Lucene 10.5.0 lucene/spatial-extras uses. Each translated
+v1.0.0) that Apache Lucene 10.6.1 lucene/spatial-extras uses. Each translated
 file keeps its upstream copyright notice:
 
   Copyright 2005 Google Inc.
@@ -192,10 +192,10 @@ NekoHTML
 
 crates/nekohtml/ is a Rust translation of the part of the CyberNeko HTML
 Parser 1.9.17 (net.sourceforge.nekohtml:nekohtml:1.9.17) that Apache Lucene
-10.5.0 lucene/benchmark uses, with its message and entity resource files
+10.6.1 lucene/benchmark uses, with its message and entity resource files
 (crates/nekohtml/src/org/cyberneko/html/res/) copied unchanged. NekoHTML is
 licensed under the Apache License, Version 2.0. Its notice, as Apache Lucene
-10.5.0 distributes it (lucene/licenses/nekohtml-NOTICE.txt), reads:
+10.6.1 distributes it (lucene/licenses/nekohtml-NOTICE.txt), reads:
 
   CyberNeko HTML Parser
   (C) Copyright 2002-2009, Andy Clark, Marc Guillemot. All rights reserved.

@@ -10,6 +10,428 @@ an `rmp` task or sprint of the `rucene` roadmap.
 
 ## [Unreleased]
 
+The reference version moves from Lucene 10.5.0 to **Lucene 10.6.1** (sprint 23
+of the `rucene` roadmap, tasks #692–#785). Task #692 compared the two releases
+and gave every change of a ported module a task. Lucene changes to modules
+Rucene does not port, such as `join`, `grouping`, `monitor`, `expressions` and
+`sandbox` outside `FuzzyLikeThisQuery`, have no counterpart here. The log of
+each task names the tests that prove its entry.
+
+**Breaking changes.** The index format and the public API change incompatibly:
+see [Changed — index format](#changed--index-format),
+[Changed — breaking API changes](#changed--breaking-api-changes)
+and [Migration from Lucene 10.5 to Lucene 10.6](#migration-from-lucene-105-to-lucene-106).
+The API changes were found by comparing the rustdoc output of `cb0bea7d` and
+`554223c2` for every workspace crate.
+
+### Added — new API
+
+* **Incremental doc-values updates**, off by default.
+  `IndexWriterConfig::set_max_doc_values_overlays(n)` with `n` above 0 writes an
+  update that only sets values as a sparse overlay, instead of rewriting the
+  column, and folds the overlays of a field when `n` have accumulated. New
+  types `OverlayNumericDocValues`, `OverlayBinaryDocValues`,
+  `OverlaySortedNumericDocValues` and `DocValuesOverlayMerger`. #700, #701
+  (`4f9cb8d9`, `bab1b27c`, `6c301c98`).
+* **`IndexWriter::update_sorted_numeric_doc_value`**: sets one value on every
+  document that matches a term, on single- and multi-valued fields. #702
+  (`4f9cb8d9`).
+* **`BinaryDocValues::binary_values`** reads the values of many documents in one
+  call. #754 (`bab1b27c`).
+* **`StableTflSimilarity`** estimates term rarity from the term length and the
+  document length instead of corpus statistics. #777 (`8f241508`).
+* **`CachingCollectorManager`** runs a caching collector over a concurrent
+  search. #775 (`992bc745`, `536af47d`).
+* **`FloatVectorSimilarityQueryAdaptive`, `FloatVectorSimilarityQueryExplicit`**
+  and their `Byte` counterparts, with `ExplicitVectorSimilarityCollector`; see
+  [the migration](#vector-similarity-queries-name-their-kind). #731 (`992bc745`).
+* **Explanations of KNN misses**: `NoMatchExplainer` and
+  `DocAndScoreQuery::with_explainer` say why a document is not among the KNN
+  results. #732 (`992bc745`).
+* **`KnnVectorsReader::get_vector_count`** returns the number of vectors of a
+  field. #729 (`c7262a09`).
+* **`FlatVectorsWriter::merge_one_flat_vector_field_for_merge_scorer`** and
+  `MergeScorerData` prepare the merge scorer while the vectors are written. A
+  writer that wraps another one must forward the method. #727 (`b70fdf76`).
+* **Batch methods on iterators**: `DocIdSetIterator::into_array`,
+  `TwoPhaseIterator::apply_mask` and
+  `SortedDocValues::ordinal_range_into_bit_set`. #758, #765, #771 (`ea142de8`,
+  `bab1b27c`).
+* **`CaseFoldingFilter`** (`rucene`) and `CaseFoldingFilterFactory`
+  (`rucene-analysis-common`): Unicode simple case folding without ICU. #745
+  (`8f241508`).
+* **Thai analysis** (`rucene-analysis-common`): `ThaiCharFilter`,
+  `ThaiNormalizationFilter`, `ThaiRepeatFilter` and their factories (SPI names
+  `thai`, `thaiNormalization`, `thaiRepeat`); a user dictionary and a buffer
+  size for `ThaiTokenizer` (`new_thai_tokenizer_with_dictionary`, factory
+  arguments `dictionary` and `bufferSize`). #747, #748 (`8f241508`).
+* **Hunspell** (`rucene-analysis-common`): `DictionarySuggester` replaces the
+  source of dictionary suggestions, through
+  `Suggester::with_dictionary_suggester`. `Dictionary`-level types
+  `FlyweightEntry`, `SuggestibleEntryCache` and `WordCase` become public. #750
+  (`8f241508`, `be3d31d7`).
+* **`FrequentTermsSpanBooleanQueryRewrite`** (`rucene-queries`) expands a
+  `SpanMultiTermQueryWrapper` to its most frequent terms only. #719 (`81b5236e`).
+* **`NoReuseHint`**, a file-open hint for files that are not worth keeping in
+  memory, and `IndexInput::is_efficient_for`. #736, #737 (`20a8cc18`,
+  `c7262a09`).
+* **`Version`** constants 10.5.1, 10.5.2, 10.6.0 and 10.6.1; `Version::LATEST` is
+  10.6.1. #694 (`49b4ab62`).
+* **Others:** `Status::broken_segment_name` and
+  `LuceneError::corrupt_segment_info` (#707); `LeafFieldComparator::disable_skipping`
+  (#713); `DocIdSetBuilder::expect_more` (#774);
+  `SysGlobals::sysprop_use_square_brackets_for_args` of `randomizedtesting`
+  (#695).
+
+### Changed — index format
+
+* **`segments_N` is written in version 11** (`VERSION_10_6`), which records the
+  doc-values overlays of each segment. Versions 9 and 10 are still read. #697
+  (`4f9cb8d9`).
+* **Doc values are written in version 3**: the `IndexedDISI` of every sparse
+  field moves from `.dvd` to a new file, `.dvp`. Versions 0 to 2 are still read.
+  #698 (`4f9cb8d9`).
+* **Indexes of Lucene 10.5.0 are read** and can be updated. **Lucene 10.5.0 and
+  Rucene 0.3.0 cannot open an index** once this version has committed to it.
+  Keep a copy of the index if you need to go back.
+
+The layout of both formats is in
+[`specs/compatibility.md`](specs/compatibility.md#21-formats-changed-between-lucene-1050-and-1061).
+The codec name stays `Lucene104`.
+
+### Changed — breaking API changes
+
+**Changes that come from Lucene 10.6.1**
+
+* **`FloatVectorSimilarityQuery` and `ByteVectorSimilarityQuery`** can no longer
+  be constructed; see [the migration](#vector-similarity-queries-name-their-kind).
+  #731.
+* **`NumericFieldStats` and `Stats` are removed**, without a replacement: Lucene
+  withdrew them, because points and doc values encoded differently gave wrong
+  range results. #712 (`ea142de8`).
+* **`reader_util::partition_by_leaf`** takes the global document ids
+  (`&[i32]`) instead of `&[ScoreDoc]`, and returns `PartitionedHits`: the ids per
+  leaf and their positions in the input. #776 (`992bc745`).
+* **`KnnCollectorManager::new_collector`** returns `Option<Box<dyn
+  KnnCollector>>`: a manager may have nothing to collect in a leaf.
+  **Migration:** wrap the collector in `Some`. #733 (`992bc745`).
+* **`CaseFolding`** of `util::automaton` is renamed `CaseExpansion`, and its
+  module `case_folding` is `case_expansion`. #745 (`8f241508`, `62a7a36e`).
+* **`KnnVectorsReader::finish_merge`** takes `&self`; `StoredFieldsReader` has a
+  `finish_merge` too. **`FlatVectorsReader::clone_flat_reader`** is removed. #708,
+  #739, #740 (`c7262a09`).
+* **`MemorySegmentIndexInput::update_io_context` and the `with_access_hint`
+  constructors** of the flat and quantized vector readers are removed: a merge
+  opens inputs of its own, and hints travel in the `IOContext`. #736, #740
+  (`c7262a09`).
+* **Directories are shared**: `SegmentReadState::new` and `with_suffix`,
+  `StoredFieldsFormat::fields_reader`, `SegmentDocValues` and
+  `SegmentDocValuesProducer` take an `Arc<dyn Directory>` or a reference to one,
+  instead of `&dyn Directory`. #735, #739 (`c7262a09`).
+* **`FlatFieldVectorsWriter`** shares its data: `vectors` returns `Arc<dyn
+  VectorList<T>>` and `docs_with_field_set` returns `Arc<DocsWithFieldSet>`;
+  `vector_count` and `vector_at` are removed. #724, #727 (`48a40b3b`).
+* **Deprecated:** `VectorValueSource` and `MultiValueSource` of `rucene-queries`.
+  #753 (`81b5236e`).
+
+**Changes that remove a difference between the port and Java**
+
+* **Analysis factories take a `JavaHashMap<String>`** instead of
+  `std::collections::HashMap<String, String>`: the constructors of the factories,
+  the accessors of `AbstractAnalysisFactory`, `tokenizer_for_name`,
+  `token_filter_for_name`, `char_filter_for_name` and the `*_map` methods of the
+  `CustomAnalyzer` builder. The arguments keep the order of a Java `HashMap`,
+  which error messages show. **Migration:** build a
+  `rucene::util::java_collections::JavaHashMap` with `new` and `insert`, or
+  `collect` it from `(String, String)` pairs (`cdd6cb7c`).
+* **`AbstractAnalysisFactory::get_pattern`** returns a `JavaPattern`;
+  `get_java_pattern` is removed (`cdd6cb7c`).
+* **`DocIdSet::iterator`** returns `Result<Option<Box<dyn DocIdSetIterator>>>`;
+  `None` is Java's `null`, an empty set. `CacheAndCount::iterator` follows, and
+  its `iterator_or_null` is removed (`cdd6cb7c`).
+* **Automata are shared**: the constructors of `AutomatonQuery`,
+  `CompiledAutomaton`, `RunAutomaton`, `ByteRunAutomaton`,
+  `CharacterRunAutomaton` and `NFARunAutomaton` take `impl Into<Arc<Automaton>>`,
+  so a plain `Automaton` still compiles; their getters return
+  `&Arc<Automaton>`, and `AutomatonQuery::get_compiled` returns
+  `&CompiledAutomaton` without a lock. `QueryVisitor::consume_terms_matching`
+  receives `Option<Arc<ByteRunAutomaton>>`. #779 (`f0b52e51`).
+* **KNN fields** accept a `VectorValue`: `KnnFloatVectorField` and
+  `KnnByteVectorField` take `impl Into<VectorValue>`, which can share the
+  caller's vector without a copy (`b8a51b55`).
+* **`DocAndScoreQuery::create_doc_and_score_query`** takes the reader instead of
+  the searcher, and `CachingCollector::replay` no longer takes the leaves. #732,
+  #775 (`b8a51b55`, `536af47d`).
+* **`PatienceKnnVectorQuery`**: `delegate`, `get_field` and `get_filter` return
+  owned values (`b8a51b55`).
+* **`Decompressor::decompress`** takes `i32` lengths and offsets, as Java's
+  `int`, instead of `usize`. #741 (`48a40b3b`).
+* **`IOUtils::get_decoding_reader`** returns a `DecodingReader`, which decodes as
+  it reads, instead of a `Cursor<String>` (`bf697a38`).
+* **`RamUsageEstimator`**: `size_of_accountable` and `size_of_accountables` accept
+  absent values; `shallow_size_of_instance<T>` is removed. #746 (`81b5236e`,
+  `bf697a38`).
+* **`DocValues::empty_sorted_numeric` and `empty_sorted_set`** return singletons;
+  `EmptySortedNumericDocValues` and `EmptySortedSetDocValues` are removed. #711
+  (`bab1b27c`).
+* **Index internals that are public:** `SegmentInfos::set_info_stream` takes a
+  `PrintStream`; `OneMerge::total_num_docs` returns `i32`;
+  `FrozenBufferedUpdates::new` and `apply`, `ReadersAndUpdates::new`,
+  `ReaderPool::new`, `FlushByRamOrCountsPolicy` and the crate's
+  `directory_reader::IndexWriter::nrt_is_current` changed their signatures
+  (`0661df25`, `4f9cb8d9`, `bf697a38`, `23893746`).
+* **`rucene-queryparser`**: the overridable methods of `MultiFieldQueryParser` are
+  in the new trait `MultiFieldQueryParserOps`, and
+  `QueryParserBaseOps::add_multi_term_clauses` is removed. #716 (`32070d8d`,
+  `81b5236e`).
+* **`rucene-analysis-common`**: `SegmentingTokenizerBaseLogic::set_next_sentence`
+  receives `&Arc<[u16]>`; `Suggester::with_suggestible_entry_cache` returns the
+  suggester instead of a `Result` (`8f241508`, `be3d31d7`).
+* **`rucene-highlighter`**: `wrap_byte_run_automaton` takes
+  `Option<Arc<ByteRunAutomaton>>` (`f0b52e51`).
+
+Methods with default bodies were added to `KnnVectorsReader`, `LeafReader`,
+`DocIdSetIterator`, `TwoPhaseIterator`, `Scorer`, `SlotComparator`, `Bits`,
+`DataInput`, `IOContext`, `FileOpenHint` and the vector-value traits.
+Implementors need no change, but a type that wraps another one must forward
+them to keep the behaviour and the speed of the wrapped type.
+
+### Changed — behaviour that follows Lucene 10.6.1
+
+* **Thai analysis** produces different terms, and the default stop list changes;
+  see [the migration](#thai-analysis-produces-different-terms). #747, #748.
+* **Compound-word filters** give the subwords they extract the type `subword`.
+  #749 (`8f241508`).
+* **Classic query parsers:** the default operator applies to the terms an analyzer
+  splits out of one word, and several words in a row form one clause of their
+  own. An `AND` search no longer returns documents that lack some of the words.
+  #716 (`81b5236e`).
+* **`FixedShingleFilter`** adds the position increments of skipped tokens to the
+  next shingle. #717 (`81b5236e`).
+* **Contradictory boolean queries:** a `BooleanQuery` is rewritten to
+  `MatchNoDocsQuery` also when its `MUST_NOT` clause equals a `MUST` clause inside
+  a `BoostQuery` or a `ConstantScoreQuery`. #767
+  (`992bc745`).
+* **KNN explanations** give a reason for each document that does not match. #732.
+* **`UAX29URLEmailTokenizer`** recognises the top-level domains of Lucene 10.6.1.
+  #696 (`49b4ab62`).
+* **`CheckIndex`** names the segment whose `.si` file cannot be read. #707
+  (`4f9cb8d9`).
+* **`IndexWriter`** refuses a binary doc-values update of an index-sort field
+  (#703), and `add_batch` refuses non-finite vectors and, with cosine similarity,
+  zero vectors (#705) (`4f9cb8d9`).
+* **Memory estimates** of boxed values, automaton queries, `PointInSetQuery` and
+  HNSW writers follow Lucene 10.6.1. #728, #746, #779.
+
+### Changed — ported optimisations
+
+These optimisations of Lucene 10.6.x are ported:
+
+* **Merging:** source HNSW graphs are reused under per-field formats (#721);
+  the repair of a reused graph runs on the merge workers (#723); quantized
+  vectors are merged without reading the raw vectors back (#727); merges read
+  stored fields and raw vectors through sequential inputs of their own (#738,
+  #739, #740); live documents are masked by words (#763).
+* **Doc values:** ranges over GCD-encoded, fixed-cardinality and sorted-ordinal
+  columns are evaluated in bulk (#756, #757, #758), as are the values a
+  single-valued view wraps (#755).
+* **Search:** batches in constant-score, two-phase, `MUST_NOT` and cached-filter
+  clauses (#761, #765, #766, #771, #772); filters are applied before scoring in
+  top-k disjunctions (#768); `WANDScorer` skips blocks inside conjunctions
+  (#770); string sorts skip documents with missing values (#762).
+* **Vectors:** 4-bit vectors are unpacked with vector instructions (#734).
+* **Facets:** `DirectoryTaxonomyReader` does not open the taxonomy index when every
+  ordinal is in its cache (#752).
+* **Analysis:** Hunspell dictionaries load with fewer allocations (#751).
+
+The filtered path of #768 no longer takes a lock per doc value or makes a dynamic
+call per filtered document, which Lucene does not do either (`554223c2`).
+
+### Fixed — defects
+
+Behaviour that Lucene corrected after 10.5.0, and that Rucene now follows:
+
+* **Wrong hits or counts:** doc-values ranges on sorted indexes, on multi-valued
+  fields and with document blocks (#710, #711, #712); early termination decided
+  once for all segments (#713); `SortedSetSelector` wrappers that consumed
+  ordinals twice (#714); overflow in GCD-encoded ranges (#756).
+* **Wrong scores:** quantized vectors without raw floats (#724); cosine query
+  vectors in merges (#725); deleted vectors in merged centroids (#726);
+  `DistributionSPL` no longer returns negative zero (#778).
+* **Failures:** flush of a sorted index after a rejected document (#704); a
+  document whose field finish fails keeps its stored fields and loses its term
+  vectors (#706); span queries masked as a field that no document indexes (#718);
+  LZ4 offsets before the start of the output are reported as corruption (#744).
+* **Merges:** `finish_merge` runs after every merge, failed ones included (#708);
+  HNSW merges stop when the merge is aborted (#722); reused graphs are repaired
+  after deletions (#723); the join set follows the degree of each node (#720).
+* **Resources:** a new shared arena survives the close of an older one (#742);
+  failed copies remove their temporary files (#743).
+* **Unbounded work:** `BlockMaxConjunctionBulkScorer` stops at `maxDoc` (#769);
+  the run scan of `BitSetIterator` is bounded (#764); bulk scorers skip empty
+  ranges (#715).
+
+Defects of the port itself, which Lucene does not have:
+
+* **Merge selection:** `LogMergePolicy` skipped segments that were already
+  merging, joined segments that are not adjacent, and returned no specification
+  when it expunged deletes. #782 (`23893746`).
+* **Regular expressions and dates** match `java.util.regex` over UTF-16 units and
+  `SimpleDateFormat` in zone names and week dates (`cdd6cb7c`,
+  `fcb39038`, `0b964849`).
+* **Stored fields** are decompressed slice by slice, and decoding stops when the
+  visitor stops. #741 (`48a40b3b`).
+* **`CheckIndex`** printed each I/O error twice. #707 (`6c301c98`).
+* **Floating-point text** of subnormal values follows Java. #779 (`68c00c85`).
+
+### Declared divergences
+
+Divergences between the port and Lucene are declared in the documentation of the
+item concerned. The number of declarations in `src` and `crates/*/src` goes from
+1,096 to 1,024. Two are new:
+
+* A corrupt `segments_N` with an absurd overlay count fails with an end-of-file
+  error; Java fails with `OutOfMemoryError`, because it allocates the array
+  before it reads it (`src/index/segment_infos.rs`).
+* The merge copies of the stored-fields reader share a small object with what
+  they need from the original reader; Java's copies hold the reader itself
+  (`src/codecs/lucene90/stored_fields.rs`).
+
+### Migration from Lucene 10.5 to Lucene 10.6
+
+This ports the sections of Lucene's
+[`MIGRATE.md`](https://github.com/apache/lucene/blob/releases/lucene/10.6.1/lucene/MIGRATE.md)
+that concern the ported modules.
+
+#### Thai analysis produces different terms
+
+An index built with Rucene 0.3.0 may stop matching Thai queries until it is
+reindexed. Three defaults change:
+
+* **`ThaiAnalyzer`** applies `ThaiCharFilter` to the input, and
+  `ThaiNormalizationFilter` and `ThaiRepeatFilter` between `DecimalDigitFilter`
+  and the stop filter. Its normalization applies the char filter and
+  `ThaiNormalizationFilter` too. Text with decomposed Sara Am (`น` + `ํ` + `้` +
+  `า`), doubled Sara E (`เเ`), repeated or misordered vowel and tone marks,
+  zero-width characters, or the repetition mark `ๆ` is analyzed differently.
+* **`ThaiAnalyzer::get_default_stop_set`** returns 87 entries instead of 115: 30
+  common content words (for example `ผล`, `เปิด`, `ส่ง`, `ทาง`) are gone, and
+  `ทำให้` and `สำหรับ` are new. Words that used to be dropped are now indexed.
+* **`ThaiTokenizer`** also cuts at white space when its 1,024-unit buffer fills.
+  Only text without a sentence break for 1,024 or more units is affected.
+
+| Input | Before | Now |
+|---|---|---|
+| `น` `ํ` `้` `า` + `ตาลทราย` | `นํ้าตาลทราย` | `น้ำตาล`, `ทราย` |
+| `เเมวนอนหลับ` | `เเมวน`, `อ`, `น`, `หลับ` | `แมว`, `นอน`, `หลับ` |
+| `ผลไม้และการเปิดตัวสินค้า` | `ผลไม้`, `ตัว`, `สินค้า` | `ผลไม้`, `เปิด`, `ตัว`, `สินค้า` |
+| `สวัสดีๆ` | `สวัสดี`, `ๆ` | `สวัสดี`, `สวัสดี` |
+
+To keep the previous output, for example to search an existing index without
+reindexing, build the analyzer from the previous components. `legacy_stop_set` is
+the [`stopwords.txt`](https://github.com/FlavioCFOliveira/Rucene/blob/v0.3.0/crates/rucene-analysis-common/resources/org/apache/lucene/analysis/th/stopwords.txt)
+of release 0.3.0:
+
+```rust
+use std::sync::Arc;
+
+use rucene::analysis::{
+    new_lower_case_filter, new_stop_filter, Analyzer, AnalyzerState, CharArraySet, CharReader,
+    GlobalReuseStrategy, SharedTokenStream, TokenStream, TokenStreamComponents,
+};
+use rucene::error::Result;
+use rucene::util::atomic_ref_cell::AtomicRefCell;
+use rucene_analysis_common::analysis::core::decimal_digit_filter::new_decimal_digit_filter;
+use rucene_analysis_common::analysis::th::thai_tokenizer::new_thai_tokenizer;
+
+#[derive(Debug)]
+struct LegacyThaiAnalyzer {
+    state: AnalyzerState,
+    stopwords: CharArraySet, // the stopwords.txt shipped with Lucene 10.5
+}
+
+impl LegacyThaiAnalyzer {
+    fn new(legacy_stop_set: CharArraySet) -> Self {
+        Self {
+            state: AnalyzerState::new(Box::new(GlobalReuseStrategy)),
+            stopwords: legacy_stop_set,
+        }
+    }
+}
+
+impl Analyzer for LegacyThaiAnalyzer {
+    fn analyzer_state(&self) -> &AnalyzerState {
+        &self.state
+    }
+
+    fn java_class_name(&self) -> &'static str {
+        "LegacyThaiAnalyzer"
+    }
+
+    fn create_components(&self, _field_name: Option<&str>) -> Result<TokenStreamComponents> {
+        let source = Arc::new(AtomicRefCell::new(new_thai_tokenizer()?));
+        let tokenizer = Arc::clone(&source);
+        let set_reader = Box::new(move |reader: Box<dyn CharReader>| {
+            tokenizer.borrow_mut().set_reader(reader)
+        });
+        let result = new_lower_case_filter(Box::new(SharedTokenStream::new(source)))?;
+        let result = new_decimal_digit_filter(Box::new(result))?;
+        let result = new_stop_filter(Box::new(result), self.stopwords.clone())?;
+        Ok(TokenStreamComponents::new(
+            set_reader,
+            Arc::new(AtomicRefCell::new(result)),
+        ))
+    }
+
+    fn normalize_token_stream(
+        &self,
+        _field_name: Option<&str>,
+        input: Box<dyn TokenStream>,
+    ) -> Box<dyn TokenStream> {
+        let result = new_lower_case_filter(input).expect("the input has a CharTermAttribute");
+        let result = new_decimal_digit_filter(Box::new(result));
+        Box::new(result.expect("the input has a CharTermAttribute"))
+    }
+}
+```
+
+This keeps the cut points of the new tokenizer. Lucene restores the previous ones
+with a subclass of `ThaiTokenizer` that overrides `isSafeEnd`; in Rucene that
+needs a `SegmentingTokenizerBaseLogic` of your own, whose default `is_safe_end`
+accepts only the five line and paragraph separators.
+
+#### Vector similarity queries name their kind
+
+Lucene 10.5.0 changed the meaning of the two numbers of these constructors, from
+(traversal similarity, result similarity) to (result similarity, decay), without
+a compile error. Both behaviours now have a name, for `Float` and `Byte` alike:
+
+| Behaviour | Type | Constructor with two numbers |
+|---|---|---|
+| Lucene 10.5 and Rucene 0.3.0: the walk through the graph adapts, with a decay factor in `[0, 1]` | `FloatVectorSimilarityQueryAdaptive` | `with_decay(field, target, result_similarity, decay, filter)` |
+| Lucene 10.4: a fixed threshold for walking the graph. Deprecated in Lucene | `FloatVectorSimilarityQueryExplicit` | `with_traversal_similarity(field, target, traversal_similarity, result_similarity)` |
+
+**Migration:** replace `FloatVectorSimilarityQuery::` with
+`FloatVectorSimilarityQueryAdaptive::`, and `ByteVectorSimilarityQuery::` with
+`ByteVectorSimilarityQueryAdaptive::`. The constructors `new`, `with_filter`,
+`with_decay` and `with_strategy` keep their names and arguments, and the results
+do not change.
+
+### Changed — tests and tools
+
+* **The Java oracles run on Lucene 10.6.1** and randomizedtesting 2.9.2.
+  `tests/jvm_fixture/mod.rs` defines both versions, so a test can also ask for
+  Lucene 10.5.0. The recorded fixtures were made again with 10.6.1. #693, #782
+  (`49b4ab62`, `f6c2fccb`).
+* **`randomizedtesting`** ports release 2.9.2. #695 (`49b4ab62`).
+* **The generators** in `tools/gen` and `tools/translate` read the clone of Lucene
+  10.6.1 (`/tmp/lucene1061`) by default. #785.
+* **Documentation:** the specifications, `CLAUDE.md`, `README.md` and the crate
+  documentation name Lucene 10.6.1. Citations of source lines in items that did
+  not change still refer to 10.5.0; see
+  [`specs/workflow.md`](specs/workflow.md#21-lucene-version-of-a-source-citation).
+  #785.
+
 ## [0.3.0] - 2026-12-01
 
 Third release. It covers the 28 commits of `develop` from `v0.2.0` to

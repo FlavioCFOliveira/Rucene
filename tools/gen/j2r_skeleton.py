@@ -35,7 +35,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from pathlib import Path
 
-LUCENE = Path("/tmp/lucene1050/lucene")
+LUCENE = Path("/tmp/lucene1061/lucene")
 CORE_TEST = LUCENE / "core/src/test"
 RUST_ROOTS = [Path("src"), Path("crates"), Path("tests")]
 CRATES = ("rucene", "rucene_test_framework", "randomizedtesting", "rucene_codecs")

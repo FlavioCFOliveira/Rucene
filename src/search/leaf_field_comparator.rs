@@ -30,7 +30,7 @@ use crate::search::scorable::Scorable;
 ///
 /// # Adaptation: where the [`Scorable`] lives
 ///
-/// **Divergence from Lucene 10.5.0.** In Java a leaf comparator keeps the
+/// **Divergence from Lucene 10.6.1.** In Java a leaf comparator keeps the
 /// [`Scorable`] handed to `setScorer(Scorable)` in a field and reads it back
 /// from `compareBottom`, `copy` and `compareTop`; `FieldComparator.RelevanceComparator`
 /// is exactly such a comparator. That is an alias: the bulk scorer driving

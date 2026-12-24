@@ -16,7 +16,7 @@ use crate::util::{FixedBitSet, LongValues};
 /// SIMD-accelerated one otherwise; only the scalar one exists in this port (see
 /// the [module docs](super)).
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// The `Send + Sync + Debug` bounds are not in the Java interface. Rust needs
 /// them because

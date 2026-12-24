@@ -6,7 +6,7 @@
 
 ## 1. Purpose
 
-Provide Lucene 10.5.0's analysis integration with ICU: Unicode normalization and folding, script-aware word segmentation, transliteration and collation keys, with the same tokens, offsets, types and key bytes as Lucene over ICU4J 77.1.
+Provide Lucene 10.6.1's analysis integration with ICU: Unicode normalization and folding, script-aware word segmentation, transliteration and collation keys, with the same tokens, offsets, types and key bytes as Lucene over ICU4J 77.1.
 
 ## 2. Key classes / concepts ported
 
@@ -28,5 +28,5 @@ Provide Lucene 10.5.0's analysis integration with ICU: Unicode normalization and
 ## 4. Acceptance criteria
 
 - The 16 test classes of `lucene/analysis/icu/src/test` (with the three `.rbbi` resources) are ported in `crates/rucene-analysis-icu/tests/` (`icu_normalizer_transform_tests.rs`, `icu_collation_tests.rs`, `icu_segmentation_tests.rs`) and pass; `TestICUTokenizerCJK` keeps Lucene's class-level `@AwaitsFix`.
-- The oracle `icu_oracle.rs` (`AnalysisIcuOracle.java`, `Module::AnalysisIcu`) gives token streams equal to Lucene 10.5.0 for every tokenizer configuration, filter, normalizer, char filter and 14 transliterator IDs over a seeded multilingual corpus, and equal `ICUCollationKeyAnalyzer` keys for 17 locales and 3 strengths.
+- The oracle `icu_oracle.rs` (`AnalysisIcuOracle.java`, `Module::AnalysisIcu`) gives token streams equal to Lucene 10.6.1 for every tokenizer configuration, filter, normalizer, char filter and 14 transliterator IDs over a seeded multilingual corpus, and equal `ICUCollationKeyAnalyzer` keys for 17 locales and 3 strengths.
 - The benchmark oracle `benchmark_collation_icu_oracle` gives the same report and keys as Lucene for `NewCollationAnalyzer(impl:icu)`.

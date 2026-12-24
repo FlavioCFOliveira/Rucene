@@ -2527,7 +2527,7 @@ impl CachedThreadPool {
     /// unwinding, as `processWorkerExit` does for a worker that completed
     /// abruptly.
     ///
-    /// **Divergence from Lucene 10.5.0.** After a task that throws, Java's
+    /// **Divergence from Lucene 10.6.1.** After a task that throws, Java's
     /// `processWorkerExit` starts a replacement worker with no first task,
     /// which waits out the keep-alive and exits. This port starts none: the
     /// replacement takes no command it would not otherwise have been given a

@@ -6,7 +6,7 @@
 
 ## 1. Purpose
 
-Provide a high-performance single-document main memory full-text search index: index the fields of one document in memory and run queries against it without a `Directory`, as Lucene 10.5.0 `MemoryIndex` does.
+Provide a high-performance single-document main memory full-text search index: index the fields of one document in memory and run queries against it without a `Directory`, as Lucene 10.6.1 `MemoryIndex` does.
 
 ## 2. Key classes / concepts ported
 
@@ -22,5 +22,5 @@ Provide a high-performance single-document main memory full-text search index: i
 
 ## 4. Acceptance criteria
 
-- The 3 Lucene 10.5.0 test classes (`TestMemoryIndex`, `TestMemoryIndexAgainstDirectory`, `TestSlicedIntBlockPool`, 42 methods) are ported in `crates/rucene-memory/tests/` and pass.
-- The `MemoryIndex` oracle (`memory_index_oracle.rs`) gives score bits and `toStringDebug()` equal to Lucene 10.5.0 on seeded documents and queries.
+- The 3 Lucene 10.6.1 test classes (`TestMemoryIndex`, `TestMemoryIndexAgainstDirectory`, `TestSlicedIntBlockPool`, 42 methods) are ported in `crates/rucene-memory/tests/` and pass.
+- The `MemoryIndex` oracle (`memory_index_oracle.rs`) gives score bits and `toStringDebug()` equal to Lucene 10.6.1 on seeded documents and queries.

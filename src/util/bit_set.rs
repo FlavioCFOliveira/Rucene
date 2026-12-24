@@ -520,7 +520,7 @@ pub const MAX_RUN_END_SCAN: i32 = 1 << 16;
 /// current run across calls. In case of modifications, call
 /// [`set_doc_id`](Self::set_doc_id) to reset it.
 ///
-/// **Divergence from Lucene 10.5.0.** Java holds a bare reference to the bit
+/// **Divergence from Lucene 10.6.1.** Java holds a bare reference to the bit
 /// set, which the JVM keeps alive for it. This port holds an [`Arc`], the
 /// crate's idiom for a shared, immutable-after-construction structure, so that
 /// `BitDocIdSet::iterator` can hand out iterators without copying the set.

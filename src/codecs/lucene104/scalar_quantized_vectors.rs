@@ -1058,7 +1058,7 @@ impl FloatVectorValues for OffHeapScalarQuantizedFloatVectorValues {
 /// Equivalent to
 /// `org.apache.lucene.codecs.lucene104.Lucene104ScalarQuantizedVectorScorer`.
 ///
-/// **Divergence from Lucene 10.5.0**, forced. The [`FlatVectorsScorer`] impl forwards all four methods to
+/// **Divergence from Lucene 10.6.1**, forced. The [`FlatVectorsScorer`] impl forwards all four methods to
 /// the non-quantized delegate, without the `instanceof
 /// QuantizedByteVectorValues` branch of
 /// `Lucene104ScalarQuantizedVectorScorer.java:47-101`, because a

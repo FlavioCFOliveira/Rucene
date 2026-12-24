@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.100"
 authors = ["Flavio CF Oliveira"]
 license = "MIT"
-description = "Rust port of s2-geometry-library-java 1.0.0, limited to the types Apache Lucene 10.5.0 spatial-extras uses."
+description = "Rust port of s2-geometry-library-java 1.0.0, limited to the types Apache Lucene 10.6.1 spatial-extras uses."
 repository = "https://github.com/FlavioCFOliveira/Rucene"
 publish = false
 

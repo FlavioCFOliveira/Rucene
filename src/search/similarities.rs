@@ -274,7 +274,7 @@ pub trait Similarity: Send + Sync + Debug {
     /// The owned counterpart of [`scorer`](Self::scorer): returns a
     /// [`SimScorer`] that does not borrow the similarity.
     ///
-    /// **This method has no counterpart in Lucene 10.5.0.** Java's `TermWeight`
+    /// **This method has no counterpart in Lucene 10.6.1.** Java's `TermWeight`
     /// simply stores the `Similarity.SimScorer` its constructor produced, and
     /// the garbage collector keeps the similarity alive for as long as the
     /// scorer needs it. In Rust the same shape is a self-referential struct,

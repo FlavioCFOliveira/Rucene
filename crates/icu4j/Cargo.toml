@@ -8,7 +8,7 @@ authors = ["Flavio CF Oliveira"]
 # under the Unicode License v3, whose full text (with the third-party notices
 # of the break-iterator dictionaries) ships as `LICENSE` in this directory.
 license = "MIT AND Unicode-3.0"
-description = "Rust port of ICU4J 77.1, limited to the classes Apache Lucene 10.5.0 lucene/analysis/icu reaches, with the ICU data they load."
+description = "Rust port of ICU4J 77.1, limited to the classes Apache Lucene 10.6.1 lucene/analysis/icu reaches, with the ICU data they load."
 repository = "https://github.com/FlavioCFOliveira/Rucene"
 publish = false
 

@@ -80,7 +80,7 @@ enum Layout {
 /// Create instances with [`MemorySegmentIndexInputProvider`](crate::store::MemorySegmentIndexInputProvider), which maps the
 /// file and chooses the layout.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * **Java's two subclasses are one type here.** See `Layout`.
 /// * **Java signals out-of-bounds access with exceptions used as control

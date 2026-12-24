@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! This crate ports Apache Lucene 10.5.0 `lucene/spatial-extras` to Rust: the
+//! This crate ports Apache Lucene 10.6.1 `lucene/spatial-extras` to Rust: the
 //! spatial strategies over spatial4j shapes (recursive and term prefix trees,
 //! including the S2 tree, bounding box, serialized doc values, point vector and
 //! composite) and the spatial4j bridge to `spatial3d`.

@@ -2025,7 +2025,7 @@ pub trait KnnVectorsReader: Send + Sync + fmt::Debug {
     ///
     /// # Errors
     ///
-    /// Returns [`LuceneErrorKind::IllegalArgument`] if the field is not
+    /// Returns [`IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) if the field is not
     /// vector-indexed in this segment, and whatever opening its vector values
     /// raises.
     fn get_vector_count(&self, field_info: &FieldInfo) -> Result<i32> {

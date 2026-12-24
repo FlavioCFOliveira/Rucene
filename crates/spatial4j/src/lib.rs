@@ -1,6 +1,6 @@
 //! This crate ports, from LocationTech spatial4j 0.8
 //! (`org.locationtech.spatial4j:spatial4j:0.8`, tag `spatial4j-0.8`,
-//! Apache-2.0), the types Apache Lucene 10.5.0 `lucene/spatial-extras` and
+//! Apache-2.0), the types Apache Lucene 10.6.1 `lucene/spatial-extras` and
 //! `lucene/benchmark` import and their transitive closure over the library's
 //! main code, plus the test helpers `lucene/spatial-extras`' tests import
 //! (`TestLog`, `shape::RandomizedShapeTest`,

@@ -84,7 +84,7 @@ impl Scorable for ConstantScorable<'_> {
 /// Equivalent to the anonymous `FilterLeafCollector` in
 /// `ConstantScoreQuery.ConstantBulkScorer.wrapCollector`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java wraps the scorable once, in
+/// **Divergence from Lucene 10.6.1.** Java wraps the scorable once, in
 /// `setScorer`, because the wrapped collector stores it. This port passes the
 /// scorable to every collection call, so the wrapper is rebuilt around each —
 /// see the [collector module documentation](crate::search::collector). As in

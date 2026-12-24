@@ -1,4 +1,4 @@
-//! This crate ports Apache Lucene 10.5.0 `lucene/highlighter` to Rust:
+//! This crate ports Apache Lucene 10.6.1 `lucene/highlighter` to Rust:
 //! "keyword in context" features, typically used to highlight search terms in
 //! the text of results pages. It holds four highlighters, one per Java
 //! package:

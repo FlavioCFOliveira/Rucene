@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Translates the word tables of Lucene's KStem stemmer into Rust.
 
-Reads, from Lucene 10.5.0's `org.apache.lucene.analysis.en` package:
+Reads, from Lucene 10.6.1's `org.apache.lucene.analysis.en` package:
 
 * `KStemData1.java` ... `KStemData8.java`, and writes each as
   `crates/rucene-analysis-common/src/analysis/en/kstem_dataN.rs`: the CIIR
@@ -21,7 +21,7 @@ Deterministic: the same Java sources yield the same files.
 Usage:
     python3 tools/translate/kstem_data.py [LUCENE_SRC_ROOT]
 
-`LUCENE_SRC_ROOT` defaults to `/tmp/lucene1050`.
+`LUCENE_SRC_ROOT` defaults to `/tmp/lucene1061`.
 """
 
 import re
@@ -164,7 +164,7 @@ def render_kstemmer_tables(java: str) -> str:
 
 
 def main() -> None:
-    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/tmp/lucene1050")
+    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/tmp/lucene1061")
     java_dir = root / JAVA_DIR_REL
     for n in range(1, 9):
         java = (java_dir / f"KStemData{n}.java").read_text(encoding="utf-8")

@@ -236,7 +236,7 @@ impl Scorable for ScorerAsScorable<'_> {
 
 /// A [`DocIdSetIterator`] that owns the [`Scorer`] it iterates.
 ///
-/// **Divergence from Lucene 10.5.0.** Java writes `scorer.iterator()` and hands
+/// **Divergence from Lucene 10.6.1.** Java writes `scorer.iterator()` and hands
 /// the result to a `ConstantScoreScorer`, because the scorer stays alive
 /// independently of the iterator it lent out. Rust needs whoever iterates to own
 /// the iteration, so this adapter takes the scorer and forwards every call to
@@ -359,7 +359,7 @@ impl DocIdSetIterator for ScorerAsIterator {
 /// A [`TwoPhaseIterator`] that owns the [`Scorer`] whose two-phase view it
 /// exposes.
 ///
-/// **Divergence from Lucene 10.5.0.** The counterpart of [`ScorerAsIterator`]
+/// **Divergence from Lucene 10.6.1.** The counterpart of [`ScorerAsIterator`]
 /// for `scorer.twoPhaseIterator()`; see that type for why the scorer has to be
 /// owned. This adapter is its own approximation, so that
 /// [`TwoPhaseIterator::approximation_ref`], which the port declares on `&self`,

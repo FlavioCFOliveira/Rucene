@@ -1,4 +1,4 @@
-//! This crate ports Apache Lucene 10.5.0 `lucene/analysis/common` to Rust: the
+//! This crate ports Apache Lucene 10.6.1 `lucene/analysis/common` to Rust: the
 //! analyzers, tokenizers, token filters and char filters for many languages,
 //! with their SPI factories and the Snowball stemmers.
 //!

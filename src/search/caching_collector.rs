@@ -230,7 +230,7 @@ impl CachingState {
 /// scores are cached. If the result set is large this can easily be a very
 /// substantial amount of RAM.
 ///
-/// **Divergence from Lucene 10.5.0.** Java models the two variants as a
+/// **Divergence from Lucene 10.6.1.** Java models the two variants as a
 /// subclass pair that override three methods — `scoreMode()`, the per-leaf
 /// buffering and the replay. Rust has no implementation inheritance, so both
 /// live in this one type and the variant is the presence of the score cache.

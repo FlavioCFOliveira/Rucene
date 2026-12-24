@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.100"
 authors = ["Flavio CF Oliveira"]
 license = "MIT"
-description = "Rust port of Apache Lucene 10.5.0 lucene/spatial3d (3D planar geometry, Geo3DPoint)."
+description = "Rust port of Apache Lucene 10.6.1 lucene/spatial3d (3D planar geometry, Geo3DPoint)."
 repository = "https://github.com/FlavioCFOliveira/Rucene"
 publish = false
 

@@ -1,4 +1,4 @@
-//! This crate ports Apache Lucene 10.5.0 `lucene/spatial-test-fixtures` to Rust:
+//! This crate ports Apache Lucene 10.6.1 `lucene/spatial-test-fixtures` to Rust:
 //! `RandomGeo3dShapeGenerator`, the random `spatial3d` shapes the spatial tests
 //! draw.
 //!

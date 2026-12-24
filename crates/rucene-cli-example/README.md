@@ -1,7 +1,7 @@
 # rucene-cli-example
 
 A command-line example of the [`rucene`](../../README.md) crate, a Rust port of
-Apache Lucene Core 10.5.0. The `rucene-cli` binary indexes the USGS Earthquake
+Apache Lucene Core 10.6.1. The `rucene-cli` binary indexes the USGS Earthquake
 Catalog and searches it by full text, exact keyword, numeric and date range,
 geographic box and distance, with multi-key sorting.
 
@@ -241,11 +241,11 @@ The output has three parts:
 3. one TSV row per hit: the selected columns, then one `sort:KEY:DIR` column
    for each sort key (dates as ISO 8601, distances in metres), then the score.
 
-**Total hits.** As in Lucene 10.5.0, `IndexSearcher.search(query, n, sort,
+**Total hits.** As in Lucene 10.6.1, `IndexSearcher.search(query, n, sort,
 doDocScores)` counts hits exactly only up to `TOTAL_HITS_THRESHOLD`, which is
 1 000 (`IndexSearcher.java:106`). Once a search has counted more than 1 000
 hits, the collector reports the total as a lower bound
-(`TopFieldCollector.java:79-85`), and the first line reads
+(`TopFieldCollector.java:83-89`), and the first line reads
 `# total hits: N (lower bound)`. N may be smaller than the real count.
 
 `--exact-total` also runs `IndexSearcher.count(query)` and prints its exact

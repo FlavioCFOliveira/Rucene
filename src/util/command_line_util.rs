@@ -429,7 +429,7 @@ impl CommandLineUtil {
     /// every `Directory`, `ByteBuffersDirectory` and `NRTCachingDirectory`
     /// included.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java returns a `Class`; Rust has no
+    /// **Divergence from Lucene 10.6.1.** Java returns a `Class`; Rust has no
     /// class objects, so the class is returned as its binary name,
     /// `Class.getName()`.
     ///

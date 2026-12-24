@@ -6,7 +6,7 @@
 
 ## 1. Purpose
 
-Provide the "keyword in context" features of Lucene 10.5.0, used to highlight search terms in the text of results pages: four highlighters producing the fragments or passages Lucene produces for the same index, query and text.
+Provide the "keyword in context" features of Lucene 10.6.1, used to highlight search terms in the text of results pages: four highlighters producing the fragments or passages Lucene produces for the same index, query and text.
 
 ## 2. Key classes / concepts ported
 
@@ -24,5 +24,5 @@ Provide the "keyword in context" features of Lucene 10.5.0, used to highlight se
 
 ## 4. Acceptance criteria
 
-- The Lucene 10.5.0 test classes under `lucene/highlighter/src/test` are ported in `crates/rucene-highlighter/tests/` and pass.
-- The fragments/passages oracle (`highlighter_fragments_oracle.rs`) gives hits, score bits and the output of `Highlighter`, `FastVectorHighlighter`, `UnifiedHighlighter` and `MatchHighlighter` equal to Lucene 10.5.0 on a seeded corpus.
+- The Lucene 10.6.1 test classes under `lucene/highlighter/src/test` are ported in `crates/rucene-highlighter/tests/` and pass.
+- The fragments/passages oracle (`highlighter_fragments_oracle.rs`) gives hits, score bits and the output of `Highlighter`, `FastVectorHighlighter`, `UnifiedHighlighter` and `MatchHighlighter` equal to Lucene 10.6.1 on a seeded corpus.

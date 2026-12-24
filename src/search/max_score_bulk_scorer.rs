@@ -69,7 +69,7 @@ impl Bits for OffsetBits {
 /// Equivalent to the `final class
 /// org.apache.lucene.search.MaxScoreBulkScorer`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `allScorers` array holds
+/// **Divergence from Lucene 10.6.1.** Java's `allScorers` array holds
 /// `DisiWrapper` references that the essential-clause heap also holds, and
 /// `partitionScorers` permutes that array in place. Rust forbids the aliasing,
 /// so the wrappers live in one array in construction order and both

@@ -7,7 +7,7 @@
 /// `Character.toUpperCase(int)` returns a different code point, paired with that
 /// code point. Sorted by key.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// `CaseExpansion.expand` calls `java.lang.Character.toUpperCase(int)` and
 /// `Character.toLowerCase(int)`, which apply the *simple* (1:1) case mappings of

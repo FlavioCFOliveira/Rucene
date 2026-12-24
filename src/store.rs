@@ -4227,13 +4227,13 @@ impl IOContext for DefaultIOContext {
 
 /// Default context for ordinary reads and writes.
 ///
-/// Equivalent to `IOContext.DEFAULT` in Lucene 10.5.0.
+/// Equivalent to `IOContext.DEFAULT` in Lucene 10.6.1.
 pub static DEFAULT_IO_CONTEXT: std::sync::LazyLock<DefaultIOContext> =
     std::sync::LazyLock::new(DefaultIOContext::default);
 
 /// Default context for reads with a sequential-once access pattern.
 ///
-/// Equivalent to `IOContext.READONCE` in Lucene 10.5.0.
+/// Equivalent to `IOContext.READONCE` in Lucene 10.6.1.
 pub static READONCE_IO_CONTEXT: std::sync::LazyLock<DefaultIOContext> =
     std::sync::LazyLock::new(|| {
         DefaultIOContext::new(vec![
