@@ -2672,9 +2672,9 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         decompressor.decompress(
             input.as_mut(),
-            original_length as usize,
-            block_offset as usize,
-            block_length as usize,
+            original_length as i32,
+            block_offset as i32,
+            block_length as i32,
             &mut suffix_bytes,
         )?;
         // `suffixBytes.length = docLen; payloadBytes = new BytesRef(suffixBytes.bytes,

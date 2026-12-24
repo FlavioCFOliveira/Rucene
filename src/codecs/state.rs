@@ -258,7 +258,8 @@ impl<'a> SegmentWriteState<'a> {
             context: self.context,
             segment_suffix,
             del_count_on_flush: self.del_count_on_flush,
-            soft_del_count_on_flush: self.soft_del_count_on_flush,
+            // Both copy constructors leave `softDelCountOnFlush` at 0.
+            soft_del_count_on_flush: 0,
             live_docs: self.live_docs.clone(),
         }
     }
@@ -277,7 +278,8 @@ impl<'a> SegmentWriteState<'a> {
             context,
             segment_suffix: self.segment_suffix.clone(),
             del_count_on_flush: self.del_count_on_flush,
-            soft_del_count_on_flush: self.soft_del_count_on_flush,
+            // Both copy constructors leave `softDelCountOnFlush` at 0.
+            soft_del_count_on_flush: 0,
             live_docs: self.live_docs.clone(),
         }
     }
@@ -419,7 +421,8 @@ impl OwnedSegmentWriteState {
             context: Arc::clone(&self.context),
             segment_suffix,
             del_count_on_flush: self.del_count_on_flush,
-            soft_del_count_on_flush: self.soft_del_count_on_flush,
+            // Both copy constructors leave `softDelCountOnFlush` at 0.
+            soft_del_count_on_flush: 0,
             live_docs: self.live_docs.clone(),
         }
     }

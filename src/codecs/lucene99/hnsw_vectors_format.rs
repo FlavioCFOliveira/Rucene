@@ -33,7 +33,7 @@ use crate::codecs::state::{OwnedSegmentWriteState, SegmentReadState, SegmentWrit
 use crate::codecs::stub::FieldInfo;
 use crate::error::{LuceneError, Result};
 use crate::index::vector_values::{
-    ByteVectorValues, DocIndexIterator, FloatVectorValues, KnnVectorValues,
+    from_byte_list, from_float_list, ByteVectorValues, FloatVectorValues, KnnVectorValues,
 };
 use crate::index::{segment_file_name, FieldInfos, VectorEncoding, VectorSimilarityFunction};
 use crate::internal::hppc::IntObjectHashMap;
@@ -565,7 +565,7 @@ impl<T: Clone> HnswFieldWriter<T> {
     /// Equivalent to `FieldWriter.replayBufferedVectors()`
     /// (`Lucene99HnswVectorsWriter.java:765-769`).
     fn replay_buffered_vectors(&mut self) -> Result<()> {
-        let count = self.flat().vector_count();
+        let count = self.flat().vectors().size();
         if let Some(builder) = self.hnsw_graph_builder.as_mut() {
             for i in 0..count {
                 builder.add_graph_node(i as i32)?;
@@ -628,9 +628,8 @@ impl<T: Clone + Send + 'static> HnswFieldWriter<T> {
 trait HnswFieldWriterOps: Send {
     /// `FieldWriter.fieldInfo`.
     fn field_info(&self) -> &FieldInfo;
-    /// `FieldWriter.getDocsWithFieldSet()`, copied out of the flat writer's
-    /// lock.
-    fn docs_with_field_set(&self) -> DocsWithFieldSet;
+    /// `FieldWriter.getDocsWithFieldSet()`.
+    fn docs_with_field_set(&self) -> Arc<DocsWithFieldSet>;
     /// `FieldWriter.getGraph()` (`Lucene99HnswVectorsWriter.java:796-804`):
     /// the completed graph, or `None` when no graph was built or no vector
     /// was added.
@@ -644,8 +643,8 @@ impl<T: Clone + Send + 'static> HnswFieldWriterOps for HnswFieldWriter<T> {
         &self.field_info
     }
 
-    fn docs_with_field_set(&self) -> DocsWithFieldSet {
-        self.flat().docs_with_field_set().into_owned()
+    fn docs_with_field_set(&self) -> Arc<DocsWithFieldSet> {
+        self.flat().docs_with_field_set()
     }
 
     fn get_graph(&mut self) -> Result<Option<&OnHeapHnswGraph>> {
@@ -689,124 +688,6 @@ impl<T: Clone + Send + 'static> KnnFieldVectorsWriter<T> for HnswFieldWriterHand
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .ram_bytes_used()
     }
-}
-
-/// Java's `FloatVectorValues.fromFloats(flatFieldVectorsWriter.getVectors(),
-/// dim)` as `FlatFieldVectorsWriter.asKnnVectorValues` builds it for the HNSW
-/// field writer (`FlatFieldVectorsWriter.java:52-56`): a view over the very
-/// list the flat field writer appends to, so the graph builder scores vectors
-/// added after the view was made.
-#[derive(Clone)]
-struct LiveFloatVectorValues {
-    writer: SharedFlatFieldVectorsWriter<Vec<f32>>,
-    dimension: i32,
-}
-
-impl KnnVectorValues for LiveFloatVectorValues {
-    fn dimension(&self) -> i32 {
-        self.dimension
-    }
-
-    fn size(&self) -> i32 {
-        self.writer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .vector_count() as i32
-    }
-
-    fn copy(&self) -> Result<Box<dyn KnnVectorValues>> {
-        Ok(Box::new(self.clone()))
-    }
-
-    fn encoding(&self) -> VectorEncoding {
-        VectorEncoding::FLOAT32
-    }
-
-    fn iterator(&self) -> Result<Box<dyn DocIndexIterator>> {
-        Ok(Box::new(
-            crate::index::vector_values::DenseDocIndexIterator::new(self.size()),
-        ))
-    }
-}
-
-impl FloatVectorValues for LiveFloatVectorValues {
-    /// `vectors.get(ord)`, which raises `IndexOutOfBoundsException` outside
-    /// the list.
-    fn vector_value(&self, ord: i32) -> Result<Vec<f32>> {
-        let writer = self
-            .writer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        usize::try_from(ord)
-            .ok()
-            .and_then(|ord| writer.vector_at(ord))
-            .ok_or_else(|| list_index_out_of_bounds(ord, writer.vector_count()))
-    }
-
-    /// Java's `fromFloats` returns `this` from `copy()`; the clone shares the
-    /// same live list.
-    fn copy_float(&self) -> Result<Box<dyn FloatVectorValues>> {
-        Ok(Box::new(self.clone()))
-    }
-}
-
-/// [`LiveFloatVectorValues`] for byte vectors: `ByteVectorValues.fromBytes`.
-#[derive(Clone)]
-struct LiveByteVectorValues {
-    writer: SharedFlatFieldVectorsWriter<Vec<u8>>,
-    dimension: i32,
-}
-
-impl KnnVectorValues for LiveByteVectorValues {
-    fn dimension(&self) -> i32 {
-        self.dimension
-    }
-
-    fn size(&self) -> i32 {
-        self.writer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .vector_count() as i32
-    }
-
-    fn copy(&self) -> Result<Box<dyn KnnVectorValues>> {
-        Ok(Box::new(self.clone()))
-    }
-
-    fn encoding(&self) -> VectorEncoding {
-        VectorEncoding::BYTE
-    }
-
-    fn iterator(&self) -> Result<Box<dyn DocIndexIterator>> {
-        Ok(Box::new(
-            crate::index::vector_values::DenseDocIndexIterator::new(self.size()),
-        ))
-    }
-}
-
-impl ByteVectorValues for LiveByteVectorValues {
-    fn vector_value(&self, ord: i32) -> Result<Vec<u8>> {
-        let writer = self
-            .writer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        usize::try_from(ord)
-            .ok()
-            .and_then(|ord| writer.vector_at(ord))
-            .ok_or_else(|| list_index_out_of_bounds(ord, writer.vector_count()))
-    }
-
-    fn copy_byte(&self) -> Result<Box<dyn ByteVectorValues>> {
-        Ok(Box::new(self.clone()))
-    }
-}
-
-/// The `IndexOutOfBoundsException` `ArrayList.get(index)` raises.
-fn list_index_out_of_bounds(index: i32, size: usize) -> LuceneError {
-    LuceneError::unchecked(
-        "java.lang.IndexOutOfBoundsException",
-        format!("Index {index} out of bounds for length {size}"),
-    )
 }
 
 impl Lucene99HnswVectorsWriter {
@@ -1477,12 +1358,13 @@ impl HnswWriterState {
         let scorer = self.flat_vector_writer.get_flat_vector_scorer();
         Ok(match flat_field_vectors_writer {
             FlatFieldVectorWriter::Float(writer) => {
+                let vectors = writer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .vectors();
                 let supplier = scorer.get_random_vector_scorer_supplier_float(
                     field_info.vector_similarity_function,
-                    Box::new(LiveFloatVectorValues {
-                        writer: Arc::clone(&writer),
-                        dimension: field_info.vector_dimension,
-                    }),
+                    Box::new(from_float_list(vectors, field_info.vector_dimension)),
                 )?;
                 let field = Arc::new(Mutex::new(HnswFieldWriter::new(
                     supplier,
@@ -1497,12 +1379,13 @@ impl HnswWriterState {
                 FieldVectorWriter::Float(Box::new(HnswFieldWriterHandle(field)))
             }
             FlatFieldVectorWriter::Byte(writer) => {
+                let vectors = writer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .vectors();
                 let supplier = scorer.get_random_vector_scorer_supplier_byte(
                     field_info.vector_similarity_function,
-                    Box::new(LiveByteVectorValues {
-                        writer: Arc::clone(&writer),
-                        dimension: field_info.vector_dimension,
-                    }),
+                    Box::new(from_byte_list(vectors, field_info.vector_dimension)),
                 )?;
                 let field = Arc::new(Mutex::new(HnswFieldWriter::new(
                     supplier,

@@ -209,10 +209,10 @@ pub use terms_enum_index::{
     prefix8_to_comparable_unsigned_long, TermsEnumIndex, TermsEnumIndexState,
 };
 pub use vector_values::{
-    accept_ords, accept_ords_with, check_byte_field, check_float_field, from_bytes, from_floats,
-    AcceptOrds, ByteVectorValues, DenseDocIndexIterator, DocIndexIterator, FloatVectorValues,
-    FromDisiDocIndexIterator, KnnVectorValues, ListByteVectorValues, ListFloatVectorValues,
-    SparseDocIndexIterator,
+    accept_ords, accept_ords_with, check_byte_field, check_float_field, from_byte_list, from_bytes,
+    from_float_list, from_floats, AcceptOrds, ByteVectorValues, DenseDocIndexIterator,
+    DocIndexIterator, FloatVectorValues, FromDisiDocIndexIterator, KnnVectorValues,
+    ListByteVectorValues, ListFloatVectorValues, SparseDocIndexIterator, VectorList,
 };
 
 pub use doc_values_field_updates::DocValuesFieldUpdates;

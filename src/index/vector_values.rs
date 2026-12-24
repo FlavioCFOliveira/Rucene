@@ -25,6 +25,7 @@
 
 #![deny(unsafe_code)]
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -682,16 +683,23 @@ pub trait FloatVectorValues: KnnVectorValues {
     /// `dimension()` long, or whatever [`vector_value`](Self::vector_value)
     /// returns.
     fn vector_value_into(&self, ord: i32, dest: &mut [f32]) -> Result<()> {
-        let value = self.vector_value(ord)?;
-        if dest.len() != value.len() {
-            return Err(LuceneError::illegal_argument(format!(
-                "destination length {} does not match vector dimension {}",
-                dest.len(),
-                value.len()
-            )));
-        }
-        dest.copy_from_slice(&value);
-        Ok(())
+        copy_vector(&self.vector_value(ord)?, dest)
+    }
+
+    /// Returns the vector value for `ord` by reference: the vector the values
+    /// hold, or `buffer`, once the value has been read into it.
+    ///
+    /// Equivalent to the array `FloatVectorValues.vectorValue(int)` returns,
+    /// which is the list's own `float[]` for in-memory values and an array the
+    /// values reuse for off-heap ones. The scorers read every candidate
+    /// through it, so that in-memory values are scored without a copy.
+    ///
+    /// # Errors
+    ///
+    /// As [`vector_value_into`](Self::vector_value_into).
+    fn vector_value_ref<'a>(&'a self, ord: i32, buffer: &'a mut [f32]) -> Result<&'a [f32]> {
+        self.vector_value_into(ord, buffer)?;
+        Ok(buffer)
     }
 
     /// Returns a fresh copy of this instance, keeping the float value accessor.
@@ -784,13 +792,70 @@ fn check_field_encoding(
     Ok(())
 }
 
+/// A list of vectors, read by index.
+///
+/// Equivalent to the `java.util.List` that `FlatFieldVectorsWriter.getVectors()`
+/// returns and `FloatVectorValues.fromFloats` and `ByteVectorValues.fromBytes`
+/// wrap. A shared handle to a list sees every element its owner appends.
+pub trait VectorList<T: Clone>: Send + Sync {
+    /// Returns the number of elements.
+    ///
+    /// Equivalent to `List.size()`.
+    fn size(&self) -> usize;
+
+    /// Returns element `index`: borrowed from a list that holds its elements,
+    /// owned from a list that builds each element when it is read, as an
+    /// `AbstractList` may.
+    ///
+    /// Equivalent to `List.get(int)`.
+    ///
+    /// # Errors
+    ///
+    /// Raises `IndexOutOfBoundsException` for an index outside
+    /// `[0, size())`.
+    fn get(&self, index: i32) -> Result<Cow<'_, T>>;
+}
+
+impl<T: Clone> fmt::Debug for dyn VectorList<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VectorList")
+            .field("size", &self.size())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A [`VectorList`] over vectors that no longer change.
+struct FixedVectorList<T>(Vec<T>);
+
+impl<T: Clone + Send + Sync> VectorList<T> for FixedVectorList<T> {
+    fn size(&self) -> usize {
+        self.0.len()
+    }
+
+    fn get(&self, index: i32) -> Result<Cow<'_, T>> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| self.0.get(index))
+            .map(Cow::Borrowed)
+            .ok_or_else(|| list_index_out_of_bounds(index, self.0.len()))
+    }
+}
+
+/// The `IndexOutOfBoundsException` `ArrayList.get(index)` raises.
+pub(crate) fn list_index_out_of_bounds(index: i32, size: usize) -> LuceneError {
+    LuceneError::unchecked(
+        "java.lang.IndexOutOfBoundsException",
+        format!("Index {index} out of bounds for length {size}"),
+    )
+}
+
 /// Float vector values backed by an in-memory list.
 ///
 /// Equivalent to the instance returned by
 /// `FloatVectorValues.fromFloats(List<float[]>, int)`.
 #[derive(Debug, Clone)]
 pub struct ListFloatVectorValues {
-    vectors: Arc<Vec<Vec<f32>>>,
+    vectors: Arc<dyn VectorList<Vec<f32>>>,
     dimension: i32,
 }
 
@@ -798,8 +863,17 @@ pub struct ListFloatVectorValues {
 ///
 /// Equivalent to `FloatVectorValues.fromFloats(List<float[]>, int)`.
 pub fn from_floats(vectors: Vec<Vec<f32>>, dim: i32) -> ListFloatVectorValues {
+    from_float_list(Arc::new(FixedVectorList(vectors)), dim)
+}
+
+/// Creates [`FloatVectorValues`] over a list its owner shares, and may still be
+/// appending to: the values follow the list as it grows.
+///
+/// Equivalent to `FloatVectorValues.fromFloats(List<float[]>, int)` over the
+/// live list of a `FlatFieldVectorsWriter`.
+pub fn from_float_list(vectors: Arc<dyn VectorList<Vec<f32>>>, dim: i32) -> ListFloatVectorValues {
     ListFloatVectorValues {
-        vectors: Arc::new(vectors),
+        vectors,
         dimension: dim,
     }
 }
@@ -810,7 +884,7 @@ impl KnnVectorValues for ListFloatVectorValues {
     }
 
     fn size(&self) -> i32 {
-        self.vectors.len() as i32
+        self.vectors.size() as i32
     }
 
     fn copy(&self) -> Result<Box<dyn KnnVectorValues>> {
@@ -828,13 +902,25 @@ impl KnnVectorValues for ListFloatVectorValues {
 
 impl FloatVectorValues for ListFloatVectorValues {
     fn vector_value(&self, ord: i32) -> Result<Vec<f32>> {
-        check_ord(ord, self.vectors.len())?;
-        Ok(self.vectors[ord as usize].clone())
+        Ok(self.vectors.get(ord)?.into_owned())
     }
 
-    /// Java's `fromFloats` returns `this` from `copy()`, because the backing
-    /// list is immutable and can be shared. The [`Arc`] reproduces that: the
-    /// clone shares the same vectors instead of duplicating them.
+    fn vector_value_into(&self, ord: i32, dest: &mut [f32]) -> Result<()> {
+        copy_vector(&self.vectors.get(ord)?, dest)
+    }
+
+    fn vector_value_ref<'a>(&'a self, ord: i32, buffer: &'a mut [f32]) -> Result<&'a [f32]> {
+        match self.vectors.get(ord)? {
+            Cow::Borrowed(vector) => Ok(vector),
+            Cow::Owned(vector) => {
+                copy_vector(&vector, buffer)?;
+                Ok(buffer)
+            }
+        }
+    }
+
+    /// Java's `fromFloats` returns `this` from `copy()`; the clone shares the
+    /// same list.
     fn copy_float(&self) -> Result<Box<dyn FloatVectorValues>> {
         Ok(Box::new(self.clone()))
     }
@@ -872,16 +958,23 @@ pub trait ByteVectorValues: KnnVectorValues {
     /// `dimension()` long, or whatever [`vector_value`](Self::vector_value)
     /// returns.
     fn vector_value_into(&self, ord: i32, dest: &mut [u8]) -> Result<()> {
-        let value = self.vector_value(ord)?;
-        if dest.len() != value.len() {
-            return Err(LuceneError::illegal_argument(format!(
-                "destination length {} does not match vector dimension {}",
-                dest.len(),
-                value.len()
-            )));
-        }
-        dest.copy_from_slice(&value);
-        Ok(())
+        copy_vector(&self.vector_value(ord)?, dest)
+    }
+
+    /// Returns the vector value for `ord` by reference: the vector the values
+    /// hold, or `buffer`, once the value has been read into it.
+    ///
+    /// Equivalent to the array `ByteVectorValues.vectorValue(int)` returns,
+    /// which is the list's own `byte[]` for in-memory values and an array the
+    /// values reuse for off-heap ones. The scorers read every candidate
+    /// through it, so that in-memory values are scored without a copy.
+    ///
+    /// # Errors
+    ///
+    /// As [`vector_value_into`](Self::vector_value_into).
+    fn vector_value_ref<'a>(&'a self, ord: i32, buffer: &'a mut [u8]) -> Result<&'a [u8]> {
+        self.vector_value_into(ord, buffer)?;
+        Ok(buffer)
     }
 
     /// Returns a fresh copy of this instance, keeping the byte value accessor.
@@ -927,7 +1020,7 @@ pub trait ByteVectorValues: KnnVectorValues {
 /// `ByteVectorValues.fromBytes(List<byte[]>, int)`.
 #[derive(Debug, Clone)]
 pub struct ListByteVectorValues {
-    vectors: Arc<Vec<Vec<u8>>>,
+    vectors: Arc<dyn VectorList<Vec<u8>>>,
     dimension: i32,
 }
 
@@ -935,8 +1028,17 @@ pub struct ListByteVectorValues {
 ///
 /// Equivalent to `ByteVectorValues.fromBytes(List<byte[]>, int)`.
 pub fn from_bytes(vectors: Vec<Vec<u8>>, dim: i32) -> ListByteVectorValues {
+    from_byte_list(Arc::new(FixedVectorList(vectors)), dim)
+}
+
+/// Creates [`ByteVectorValues`] over a list its owner shares, and may still be
+/// appending to: the values follow the list as it grows.
+///
+/// Equivalent to `ByteVectorValues.fromBytes(List<byte[]>, int)` over the
+/// live list of a `FlatFieldVectorsWriter`.
+pub fn from_byte_list(vectors: Arc<dyn VectorList<Vec<u8>>>, dim: i32) -> ListByteVectorValues {
     ListByteVectorValues {
-        vectors: Arc::new(vectors),
+        vectors,
         dimension: dim,
     }
 }
@@ -947,7 +1049,7 @@ impl KnnVectorValues for ListByteVectorValues {
     }
 
     fn size(&self) -> i32 {
-        self.vectors.len() as i32
+        self.vectors.size() as i32
     }
 
     fn copy(&self) -> Result<Box<dyn KnnVectorValues>> {
@@ -965,8 +1067,21 @@ impl KnnVectorValues for ListByteVectorValues {
 
 impl ByteVectorValues for ListByteVectorValues {
     fn vector_value(&self, ord: i32) -> Result<Vec<u8>> {
-        check_ord(ord, self.vectors.len())?;
-        Ok(self.vectors[ord as usize].clone())
+        Ok(self.vectors.get(ord)?.into_owned())
+    }
+
+    fn vector_value_into(&self, ord: i32, dest: &mut [u8]) -> Result<()> {
+        copy_vector(&self.vectors.get(ord)?, dest)
+    }
+
+    fn vector_value_ref<'a>(&'a self, ord: i32, buffer: &'a mut [u8]) -> Result<&'a [u8]> {
+        match self.vectors.get(ord)? {
+            Cow::Borrowed(vector) => Ok(vector),
+            Cow::Owned(vector) => {
+                copy_vector(&vector, buffer)?;
+                Ok(buffer)
+            }
+        }
     }
 
     fn copy_byte(&self) -> Result<Box<dyn ByteVectorValues>> {
@@ -974,18 +1089,16 @@ impl ByteVectorValues for ListByteVectorValues {
     }
 }
 
-/// Rejects an ordinal outside `[0, size)`.
-///
-/// Equivalent to the `IndexOutOfBoundsException` of Java's
-/// `vectors.get(targetOrd)` on the backing `ArrayList`
-/// (`FloatVectorValues.java`/`ByteVectorValues.java`, `fromFloats`/`fromBytes`).
-fn check_ord(ord: i32, size: usize) -> Result<()> {
-    if ord < 0 || ord as usize >= size {
-        return Err(LuceneError::unchecked(
-            "java.lang.IndexOutOfBoundsException",
-            format!("Index {ord} out of bounds for length {size}"),
-        ));
+/// Copies `value` into `dest`, which must be exactly as long.
+fn copy_vector<T: Copy>(value: &[T], dest: &mut [T]) -> Result<()> {
+    if dest.len() != value.len() {
+        return Err(LuceneError::illegal_argument(format!(
+            "destination length {} does not match vector dimension {}",
+            dest.len(),
+            value.len()
+        )));
     }
+    dest.copy_from_slice(value);
     Ok(())
 }
 

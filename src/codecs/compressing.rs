@@ -28,12 +28,13 @@ use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, 
 use crate::codecs::MergeState;
 use crate::error::{LuceneError, LuceneErrorKind, Result};
 use crate::store::{
-    ByteBuffersDataInput, ByteBuffersDataOutput, DataInput, DataOutput, IndexInput,
+    array_index_out_of_bounds, read_bytes_java, ByteBuffersDataInput, ByteBuffersDataOutput,
+    DataInput, DataOutput, IndexInput,
 };
 use crate::util::compress::{
     FastCompressionHashTable, HighCompressionHashTable, Lz4, LZ4_MAX_DISTANCE,
 };
-use crate::util::BytesRef;
+use crate::util::{java_byte_arraycopy, ArrayUtil, BytesRef};
 
 /// A compression mode describing the speed/ratio trade-off.
 ///
@@ -289,12 +290,20 @@ pub trait Decompressor: Send + Sync + std::fmt::Debug {
     /// Only the slice `[offset, offset + length)` of the original (uncompressed)
     /// stream is exposed. The implementation must ensure that `bytes.length`
     /// equals `length` after the call.
+    ///
+    /// Equivalent to `Decompressor.decompress(DataInput, int, int, int,
+    /// BytesRef)` (`Decompressor.java:36-40`). The three lengths are Java's
+    /// `int`s: a corrupt file can make any of them negative, and the
+    /// decompressor then fails, or not, where Java's does. The `offset` and
+    /// `length` of `bytes` hold a negative `int` in two's complement, as
+    /// [`ByteArrayDataInput`](crate::store::ByteArrayDataInput) holds its
+    /// position.
     fn decompress(
         &mut self,
         input: &mut dyn DataInput,
-        original_length: usize,
-        offset: usize,
-        length: usize,
+        original_length: i32,
+        offset: i32,
+        length: i32,
         bytes: &mut BytesRef,
     ) -> Result<()>;
 
@@ -306,6 +315,80 @@ pub trait Decompressor: Send + Sync + std::fmt::Debug {
     /// exactly as [`IndexInput::clone_input`](crate::store::IndexInput::clone_input)
     /// expresses `IndexInput.clone()`.
     fn clone_decompressor(&self) -> Box<dyn Decompressor>;
+}
+
+/// `assert offset + length <= originalLength`, the first statement of every
+/// decompressor but [`NoCompressionMode`]'s.
+fn assert_within(original_length: i32, offset: i32, length: i32) -> Result<()> {
+    if cfg!(debug_assertions) && offset.wrapping_add(length) > original_length {
+        return Err(LuceneError::from(LuceneErrorKind::AssertionError(
+            String::new(),
+        )));
+    }
+    Ok(())
+}
+
+/// `assert minSize >= 0 : "size must be positive (got " + minSize + "): likely
+/// integer overflow?"` of `ArrayUtil.grow` and `ArrayUtil.growNoCopy`.
+fn assert_positive_size(min_size: i32) -> Result<()> {
+    if cfg!(debug_assertions) && min_size < 0 {
+        return Err(LuceneError::from(LuceneErrorKind::AssertionError(format!(
+            "size must be positive (got {min_size}): likely integer overflow?"
+        ))));
+    }
+    Ok(())
+}
+
+/// `array = ArrayUtil.growNoCopy(array, minSize)` with Java's `int` size: a
+/// negative one trips the assertion, and leaves the array as it is where
+/// assertions are disabled.
+fn grow_no_copy(array: &mut Vec<u8>, min_size: i32) -> Result<()> {
+    assert_positive_size(min_size)?;
+    if (array.len() as i64) < i64::from(min_size) {
+        *array = vec![0; ArrayUtil::oversize_int(min_size, 1)?];
+    }
+    Ok(())
+}
+
+/// `array = ArrayUtil.grow(array, minSize)` with Java's `int` size; see
+/// [`grow_no_copy`].
+pub(crate) fn grow(array: &mut Vec<u8>, min_size: i32) -> Result<()> {
+    assert_positive_size(min_size)?;
+    if (array.len() as i64) < i64::from(min_size) {
+        let new_length = ArrayUtil::oversize_int(min_size, 1)?;
+        array.reserve_exact(new_length - array.len());
+        array.resize(new_length, 0);
+    }
+    Ok(())
+}
+
+/// Stores a decompressor's `bytes.offset = offset; bytes.length = length`,
+/// a negative `int` in two's complement.
+fn set_slice(bytes: &mut BytesRef, offset: i32, length: i32) {
+    bytes.offset = offset as isize as usize;
+    bytes.length = length as isize as usize;
+}
+
+/// `assert bytes.isValid()` on a slice of Java `int`s: `BytesRef.isValid`
+/// throws its `IllegalStateException` for the first check that fails, a
+/// negative length or offset included (`BytesRef.java:207-236`).
+fn assert_valid(bytes: &BytesRef) -> Result<()> {
+    if !cfg!(debug_assertions) {
+        return Ok(());
+    }
+    let length = bytes.length as isize;
+    if length < 0 {
+        return Err(LuceneError::illegal_state(format!(
+            "length is negative: {length}"
+        )));
+    }
+    let offset = bytes.offset as isize;
+    if length as usize <= bytes.bytes.len() && offset < 0 {
+        return Err(LuceneError::illegal_state(format!(
+            "offset is negative: {offset}"
+        )));
+    }
+    bytes.is_valid()
 }
 
 // -----------------------------------------------------------------------------
@@ -406,18 +489,15 @@ impl Decompressor for NoCompressionDecompressor {
     fn decompress(
         &mut self,
         input: &mut dyn DataInput,
-        _original_length: usize,
-        offset: usize,
-        length: usize,
+        _original_length: i32,
+        offset: i32,
+        length: i32,
         bytes: &mut BytesRef,
     ) -> Result<()> {
-        if bytes.bytes.len() < length {
-            bytes.bytes = vec![0; length];
-        }
-        input.skip_bytes(offset as i64)?;
-        input.read_bytes(Some(&mut bytes.bytes), 0, length)?;
-        bytes.offset = 0;
-        bytes.length = length;
+        grow_no_copy(&mut bytes.bytes, length)?;
+        input.skip_bytes(i64::from(offset))?;
+        read_bytes_java(input, &mut bytes.bytes, 0, length)?;
+        set_slice(bytes, 0, length);
         Ok(())
     }
 }
@@ -436,29 +516,40 @@ impl Decompressor for Lz4Decompressor {
     fn decompress(
         &mut self,
         input: &mut dyn DataInput,
-        original_length: usize,
-        offset: usize,
-        length: usize,
+        original_length: i32,
+        offset: i32,
+        length: i32,
         bytes: &mut BytesRef,
     ) -> Result<()> {
-        debug_assert!(offset + length <= original_length);
+        assert_within(original_length, offset, length)?;
         // Add 7 padding bytes; not required but may help decompression speed.
-        let buffer_len = original_length + 7;
-        if bytes.bytes.len() < buffer_len {
-            bytes.bytes = vec![0; crate::util::ArrayUtil::oversize(buffer_len, 1)];
+        let buffer_len = original_length.wrapping_add(7);
+        if (bytes.bytes.len() as i64) < i64::from(buffer_len) {
+            bytes.bytes = vec![0; ArrayUtil::oversize_int(buffer_len, 1)?];
         }
-        let decompressed_length = Lz4::decompress(input, offset + length, &mut bytes.bytes, 0)?;
+        let decompressed_length = Lz4::decompress(
+            input,
+            lz4_length(offset.wrapping_add(length)),
+            &mut bytes.bytes,
+            0,
+        )?;
         // `CompressionMode.java:135-138`.
-        if decompressed_length > original_length {
+        if decompressed_length as i64 > i64::from(original_length) {
             return Err(LuceneError::corrupt_index(
                 format!("Corrupted: lengths mismatch: {decompressed_length} > {original_length}"),
                 input.to_java_string(),
             ));
         }
-        bytes.offset = offset;
-        bytes.length = length;
+        set_slice(bytes, offset, length);
         Ok(())
     }
+}
+
+/// The `decompressedLen` argument of `LZ4.decompress`: a negative `int` decodes
+/// what zero does, one token and its literals, as the loop ends once `dOff`
+/// reaches `dOff + decompressedLen` (`LZ4.java:88-107`).
+fn lz4_length(decompressed_len: i32) -> usize {
+    decompressed_len.max(0) as usize
 }
 
 // -----------------------------------------------------------------------------
@@ -584,12 +675,15 @@ impl Lz4WithPresetDictDecompressor {
 
     /// Reads the per-block compressed lengths and returns how many blocks the
     /// chunk holds.
+    ///
+    /// Equivalent to `LZ4WithPresetDictDecompressor.readCompressedLengths`
+    /// (`LZ4WithPresetDictCompressionMode.java:73-86`).
     fn read_compressed_lengths<I: DataInput + ?Sized>(
         &mut self,
         input: &mut I,
-        original_length: usize,
-        dict_length: usize,
-        block_length: usize,
+        original_length: i32,
+        dict_length: i32,
+        block_length: i32,
     ) -> Result<usize> {
         input.read_v_int()?; // compressed length of the dictionary, unused
                              // `originalLength / blockLength`: the JVM's `ArithmeticException`
@@ -603,26 +697,23 @@ impl Lz4WithPresetDictDecompressor {
         let mut count = 0;
         // `ArrayUtil.growNoCopy(compressedLengths, originalLength / blockLength
         // + 1)`, which over-allocates as `ArrayUtil.oversize` does.
-        let capacity = original_length / block_length + 1;
-        if self.compressed_lengths.len() < capacity {
-            self.compressed_lengths
-                .resize(crate::util::ArrayUtil::oversize(capacity, 4), 0);
+        let capacity = original_length.wrapping_div(block_length).wrapping_add(1);
+        assert_positive_size(capacity)?;
+        if (self.compressed_lengths.len() as i64) < i64::from(capacity) {
+            self.compressed_lengths = vec![0; ArrayUtil::oversize_int(capacity, 4)?];
         }
         while total_length < original_length {
-            // `compressedLengths[i++]`: the JVM's
-            // `ArrayIndexOutOfBoundsException` past the array.
-            if count >= self.compressed_lengths.len() {
-                return Err(LuceneError::unchecked(
-                    "java.lang.ArrayIndexOutOfBoundsException",
-                    format!(
-                        "Index {count} out of bounds for length {}",
-                        self.compressed_lengths.len()
-                    ),
-                ));
-            }
-            self.compressed_lengths[count] = input.read_v_int()?;
+            // `compressedLengths[i++] = in.readVInt()`: the length is read
+            // before the store is checked.
+            let compressed_length = input.read_v_int()?;
+            let length = self.compressed_lengths.len();
+            *self
+                .compressed_lengths
+                .get_mut(count)
+                .ok_or_else(|| array_index_out_of_bounds(count as i64, length))? =
+                compressed_length;
             count += 1;
-            total_length += block_length;
+            total_length = total_length.wrapping_add(block_length);
         }
         Ok(count)
     }
@@ -639,9 +730,9 @@ impl Decompressor for Lz4WithPresetDictDecompressor {
     fn decompress(
         &mut self,
         input: &mut dyn DataInput,
-        original_length: usize,
-        offset: usize,
-        length: usize,
+        original_length: i32,
+        offset: i32,
+        length: i32,
         bytes: &mut BytesRef,
     ) -> Result<()> {
         self.decompress_from(input, original_length, offset, length, bytes)
@@ -667,9 +758,9 @@ impl Lz4WithPresetDictDecompressor {
     pub(crate) fn decompress_index_input(
         &mut self,
         input: &mut dyn IndexInput,
-        original_length: usize,
-        offset: usize,
-        length: usize,
+        original_length: i32,
+        offset: i32,
+        length: i32,
         bytes: &mut BytesRef,
     ) -> Result<()> {
         let Some((segment, base)) = MappedDataInput::segment_of(input) else {
@@ -685,101 +776,96 @@ impl Lz4WithPresetDictDecompressor {
     fn decompress_from<I: Lz4Window + ?Sized>(
         &mut self,
         input: &mut I,
-        original_length: usize,
-        offset: usize,
-        length: usize,
+        original_length: i32,
+        offset: i32,
+        length: i32,
         bytes: &mut BytesRef,
     ) -> Result<()> {
-        debug_assert!(offset + length <= original_length);
+        assert_within(original_length, offset, length)?;
         if length == 0 {
-            bytes.offset = 0;
             bytes.length = 0;
             return Ok(());
         }
 
-        // **Divergence from Lucene 10.5.0.** Java keeps the two lengths as
-        // `int`s and a negative one fails later, in `ArrayUtil.grow*` or as the
-        // decompressor's own "dict length" `CorruptIndexException`; this
-        // decompressor works in `usize`, so a negative length is reported here
-        // as corruption.
-        let dict_length = usize::try_from(input.read_v_int()?).map_err(|_| {
-            LuceneError::from(LuceneErrorKind::corrupt_index_message(
-                "negative dictionary length".to_string(),
-            ))
-        })?;
-        let block_length = usize::try_from(input.read_v_int()?).map_err(|_| {
-            LuceneError::from(LuceneErrorKind::corrupt_index_message(
-                "negative block length".to_string(),
-            ))
-        })?;
+        let dict_length = input.read_v_int()?;
+        let block_length = input.read_v_int()?;
 
         let num_blocks =
             self.read_compressed_lengths(input, original_length, dict_length, block_length)?;
 
-        if self.buffer.len() < dict_length + block_length {
-            self.buffer.resize(dict_length + block_length, 0);
-        }
-        bytes.length = 0;
+        grow_no_copy(&mut self.buffer, dict_length.wrapping_add(block_length))?;
 
         // The dictionary is needed by every block, so it is always read.
-        if Lz4::decompress_with(input, dict_length, &mut self.buffer, 0, I::lz4_window)?
-            != dict_length
+        if Lz4::decompress_with(
+            input,
+            lz4_length(dict_length),
+            &mut self.buffer,
+            0,
+            I::lz4_window,
+        )? as i64
+            != i64::from(dict_length)
         {
-            // `LZ4WithPresetDictCompressionMode.java:105-107`.
+            // `LZ4WithPresetDictCompressionMode.java:105-107`: a negative
+            // length is caught here too.
             return Err(LuceneError::corrupt_index(
                 "Illegal dict length",
                 input.to_java_string(),
             ));
         }
 
+        let end = offset.wrapping_add(length);
+        let mut bytes_length: i32 = 0;
         let mut offset_in_block = dict_length;
         let mut offset_in_bytes_ref = offset;
         if offset >= dict_length {
-            offset_in_bytes_ref -= dict_length;
+            offset_in_bytes_ref = offset_in_bytes_ref.wrapping_sub(dict_length);
             // Skip the blocks that end before the interval starts.
-            let mut bytes_to_skip: i64 = 0;
-            let mut index = 0;
-            while index < num_blocks && offset_in_block + block_length < offset {
-                bytes_to_skip += i64::from(self.compressed_lengths[index]);
-                offset_in_block += block_length;
-                offset_in_bytes_ref -= block_length;
-                index += 1;
+            let mut bytes_to_skip: i32 = 0;
+            for &compressed_length in &self.compressed_lengths[..num_blocks] {
+                if offset_in_block.wrapping_add(block_length) >= offset {
+                    break;
+                }
+                bytes_to_skip = bytes_to_skip.wrapping_add(compressed_length);
+                offset_in_block = offset_in_block.wrapping_add(block_length);
+                offset_in_bytes_ref = offset_in_bytes_ref.wrapping_sub(block_length);
             }
-            input.skip_bytes(bytes_to_skip)?;
+            input.skip_bytes(i64::from(bytes_to_skip))?;
         } else {
             // The dictionary itself holds bytes the caller asked for.
-            if bytes.bytes.len() < dict_length {
-                bytes.bytes.resize(dict_length, 0);
-            }
-            bytes.bytes[..dict_length].copy_from_slice(&self.buffer[..dict_length]);
-            bytes.length = dict_length;
+            grow_no_copy(&mut bytes.bytes, dict_length)?;
+            java_byte_arraycopy(&self.buffer, 0, &mut bytes.bytes, 0, dict_length)?;
+            bytes_length = dict_length;
         }
 
-        if offset_in_block < offset + length {
-            let needed = bytes.length + offset + length - offset_in_block;
-            if bytes.bytes.len() < needed {
-                bytes.bytes.resize(needed, 0);
-            }
+        if offset_in_block < end {
+            grow(
+                &mut bytes.bytes,
+                bytes_length.wrapping_add(end).wrapping_sub(offset_in_block),
+            )?;
         }
-        while offset_in_block < offset + length {
-            let to_decompress = std::cmp::min(block_length, offset + length - offset_in_block);
+        while offset_in_block < end {
+            let to_decompress = std::cmp::min(block_length, end.wrapping_sub(offset_in_block));
             Lz4::decompress_with(
                 input,
-                to_decompress,
+                lz4_length(to_decompress),
                 &mut self.buffer,
-                dict_length,
+                // Not negative: the dictionary has been decoded to this length.
+                dict_length as usize,
                 I::lz4_window,
             )?;
-            bytes.bytes[bytes.length..bytes.length + to_decompress]
-                .copy_from_slice(&self.buffer[dict_length..dict_length + to_decompress]);
-            bytes.length += to_decompress;
-            offset_in_block += block_length;
+            java_byte_arraycopy(
+                &self.buffer,
+                dict_length,
+                &mut bytes.bytes,
+                bytes_length,
+                to_decompress,
+            )?;
+            bytes_length = bytes_length.wrapping_add(to_decompress);
+            offset_in_block = offset_in_block.wrapping_add(block_length);
         }
 
-        bytes.offset = offset_in_bytes_ref;
-        bytes.length = length;
-        debug_assert!(bytes.is_valid().is_ok(), "{:?}", bytes.is_valid());
-        Ok(())
+        set_slice(bytes, offset_in_bytes_ref, length);
+        assert_valid(bytes)
     }
 }
 
@@ -1219,15 +1305,16 @@ fn deflate_to(compressor: &mut Compress, input: &[u8], scratch: &mut Vec<u8>) ->
         let status = compressor
             .compress_vec(&input[consumed..], scratch, FlushCompress::Finish)
             .map_err(|error| {
-                LuceneError::from(LuceneErrorKind::Other(format!("deflate failed: {error}")))
+                LuceneError::unchecked("java.lang.InternalError", error.to_string())
             })?;
         if status == Status::StreamEnd {
             return Ok(());
         }
         if compressor.total_in() as usize == consumed && compressor.total_out() == produced {
-            return Err(LuceneError::from(LuceneErrorKind::Other(
-                "deflate made no progress and did not finish".to_string(),
-            )));
+            return Err(LuceneError::unchecked(
+                "java.lang.InternalError",
+                "deflate made no progress and did not finish",
+            ));
         }
     }
 }
@@ -1262,22 +1349,16 @@ fn read_compressed_block(
     compressed: &mut Vec<u8>,
     compressed_length: i32,
 ) -> Result<usize> {
-    // **Divergence from Lucene 10.5.0.** Java grows its buffer to
-    // `compressedLength + 1` and reads `compressedLength` bytes, so a negative
-    // length fails inside `ArrayUtil.growNoCopy` or the input's `readBytes`,
-    // with whatever that raises; this port sizes a `Vec` from it, so a negative
-    // length is reported here as corruption.
-    if compressed_length < 0 {
-        return Err(LuceneError::from(LuceneErrorKind::corrupt_index_message(
-            format!("negative compressed block length: {compressed_length}"),
-        )));
-    }
-    let compressed_length = compressed_length as usize;
-    let padded_length = compressed_length + 1;
-    compressed.clear();
-    compressed.resize(padded_length, 0);
-    input.read_bytes(Some(compressed), 0, compressed_length)?;
-    Ok(padded_length)
+    let padded_length = compressed_length.wrapping_add(1);
+    grow_no_copy(compressed, padded_length)?;
+    read_bytes_java(input, compressed, 0, compressed_length)?;
+    // `compressed[compressedLength] = 0`.
+    let length = compressed.len();
+    *usize::try_from(compressed_length)
+        .ok()
+        .and_then(|index| compressed.get_mut(index))
+        .ok_or_else(|| array_index_out_of_bounds(i64::from(compressed_length), length))? = 0;
+    Ok(padded_length as usize)
 }
 
 /// One `Inflater.inflate(b, off, len)` call over the whole padded input,
@@ -1395,14 +1476,13 @@ impl Decompressor for DeflateDecompressor {
     fn decompress(
         &mut self,
         input: &mut dyn DataInput,
-        original_length: usize,
-        offset: usize,
-        length: usize,
+        original_length: i32,
+        offset: i32,
+        length: i32,
         bytes: &mut BytesRef,
     ) -> Result<()> {
-        debug_assert!(offset + length <= original_length);
+        assert_within(original_length, offset, length)?;
         if length == 0 {
-            bytes.offset = 0;
             bytes.length = 0;
             return Ok(());
         }
@@ -1413,26 +1493,32 @@ impl Decompressor for DeflateDecompressor {
         self.decompressor.reset(false);
         bytes.offset = 0;
         bytes.length = 0;
-        if bytes.bytes.len() < original_length {
-            bytes.bytes = crate::util::ArrayUtil::grow_no_copy(
-                std::mem::take(&mut bytes.bytes),
-                original_length,
-            );
-        }
+        grow_no_copy(&mut bytes.bytes, original_length)?;
+        // `Inflater.inflate(b, 0, originalLength)` checks its range: only a
+        // negative length can fail it.
+        let capacity = bytes.bytes.len();
+        let out = usize::try_from(original_length)
+            .ok()
+            .and_then(|length| bytes.bytes.get_mut(..length))
+            .ok_or_else(|| {
+                LuceneError::unchecked(
+                    "java.lang.ArrayIndexOutOfBoundsException",
+                    format!("Range [0, 0 + {original_length}) out of bounds for length {capacity}"),
+                )
+            })?;
         bytes.length = java_inflate(
             &mut self.decompressor,
             &self.compressed[..padded_length],
-            &mut bytes.bytes[..original_length],
+            out,
             input,
         )?;
-        if bytes.length != original_length {
+        if bytes.length as i64 != i64::from(original_length) {
             return Err(LuceneError::corrupt_index(
                 format!("Lengths mismatch: {} != {original_length}", bytes.length),
                 input.to_java_string(),
             ));
         }
-        bytes.offset = offset;
-        bytes.length = length;
+        set_slice(bytes, offset, length);
         Ok(())
     }
 }
@@ -1504,11 +1590,8 @@ impl Compressor for DeflateWithPresetDictCompressor {
             self.compressor.reset();
             self.compressor
                 .set_dictionary(&self.buffer[..dict_length])
-                .map_err(|error| {
-                    LuceneError::from(LuceneErrorKind::Other(format!(
-                        "deflate dictionary rejected: {error}"
-                    )))
-                })?;
+                // `Deflater.setDictionary` throws `IllegalArgumentException`.
+                .map_err(|_| LuceneError::illegal_argument(String::new()))?;
             let l = std::cmp::min(block_length, len - start);
             self.buffer[dict_length..dict_length + l].copy_from_slice(&bytes[start..start + l]);
             write_deflate_block(
@@ -1553,87 +1636,66 @@ impl Decompressor for DeflateWithPresetDictDecompressor {
     fn decompress(
         &mut self,
         input: &mut dyn DataInput,
-        original_length: usize,
-        offset: usize,
-        length: usize,
+        original_length: i32,
+        offset: i32,
+        length: i32,
         bytes: &mut BytesRef,
     ) -> Result<()> {
-        debug_assert!(offset + length <= original_length);
+        assert_within(original_length, offset, length)?;
         if length == 0 {
-            bytes.offset = 0;
             bytes.length = 0;
             return Ok(());
         }
 
-        // **Divergence from Lucene 10.5.0.** Java keeps the two lengths as
-        // `int`s and a negative one fails later, in `ArrayUtil.grow*` or as the
-        // decompressor's own "dict length" `CorruptIndexException`; this
-        // decompressor works in `usize`, so a negative length is reported here
-        // as corruption.
-        let dict_length = usize::try_from(input.read_v_int()?).map_err(|_| {
-            LuceneError::from(LuceneErrorKind::corrupt_index_message(
-                "negative dictionary length".to_string(),
-            ))
-        })?;
-        let block_length = usize::try_from(input.read_v_int()?).map_err(|_| {
-            LuceneError::from(LuceneErrorKind::corrupt_index_message(
-                "negative block length".to_string(),
-            ))
-        })?;
+        let dict_length = input.read_v_int()?;
+        let block_length = input.read_v_int()?;
 
         // `DeflateWithPresetDictCompressionMode.java:116-150`: the
         // dictionary first, then every block that intersects the interval,
         // each inflated after the bytes already in `bytes`.
-        if bytes.bytes.len() < dict_length {
-            bytes.bytes =
-                crate::util::ArrayUtil::grow_no_copy(std::mem::take(&mut bytes.bytes), dict_length);
-        }
+        grow_no_copy(&mut bytes.bytes, dict_length)?;
         bytes.offset = 0;
         bytes.length = 0;
         // A fresh `new Inflater(true)` per call.
         self.decompressor.reset(false);
         self.do_decompress(input, bytes)?;
-        if dict_length != bytes.length {
+        if i64::from(dict_length) != bytes.length as i64 {
             return Err(LuceneError::corrupt_index(
                 "Unexpected dict length",
                 input.to_java_string(),
             ));
         }
 
+        let end = offset.wrapping_add(length);
         let mut offset_in_block = dict_length;
         let mut offset_in_bytes_ref = offset;
         // Skip the blocks that end before the interval starts.
-        while offset_in_block + block_length < offset {
+        while offset_in_block.wrapping_add(block_length) < offset {
             let compressed_length = input.read_v_int()?;
             input.skip_bytes(i64::from(compressed_length))?;
-            offset_in_block += block_length;
-            offset_in_bytes_ref -= block_length;
+            offset_in_block = offset_in_block.wrapping_add(block_length);
+            offset_in_bytes_ref = offset_in_bytes_ref.wrapping_sub(block_length);
         }
 
         // Read the blocks that intersect the interval.
-        while offset_in_block < offset + length {
-            if bytes.bytes.len() < bytes.length + block_length {
-                bytes.bytes = crate::util::ArrayUtil::grow(
-                    std::mem::take(&mut bytes.bytes),
-                    bytes.length + block_length,
-                );
-            }
+        while offset_in_block < end {
+            grow(
+                &mut bytes.bytes,
+                (bytes.length as i32).wrapping_add(block_length),
+            )?;
             self.decompressor.reset(false);
             self.decompressor
-                .set_dictionary(&bytes.bytes[..dict_length])
-                .map_err(|error| {
-                    LuceneError::from(LuceneErrorKind::Io(std::io::Error::other(format!(
-                        "java.lang.IllegalArgumentException: {error}"
-                    ))))
-                })?;
+                // Not negative: the dictionary has been inflated to this
+                // length.
+                .set_dictionary(&bytes.bytes[..dict_length as usize])
+                // `Inflater.setDictionary` throws `IllegalArgumentException`.
+                .map_err(|_| LuceneError::illegal_argument(String::new()))?;
             self.do_decompress(input, bytes)?;
-            offset_in_block += block_length;
+            offset_in_block = offset_in_block.wrapping_add(block_length);
         }
 
-        bytes.offset = offset_in_bytes_ref;
-        bytes.length = length;
-        debug_assert!(bytes.is_valid().is_ok(), "{:?}", bytes.is_valid());
-        Ok(())
+        set_slice(bytes, offset_in_bytes_ref, length);
+        assert_valid(bytes)
     }
 }
 
@@ -1745,7 +1807,13 @@ mod tests {
         let mut decompressor = mode.new_decompressor();
         let mut bytes = BytesRef::default();
         decompressor
-            .decompress(&mut input, data.len(), offset, length, &mut bytes)
+            .decompress(
+                &mut input,
+                data.len() as i32,
+                offset as i32,
+                length as i32,
+                &mut bytes,
+            )
             .unwrap();
 
         assert_eq!(bytes.length, length);
@@ -1961,14 +2029,14 @@ mod tests {
             fn decompress(
                 &mut self,
                 input: &mut dyn DataInput,
-                _original_length: usize,
-                offset: usize,
-                length: usize,
+                _original_length: i32,
+                offset: i32,
+                length: i32,
                 bytes: &mut BytesRef,
             ) -> Result<()> {
-                input.skip_bytes(offset as i64)?;
-                let mut raw = vec![0u8; length];
-                input.read_bytes(Some(&mut raw), 0, length)?;
+                input.skip_bytes(i64::from(offset))?;
+                let mut raw = vec![0u8; length as usize];
+                input.read_bytes(Some(&mut raw), 0, length as usize)?;
                 *bytes = BytesRef::new(raw.iter().map(|b| !b).collect());
                 Ok(())
             }
@@ -2160,7 +2228,13 @@ mod census_gap_tests {
         let mut bytes = BytesRef::new(Vec::new());
         let error = HIGH_COMPRESSION
             .new_decompressor()
-            .decompress(&mut input, text.len(), 0, text.len(), &mut bytes)
+            .decompress(
+                &mut input,
+                text.len() as i32,
+                0,
+                text.len() as i32,
+                &mut bytes,
+            )
             .unwrap_err();
         assert_eq!(
             error.original_message(),
@@ -2280,9 +2354,9 @@ mod census_gap_tests {
                             |input, bytes| {
                                 Lz4WithPresetDictDecompressor::new().decompress(
                                     input as &mut dyn DataInput,
-                                    n,
-                                    offset,
-                                    length,
+                                    n as i32,
+                                    offset as i32,
+                                    length as i32,
                                     bytes,
                                 )
                             },
@@ -2293,8 +2367,13 @@ mod census_gap_tests {
                         assert!(MappedDataInput::segment_of(mapped.as_ref()).is_some());
                         let actual = lz4_outcome(
                             |input, bytes| {
-                                Lz4WithPresetDictDecompressor::new()
-                                    .decompress_index_input(input, n, offset, length, bytes)
+                                Lz4WithPresetDictDecompressor::new().decompress_index_input(
+                                    input,
+                                    n as i32,
+                                    offset as i32,
+                                    length as i32,
+                                    bytes,
+                                )
                             },
                             mapped.as_mut(),
                         );

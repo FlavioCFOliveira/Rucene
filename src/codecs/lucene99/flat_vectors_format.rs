@@ -361,7 +361,7 @@ impl Lucene99FlatVectorsWriter {
         let vector_data_offset = align_output(vector_data.as_mut(), VectorEncoding::FLOAT32)?;
         Self::write_float32_vectors(vector_data.as_mut(), field_writer, field_info)?;
         let vector_data_length = vector_data.file_pointer() - vector_data_offset;
-        let docs_with_field = field_writer.docs_with_field_set().into_owned();
+        let docs_with_field = field_writer.docs_with_field_set();
 
         let meta = self
             .meta
@@ -471,8 +471,9 @@ impl Lucene99FlatVectorsWriter {
         field_info: &FieldInfo,
     ) -> Result<()> {
         let mut buffer = Vec::with_capacity(field_info.vector_dimension as usize * 4);
-        for vector in field_writer.vectors().iter() {
-            write_float_vector(vector_data, &mut buffer, vector)?;
+        let vectors = field_writer.vectors();
+        for ord in 0..vectors.size() {
+            write_float_vector(vector_data, &mut buffer, &vectors.get(ord as i32)?)?;
         }
         Ok(())
     }
@@ -486,8 +487,10 @@ impl Lucene99FlatVectorsWriter {
         vector_data: &mut dyn IndexOutput,
         field_writer: &dyn FlatFieldVectorsWriter<Vec<u8>>,
     ) -> Result<()> {
-        for vector in field_writer.vectors().iter() {
-            vector_data.write_bytes(vector, 0, vector.len())?;
+        let vectors = field_writer.vectors();
+        for ord in 0..vectors.size() {
+            let vector = vectors.get(ord as i32)?;
+            vector_data.write_bytes(&vector, 0, vector.len())?;
         }
         Ok(())
     }
@@ -568,12 +571,10 @@ impl Lucene99FlatVectorsWriter {
         field_writer: &dyn FlatFieldVectorsWriter<Vec<f32>>,
         ord_map: &[i32],
     ) -> Result<()> {
-        // `fieldWriter.getVectors().get(ordinal)`, the list read once.
         let vectors = field_writer.vectors();
         let mut buffer = Vec::new();
         for &ordinal in ord_map {
-            let vector = &vectors[ordinal as usize];
-            write_float_vector(vector_data, &mut buffer, vector)?;
+            write_float_vector(vector_data, &mut buffer, &vectors.get(ordinal)?)?;
         }
         Ok(())
     }
@@ -586,11 +587,10 @@ impl Lucene99FlatVectorsWriter {
         field_writer: &dyn FlatFieldVectorsWriter<Vec<u8>>,
         ord_map: &[i32],
     ) -> Result<()> {
-        // `fieldWriter.getVectors().get(ordinal)`, the list read once.
         let vectors = field_writer.vectors();
         for &ordinal in ord_map {
-            let vector = &vectors[ordinal as usize];
-            vector_data.write_bytes(vector, 0, vector.len())?;
+            let vector = vectors.get(ordinal)?;
+            vector_data.write_bytes(&vector, 0, vector.len())?;
         }
         Ok(())
     }
@@ -608,7 +608,7 @@ impl Lucene99FlatVectorsWriter {
         let vector_data_offset = align_output(vector_data.as_mut(), VectorEncoding::BYTE)?;
         Self::write_byte_vectors(vector_data.as_mut(), field_writer)?;
         let vector_data_length = vector_data.file_pointer() - vector_data_offset;
-        let docs_with_field = field_writer.docs_with_field_set().into_owned();
+        let docs_with_field = field_writer.docs_with_field_set();
 
         let meta = self
             .meta
@@ -1377,14 +1377,15 @@ impl KnnVectorsReader for Lucene99FlatVectorsReader {
         Ok(self.get_field_entry_or_throw(&field_info.name)?.size)
     }
 
+    /// Equivalent to `Lucene99FlatVectorsReader.getOffHeapByteSize(FieldInfo)`
+    /// (`Lucene99FlatVectorsReader.java:204-207`), an
+    /// `IllegalArgumentException` for an unknown field included.
     fn get_off_heap_byte_size(&self, field_info: &FieldInfo) -> Result<HashMap<String, i64>> {
-        Ok({
-            let mut map = HashMap::new();
-            if let Ok(entry) = self.get_field_entry_or_throw(&field_info.name) {
-                map.insert(VECTOR_DATA_EXTENSION.to_string(), entry.vector_data_length);
-            }
-            map
-        })
+        let entry = self.get_field_entry_or_throw(&field_info.name)?;
+        Ok(HashMap::from([(
+            VECTOR_DATA_EXTENSION.to_string(),
+            entry.vector_data_length,
+        )]))
     }
 
     /// This reader is a [`FlatVectorsReader`], so it answers with itself.

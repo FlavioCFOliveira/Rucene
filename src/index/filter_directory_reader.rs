@@ -3242,6 +3242,33 @@ fn unwrap_segment_reader(reader: &Arc<dyn LeafReader>) -> Option<Arc<dyn LeafRea
     }
 }
 
+/// Calls `ask` with the vectors reader of `segment_reader` that holds the
+/// field: the field's own reader when the segment dispatches per field.
+///
+/// # Errors
+///
+/// `NullPointerException` when the segment has no vectors reader, or none for
+/// the field, which Java dereferences without a `null` check; and the error of
+/// `ask`.
+fn with_vectors_reader<T>(
+    segment_reader: &crate::index::segment_reader::SegmentReader,
+    field_info: &FieldInfo,
+    ask: impl FnOnce(&dyn KnnVectorsReader) -> Result<T>,
+) -> Result<T> {
+    let vectors_reader = segment_reader
+        .get_vector_reader()?
+        .ok_or_else(LuceneError::null_pointer)?;
+    match vectors_reader
+        .as_any()
+        .and_then(|any| any.downcast_ref::<crate::codecs::per_field::KnnFieldsReader>())
+    {
+        Some(fields_reader) => ask(fields_reader
+            .get_field_reader(&field_info.name)
+            .ok_or_else(LuceneError::null_pointer)?),
+        None => ask(vectors_reader.as_ref()),
+    }
+}
+
 /// The [`KnnVectorsReader`] a slow codec reader synthesises.
 ///
 /// Equivalent to the anonymous reader of the private
@@ -3320,42 +3347,34 @@ impl KnnVectorsReader for SlowKnnVectorsReader {
         let segment_reader = reader
             .as_segment_reader()
             .expect("INVARIANT: unwrap_segment_reader answers a segment reader");
-        // Java dereferences both without a `null` check.
-        let vectors_reader = segment_reader
-            .get_vector_reader()?
-            .ok_or_else(LuceneError::null_pointer)?;
-        match vectors_reader
-            .as_any()
-            .and_then(|any| any.downcast_ref::<crate::codecs::per_field::KnnFieldsReader>())
-        {
-            Some(fields_reader) => fields_reader
-                .get_field_reader(&field_info.name)
-                .ok_or_else(LuceneError::null_pointer)?
-                .get_vector_count(field_info),
-            None => vectors_reader.get_vector_count(field_info),
-        }
+        with_vectors_reader(segment_reader, field_info, |reader| {
+            reader.get_vector_count(field_info)
+        })
     }
 
+    /// Asks the vectors reader of the `SegmentReader` the wrapped reader
+    /// unwraps to.
+    ///
+    /// Equivalent to `getOffHeapByteSize(FieldInfo)` of
+    /// `SlowCodecReaderWrapper.readerToVectorReader(LeafReader)`
+    /// (`SlowCodecReaderWrapper.java:205-212, 227-233`).
+    ///
+    /// # Errors
+    ///
+    /// `AssertionError("unexpected reader [...]")` when the wrapped reader
+    /// unwraps to no `SegmentReader`, and the error of the reader asked.
     fn get_off_heap_byte_size(&self, field_info: &FieldInfo) -> Result<HashMap<String, i64>> {
-        Ok({
-            // Java unwraps the reader down to its SegmentReader and asks its own
-            // vectors reader, going through PerFieldKnnVectorsFormat when one is in
-            // the way. `segmentReader(LeafReader)` (`SlowCodecReaderWrapper.java:
-            // 207-216`) steps through `FilterLeafReader.unwrap` and tests for a
-            // `SegmentReader` (`as_segment_reader`). Its `FilterCodecReader` branch
-            // has no counterpart: a `dyn LeafReader` cannot be asked whether it is a
-            // `FilterCodecReader`, so such a reader reaches the fallback below,
-            // which answers an empty map where Java throws `AssertionError`.
-            let reader = crate::index::filter_reader::FilterLeafReader::unwrap(&self.reader);
-            match reader.as_segment_reader() {
-                Some(segment_reader) => match segment_reader.get_vector_reader() {
-                    Ok(Some(vectors_reader)) => {
-                        vectors_reader.get_off_heap_byte_size(field_info)?
-                    }
-                    _ => HashMap::new(),
-                },
-                None => HashMap::new(),
-            }
+        let reader = unwrap_segment_reader(&self.reader).ok_or_else(|| {
+            LuceneError::from(LuceneErrorKind::AssertionError(format!(
+                "unexpected reader [{}]",
+                self.reader
+            )))
+        })?;
+        let segment_reader = reader
+            .as_segment_reader()
+            .expect("INVARIANT: unwrap_segment_reader answers a segment reader");
+        with_vectors_reader(segment_reader, field_info, |reader| {
+            reader.get_off_heap_byte_size(field_info)
         })
     }
 

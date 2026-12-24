@@ -188,9 +188,9 @@ pub fn decompress_with(
     let mut bytes = BytesRef::default();
     decompressor.decompress(
         &mut ByteArrayDataInput::new(compressed),
-        original_length,
+        original_length as i32,
         0,
-        original_length,
+        original_length as i32,
         &mut bytes,
     )?;
     Ok(BytesRef::deep_copy_of(&bytes).bytes)
@@ -208,9 +208,9 @@ fn decompress_range(
     let mut bytes = BytesRef::default();
     decompressor.decompress(
         &mut ByteArrayDataInput::new(compressed),
-        original_length,
-        offset,
-        length,
+        original_length as i32,
+        offset as i32,
+        length as i32,
         &mut bytes,
     )?;
     Ok(BytesRef::deep_copy_of(&bytes).bytes)

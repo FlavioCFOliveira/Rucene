@@ -43,7 +43,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use randomizedtesting::jdk::exception::Throwable;
 use randomizedtesting::jdk::random::{JdkRandom, Random};
@@ -84,8 +84,8 @@ use rucene::index::directory_reader;
 use rucene::index::field_infos::FieldInfo;
 use rucene::index::index_writer::IndexWriter;
 use rucene::index::merge_policy::NoMergePolicy;
-use rucene::index::VectorEncoding;
 use rucene::index::{FloatVectorValues, IndexReader, LeafReader, VectorSimilarityFunction};
+use rucene::index::{VectorEncoding, VectorList};
 use rucene::search::doc_id_set_iterator::from_live_docs;
 use rucene::search::index_searcher::IndexSearcher;
 use rucene::search::knn_float_vector_query::KnnFloatVectorQuery;
@@ -371,36 +371,54 @@ impl PagedElement for Vec<u8> {
 /// vectors.
 struct PagedFieldVectorsWriter<T> {
     field_info: FieldInfo,
-    bytes_per_vector: usize,
-    dim: usize,
-    docs_with_field: DocsWithFieldSet,
-    pages: Vec<Vec<u8>>,
-    size: usize,
+    docs_with_field: Arc<DocsWithFieldSet>,
+    list: Arc<PagedVectorList<T>>,
     last_doc_id: i32,
     finished: bool,
-    _element: std::marker::PhantomData<T>,
+}
+
+/// The pages of a [`PagedFieldVectorsWriter`] and the `AbstractList` its
+/// `getVectors()` returns over them, which deserializes a vector per `get`.
+struct PagedVectorList<T> {
+    bytes_per_vector: usize,
+    dim: usize,
+    /// The pages and the number of vectors they hold.
+    pages: RwLock<(Vec<Vec<u8>>, usize)>,
+    _element: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T: PagedElement> VectorList<T> for PagedVectorList<T> {
+    fn size(&self) -> usize {
+        self.pages.read().unwrap_or_else(|e| e.into_inner()).1
+    }
+
+    /// `deserialize(bufferFor(index))`.
+    fn get(&self, index: i32) -> Result<Cow<'_, T>> {
+        let pages = self.pages.read().unwrap_or_else(|e| e.into_inner());
+        let ord = index as usize;
+        let page = &pages.0[ord / VECTORS_PER_PAGE];
+        let offset = (ord % VECTORS_PER_PAGE) * self.bytes_per_vector;
+        Ok(Cow::Owned(T::deserialize(
+            &page[offset..offset + self.bytes_per_vector],
+            self.dim,
+        )))
+    }
 }
 
 impl<T: PagedElement> PagedFieldVectorsWriter<T> {
     fn new(fi: &FieldInfo, bytes_per_vector: usize) -> Self {
         PagedFieldVectorsWriter {
             field_info: fi.clone(),
-            bytes_per_vector,
-            dim: fi.vector_dimension as usize,
-            docs_with_field: DocsWithFieldSet::new(),
-            pages: Vec::new(),
-            size: 0,
+            docs_with_field: Arc::new(DocsWithFieldSet::new()),
+            list: Arc::new(PagedVectorList {
+                bytes_per_vector,
+                dim: fi.vector_dimension as usize,
+                pages: RwLock::new((Vec::new(), 0)),
+                _element: std::marker::PhantomData,
+            }),
             last_doc_id: -1,
             finished: false,
-            _element: std::marker::PhantomData,
         }
-    }
-
-    /// `bufferFor(ord)`: the byte region holding vector `ord`.
-    fn buffer_for(&mut self, ord: usize) -> &mut [u8] {
-        let page = &mut self.pages[ord / VECTORS_PER_PAGE];
-        let offset = (ord % VECTORS_PER_PAGE) * self.bytes_per_vector;
-        &mut page[offset..offset + self.bytes_per_vector]
     }
 }
 
@@ -432,14 +450,17 @@ impl<T: PagedElement> KnnFieldVectorsWriter<T> for PagedFieldVectorsWriter<T> {
         debug_assert!(doc_id > self.last_doc_id);
         self.last_doc_id = doc_id;
 
-        if self.size.is_multiple_of(VECTORS_PER_PAGE) {
-            self.pages
-                .push(vec![0u8; VECTORS_PER_PAGE * self.bytes_per_vector]);
+        let bytes_per_vector = self.list.bytes_per_vector;
+        let mut guard = self.list.pages.write().unwrap_or_else(|e| e.into_inner());
+        let (pages, size) = &mut *guard;
+        if size.is_multiple_of(VECTORS_PER_PAGE) {
+            pages.push(vec![0u8; VECTORS_PER_PAGE * bytes_per_vector]);
         }
-        let size = self.size;
-        vector_value.serialize(self.buffer_for(size));
-        self.docs_with_field.add(doc_id)?;
-        self.size += 1;
+        let offset = (*size % VECTORS_PER_PAGE) * bytes_per_vector;
+        vector_value
+            .serialize(&mut pages[*size / VECTORS_PER_PAGE][offset..offset + bytes_per_vector]);
+        Arc::make_mut(&mut self.docs_with_field).add(doc_id)?;
+        *size += 1;
         Ok(())
     }
 
@@ -454,31 +475,25 @@ impl<T: PagedElement> KnnFieldVectorsWriter<T> for PagedFieldVectorsWriter<T> {
     fn ram_bytes_used(&self) -> i64 {
         RamUsageEstimator::shallow_size_of_instance::<Self>()
             + self.docs_with_field.ram_bytes_used()
-            + self.pages.len() as i64
+            + self
+                .list
+                .pages
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .0
+                .len() as i64
                 * (RamUsageEstimator::NUM_BYTES_OBJECT_REF
-                    + (VECTORS_PER_PAGE * self.bytes_per_vector) as i64)
+                    + (VECTORS_PER_PAGE * self.list.bytes_per_vector) as i64)
     }
 }
 
 impl<T: PagedElement> FlatFieldVectorsWriter<T> for PagedFieldVectorsWriter<T> {
-    fn vectors(&self) -> Cow<'_, [T]>
-    where
-        T: Clone,
-    {
-        // `new AbstractList<>() { get(index) = deserialize(bufferFor(index)) }`
-        Cow::Owned(
-            (0..self.size)
-                .map(|ord| {
-                    let page = &self.pages[ord / VECTORS_PER_PAGE];
-                    let offset = (ord % VECTORS_PER_PAGE) * self.bytes_per_vector;
-                    T::deserialize(&page[offset..offset + self.bytes_per_vector], self.dim)
-                })
-                .collect(),
-        )
+    fn vectors(&self) -> Arc<dyn VectorList<T>> {
+        Arc::clone(&self.list) as Arc<dyn VectorList<T>>
     }
 
-    fn docs_with_field_set(&self) -> Cow<'_, DocsWithFieldSet> {
-        Cow::Borrowed(&self.docs_with_field)
+    fn docs_with_field_set(&self) -> Arc<DocsWithFieldSet> {
+        Arc::clone(&self.docs_with_field)
     }
 
     fn finish(&mut self) -> Result<()> {
