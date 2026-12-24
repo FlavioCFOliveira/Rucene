@@ -123,9 +123,18 @@ impl FloatVectorSimilarityQuery {
             .wrapping_add(java_arrays_hash_code_floats(&self.target))
     }
 
-    /// The first component of the target, as `toString` prints it.
+    /// The first component of the target, `target[0]`, as `toString` prints it.
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ArrayIndexOutOfBoundsException` when the target is empty.
     fn first_component(&self) -> String {
-        let first = self.target.first().copied().unwrap_or_default();
+        let Some(&first) = self.target.first() else {
+            crate::store::java_nio_file::throw_unchecked(
+                "java.lang.ArrayIndexOutOfBoundsException",
+                Some("Index 0 out of bounds for length 0"),
+            )
+        };
         fixed(first)
     }
 

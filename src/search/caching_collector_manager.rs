@@ -6,7 +6,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::error::{LuceneError, Result};
-use crate::index::LeafReaderContext;
 use crate::search::caching_collector::{CachingCollector, CachingState};
 use crate::search::collection_terminated_exception::CollectionResult;
 use crate::search::collector::CollectorManager;
@@ -42,7 +41,7 @@ use crate::search::collector::CollectorManager;
 /// let first_result = searcher.search_with_manager(Arc::clone(&query), &caching)?;
 ///
 /// let second_result = if caching.is_cached() {
-///     caching.replay(&second_pass_manager, searcher.get_leaf_contexts())?
+///     caching.replay(&second_pass_manager)?
 /// } else {
 ///     // The cache overflowed: run the query again.
 ///     searcher.search_with_manager(query, &second_pass_manager)?
@@ -52,28 +51,19 @@ use crate::search::collector::CollectorManager;
 /// # }
 /// ```
 ///
-/// **Divergence from Lucene 10.6.1.** In Java the manager and the search share
-/// the `CachingCollector` objects: `newCollector()` keeps a reference to each,
-/// and `isCached()` and `replay` read them. In Rust the search owns the
-/// collectors and hands them back to [`reduce`](CollectorManager::reduce) by
-/// value, so `reduce` splits each into the wrapped collector, which it passes
-/// to the wrapped manager, and its cache, which it keeps. Three things follow:
-///
-/// * the manager counts the collectors it created, and
-///   [`is_cached`](Self::is_cached) answers `false` until all of them came
-///   back; Java answers `true` between the creation of the first collector and
-///   the first overflow;
-/// * a search that fails before `reduce` leaves the manager without a usable
-///   cache, where Java keeps the incomplete one;
-/// * the caches are replayed in the order in which `reduce` received the
-///   collectors, which for an
-///   [`IndexSearcher`](crate::search::IndexSearcher) is the order in which they
-///   were created, Java's order.
+/// Java keeps a list of the `CachingCollector` objects themselves. The search
+/// owns its collectors here, so the list holds the cache of each, which the
+/// collector shares: [`is_cached`](Self::is_cached) and
+/// [`replay`](Self::replay) read the same state as in Java, during the search,
+/// after it, and after a search that failed.
 pub struct CachingCollectorManager<M: CollectorManager> {
     delegate: M,
     cache_scores: bool,
     limit: CacheLimit,
-    slices: Mutex<Slices>,
+    /// One cache per slice, in the order the collectors were created.
+    ///
+    /// Equivalent to the private `cachingCollectors` list.
+    caches: Mutex<Vec<Arc<CachingState>>>,
 }
 
 /// The limit of each collector's cache: the one of Java's nullable `maxRAMMB`
@@ -82,25 +72,6 @@ pub struct CachingCollectorManager<M: CollectorManager> {
 enum CacheLimit {
     MaxRamMb(f64),
     MaxDocs(i32),
-}
-
-/// What the manager knows about the collectors it created.
-///
-/// Equivalent to the private `cachingCollectors` list.
-#[derive(Default)]
-struct Slices {
-    /// The number of collectors created.
-    created: usize,
-    /// The caches of the collectors that came back.
-    caches: Vec<Arc<CachingState>>,
-}
-
-impl Slices {
-    fn is_cached(&self) -> bool {
-        !self.caches.is_empty()
-            && self.caches.len() == self.created
-            && self.caches.iter().all(|cache| cache.is_cached())
-    }
 }
 
 impl<M: CollectorManager> std::fmt::Debug for CachingCollectorManager<M> {
@@ -147,27 +118,31 @@ impl<M: CollectorManager> CachingCollectorManager<M> {
             delegate,
             cache_scores,
             limit,
-            slices: Mutex::new(Slices::default()),
+            caches: Mutex::new(Vec::new()),
         })
     }
 
-    /// Returns `true` when the search has run and the cache of every slice is
-    /// intact, and `false` when it has not run yet or a cache overflowed.
+    /// The caches of the collectors created so far.
+    fn caches(&self) -> Vec<Arc<CachingState>> {
+        self.caches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Returns `true` when a search created collectors and none of their caches
+    /// overflowed; `false` before any search, or after an overflow.
     ///
     /// Equivalent to `CachingCollectorManager.isCached()`.
     pub fn is_cached(&self) -> bool {
-        self.slices
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_cached()
+        let caches = self.caches();
+        !caches.is_empty() && caches.iter().all(|cache| cache.is_cached())
     }
 
     /// Replays the cache of each slice into a fresh second-pass collector, and
     /// reduces all of them. It can be called any number of times.
     ///
     /// Equivalent to `CachingCollectorManager.replay(CollectorManager)`.
-    /// `leaves` must be the top-level leaves of the reader that was searched,
-    /// for the reason given on [`CachingCollector::replay`].
     ///
     /// # Errors
     ///
@@ -178,23 +153,18 @@ impl<M: CollectorManager> CachingCollectorManager<M> {
     pub fn replay<M2: CollectorManager>(
         &self,
         second_pass_manager: &M2,
-        leaves: &[Arc<LeafReaderContext>],
     ) -> CollectionResult<M2::Output> {
-        // The lock is released before any collector runs.
-        let caches = {
-            let slices = self.slices.lock().unwrap_or_else(PoisonError::into_inner);
-            if !slices.is_cached() {
-                return Err(LuceneError::illegal_state(
-                    "cache is not available; re-run the query instead".to_string(),
-                )
-                .into());
-            }
-            slices.caches.clone()
-        };
+        if !self.is_cached() {
+            return Err(LuceneError::illegal_state(
+                "cache is not available; re-run the query instead".to_string(),
+            )
+            .into());
+        }
+        let caches = self.caches();
         let mut second_collectors = Vec::with_capacity(caches.len());
         for cache in &caches {
             let mut second_collector = second_pass_manager.new_collector()?;
-            cache.replay(&mut second_collector, leaves)?;
+            cache.replay(&mut second_collector)?;
             second_collectors.push(second_collector);
         }
         Ok(second_pass_manager.reduce(second_collectors)?)
@@ -215,23 +185,18 @@ impl<M: CollectorManager> CollectorManager for CachingCollectorManager<M> {
                 CachingCollector::create_with_max_ram(collector, self.cache_scores, max_ram_mb)
             }
         };
-        self.slices
+        self.caches
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .created += 1;
+            .push(cache.state());
         Ok(cache)
     }
 
     fn reduce(&self, collectors: Vec<Self::Collector>) -> Result<Self::Output> {
-        let mut originals = Vec::with_capacity(collectors.len());
-        {
-            let mut slices = self.slices.lock().unwrap_or_else(PoisonError::into_inner);
-            for collector in collectors {
-                let (original, cache) = collector.into_parts();
-                originals.push(original);
-                slices.caches.push(Arc::new(cache));
-            }
-        }
+        let originals = collectors
+            .into_iter()
+            .map(CachingCollector::into_inner)
+            .collect();
         self.delegate.reduce(originals)
     }
 }
