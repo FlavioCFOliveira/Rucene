@@ -229,6 +229,10 @@ pub struct LiveIndexWriterConfig {
     per_thread_hard_limit_mb: Setting<i32>,
     use_compound_file: AtomicBool,
     commit_on_close: Setting<bool>,
+    /// `protected int maxDocValuesOverlays`: how many sparse doc-values
+    /// overlays a field keeps before they are folded into one; `0` disables
+    /// the feature.
+    max_doc_values_overlays: Setting<i32>,
     index_sort: Setting<Option<Sort>>,
     index_sort_fields: Setting<HashSet<String>>,
     leaf_sorter: Setting<Option<Arc<dyn LeafComparator>>>,
@@ -298,6 +302,15 @@ impl LiveIndexWriterConfig {
     /// Default maximum wait time for full-flush merges, in milliseconds.
     pub const DEFAULT_MAX_FULL_FLUSH_MERGE_WAIT_MILLIS: i64 = 500;
 
+    /// Default maximum number of sparse doc-values overlays a field keeps
+    /// before they are folded into one: `0`, which disables the feature
+    /// (classic full-column rewrite). A positive value enables it; higher
+    /// values lower write amplification but keep more overlays, hence more
+    /// files, to merge at read time.
+    ///
+    /// Equivalent to `IndexWriterConfig.DEFAULT_MAX_DOC_VALUES_OVERLAYS`.
+    pub const DEFAULT_MAX_DOC_VALUES_OVERLAYS: i32 = 0;
+
     /// Creates a live config with the given analyzer and Lucene 10.5.0 defaults.
     ///
     /// `None` is Java's `null` analyzer, which `LiveIndexWriterConfig(Analyzer)`
@@ -339,6 +352,7 @@ impl LiveIndexWriterConfig {
             per_thread_hard_limit_mb: Setting::new(Self::DEFAULT_RAM_PER_THREAD_HARD_LIMIT_MB),
             use_compound_file: AtomicBool::new(Self::DEFAULT_USE_COMPOUND_FILE_SYSTEM),
             commit_on_close: Setting::new(Self::DEFAULT_COMMIT_ON_CLOSE),
+            max_doc_values_overlays: Setting::new(Self::DEFAULT_MAX_DOC_VALUES_OVERLAYS),
             index_sort: Setting::new(None),
             index_sort_fields: Setting::new(HashSet::new()),
             leaf_sorter: Setting::new(None),
@@ -627,6 +641,14 @@ impl LiveIndexWriterConfig {
         self.use_compound_file.load(AtomicOrdering::SeqCst)
     }
 
+    /// Returns the maximum number of sparse doc-values overlays a field keeps
+    /// before they are folded into one, or `0` when the feature is disabled.
+    ///
+    /// Equivalent to `LiveIndexWriterConfig.getMaxDocValuesOverlays()`.
+    pub fn max_doc_values_overlays(&self) -> i32 {
+        self.max_doc_values_overlays.get()
+    }
+
     /// Returns whether `IndexWriter.close()` should commit first.
     pub fn commit_on_close(&self) -> bool {
         self.commit_on_close.get()
@@ -750,6 +772,7 @@ impl fmt::Display for LiveIndexWriterConfig {
             self.ram_per_thread_hard_limit_mb()
         )?;
         writeln!(f, "useCompoundFile={}", self.use_compound_file())?;
+        writeln!(f, "maxDocValuesOverlays={}", self.max_doc_values_overlays())?;
         writeln!(f, "commitOnClose={}", self.commit_on_close())?;
         match self.index_sort().as_ref() {
             Some(sort) => writeln!(f, "indexSort={sort}")?,
@@ -1056,6 +1079,39 @@ impl IndexWriterConfig {
         self
     }
 
+    /// Sets the maximum number of sparse doc-values overlays a field may
+    /// accumulate before they are folded into a single one, which also enables
+    /// or disables the feature.
+    ///
+    /// When enabled, a doc-values update that only sets values (no removals)
+    /// is written as a sparse "delta" holding just the updated documents, laid
+    /// over the existing column at read time, rather than rewriting the whole
+    /// column. This trades some read cost for much lower write amplification
+    /// on frequently updated fields. `0`, the default
+    /// ([`LiveIndexWriterConfig::DEFAULT_MAX_DOC_VALUES_OVERLAYS`]), keeps the
+    /// classic full-column rewrite; any larger value enables the feature,
+    /// keeping up to that many overlays before a fold.
+    ///
+    /// Only takes effect when the `IndexWriter` is first created.
+    ///
+    /// Equivalent to `IndexWriterConfig.setMaxDocValuesOverlays(int)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `LuceneErrorKind::IllegalArgument` if `max_doc_values_overlays`
+    /// is negative.
+    pub fn set_max_doc_values_overlays(&self, max_doc_values_overlays: i32) -> Result<&Self> {
+        if max_doc_values_overlays < 0 {
+            return Err(LuceneError::illegal_argument(format!(
+                "maxDocValuesOverlays must be >= 0; got {max_doc_values_overlays}"
+            )));
+        }
+        self.live
+            .max_doc_values_overlays
+            .set(max_doc_values_overlays);
+        Ok(self)
+    }
+
     /// Sets the index sort.
     ///
     /// # Errors
@@ -1268,6 +1324,12 @@ impl IndexWriterConfig {
         self.live.commit_on_close()
     }
 
+    /// Returns the maximum number of sparse doc-values overlays a field keeps
+    /// before they are folded into one, or `0` when the feature is disabled.
+    pub fn max_doc_values_overlays(&self) -> i32 {
+        self.live.max_doc_values_overlays()
+    }
+
     /// Returns the index sort, if any.
     pub fn index_sort(&self) -> Option<Sort> {
         self.live.index_sort()
@@ -1431,6 +1493,7 @@ impl Debug for LiveIndexWriterConfig {
                 &self.ram_per_thread_hard_limit_mb(),
             )
             .field("use_compound_file", &self.use_compound_file())
+            .field("max_doc_values_overlays", &self.max_doc_values_overlays())
             .field("commit_on_close", &self.commit_on_close())
             .field("index_sort", &self.index_sort())
             .field("index_sort_fields", &self.index_sort_fields())

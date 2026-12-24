@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::error::{LuceneError, Result};
 use crate::index::doc_values_update::{DocValuesUpdate, DocValuesUpdateValue};
-use crate::index::Term;
+use crate::index::{DocValuesType, Term};
 use crate::util::bytes_ref_array::{
     BytesRefArrayIterator, IndexedBytesRefIterator, SortState, SortableBytesRefArray,
 };
@@ -18,7 +18,7 @@ use crate::util::{
 };
 
 /// `RamUsageEstimator.shallowSizeOfInstance(FieldUpdatesBuffer.class)`: an
-/// object header, eight references, an `int`, two `long`s and two `boolean`s,
+/// object header, nine references, an `int`, two `long`s and two `boolean`s,
 /// aligned — 72 bytes with compressed references, measured against
 /// `lucene-core-10.5.0.jar`.
 ///
@@ -26,7 +26,7 @@ use crate::util::{
 /// (`FieldUpdatesBuffer.java:46-47`).
 const SELF_SHALLOW_SIZE: i64 = RamUsageEstimator::align_object_size(
     RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
-        + 8 * RamUsageEstimator::NUM_BYTES_OBJECT_REF
+        + 9 * RamUsageEstimator::NUM_BYTES_OBJECT_REF
         + 4
         + 2 * 8
         + 2,
@@ -86,6 +86,11 @@ pub struct FieldUpdatesBuffer {
     /// Java's `String[] fields`; a slot past the last update is `None`, as
     /// Java's `ArrayUtil.grow` leaves it `null`.
     fields: Vec<Option<String>>,
+    /// The actual doc-values type of the updated field. A sorted-numeric
+    /// update sets a single long value per document, identical to a numeric
+    /// update, so it shares the numeric buffering path but keeps its own type,
+    /// so that the write and read sides can apply the singleton wrapping.
+    dv_type: DocValuesType,
     is_numeric: bool,
     finished: bool,
 }
@@ -113,9 +118,7 @@ impl FieldUpdatesBuffer {
         let is_numeric = match &initial_value.value {
             DocValuesUpdateValue::Numeric(_) => true,
             DocValuesUpdateValue::Binary(_) => false,
-            DocValuesUpdateValue::None => {
-                initial_value.doc_values_type != crate::index::DocValuesType::BINARY
-            }
+            DocValuesUpdateValue::None => initial_value.doc_values_type != DocValuesType::BINARY,
         };
         // `initialValue.hasValue()` (`FieldUpdatesBuffer.java:76, 91, 103`).
         let has_value = initial_value.has_value();
@@ -153,6 +156,7 @@ impl FieldUpdatesBuffer {
             max_numeric: i64::MIN,
             min_numeric: i64::MAX,
             fields,
+            dv_type: initial_value.doc_values_type,
             is_numeric,
             finished: false,
         };
@@ -174,6 +178,13 @@ impl FieldUpdatesBuffer {
                 .append(value)?;
         }
         Ok(buffer)
+    }
+
+    /// Returns the doc-values type of the updated field.
+    ///
+    /// Equivalent to the package-private `FieldUpdatesBuffer.getType()`.
+    pub fn get_type(&self) -> DocValuesType {
+        self.dv_type
     }
 
     /// Returns the largest numeric value buffered, or `0` when no update

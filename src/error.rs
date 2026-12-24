@@ -45,6 +45,12 @@ pub enum LuceneErrorKind {
         /// `getResourceDescription()` (`CorruptIndexException.java:62-65`);
         /// `None` where the caller composed the message itself.
         resource_description: Option<String>,
+        /// The segment whose `.si` file could not be read, when this is the
+        /// `CorruptSegmentInfoException` subclass
+        /// (`CorruptSegmentInfoException.getSegmentName()`); `None` for a
+        /// plain `CorruptIndexException`. Build one with
+        /// [`LuceneError::corrupt_segment_info`].
+        segment_name: Option<String>,
         /// The cause, Java's `getCause()`.
         #[source]
         cause: Option<Arc<LuceneError>>,
@@ -818,6 +824,10 @@ impl LuceneErrorKind {
     pub fn java_simple_name(&self) -> &'static str {
         match self {
             Self::Io(_) => "IOException",
+            Self::CorruptIndex {
+                segment_name: Some(_),
+                ..
+            } => "CorruptSegmentInfoException",
             Self::CorruptIndex { .. } => "CorruptIndexException",
             Self::IndexFormatTooOld { .. } => "IndexFormatTooOldException",
             Self::IndexFormatTooNew { .. } => "IndexFormatTooNewException",
@@ -918,11 +928,13 @@ impl LuceneErrorKind {
                 message,
                 original_message,
                 resource_description,
+                segment_name,
                 cause,
             } => Self::CorruptIndex {
                 message: message.clone(),
                 original_message: original_message.clone(),
                 resource_description: resource_description.clone(),
+                segment_name: segment_name.clone(),
                 cause: cause.clone(),
             },
             Self::IndexFormatNotSupported(m) => Self::IndexFormatNotSupported(m.clone()),
@@ -1017,6 +1029,7 @@ impl LuceneErrorKind {
             original_message: message.clone(),
             message,
             resource_description: None,
+            segment_name: None,
             cause: None,
         }
     }
@@ -1026,7 +1039,10 @@ impl LuceneErrorKind {
         match self {
             Self::Io(e) => crate::store::java_nio_file::java_to_string(e),
             Self::CorruptIndex { message, .. } => {
-                format!("org.apache.lucene.index.CorruptIndexException: {message}")
+                format!(
+                    "org.apache.lucene.index.{}: {message}",
+                    self.java_simple_name()
+                )
             }
             Self::IndexFormatTooOld { .. } => {
                 format!("org.apache.lucene.index.IndexFormatTooOldException: {self}")
@@ -1181,6 +1197,7 @@ impl LuceneError {
             ),
             original_message: message.as_ref().to_string(),
             resource_description: Some(resource_description.as_ref().to_string()),
+            segment_name: None,
             cause: None,
         })
     }
@@ -1204,8 +1221,46 @@ impl LuceneError {
             ),
             original_message: message.as_ref().to_string(),
             resource_description: Some(resource_description.as_ref().to_string()),
+            segment_name: None,
             cause: Some(Arc::new(cause)),
         })
+    }
+
+    /// Creates a `CorruptIndex` error naming the segment whose `.si` file
+    /// could not be read, because it is missing or corrupt, while the commit
+    /// point that references it parsed far enough to name the segment.
+    ///
+    /// Equivalent to `new org.apache.lucene.index.CorruptSegmentInfoException(String
+    /// segmentName, String message, DataInput input, Throwable cause)`, a
+    /// subclass of `CorruptIndexException`: every match on
+    /// [`LuceneErrorKind::CorruptIndex`] matches it too, and
+    /// [`corrupt_segment_name`](Self::corrupt_segment_name) tells it apart.
+    pub fn corrupt_segment_info(
+        segment_name: impl Into<String>,
+        message: impl AsRef<str>,
+        resource_description: impl AsRef<str>,
+        cause: LuceneError,
+    ) -> Self {
+        let mut error = Self::corrupt_index_with_cause(message, resource_description, cause);
+        if let LuceneErrorKind::CorruptIndex {
+            segment_name: name, ..
+        } = &mut error.kind
+        {
+            *name = Some(segment_name.into());
+        }
+        error
+    }
+
+    /// Returns the segment whose `.si` file could not be read, when this error
+    /// is a `CorruptSegmentInfoException`; `None` for every other error.
+    ///
+    /// Equivalent to
+    /// `org.apache.lucene.index.CorruptSegmentInfoException#getSegmentName`.
+    pub fn corrupt_segment_name(&self) -> Option<&str> {
+        match &self.kind {
+            LuceneErrorKind::CorruptIndex { segment_name, .. } => segment_name.as_deref(),
+            _ => None,
+        }
     }
 
     /// Returns whether Java would throw `self` as an `EOFException`, a

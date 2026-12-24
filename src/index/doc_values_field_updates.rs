@@ -141,6 +141,9 @@ pub struct DocValuesFieldUpdates {
     size: usize,
     /// Whether `finish()` has been called.
     finished: bool,
+    /// Whether any document's value was reset (removed); such a buffer cannot
+    /// take the sparse incremental path.
+    any_reset: bool,
     /// The subclass state when this instance is
     /// `NumericDocValuesFieldUpdates.SingleValueNumericDocValuesFieldUpdates`;
     /// see [`new_single_value_numeric`](Self::new_single_value_numeric).
@@ -246,15 +249,20 @@ impl DocValuesFieldUpdates {
     /// Creates a new, empty update buffer of a numeric field whose value range
     /// is not known, or of a binary field.
     ///
+    /// A sorted-numeric update sets one value per document, so it shares the
+    /// numeric buffer and only keeps its own type
+    /// (`NumericDocValuesFieldUpdates(long, String, DocValuesType, int)`).
+    ///
     /// Equivalent to `new NumericDocValuesFieldUpdates(long delGen, String
-    /// field, int maxDoc)` for [`DocValuesType::NUMERIC`]
+    /// field, int maxDoc)` for [`DocValuesType::NUMERIC`] and
+    /// [`DocValuesType::SORTED_NUMERIC`]
     /// (`NumericDocValuesFieldUpdates.java:69-74`) and to `new
     /// BinaryDocValuesFieldUpdates(long delGen, String field, int maxDoc)` for
     /// [`DocValuesType::BINARY`] (`BinaryDocValuesFieldUpdates.java:76-81`).
     ///
     /// # Panics
     ///
-    /// Panics if `dv_type` is neither of the two, or `max_doc` is not
+    /// Panics if `dv_type` is none of the three, or `max_doc` is not
     /// positive, where Java's constructors throw.
     pub fn new(
         max_doc: i32,
@@ -263,7 +271,7 @@ impl DocValuesFieldUpdates {
         dv_type: DocValuesType,
     ) -> Self {
         let values = match dv_type {
-            DocValuesType::NUMERIC => Values::Numeric {
+            DocValuesType::NUMERIC | DocValuesType::SORTED_NUMERIC => Values::Numeric {
                 values: NumericValues::Growable(
                     PagedGrowableWriter::new(1, PAGE_SIZE, 1, PackedInts::DEFAULT)
                         .expect("INVARIANT: one 1-bit value is a legal paged writer"),
@@ -278,7 +286,7 @@ impl DocValuesFieldUpdates {
                 values: BytesRefBuilder::new(),
             },
             other => unreachable!(
-                "INVARIANT: only numeric and binary updates exist (no subclass for {other:?})"
+                "INVARIANT: only numeric, sorted-numeric and binary updates exist (no subclass for {other:?})"
             ),
         };
         Self::with_values(max_doc, del_gen, field, dv_type, values)
@@ -305,6 +313,33 @@ impl DocValuesFieldUpdates {
         max_value: i64,
         max_doc: i32,
     ) -> Self {
+        Self::new_numeric_with_range_of_type(
+            del_gen,
+            field,
+            DocValuesType::NUMERIC,
+            min_value,
+            max_value,
+            max_doc,
+        )
+    }
+
+    /// [`new_numeric_with_range`](Self::new_numeric_with_range) for a numeric
+    /// or sorted-numeric field, as `dv_type` says.
+    ///
+    /// Equivalent to `new NumericDocValuesFieldUpdates(long delGen, String
+    /// field, DocValuesType type, long minValue, long maxValue, int maxDoc)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `max_doc` is not positive.
+    pub fn new_numeric_with_range_of_type(
+        del_gen: i64,
+        field: impl Into<String>,
+        dv_type: DocValuesType,
+        min_value: i64,
+        max_value: i64,
+        max_doc: i32,
+    ) -> Self {
         debug_assert!(
             min_value <= max_value,
             "minValue must be <= maxValue [{min_value} > {max_value}]"
@@ -317,7 +352,7 @@ impl DocValuesFieldUpdates {
             ),
             min_value,
         };
-        Self::with_values(max_doc, del_gen, field, DocValuesType::NUMERIC, values)
+        Self::with_values(max_doc, del_gen, field, dv_type, values)
     }
 
     /// The base class constructor, `DocValuesFieldUpdates(int maxDoc, long
@@ -343,6 +378,7 @@ impl DocValuesFieldUpdates {
             values,
             size: 0,
             finished: false,
+            any_reset: false,
             single_value: None,
         }
     }
@@ -359,13 +395,28 @@ impl DocValuesFieldUpdates {
         max_doc: i32,
         value: i64,
     ) -> Self {
-        let mut updates = Self::with_values(
-            max_doc,
+        Self::new_single_value_numeric_of_type(
             del_gen,
             field,
             DocValuesType::NUMERIC,
-            Values::SingleValue,
-        );
+            max_doc,
+            value,
+        )
+    }
+
+    /// [`new_single_value_numeric`](Self::new_single_value_numeric) for a
+    /// numeric or sorted-numeric field, as `dv_type` says.
+    ///
+    /// Equivalent to `new SingleValueNumericDocValuesFieldUpdates(long delGen,
+    /// String field, DocValuesType type, int maxDoc, long value)`.
+    pub fn new_single_value_numeric_of_type(
+        del_gen: i64,
+        field: impl Into<String>,
+        dv_type: DocValuesType,
+        max_doc: i32,
+        value: i64,
+    ) -> Self {
+        let mut updates = Self::with_values(max_doc, del_gen, field, dv_type, Values::SingleValue);
         updates.single_value = Some(SingleValueNumericDocValuesFieldUpdates::new(max_doc, value));
         updates
     }
@@ -489,6 +540,7 @@ impl DocValuesFieldUpdates {
     /// As `add_internal`.
     ///
     pub fn reset(&mut self, doc: i32) -> Result<()> {
+        self.any_reset = true;
         // `SingleValueNumericDocValuesFieldUpdates.reset(int)` marks the
         // document in both bitsets instead of recording an entry; it asserts
         // nothing about `doc` (`NumericDocValuesFieldUpdates.java:170-177`).
@@ -497,6 +549,14 @@ impl DocValuesFieldUpdates {
             return Ok(());
         }
         self.add_internal(doc, HAS_NO_VALUE_MASK).map(|_| ())
+    }
+
+    /// Returns whether this buffer removed any document's value, as opposed to
+    /// only setting values.
+    ///
+    /// Equivalent to `DocValuesFieldUpdates.anyReset()`.
+    pub fn any_reset(&self) -> bool {
+        self.any_reset
     }
 
     /// Equivalent to `DocValuesFieldUpdates.addInternal(int, long)`
@@ -740,6 +800,7 @@ impl DocValuesFieldUpdates {
             },
             size: self.size,
             finished: true,
+            any_reset: self.any_reset,
             single_value: self.single_value.clone(),
         }
     }

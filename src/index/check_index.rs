@@ -379,6 +379,10 @@ pub struct Status {
     pub clean: bool,
     /// Whether the `segments_N` file could not be located or loaded.
     pub missing_segments: bool,
+    /// Name of the segment whose `.si` file could not be read, when that is
+    /// why [`missing_segments`](Self::missing_segments) is set; `None` when the
+    /// commit point itself could not be parsed far enough to name a segment.
+    pub broken_segment_name: Option<String>,
     /// Name of the latest `segments_N` file in the index.
     pub segments_file_name: Option<String>,
     /// Number of segments in the index.
@@ -1235,15 +1239,24 @@ impl CheckIndex {
                     if self.fail_fast {
                         return Err(error);
                     }
-                    let message = if is_last_commit {
+                    let which = if is_last_commit {
+                        "latest"
+                    } else {
+                        "old (not latest)"
+                    };
+                    let message = if let Some(segment) = error.corrupt_segment_name() {
+                        // The commit point itself parsed far enough to name the
+                        // segment, so say which one.
+                        result.broken_segment_name = Some(segment.to_string());
                         format!(
-                            "ERROR: could not read latest commit point from segments file \
-                                 \"{file_name}\" in directory"
+                            "ERROR: could not read segment \"{segment}\" referenced by the \
+                             {which} commit point in segments file \"{file_name}\": its \
+                             {segment}.si is missing or corrupt"
                         )
                     } else {
                         format!(
-                            "ERROR: could not read old (not latest) commit point segments \
-                                 file \"{file_name}\" in directory"
+                            "ERROR: could not read {which} commit point from segments file \
+                             \"{file_name}\" in directory"
                         )
                     };
                     msg(self.info(), &message);
@@ -1697,7 +1710,7 @@ impl CheckIndex {
         let version = info.info.version();
         if max_doc <= 0 {
             return Err(check_index_error(format!(
-                " illegal number of documents: maxDoc={max_doc}"
+                "illegal number of documents: maxDoc={max_doc}"
             )));
         }
 

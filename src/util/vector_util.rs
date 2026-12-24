@@ -339,7 +339,7 @@ pub fn check_finite(v: &[f32]) -> Result<()> {
 /// Rust prints `inf` / `-inf` where Java prints `Infinity` / `-Infinity`; only
 /// non-finite values reach this helper, so the three special cases are
 /// exhaustive.
-fn java_float_to_string(value: f32) -> &'static str {
+pub(crate) fn java_float_to_string(value: f32) -> &'static str {
     if value.is_nan() {
         "NaN"
     } else if value > 0.0 {

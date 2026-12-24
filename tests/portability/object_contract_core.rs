@@ -1589,13 +1589,23 @@ fn pending_deletes(m: &Measured, index_dir: &std::path::Path) {
         "the embedded hardDeletes tracker is rendered whole, its parenthesis open too"
     );
 
-    let rau = ReadersAndUpdates::new(10, info.clone(), None);
+    let rau = ReadersAndUpdates::new(
+        10,
+        info.clone(),
+        None,
+        std::sync::Arc::new(rucene::index::index_writer_config::LiveIndexWriterConfig::new(None)),
+    );
     assert_eq!(
         rau.to_string(),
         m.get("ReadersAndUpdates.toString/fresh"),
         "the class renames itself `ReadersAndLiveDocs`"
     );
-    let soft_rau = ReadersAndUpdates::new(10, info.clone(), Some("__soft_deletes"));
+    let soft_rau = ReadersAndUpdates::new(
+        10,
+        info.clone(),
+        Some("__soft_deletes"),
+        std::sync::Arc::new(rucene::index::index_writer_config::LiveIndexWriterConfig::new(None)),
+    );
     assert_eq!(
         soft_rau.to_string(),
         m.get("ReadersAndUpdates.toString/soft-deletes")

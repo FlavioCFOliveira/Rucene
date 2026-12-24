@@ -1849,13 +1849,13 @@ impl DefaultIndexingChain {
         field_infos: &crate::index::FieldInfos,
     ) -> BufferedDocValuesReader {
         let mut writers = HashMap::new();
-        let mut without_field_info = std::collections::HashSet::new();
         for (index, per_field) in self.per_fields.iter_mut().enumerate() {
             if per_field.field_info.is_none() {
                 // A field whose only document failed validation keeps its
                 // `PerField`, without a `FieldInfo` (`IndexingChain.java:
-                // 1449-1481`); Java's reader dereferences it.
-                without_field_info.insert(per_field.field_name.clone());
+                // 1449-1481`). Java's getters answer `null` for it
+                // (`pf == null || pf.fieldInfo == null`), as this reader does
+                // for a field that is not among its writers.
                 continue;
             }
             if let Some(writer) = per_field.doc_values.take() {
@@ -1868,7 +1868,6 @@ impl DefaultIndexingChain {
         BufferedDocValuesReader {
             max_doc,
             writers: std::sync::Mutex::new(writers),
-            without_field_info,
             field_infos: field_infos.clone(),
             pool: Arc::clone(&self.doc_values_byte_pool),
         }
@@ -3799,10 +3798,11 @@ impl DefaultIndexingChain {
             'columns: for i in 0..num_row_cols {
                 let mut head = heads[i];
                 if head < batch_doc_id {
-                    return Err(LuceneError::illegal_argument(format!(
+                    outcome = Err(LuceneError::illegal_argument(format!(
                         "Row column \"{}\" returned out-of-order batch doc-id {head}",
                         adapters[i].name()
                     )));
+                    break 'columns;
                 }
                 while head == batch_doc_id {
                     let pf = doc_fields[row_pf_indices[i]];
@@ -3825,7 +3825,13 @@ impl DefaultIndexingChain {
                             break 'columns;
                         }
                     }
-                    head = adapters[i].next_doc()?;
+                    head = match adapters[i].next_doc() {
+                        Ok(head) => head,
+                        Err(e) => {
+                            outcome = Err(e);
+                            break 'columns;
+                        }
+                    };
                 }
                 heads[i] = head;
             }
@@ -3834,15 +3840,15 @@ impl DefaultIndexingChain {
             // exception was recorded, because in that case the segment is
             // discarded and none of it matters.
             if self.aborting_error.is_none() {
+                let mut finished = Ok(());
                 for pf in indexed {
                     if let Err(e) = Self::finish_norms(
                         similarity.as_ref(),
                         &mut self.per_fields[pf],
                         seg_doc_id,
                     ) {
-                        if outcome.is_ok() {
-                            outcome = Err(e);
-                        }
+                        finished = Err(e);
+                        break;
                     }
                     let per_field = &self.per_fields[pf];
                     if let Some(writer_index) = per_field.writer_index {
@@ -3859,9 +3865,13 @@ impl DefaultIndexingChain {
                         consumer.finish_field(vectors_index);
                     }
                 }
+                // `finally { if (hasStored) finishStoredFields(); }`: a failure
+                // here replaces the one of a field, and that one replaces what
+                // the columns raised; either skips `termsHash.finishDocument`.
                 if has_stored {
                     self.finish_stored_fields()?;
                 }
+                finished?;
                 if has_inverted {
                     if let Some(consumer) = self.term_vectors_consumer.as_mut() {
                         if let Err(e) =
@@ -4367,6 +4377,7 @@ impl DefaultIndexingChain {
         field_type: &dyn IndexableFieldType,
     ) -> Result<()> {
         let dimension = field_type.vector_dimension();
+        let similarity_function = field_type.vector_similarity_function();
         let name = column.column().name().to_string();
         let mut cursor = column.tuples()?;
         let mut prev_batch_doc_id = -1;
@@ -4399,6 +4410,12 @@ impl DefaultIndexingChain {
                 &name,
                 vec.len() as i32,
                 dimension,
+                batch_doc_id,
+            )?;
+            ColumnValidation::check_float_vector_value(
+                &name,
+                vec,
+                similarity_function,
                 batch_doc_id,
             )?;
             match self.per_fields[pf].knn_field_vectors_writer.as_mut() {
@@ -4434,6 +4451,7 @@ impl DefaultIndexingChain {
         field_type: &dyn IndexableFieldType,
     ) -> Result<()> {
         let dimension = field_type.vector_dimension();
+        let similarity_function = field_type.vector_similarity_function();
         let name = column.column().name().to_string();
         let mut cursor = column.tuples()?;
         let mut prev_batch_doc_id = -1;
@@ -4466,6 +4484,12 @@ impl DefaultIndexingChain {
                 &name,
                 vec.len() as i32,
                 dimension,
+                batch_doc_id,
+            )?;
+            ColumnValidation::check_byte_vector_value(
+                &name,
+                vec,
+                similarity_function,
                 batch_doc_id,
             )?;
             match self.per_fields[pf].knn_field_vectors_writer.as_mut() {
@@ -5015,23 +5039,15 @@ impl DefaultIndexingChain {
             // must carry into the segment, and
             // `TermVectorsConsumerPerField.finish` queues the field's vector.
             let similarity = &services.similarity;
+            let mut finished = Ok(());
             for &index in fields.iter() {
                 // `PerField.finish(docID)` computes the norm *before*
                 // `termsHashPerField.finish()` (`IndexingChain.java:1853-1870`).
                 if let Err(error) =
                     Self::finish_norms(similarity.as_ref(), &mut self.per_fields[index], doc_id)
                 {
-                    // A norm failure is a document-level problem, exactly like
-                    // the validation errors `invert` raises: the document is
-                    // dropped and indexing continues. Java propagates it out of
-                    // its `finally` and so skips the rest of the tail; this port
-                    // keeps running it, because the stored-fields stream must
-                    // stay aligned with the doc ids for the documents that did
-                    // succeed. The error is still returned to the caller, and
-                    // the first failure is the one reported.
-                    if outcome.is_ok() {
-                        outcome = Err(error);
-                    }
+                    finished = Err(error);
+                    break;
                 }
                 let per_field = &self.per_fields[index];
                 if let Some(writer_index) = per_field.writer_index {
@@ -5049,7 +5065,14 @@ impl DefaultIndexingChain {
                 }
             }
 
+            // `finally { finishStoredFields(); }`: the frame is closed even when
+            // finishing a field failed, so the stored-fields stream stays aligned
+            // with the doc ids; a failure here replaces that one. The first field
+            // that failed ends the loop, skips `termsHash.finishDocument`, and
+            // its error replaces whatever the passes above raised. The document
+            // is dropped, and indexing continues.
             self.finish_stored_fields()?;
+            finished?;
 
             // `termsHash.finishDocument(docID)`: a failure here may have left
             // the on-disk term vectors corrupt, so Lucene routes it straight to
@@ -5615,11 +5638,6 @@ struct BufferedDocValuesReader {
     /// The doc-values writer of each field, with its slot in the chain's
     /// per-field list and the field info it answers for.
     writers: std::sync::Mutex<HashMap<String, (usize, FieldInfo, DocValuesWriter)>>,
-    /// The fields the chain knows without a `FieldInfo`: those whose only
-    /// document failed validation. Java's getters dereference `pf.fieldInfo`
-    /// for them and throw `NullPointerException` (`IndexingChain.java:187,
-    /// 199, 211, 223, 235`).
-    without_field_info: std::collections::HashSet<String>,
     /// What `getFieldInfos()` answers: the flush state's field infos, Java's
     /// `fieldInfos.finish()` (`IndexingChain.java:242-244`).
     field_infos: crate::index::FieldInfos,
@@ -5628,7 +5646,9 @@ struct BufferedDocValuesReader {
 }
 
 impl BufferedDocValuesReader {
-    /// `getPerField(field)`, the doc-values type check, and
+    /// `getPerField(field)`, the check that it has a `FieldInfo` (a field whose
+    /// only document failed validation has none, and no doc values), the
+    /// doc-values type check, and
     /// `pf.docValuesWriter.getDocValues()` — which finishes the writer — for
     /// a field of kind `kind`.
     fn producer(
@@ -5641,16 +5661,6 @@ impl BufferedDocValuesReader {
             Arc<dyn crate::codecs::doc_values::DocValuesProducer>,
         )>,
     > {
-        if self.without_field_info.contains(field) {
-            // `pf.fieldInfo.getDocValuesType()` on a `PerField` without a
-            // `FieldInfo` throws `NullPointerException` with the JVM's
-            // message; the flush that asked fails, and `DocumentsWriterPerThread.flush` aborts on it.
-            return Err(LuceneError::null_pointer_with_message(
-                "Cannot invoke \"org.apache.lucene.index.FieldInfo.getDocValuesType()\" \
-                 because \"pf.fieldInfo\" is null"
-                    .to_string(),
-            ));
-        }
         let mut writers = self
             .writers
             .lock()

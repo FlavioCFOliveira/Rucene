@@ -176,9 +176,8 @@ use rucene::util::string_helper::StringHelper;
 use rucene::util::{ByteBlockPool, BytesRef, Version};
 
 /// Every file the consumer produces, so a corrupted copy is a complete
-/// segment. `.dvs` is written but never read by this format's producer, so it
-/// is copied along with the segment and never corrupted.
-const ALL_EXTENSIONS: [&str; 3] = ["dvd", "dvm", "dvs"];
+/// segment.
+const ALL_EXTENSIONS: [&str; 4] = ["dvd", "dvm", "dvs", "dvp"];
 
 fn codec() -> Arc<dyn Codec> {
     let _ = register_codec("Lucene104", Lucene104Codec::new());
@@ -1578,12 +1577,14 @@ fn a_truncated_data_file_is_survived_at_every_length() {
         let original = read_file(&directory, "_0.dvd");
         let meta = read_file(&directory, "_0.dvm");
         let skip = read_file(&directory, "_0.dvs");
+        let disi = read_file(&directory, "_0.dvp");
         let step = if original.len() > 1_024 { 17 } else { 1 };
         for length in (0..original.len()).step_by(step) {
             let corrupt: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
             write_file(&corrupt, "_0.dvd", &original[..length]);
             write_file(&corrupt, "_0.dvm", &meta);
             write_file(&corrupt, "_0.dvs", &skip);
+            write_file(&corrupt, "_0.dvp", &disi);
             let corrupt_info = segment_info(&corrupt, fixture.max_doc, id);
             visit_all(&corrupt, &corrupt_info, &fixture);
         }
@@ -1598,12 +1599,14 @@ fn a_truncated_metadata_file_is_survived_at_every_length() {
         let data = read_file(&directory, "_0.dvd");
         let original = read_file(&directory, "_0.dvm");
         let skip = read_file(&directory, "_0.dvs");
+        let disi = read_file(&directory, "_0.dvp");
         let step = if original.len() > 1_024 { 17 } else { 1 };
         for length in (0..original.len()).step_by(step) {
             let corrupt: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
             write_file(&corrupt, "_0.dvd", &data);
             write_file(&corrupt, "_0.dvm", &original[..length]);
             write_file(&corrupt, "_0.dvs", &skip);
+            write_file(&corrupt, "_0.dvp", &disi);
             let corrupt_info = segment_info(&corrupt, fixture.max_doc, id);
             visit_all(&corrupt, &corrupt_info, &fixture);
         }
@@ -1629,6 +1632,7 @@ fn hostile_metadata_that_passes_its_checksum_is_survived() {
         let original = read_file(&directory, "_0.dvm");
         let data = read_file(&directory, "_0.dvd");
         let skip = read_file(&directory, "_0.dvs");
+        let disi = read_file(&directory, "_0.dvp");
         let body = &original[..original.len() - footer_length];
 
         // The large shapes cost a walk over their whole documents-with-field
@@ -1652,6 +1656,7 @@ fn hostile_metadata_that_passes_its_checksum_is_survived() {
                     write_file(&corrupt, "_0.dvd", &data);
                     write_file(&corrupt, "_0.dvm", &signed);
                     write_file(&corrupt, "_0.dvs", &skip);
+                    write_file(&corrupt, "_0.dvp", &disi);
                     let corrupt_info = segment_info(&corrupt, fixture.max_doc, id);
                     // The only assertion is that this returns at all.
                     let decoded = visit_all(&corrupt, &corrupt_info, &fixture);
@@ -1688,6 +1693,7 @@ fn a_metadata_entry_naming_an_unknown_field_is_refused() {
     let original = read_file(&directory, "_0.dvm");
     let data = read_file(&directory, "_0.dvd");
     let skip = read_file(&directory, "_0.dvs");
+    let disi = read_file(&directory, "_0.dvp");
     let body = &original[..original.len() - 16];
     // The header ends where the first entry begins, and the first entry begins
     // with its four-byte field number. The index header is the codec header
@@ -1714,6 +1720,7 @@ fn a_metadata_entry_naming_an_unknown_field_is_refused() {
         write_file(&corrupt, "_0.dvd", &data);
         write_file(&corrupt, "_0.dvm", &signed);
         write_file(&corrupt, "_0.dvs", &skip);
+        write_file(&corrupt, "_0.dvp", &disi);
         let corrupt_info = segment_info(&corrupt, fixture.max_doc, id);
 
         let infos = fixture.field_infos();
@@ -1956,6 +1963,7 @@ fn a_value_count_off_disk_sizes_nothing() {
     let original = read_file(&directory, "_0.dvm");
     let data = read_file(&directory, "_0.dvd");
     let skip = read_file(&directory, "_0.dvs");
+    let disi = read_file(&directory, "_0.dvp");
     let body = &original[..original.len() - 16];
     let entries = shapes(&original);
     assert_eq!(entries.len(), 4);
@@ -1974,6 +1982,7 @@ fn a_value_count_off_disk_sizes_nothing() {
             write_file(&corrupt, "_0.dvd", &data);
             write_file(&corrupt, "_0.dvm", &signed);
             write_file(&corrupt, "_0.dvs", &skip);
+            write_file(&corrupt, "_0.dvp", &disi);
             let corrupt_info = segment_info(&corrupt, fixture.max_doc, id);
 
             let infos = fixture.field_infos();

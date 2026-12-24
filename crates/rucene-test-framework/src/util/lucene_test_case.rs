@@ -2963,6 +2963,11 @@ impl LuceneTestCase {
             Self::at_least_with(r, 200)
         };
         c.set_max_full_flush_merge_wait_millis(i64::from(wait));
+
+        // Randomize incremental (sparse) doc-values overlays; 0 keeps the
+        // classic full-column rewrite.
+        c.set_max_doc_values_overlays(TestUtil::next_int(r, 0, 4))
+            .expect(INVARIANT);
         c
     }
 

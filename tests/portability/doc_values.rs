@@ -4,7 +4,7 @@
 //! and through a Java harness that indexes the identical documents with
 //! Apache Lucene Core 10.5.0, then asserts three ways:
 //!
-//! 1. the `.dvd` and `.dvm` files the two sides write are **byte for byte
+//! 1. the `.dvd`, `.dvm`, `.dvs` and `.dvp` files the two sides write are **byte for byte
 //!    identical**;
 //! 2. Rucene reads Lucene's segment and decodes exactly what Lucene's own
 //!    reader decodes;
@@ -71,8 +71,8 @@ use rucene::store::{
 };
 use rucene::util::{BytesRef, NoOutputInfoStream, Version};
 
-/// The two files a doc-values segment is made of.
-const EXTENSIONS: [&str; 2] = ["dvd", "dvm"];
+/// The four files a doc-values segment is made of.
+const EXTENSIONS: [&str; 4] = ["dvd", "dvm", "dvs", "dvp"];
 
 static HARNESS_LOCK: Mutex<()> = Mutex::new(());
 
@@ -546,7 +546,7 @@ fn assert_doc_values_bytes_equal(java_dir: &Path, rust_dir: &Path, segment: &str
     assert_eq!(
         compared,
         EXTENSIONS.len(),
-        "[{case}] both doc-values files must be compared"
+        "[{case}] every doc-values file must be compared"
     );
 }
 

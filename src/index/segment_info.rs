@@ -757,6 +757,12 @@ struct CommitState {
     /// It only bites on a segment carrying doc-values update files.
     /// `Map<Integer, Set<String>> dvUpdatesFiles = new HashMap<>()`
     dv_updates_files: JavaIntHashMap<JavaHashSet>,
+    /// `Map<Integer, long[]> dvOverlays = new HashMap<>()`: the sparse
+    /// doc-values overlay of each field, field number to `{baseGen,
+    /// deltaGenNewestFirst...}`, where a `baseGen` of `-1` stands for the
+    /// core column. A field using the classic single-generation column has no
+    /// entry.
+    dv_overlays: JavaIntHashMap<Vec<i64>>,
     /// Field infos update files.
     field_infos_files: JavaHashSet,
     /// Cached total size in bytes, or -1.
@@ -814,6 +820,7 @@ impl SegmentCommitInfo {
                     doc_values_gen + 1
                 },
                 dv_updates_files: JavaIntHashMap::new(),
+                dv_overlays: JavaIntHashMap::new(),
                 field_infos_files: JavaHashSet::new(),
                 size_in_bytes: -1,
                 buffered_deletes_gen: -1,
@@ -829,8 +836,8 @@ impl SegmentCommitInfo {
 
     /// Java's `clone()` (`SegmentCommitInfo.java:380-401`): a new object over
     /// the same `SegmentInfo`, with the counts and generations copied, the
-    /// id kept, a deep copy of the doc-values update files and a copy of the
-    /// field-infos files.
+    /// id kept, a deep copy of the doc-values update files and overlays, and a
+    /// copy of the field-infos files.
     pub fn java_clone(&self) -> Self {
         let state = self.state();
         let mut dv_updates_files = JavaIntHashMap::new();
@@ -838,6 +845,12 @@ impl SegmentCommitInfo {
         // `entrySet()` order (`SegmentCommitInfo.java:394-397`).
         for (field_number, set) in state.dv_updates_files.iter() {
             dv_updates_files.insert(field_number, JavaHashSet::from_collection(set.clone()));
+        }
+        // likewise one `put` of a copied array per overlay
+        // (`SegmentCommitInfo.java:444-446`).
+        let mut dv_overlays = JavaIntHashMap::new();
+        for (field_number, packed) in state.dv_overlays.iter() {
+            dv_overlays.insert(field_number, packed.clone());
         }
         let copy = CommitState {
             id: state.id,
@@ -850,6 +863,7 @@ impl SegmentCommitInfo {
             doc_values_gen: state.doc_values_gen,
             next_write_doc_values_gen: state.next_write_doc_values_gen,
             dv_updates_files,
+            dv_overlays,
             field_infos_files: state.field_infos_files.clone(),
             // The new object's field initialisers: `sizeInBytes = -1` and
             // `bufferedDeletesGen = -1` (`SegmentCommitInfo.java:79,83`);
@@ -1086,6 +1100,60 @@ impl SegmentCommitInfo {
         for (field_number, renamed) in renamed_files {
             state.dv_updates_files.insert(field_number, renamed);
         }
+    }
+
+    /// Returns the incremental doc-values overlay of each field, as field
+    /// number to `{baseGen, deltaGenNewestFirst...}`, in Java's
+    /// `HashMap<Integer, long[]>` order. Empty when every doc-values field of
+    /// the segment uses the classic single-generation column.
+    ///
+    /// Equivalent to `SegmentCommitInfo.getDocValuesOverlays()`. Java returns
+    /// its unmodifiable view of the map; the port returns a snapshot of it, as
+    /// the map is shared by every holder.
+    pub fn get_doc_values_overlays(&self) -> JavaIntHashMap<Vec<i64>> {
+        self.state().dv_overlays.clone()
+    }
+
+    /// Returns the `{baseGen, deltaGenNewestFirst...}` overlay of a field, or
+    /// `None` when it has none.
+    ///
+    /// Equivalent to the package-private
+    /// `SegmentCommitInfo.getDocValuesOverlay(int)`; `pub` for the ported
+    /// tests.
+    pub fn get_doc_values_overlay(&self, field_number: i32) -> Option<Vec<i64>> {
+        self.state().dv_overlays.get(field_number).cloned()
+    }
+
+    /// Records the sparse doc-values overlay generations of a field, newest
+    /// delta first, over `base_gen`; an empty `delta_gens_newest_first` clears
+    /// the entry.
+    ///
+    /// Equivalent to the package-private
+    /// `SegmentCommitInfo.setDocValuesOverlay(int, long, long[])`; `pub` for
+    /// the ported tests.
+    pub fn set_doc_values_overlay(
+        &self,
+        field_number: i32,
+        base_gen: i64,
+        delta_gens_newest_first: &[i64],
+    ) {
+        let mut state = self.state();
+        if delta_gens_newest_first.is_empty() {
+            state.dv_overlays.remove(field_number);
+            return;
+        }
+        let mut packed = Vec::with_capacity(delta_gens_newest_first.len() + 1);
+        packed.push(base_gen);
+        packed.extend_from_slice(delta_gens_newest_first);
+        state.dv_overlays.insert(field_number, packed);
+    }
+
+    /// Returns whether any field of this commit carries a sparse doc-values
+    /// overlay.
+    ///
+    /// Equivalent to `SegmentCommitInfo.hasDocValuesOverlays()`.
+    pub fn has_doc_values_overlays(&self) -> bool {
+        !self.state().dv_overlays.is_empty()
     }
 
     /// Returns the field infos update files.

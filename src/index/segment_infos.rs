@@ -4,7 +4,17 @@
 //!
 //! This module tracks the active set of segments in an index, assigns
 //! generation numbers to the `segments_N` commit file, and serializes the
-//! commit metadata in the exact byte format used by Apache Lucene Core 10.5.0.
+//! commit metadata in the exact byte format used by Apache Lucene Core 10.6.1.
+//!
+//! `segments_N` holds: Header, LuceneVersion, Version, NameCounter, SegCount,
+//! MinSegmentLuceneVersion, `<SegName, SegID, SegCodec, DelGen, DeletionCount,
+//! FieldInfosGen, DocValuesGen, UpdatesFiles, DocValuesOverlays>` per segment,
+//! CommitUserData, Footer. DocValuesOverlays, present since format version 11
+//! ([`VERSION_10_6`]), records for each field with incremental (sparse)
+//! doc-values updates the base generation and the delta generations, newest
+//! first, laid over it at read time: a big-endian `int` OverlayCount, then
+//! `<int FieldNumber, long BaseGen, int DeltaCount, long DeltaGen ×
+//! DeltaCount>` per overlay. It is a zero count for a segment without overlays.
 
 #![deny(unsafe_code)]
 
@@ -39,10 +49,16 @@ pub const VERSION_74: i32 = 9;
 /// Equivalent to `SegmentInfos.VERSION_86`.
 pub const VERSION_86: i32 = 10;
 
+/// Format version that records per-field incremental doc-values overlay
+/// generations.
+///
+/// Equivalent to `SegmentInfos.VERSION_10_6`.
+pub const VERSION_10_6: i32 = 11;
+
 /// Format version written by this implementation.
 ///
 /// Equivalent to `SegmentInfos.VERSION_CURRENT`.
-pub const VERSION_CURRENT: i32 = VERSION_86;
+pub const VERSION_CURRENT: i32 = VERSION_10_6;
 
 /// Name of the legacy generation reference file used before Lucene 4.0.
 ///
@@ -678,8 +694,11 @@ impl SegmentInfos {
         )
     }
 
-    /// Reads the named commit file, enforcing a minimum supported major
-    /// version.
+    /// Reads the named commit file, as long as the minimum version
+    /// ([`SegmentInfo::min_version`](crate::index::SegmentInfo::min_version))
+    /// of each segment in the commit is not older than
+    /// `min_supported_major_version`; an older one is refused with
+    /// `IndexFormatTooOld`.
     ///
     /// Equivalent to `SegmentInfos.readCommit(Directory, String, int)`.
     pub fn read_commit_with_min_version(
@@ -839,12 +858,32 @@ impl SegmentInfos {
             input.read_bytes(Some(&mut segment_id), 0, ID_LENGTH)?;
             let codec = Self::read_codec(input)?;
 
-            let mut info = codec.segment_info_format().read(
+            let mut info = match codec.segment_info_format().read(
                 Arc::clone(&directory),
                 &seg_name,
                 &segment_id,
                 &*crate::store::READONCE_IO_CONTEXT,
-            )?;
+            ) {
+                Ok(info) => info,
+                // The `.si` is missing, truncated or failed its checksum.
+                // Anything else, e.g. a transient I/O failure, is no evidence
+                // of corruption and propagates as it is.
+                Err(error)
+                    if matches!(error.kind, LuceneErrorKind::CorruptIndex { .. })
+                        || error.is_eof_or_missing_file() =>
+                {
+                    return Err(LuceneError::corrupt_segment_info(
+                        &seg_name,
+                        format!(
+                            "segment info file: {seg_name}.si cannot be read - it may be \
+                             missing or corrupt"
+                        ),
+                        input.resource_description(),
+                        error,
+                    ));
+                }
+                Err(error) => return Err(error),
+            };
             info.set_codec(Some(codec))?;
 
             let max_doc = info.max_doc()?;
@@ -930,6 +969,26 @@ impl SegmentInfos {
                     .map(|(field_number, files)| (field_number, files.clone()))
                     .collect::<Vec<_>>(),
             );
+            if format >= VERSION_10_6 {
+                let num_overlay_fields = codec_util::read_be_int(input)?;
+                for _ in 0..num_overlay_fields {
+                    let field_number = codec_util::read_be_int(input)?;
+                    let base_gen = codec_util::read_be_long(input)?;
+                    let num_deltas = codec_util::read_be_int(input)?;
+                    if num_deltas < 0 {
+                        // `new long[numDeltas]`.
+                        return Err(LuceneError::unchecked(
+                            "java.lang.NegativeArraySizeException",
+                            num_deltas.to_string(),
+                        ));
+                    }
+                    let mut delta_gens = Vec::new();
+                    for _ in 0..num_deltas {
+                        delta_gens.push(codec_util::read_be_long(input)?);
+                    }
+                    si_per_commit.set_doc_values_overlay(field_number, base_gen, &delta_gens);
+                }
+            }
 
             infos.add(si_per_commit)?;
 
@@ -1375,6 +1434,19 @@ impl SegmentInfos {
             for (field_number, files) in dv_updates_files.iter() {
                 codec_util::write_be_int(out, field_number)?;
                 out.write_set_of_strings(files)?;
+            }
+            // Doc-values overlays, part of the format since `VERSION_10_6`,
+            // which `VERSION_CURRENT` always is: field number to `{baseGen,
+            // deltaGenNewestFirst...}`.
+            let overlays = si_per_commit.get_doc_values_overlays();
+            codec_util::write_be_int(out, overlays.len() as i32)?;
+            for (field_number, packed) in overlays.iter() {
+                codec_util::write_be_int(out, field_number)?;
+                codec_util::write_be_long(out, packed[0])?;
+                codec_util::write_be_int(out, packed.len() as i32 - 1)?;
+                for delta_gen in &packed[1..] {
+                    codec_util::write_be_long(out, *delta_gen)?;
+                }
             }
         }
 

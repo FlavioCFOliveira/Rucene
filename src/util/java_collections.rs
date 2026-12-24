@@ -986,6 +986,20 @@ impl<V> JavaIntHashMap<V> {
         None
     }
 
+    /// `HashMap.remove(Object)`: the bucket keeps the order of the entries
+    /// left in it, and the table keeps its size.
+    pub fn remove(&mut self, key: i32) -> Option<V> {
+        if self.table.is_empty() {
+            return None;
+        }
+        let n = self.table.len();
+        let bucket = &mut self.table[index_for(spread_int(key), n)];
+        let position = bucket.iter().position(|(k, _)| *k == key)?;
+        let (_, value) = bucket.remove(position);
+        self.size -= 1;
+        Some(value)
+    }
+
     /// `HashMap.clear()`, which keeps the table it has.
     pub fn clear(&mut self) {
         for bucket in self.table.iter_mut() {

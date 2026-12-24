@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use crate::codecs::compound::CompoundDirectory;
 use crate::codecs::doc_values::{
-    BinaryDocValues, DocValuesProducer, NumericDocValues, SortedDocValues, SortedNumericDocValues,
-    SortedSetDocValues,
+    non_null, BinaryDocValues, DocValuesProducer, NumericDocValues, SortedDocValues,
+    SortedNumericDocValues, SortedSetDocValues,
 };
 use crate::codecs::knn_vectors::KnnVectorsReader;
 use crate::codecs::norms::NormsProducer;
@@ -34,6 +34,9 @@ use crate::index::index_reader::{
     EnsureOpen, IndexReaderCore, StoredFields,
 };
 use crate::index::leaf_reader::{LeafMetaData, LeafReader, TermVectors};
+use crate::index::overlay_binary_doc_values::OverlayBinaryDocValues;
+use crate::index::overlay_numeric_doc_values::OverlayNumericDocValues;
+use crate::index::overlay_sorted_numeric_doc_values::OverlaySortedNumericDocValues;
 use crate::index::{
     BinaryDocValues as IndexBinaryDocValues, ByteVectorValues,
     DocValuesSkipper as IndexDocValuesSkipper, DocValuesType, FieldInfo, FieldInfos,
@@ -709,7 +712,8 @@ impl DocValuesProducer for SharedDocValuesProducer {
 // SegmentDocValuesProducer
 // -----------------------------------------------------------------------------
 
-/// Composite doc-values producer used when a segment has doc-values updates.
+/// Encapsulates multiple producers when there are doc-values updates as one
+/// producer.
 ///
 /// Equivalent to `org.apache.lucene.index.SegmentDocValuesProducer`.
 #[derive(Debug, Clone)]
@@ -718,13 +722,103 @@ pub struct SegmentDocValuesProducer {
     // producers that reference it.
     #[allow(dead_code)]
     seg_doc_values: Arc<SegmentDocValues>,
-    dv_producers_by_field: HashMap<i32, Arc<dyn DocValuesProducer>>,
+    /// One entry per field: the producers for that field, newest generation
+    /// first, authoritative base last.
+    dv_producers_by_field: HashMap<i32, Arc<[Arc<dyn DocValuesProducer>]>>,
+    /// Every distinct producer, once each. Java's set is an
+    /// `IdentityHashMap`'s, whose order no caller can rely on; this one keeps
+    /// the order they were opened in.
+    dv_producers: Vec<Arc<dyn DocValuesProducer>>,
     dv_gens: Vec<i64>,
 }
 
+/// The constructor state of [`SegmentDocValuesProducer`]: the fields its
+/// private `getProducer(long, FieldInfos)` and `openOverlay(FieldInfo, long[])`
+/// read and fill.
+struct ProducerOpener<'a> {
+    si: &'a SegmentCommitInfo,
+    dir: &'a dyn Directory,
+    core_infos: &'a FieldInfos,
+    seg_doc_values: &'a Arc<SegmentDocValues>,
+    /// The producers opened for this reader, keyed by generation, so each
+    /// generation is opened (and ref-counted) once.
+    opened_by_gen: HashMap<i64, Arc<dyn DocValuesProducer>>,
+    dv_producers: Vec<Arc<dyn DocValuesProducer>>,
+    dv_gens: Vec<i64>,
+}
+
+impl ProducerOpener<'_> {
+    /// Opens the producer for one generation, opening (and ref-counting) each
+    /// generation at most once per reader.
+    ///
+    /// Equivalent to the private `getProducer(long, FieldInfos)`.
+    fn get_producer(&mut self, gen: i64, infos: &FieldInfos) -> Result<Arc<dyn DocValuesProducer>> {
+        if let Some(producer) = self.opened_by_gen.get(&gen) {
+            return Ok(Arc::clone(producer));
+        }
+        let producer = self
+            .seg_doc_values
+            .get_doc_values_producer(gen, self.si, self.dir, infos)?;
+        self.opened_by_gen.insert(gen, Arc::clone(&producer));
+        self.dv_gens.push(gen);
+        self.dv_producers.push(Arc::clone(&producer));
+        Ok(producer)
+    }
+
+    /// [`get_producer`](Self::get_producer) for a generation that holds one
+    /// field: the producer sees only the one field info it wrote.
+    fn get_field_producer(
+        &mut self,
+        gen: i64,
+        fi: FieldInfo,
+    ) -> Result<Arc<dyn DocValuesProducer>> {
+        self.get_producer(gen, &FieldInfos::new(vec![fi])?)
+    }
+
+    /// Builds the ordered producer stack (newest delta first, base last) for an
+    /// overlay field from its `{baseGen, deltaGenNewestFirst...}` generations
+    /// (see [`SegmentCommitInfo::get_doc_values_overlay`]).
+    ///
+    /// Equivalent to the private `openOverlay(FieldInfo, long[])`.
+    fn open_overlay(
+        &mut self,
+        fi: &FieldInfo,
+        overlay: &[i64],
+    ) -> Result<Arc<[Arc<dyn DocValuesProducer>]>> {
+        let core_infos = self.core_infos;
+        let base_gen = overlay[0];
+        let mut producers = Vec::with_capacity(overlay.len());
+        for &gen in &overlay[1..] {
+            producers
+                .push(self.get_field_producer(gen, SegmentDocValuesProducer::with_gen(fi, gen)?)?);
+        }
+        if base_gen == -1 {
+            // A field that only updates created has no core column.
+            if core_infos.field_info(&fi.name).is_some() {
+                producers.push(self.get_producer(-1, core_infos)?);
+            }
+        } else {
+            producers.push(
+                self.get_field_producer(
+                    base_gen,
+                    SegmentDocValuesProducer::with_gen(fi, base_gen)?,
+                )?,
+            );
+        }
+        Ok(producers.into())
+    }
+}
+
 impl SegmentDocValuesProducer {
-    /// Creates a composite producer that merges the base doc-values producer
-    /// with per-generation producers for updated fields.
+    /// Creates a new producer that handles updated doc-values fields.
+    ///
+    /// `core_infos` are the field infos of the segment, `all_infos` all of them
+    /// including the updated ones, and `seg_doc_values` the producer map.
+    ///
+    /// # Errors
+    ///
+    /// Propagates whatever opening a generation raises, once the generations
+    /// opened before it are released.
     pub fn new(
         si: &SegmentCommitInfo,
         dir: &dyn Directory,
@@ -733,127 +827,173 @@ impl SegmentDocValuesProducer {
         seg_doc_values: &Arc<SegmentDocValues>,
     ) -> Result<Self> {
         let mut dv_producers_by_field = HashMap::new();
-        let mut dv_gens: Vec<i64> = Vec::new();
-        let mut base_producer: Option<Arc<dyn DocValuesProducer>> = None;
+        let mut opener = ProducerOpener {
+            si,
+            dir,
+            core_infos,
+            seg_doc_values,
+            opened_by_gen: HashMap::new(),
+            dv_producers: Vec::new(),
+            dv_gens: Vec::new(),
+        };
 
-        let result: Result<Self> = (|| {
+        let result: Result<()> = (|| {
             for fi in all_infos.iter() {
                 if fi.doc_values_type == DocValuesType::NONE {
                     continue;
                 }
-
-                if fi.doc_values_gen == -1 {
-                    if base_producer.is_none() {
-                        let producer =
-                            seg_doc_values.get_doc_values_producer(-1, si, dir, core_infos)?;
-                        dv_gens.push(-1);
-                        base_producer = Some(producer);
-                    }
-                    dv_producers_by_field
-                        .insert(fi.number, Arc::clone(base_producer.as_ref().unwrap()));
-                } else {
-                    debug_assert!(!dv_gens.contains(&fi.doc_values_gen));
-                    let field_infos = FieldInfos::new(vec![fi.clone()])?;
-                    let producer = seg_doc_values.get_doc_values_producer(
-                        fi.doc_values_gen,
-                        si,
-                        dir,
-                        &field_infos,
-                    )?;
-                    dv_gens.push(fi.doc_values_gen);
-                    dv_producers_by_field.insert(fi.number, producer);
-                }
+                let producers: Arc<[Arc<dyn DocValuesProducer>]> =
+                    if let Some(overlay) = si.get_doc_values_overlay(fi.number) {
+                        // incremental update: overlay the sparse delta generations over the base
+                        opener.open_overlay(fi, &overlay)?
+                    } else if fi.doc_values_gen == -1 {
+                        // the base producer gets the original fieldinfos it wrote (shared across
+                        // all base fields)
+                        Arc::new([opener.get_producer(-1, core_infos)?])
+                    } else {
+                        // otherwise, producer sees only the one fieldinfo it wrote
+                        Arc::new([opener.get_field_producer(fi.doc_values_gen, fi.clone())?])
+                    };
+                dv_producers_by_field.insert(fi.number, producers);
             }
-
-            Ok(Self {
-                seg_doc_values: Arc::clone(seg_doc_values),
-                dv_producers_by_field,
-                dv_gens: dv_gens.clone(),
-            })
+            Ok(())
         })();
 
-        if result.is_err() {
+        if let Err(mut error) = result {
             // Mirror Java's try/catch: if opening any per-generation producer
             // fails, decrement reference counts for the producers we already
             // opened so that they are closed and removed from the cache.
-            let _ = seg_doc_values.dec_ref(&dv_gens);
+            if let Err(suppressed) = seg_doc_values.dec_ref(&opener.dv_gens) {
+                error.add_suppressed(suppressed);
+            }
+            return Err(error);
         }
-        result
+        Ok(Self {
+            seg_doc_values: Arc::clone(seg_doc_values),
+            dv_producers_by_field,
+            dv_producers: opener.dv_producers,
+            dv_gens: opener.dv_gens,
+        })
+    }
+
+    /// A copy of `fi` with its doc-values generation set to `gen`, so the codec
+    /// reads the right generation's files.
+    ///
+    /// Equivalent to the package-private static `withGen(FieldInfo, long)`.
+    ///
+    /// # Errors
+    ///
+    /// As [`FieldInfo::new_full`].
+    pub(crate) fn with_gen(fi: &FieldInfo, gen: i64) -> Result<FieldInfo> {
+        // The constructor copies the attributes (`new HashMap<>(fi.attributes())`)
+        // and checks the consistency of the new generation.
+        FieldInfo::new_full(
+            fi.name.clone(),
+            fi.number,
+            fi.has_term_vectors(),
+            fi.omits_norms(),
+            fi.has_payloads(),
+            fi.index_options,
+            fi.doc_values_type,
+            fi.doc_values_skip_index_type,
+            gen,
+            fi.attributes(),
+            fi.point_dimension_count,
+            fi.point_index_dimension_count,
+            fi.point_num_bytes,
+            fi.vector_dimension,
+            fi.vector_encoding,
+            fi.vector_similarity_function,
+            fi.soft_deletes_field,
+            fi.is_parent_field,
+        )
     }
 
     /// Returns the doc-values generations used by this producer.
     pub fn dv_gens(&self) -> &[i64] {
         &self.dv_gens
     }
+
+    /// The producers of `field`, newest generation first and base last.
+    fn producers(&self, field: &FieldInfo) -> Result<&[Arc<dyn DocValuesProducer>]> {
+        let producers = self.dv_producers_by_field.get(&field.number);
+        debug_assert!(producers.is_some());
+        Ok(producers.ok_or_else(LuceneError::null_pointer)?)
+    }
+
+    /// The one producer of a field whose values are never overlaid.
+    ///
+    /// Sorted and sorted-set values and skippers are never overlaid: only
+    /// numeric, binary, and sorted-numeric values can be updated in place, so
+    /// these always have a single producer.
+    ///
+    /// Equivalent to the private `single(FieldInfo)`.
+    fn single(&self, field: &FieldInfo) -> Result<&Arc<dyn DocValuesProducer>> {
+        let producers = self.dv_producers_by_field.get(&field.number);
+        debug_assert!(
+            producers.is_some_and(|producers| producers.len() == 1),
+            "field is not a single-generation field: {}",
+            field.name
+        );
+        // `producers[0]`: every array holds at least one producer.
+        producers
+            .and_then(|producers| producers.first())
+            .ok_or_else(LuceneError::null_pointer)
+    }
 }
 
 impl DocValuesProducer for SegmentDocValuesProducer {
     fn get_numeric(&self, field: &FieldInfo) -> Result<Option<Box<dyn NumericDocValues>>> {
-        {
-            debug_assert!(self.dv_producers_by_field.contains_key(&field.number));
-            self.dv_producers_by_field
-                .get(&field.number)
-                .ok_or_else(LuceneError::null_pointer)?
-                .get_numeric(field)
+        let producers = self.producers(field)?;
+        if let [producer] = producers {
+            return producer.get_numeric(field);
         }
+        let mut layers = Vec::with_capacity(producers.len());
+        for producer in producers {
+            layers.push(non_null(producer.get_numeric(field)?, field)?);
+        }
+        Ok(Some(Box::new(OverlayNumericDocValues::new(layers))))
     }
 
     fn get_binary(&self, field: &FieldInfo) -> Result<Option<Box<dyn BinaryDocValues>>> {
-        {
-            debug_assert!(self.dv_producers_by_field.contains_key(&field.number));
-            self.dv_producers_by_field
-                .get(&field.number)
-                .ok_or_else(LuceneError::null_pointer)?
-                .get_binary(field)
+        let producers = self.producers(field)?;
+        if let [producer] = producers {
+            return producer.get_binary(field);
         }
+        let mut layers = Vec::with_capacity(producers.len());
+        for producer in producers {
+            layers.push(non_null(producer.get_binary(field)?, field)?);
+        }
+        Ok(Some(Box::new(OverlayBinaryDocValues::new(layers))))
     }
 
     fn get_sorted(&self, field: &FieldInfo) -> Result<Option<Box<dyn SortedDocValues>>> {
-        {
-            debug_assert!(self.dv_producers_by_field.contains_key(&field.number));
-            self.dv_producers_by_field
-                .get(&field.number)
-                .ok_or_else(LuceneError::null_pointer)?
-                .get_sorted(field)
-        }
+        self.single(field)?.get_sorted(field)
     }
 
     fn get_sorted_numeric(
         &self,
         field: &FieldInfo,
     ) -> Result<Option<Box<dyn SortedNumericDocValues>>> {
-        {
-            debug_assert!(self.dv_producers_by_field.contains_key(&field.number));
-            self.dv_producers_by_field
-                .get(&field.number)
-                .ok_or_else(LuceneError::null_pointer)?
-                .get_sorted_numeric(field)
+        let producers = self.producers(field)?;
+        if let [producer] = producers {
+            return producer.get_sorted_numeric(field);
         }
+        OverlaySortedNumericDocValues::from(field, producers).map(Some)
     }
 
     fn get_sorted_set(&self, field: &FieldInfo) -> Result<Option<Box<dyn SortedSetDocValues>>> {
-        {
-            debug_assert!(self.dv_producers_by_field.contains_key(&field.number));
-            self.dv_producers_by_field
-                .get(&field.number)
-                .ok_or_else(LuceneError::null_pointer)?
-                .get_sorted_set(field)
-        }
+        self.single(field)?.get_sorted_set(field)
     }
 
-    /// Equivalent to `SegmentDocValuesProducer.getSkipper(FieldInfo)`
-    /// (`index/SegmentDocValuesProducer.java:126-131`): the answer of the
-    /// producer serving the field, `None` included.
+    /// Equivalent to `SegmentDocValuesProducer.getSkipper(FieldInfo)`: the
+    /// answer of the producer serving the field, `None` included.
     fn get_skipper(&self, field: &FieldInfo) -> Result<Option<Box<dyn DocValuesSkipper>>> {
-        debug_assert!(self.dv_producers_by_field.contains_key(&field.number));
-        self.dv_producers_by_field
-            .get(&field.number)
-            .ok_or_else(LuceneError::null_pointer)?
-            .get_skipper(field)
+        self.single(field)?.get_skipper(field)
     }
 
     fn check_integrity(&self) -> Result<()> {
-        for producer in self.dv_producers_by_field.values() {
+        for producer in &self.dv_producers {
             producer.check_integrity()?;
         }
         Ok(())

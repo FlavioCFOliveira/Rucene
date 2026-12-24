@@ -1491,23 +1491,25 @@ impl FrozenBufferedUpdates {
                         // field whose buffered updates carry one value gets the
                         // single-value specialisation.
                         let updates = if is_numeric && value.has_single_value() {
-                            DocValuesFieldUpdates::new_single_value_numeric(
+                            DocValuesFieldUpdates::new_single_value_numeric_of_type(
                                 del_gen,
                                 update_field.clone(),
+                                value.get_type(),
                                 max_doc,
                                 value.get_numeric_value(0),
                             )
                         } else if is_numeric {
                             // `new NumericDocValuesFieldUpdates(delGen,
-                            // updateField, value.getMinNumeric(),
+                            // updateField, dvType, value.getMinNumeric(),
                             // value.getMaxNumeric(), maxDoc)`; both getters
                             // answer 0 for a buffer that holds only resets
                             // (`FieldUpdatesBuffer.java:108-122`).
                             let min_value = value.get_min_numeric();
                             let max_value = value.get_max_numeric();
-                            DocValuesFieldUpdates::new_numeric_with_range(
+                            DocValuesFieldUpdates::new_numeric_with_range_of_type(
                                 del_gen,
                                 update_field.clone(),
+                                value.get_type(),
                                 min_value,
                                 max_value,
                                 max_doc,
@@ -2195,7 +2197,9 @@ impl DeleteNode {
             DeleteItem::DocValuesUpdates(dv_updates) => {
                 for update in dv_updates {
                     match update.doc_values_type {
-                        DocValuesType::NUMERIC => {
+                        // A sorted-numeric update carries a single value, so it
+                        // shares the numeric update object and buffer.
+                        DocValuesType::NUMERIC | DocValuesType::SORTED_NUMERIC => {
                             updates.add_numeric_update(update, doc_id_upto)?;
                         }
                         DocValuesType::BINARY => {

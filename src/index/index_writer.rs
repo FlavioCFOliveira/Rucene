@@ -18,13 +18,14 @@ use crate::index::codec_reader::CodecReader;
 use crate::index::directory_reader::{
     DirectoryReader, IndexWriter as IndexWriterTrait, StandardDirectoryReader,
 };
+use crate::index::doc_values::DocValuesIterator;
 use crate::index::doc_values_field_updates::DocValuesFieldUpdates;
 use crate::index::doc_values_update::{DocValuesUpdate, DocValuesUpdateValue};
 use crate::internal::hppc::LongObjectHashMap;
 use crate::util::java_collections::{JavaHashMap, JavaHashSet, JavaStringMap};
 
 use crate::index::documents_writer::{DeleteNode, DocumentsWriter, FlushNotifications, MAX_DOCS};
-use crate::index::field_infos::FieldNumbers;
+use crate::index::field_infos::{FieldInfo, FieldNumbers};
 use crate::index::index_commit::{IndexCommit, TwoPhaseCommit};
 use crate::index::index_file_deleter::{IndexFileDeleter, WRITE_LOCK_NAME};
 use crate::index::index_reader::IndexReader;
@@ -43,7 +44,7 @@ use crate::index::{
     DocValuesType, DocumentsIterable, DocumentsIterableRef, IndexFileName, IndexableFieldIterable,
     IndexableFieldType, SingleDocument, Term,
 };
-use crate::search::Sort;
+use crate::search::{DocIdSetIterator, Sort, NO_MORE_DOCS};
 use crate::store::{
     BufferedChecksumIndexInput, Directory, IOContext, IndexInput, IndexOutput, Lock,
     LockValidatingDirectoryWrapper, DEFAULT_IO_CONTEXT,
@@ -1233,6 +1234,7 @@ impl IndexWriter {
             Arc::clone(info_stream),
             config.soft_deletes_field(),
             reader.as_deref(),
+            Arc::clone(&config),
         )?);
         // `IndexWriter.java:1163-1165`.
         reader_pool.enable_reader_pooling(config.reader_pooling());
@@ -2429,8 +2431,9 @@ impl IndexWriter {
     ///
     /// # Errors
     ///
-    /// Returns [`LuceneErrorKind::IllegalArgument`] when the field does not exist or
-    /// is not a binary doc-values-only field.
+    /// Returns [`LuceneErrorKind::IllegalArgument`] when the field takes part in
+    /// the index sort, does not exist, or is not a binary doc-values-only
+    /// field.
     pub fn update_binary_doc_value(
         &self,
         term: Term,
@@ -2438,6 +2441,10 @@ impl IndexWriter {
         value: crate::util::BytesRef,
     ) -> Result<i64> {
         self.ensure_open()?;
+        // Checked before the doc-values-type check below: an index sort field is
+        // never binary, so this would otherwise surface as a less clear
+        // doc-values-type mismatch.
+        self.reject_index_sort_field(field)?;
         self.global_field_numbers.verify_or_create_dv_only_field(
             field,
             DocValuesType::BINARY,
@@ -2450,6 +2457,50 @@ impl IndexWriter {
             .and_then(|seq_no| self.maybe_process_events(seq_no));
         // `catch (Error tragedy)` (`IndexWriter.java:2013-2020`).
         self.catch_error_as_tragedy(outcome, "updateBinaryDocValue")
+    }
+
+    /// Sets the sorted-numeric doc-values of `field` to the single value
+    /// `value` on every document `term` matches.
+    ///
+    /// The update replaces all the values a matched document had. The field
+    /// itself may be single- or multi-valued; documents `term` does not match
+    /// keep their existing, possibly multiple, values.
+    ///
+    /// Equivalent to `IndexWriter.updateSortedNumericDocValue(Term, String,
+    /// long)`. The field must already exist and must be doc-values only.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::IllegalArgument`] when the field takes part in
+    /// the index sort, does not exist, or is not a sorted-numeric
+    /// doc-values-only field.
+    pub fn update_sorted_numeric_doc_value(
+        &self,
+        term: Term,
+        field: &str,
+        value: i64,
+    ) -> Result<i64> {
+        self.ensure_open()?;
+        // Checked before the doc-values-type check below, so that an index sort
+        // field surfaces this clear message.
+        self.reject_index_sort_field(field)?;
+        self.global_field_numbers.verify_or_create_dv_only_field(
+            field,
+            DocValuesType::SORTED_NUMERIC,
+            true,
+        )?;
+        let update = DocValuesUpdate::numeric_of_type(
+            DocValuesType::SORTED_NUMERIC,
+            term,
+            field,
+            Some(value),
+        );
+        let outcome = self
+            .documents_writer
+            .update_doc_values(vec![update])
+            .and_then(|seq_no| self.maybe_process_events(seq_no));
+        // `catch (Error tragedy)`.
+        self.catch_error_as_tragedy(outcome, "updateSortedNumericDocValue")
     }
 
     /// Applies `updates` to every document `term` matches, atomically.
@@ -2476,7 +2527,7 @@ impl IndexWriter {
     ///
     /// Equivalent to `IndexWriter.buildDocValuesUpdate(Term, Field[])`, including
     /// its registration of a field that does not exist yet and its rejection of
-    /// anything but `NUMERIC` and `BINARY`.
+    /// anything but `NUMERIC`, `BINARY` and `SORTED_NUMERIC`.
     fn build_doc_values_update(
         &self,
         term: &Term,
@@ -2501,20 +2552,11 @@ impl IndexWriter {
             self.reject_index_sort_field(field.name())?;
 
             let update = match dv_type {
-                DocValuesType::NUMERIC => {
+                DocValuesType::NUMERIC | DocValuesType::SORTED_NUMERIC => {
                     // `Long value = (Long) f.numericValue()`
                     // (`IndexWriter.java:2070`).
                     let value = field.numeric_value().map(numeric_as_long).transpose()?;
-                    DocValuesUpdate::new(
-                        DocValuesType::NUMERIC,
-                        term.clone(),
-                        field.name(),
-                        i32::MAX,
-                        match value {
-                            Some(value) => DocValuesUpdateValue::Numeric(value),
-                            None => DocValuesUpdateValue::None,
-                        },
-                    )
+                    DocValuesUpdate::numeric_of_type(dv_type, term.clone(), field.name(), value)
                 }
                 DocValuesType::BINARY => DocValuesUpdate::new(
                     DocValuesType::BINARY,
@@ -2528,7 +2570,8 @@ impl IndexWriter {
                 ),
                 other => {
                     return Err(LuceneError::illegal_argument(format!(
-                        "can only update NUMERIC or BINARY fields: field={}, type={other:?}",
+                        "can only update NUMERIC, BINARY or SORTED_NUMERIC fields: field={}, \
+                         type={other:?}",
                         field.name()
                     )));
                 }
@@ -2541,7 +2584,8 @@ impl IndexWriter {
     /// Rejects an update to a field the index is sorted on.
     ///
     /// Equivalent to the `config.getIndexSortFields().contains(...)` guard Java
-    /// repeats in `updateNumericDocValue` and `buildDocValuesUpdate`: rewriting
+    /// repeats in `updateNumericDocValue`, `updateBinaryDocValue`,
+    /// `updateSortedNumericDocValue` and `buildDocValuesUpdate`: rewriting
     /// such a field would invalidate the order the segments are stored in.
     fn reject_index_sort_field(&self, field: &str) -> Result<()> {
         if self.config.index_sort_fields().contains(field) {
@@ -5558,14 +5602,6 @@ impl IndexWriter {
             return Ok(None);
         };
         let num_deletes_before = merged_deletes_and_updates.get_del_count();
-        // field -> delGen -> dv field updates. Java's `HashMap` of HPPC
-        // `LongObjectHashMap`s (`IndexWriter.java:4484`): the order they are
-        // walked in below is the order the carried-over updates reach the
-        // merged segment's pooled entry, so the same structures are used.
-        let mut mapped_dv_updates: JavaHashMap<LongObjectHashMap<DocValuesFieldUpdates>> =
-            JavaHashMap::new();
-        let mut any_dv_updates = false;
-
         let merge_readers = merge.get_merge_reader();
         debug_assert_eq!(source_segments.len(), doc_maps.len());
         for (i, info) in source_segments.iter().enumerate() {
@@ -5592,86 +5628,31 @@ impl IndexWriter {
                 current_hard_live_docs.as_deref(),
                 seg_doc_map,
             )?;
-
-            // Now carry over all the doc-values updates that were resolved while
-            // we were merging, remapping the doc IDs onto the merged numbering.
-            // Only packets that finished resolving are carried over: one still
-            // running will notice that our merge completed and re-resolve
-            // against the newly merged segment.
-            let merging_dv_updates = rld.get_merging_dv_updates();
-            for (field, updates) in merging_dv_updates {
-                let mapped_field =
-                    mapped_dv_updates.compute_if_absent(&field, LongObjectHashMap::new);
-                for update in updates {
-                    if self.buffered_updates_stream.still_running(update.del_gen) {
-                        continue;
-                    }
-                    debug_assert_eq!(field, update.field);
-                    if !mapped_field.contains_key(update.del_gen) {
-                        mapped_field.put(
-                            update.del_gen,
-                            DocValuesFieldUpdates::new(
-                                merged_info.info.max_doc().unwrap_or(0),
-                                update.del_gen,
-                                update.field.clone(),
-                                update.dv_type,
-                            ),
-                        );
-                    }
-                    let mapped_updates = mapped_field
-                        .get_mut(update.del_gen)
-                        .expect("INVARIANT: the generation was just put");
-                    debug_assert!(
-                        matches!(
-                            update.dv_type,
-                            crate::index::DocValuesType::NUMERIC
-                                | crate::index::DocValuesType::BINARY
-                        ),
-                        "unsupported doc-values update type: {:?}",
-                        update.dv_type
-                    );
-                    let mut it = update.iterator();
-                    loop {
-                        let doc = crate::search::DocIdSetIterator::next_doc(&mut it)?;
-                        if doc == crate::search::NO_MORE_DOCS {
-                            break;
-                        }
-                        let mapped_doc = seg_doc_map(doc);
-                        if mapped_doc != -1 {
-                            if it.has_value() {
-                                // Not deleted.
-                                match update.dv_type {
-                                    crate::index::DocValuesType::BINARY => {
-                                        mapped_updates
-                                            .add_binary(mapped_doc, &it.binary_value())?;
-                                    }
-                                    _ => {
-                                        mapped_updates.add_long(mapped_doc, it.long_value())?;
-                                    }
-                                }
-                            } else {
-                                mapped_updates.reset(mapped_doc)?;
-                            }
-                            any_dv_updates = true;
-                        }
-                    }
-                }
-            }
         }
 
-        if any_dv_updates {
-            // Persist the merged doc-values updates onto the merged segment's
-            // pooled entry.
-            for (_field, mut per_gen) in mapped_dv_updates {
-                // `d.values()` walks the HPPC map in its own iteration order.
-                let gens: Vec<i64> = per_gen.iter().map(|cursor| cursor.key).collect();
-                for gen in gens {
-                    let mut updates = per_gen
-                        .remove(gen)
-                        .expect("INVARIANT: the generation was just listed");
-                    updates.finish()?;
-                    merged_deletes_and_updates.add_dv_update(updates)?;
-                }
+        // Carry over the doc-values updates that resolved while merging,
+        // remapping to the merged docIDs. With overlays enabled we reconstruct
+        // them from the source segments on disk; otherwise we consume the packets
+        // buffered during the merge.
+        let merged_max_doc = merged_info.info.max_doc()?;
+        let mapped_dv_updates = if self.config.max_doc_values_overlays() > 0 {
+            self.build_mapped_dv_updates_from_disk(state, merge, doc_maps, merged_max_doc, min_gen)?
+        } else {
+            self.build_mapped_dv_updates_from_merging(state, merge, doc_maps, merged_max_doc)?
+        };
+
+        let mut any_dv_updates = false;
+        // Persist the merged DV updates onto the RAU for the merged segment
+        // (already finished).
+        for (_field, mut by_gen) in mapped_dv_updates {
+            // `d.values()` walks the HPPC map in its own iteration order.
+            let gens: Vec<i64> = by_gen.iter().map(|cursor| cursor.key).collect();
+            for gen in gens {
+                let updates = by_gen
+                    .remove(gen)
+                    .expect("INVARIANT: the generation was just listed");
+                merged_deletes_and_updates.add_dv_update(updates)?;
+                any_dv_updates = true;
             }
         }
 
@@ -5701,7 +5682,446 @@ impl IndexWriter {
 
         Ok(Some(merged_deletes_and_updates))
     }
+
+    /// Builds the doc-values-update carry-over from the packets buffered while
+    /// the source segments merged; used when overlays are disabled. Packets
+    /// still resolving concurrently are skipped (one still running will notice
+    /// that our merge completed and re-resolve against the newly merged
+    /// segment); the rest are remapped to the merged docIDs and returned
+    /// finished, keyed by field then delGen.
+    ///
+    /// Equivalent to the private `IndexWriter.buildMappedDVUpdatesFromMerging`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates whatever reading the input segments' pooled state raises.
+    fn build_mapped_dv_updates_from_merging(
+        &self,
+        state: &WriterState,
+        merge: &OneMerge,
+        doc_maps: &[crate::index::merge::DocMap],
+        merged_max_doc: i32,
+    ) -> Result<MappedDvUpdates> {
+        let mut mapped = MappedDvUpdates::new();
+        for (info, seg_doc_map) in merge.segments.iter().zip(doc_maps) {
+            let rld = self
+                .get_pooled_instance_with(state, info, false)?
+                .ok_or_else(LuceneError::null_pointer)?;
+            for (field, updates) in rld.get_merging_dv_updates().iter() {
+                let mapped_field = mapped.compute_if_absent(field, LongObjectHashMap::new);
+                for update in updates {
+                    if self.buffered_updates_stream.still_running(update.del_gen) {
+                        continue;
+                    }
+                    // sanity check:
+                    debug_assert_eq!(*field, update.field);
+                    Self::remap_dv_updates(mapped_field, update, seg_doc_map, merged_max_doc)?;
+                }
+            }
+        }
+        Self::finish_mapped_dv_updates(&mut mapped)?;
+        Ok(mapped)
+    }
+
+    /// Builds the doc-values-update carry-over by reading it back from the
+    /// source segments rather than from an in-heap buffer; used when overlays
+    /// are enabled. For each field it collapses the changes flushed since the
+    /// merge-reader baseline into one packet, then adds the residual updates that
+    /// resolved but were not yet flushed. Returns the packets remapped to the
+    /// merged docIDs and finished, keyed by field then delGen.
+    ///
+    /// Equivalent to the private `IndexWriter.buildMappedDVUpdatesFromDisk`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates whatever opening or reading the source segments raises.
+    fn build_mapped_dv_updates_from_disk(
+        &self,
+        state: &WriterState,
+        merge: &OneMerge,
+        doc_maps: &[crate::index::merge::DocMap],
+        merged_max_doc: i32,
+        min_gen: i64,
+    ) -> Result<MappedDvUpdates> {
+        let mut mapped = MappedDvUpdates::new();
+        let merge_readers = merge.get_merge_reader();
+        for (i, info) in merge.segments.iter().enumerate() {
+            let rld = self
+                .get_pooled_instance_with(state, info, false)?
+                .ok_or_else(LuceneError::null_pointer)?;
+            let baseline = Arc::clone(&merge_readers[i].codec_reader);
+            let current = rld.get_reader(&*DEFAULT_IO_CONTEXT)?;
+            let carried = self.carry_over_dv_updates_from_disk(
+                &rld,
+                baseline.as_ref(),
+                current.as_ref(),
+                &doc_maps[i],
+                merged_max_doc,
+                min_gen,
+                &mut mapped,
+            );
+            // `finally { current.decRef(); }`
+            crate::index::IndexReader::dec_ref(current.as_ref())?;
+            carried?;
+        }
+        Self::finish_mapped_dv_updates(&mut mapped)?;
+        Ok(mapped)
+    }
+
+    /// The `try` body of
+    /// [`build_mapped_dv_updates_from_disk`](Self::build_mapped_dv_updates_from_disk)
+    /// for one source segment.
+    #[allow(clippy::too_many_arguments)]
+    fn carry_over_dv_updates_from_disk(
+        &self,
+        rld: &crate::index::readers_and_updates::ReadersAndUpdates,
+        baseline: &dyn CodecReader,
+        current: &dyn CodecReader,
+        seg_doc_map: &crate::index::merge::DocMap,
+        merged_max_doc: i32,
+        min_gen: i64,
+        mapped: &mut MappedDvUpdates,
+    ) -> Result<()> {
+        // Residual finished-but-unflushed updates for this segment, per field,
+        // skipping any packet still globally running (those re-resolve against
+        // the merged segment).
+        let mut residual_by_field: JavaHashMap<Vec<Arc<DocValuesFieldUpdates>>> =
+            JavaHashMap::new();
+        for (field, updates) in rld.get_pending_dv_updates_snapshot().iter() {
+            let keep: Vec<_> = updates
+                .iter()
+                .filter(|u| !self.buffered_updates_stream.still_running(u.del_gen))
+                .cloned()
+                .collect();
+            if !keep.is_empty() {
+                residual_by_field.insert(field.clone(), keep);
+            }
+        }
+        // Updated fields = those whose on-disk DV generation advanced vs the
+        // merge-reader baseline (gen advances for both classic and overlay
+        // writes), plus any field with residual updates.
+        let residual_fields: Vec<String> = residual_by_field
+            .iter()
+            .map(|(field, _)| field.clone())
+            .collect();
+        let mut updated_fields = JavaHashSet::from_collection(residual_fields);
+        let base_field_infos = baseline.get_field_infos();
+        let current_field_infos = current.get_field_infos();
+        for fi in current_field_infos.iter() {
+            if !matches!(
+                fi.doc_values_type,
+                DocValuesType::NUMERIC | DocValuesType::BINARY | DocValuesType::SORTED_NUMERIC
+            ) {
+                continue;
+            }
+            if base_field_infos
+                .field_info(&fi.name)
+                .is_none_or(|base_fi| base_fi.doc_values_gen != fi.doc_values_gen)
+            {
+                updated_fields.insert(fi.name.clone());
+            }
+        }
+
+        for field in updated_fields.iter() {
+            let residual: &[Arc<DocValuesFieldUpdates>] =
+                residual_by_field.get(field).map_or(&[], Vec::as_slice);
+            // The carried-over on-disk value already folds in every update applied
+            // before the merge, so its delGen must order below both the smallest
+            // still-buffered update and the last completed one. Otherwise an older
+            // update could overwrite it (and a tie trips assertNoDupGen). Clamp to
+            // the lower of the two.
+            let completed_del_gen = self.buffered_updates_stream.get_completed_del_gen();
+            let disk_del_gen = match residual.iter().map(|u| u.del_gen).min() {
+                Some(min_residual) if min_residual != i64::MAX => {
+                    (min_residual - 1).min(completed_del_gen)
+                }
+                _ => completed_del_gen,
+            };
+            let by_gen = mapped.compute_if_absent(field, LongObjectHashMap::new);
+
+            // (A) Changes flushed since the baseline, only when the field has
+            // on-disk doc values; a field whose only updates are still pending is
+            // absent from the reader (e.g. a soft-deletes field on its first,
+            // not-yet-written update).
+            if let Some(fi) = current_field_infos.field_info(field) {
+                Self::add_disk_diff_to_packet(
+                    fi,
+                    baseline,
+                    current,
+                    seg_doc_map,
+                    disk_del_gen,
+                    merged_max_doc,
+                    by_gen,
+                )?;
+                debug_assert!(
+                    !by_gen.contains_key(disk_del_gen) || disk_del_gen > min_gen,
+                    "diskDelGen {disk_del_gen} <= minGen {min_gen}"
+                );
+            }
+
+            // (B) Residual updates at their real delGens, typed from the packet
+            // since the field need not exist on disk yet.
+            for update in residual {
+                Self::remap_dv_updates(by_gen, update, seg_doc_map, merged_max_doc)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `c.value.finish()` for every packet of `mapped`.
+    fn finish_mapped_dv_updates(mapped: &mut MappedDvUpdates) -> Result<()> {
+        for (_field, by_gen) in mapped.iter_mut() {
+            let gens: Vec<i64> = by_gen.iter().map(|cursor| cursor.key).collect();
+            for gen in gens {
+                by_gen
+                    .get_mut(gen)
+                    .expect("INVARIANT: the generation was just listed")
+                    .finish()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds the updates of one packet to the packet of the same generation in
+    /// `by_gen`, remapped to the merged docIDs.
+    ///
+    /// The loop both `buildMappedDVUpdatesFromMerging` and
+    /// `buildMappedDVUpdatesFromDisk` run. The mapped packet is created lazily,
+    /// only once a source doc actually maps to the merged segment, so a packet
+    /// whose docs were all deleted by the merge is not persisted.
+    fn remap_dv_updates(
+        by_gen: &mut LongObjectHashMap<DocValuesFieldUpdates>,
+        update: &DocValuesFieldUpdates,
+        seg_doc_map: &crate::index::merge::DocMap,
+        merged_max_doc: i32,
+    ) -> Result<()> {
+        let mut it = update.iterator();
+        loop {
+            let doc = DocIdSetIterator::next_doc(&mut it)?;
+            if doc == NO_MORE_DOCS {
+                return Ok(());
+            }
+            let mapped_doc = seg_doc_map(doc);
+            if mapped_doc == -1 {
+                continue;
+            }
+            let packet = Self::get_or_create_packet(
+                by_gen,
+                update.del_gen,
+                &update.field,
+                update.dv_type,
+                merged_max_doc,
+            );
+            if !it.has_value() {
+                packet.reset(mapped_doc)?;
+            } else if update.dv_type == DocValuesType::BINARY {
+                packet.add_binary(mapped_doc, &it.binary_value())?;
+            } else {
+                packet.add_long(mapped_doc, it.long_value())?;
+            }
+        }
+    }
+
+    /// The packet of generation `del_gen`, created when there is none yet.
+    ///
+    /// Equivalent to the private static `IndexWriter.getOrCreatePacket`, which
+    /// takes the field's name and type from its `FieldInfo`.
+    fn get_or_create_packet<'a>(
+        by_gen: &'a mut LongObjectHashMap<DocValuesFieldUpdates>,
+        del_gen: i64,
+        field: &str,
+        dv_type: DocValuesType,
+        merged_max_doc: i32,
+    ) -> &'a mut DocValuesFieldUpdates {
+        if !by_gen.contains_key(del_gen) {
+            by_gen.put(
+                del_gen,
+                DocValuesFieldUpdates::new(merged_max_doc, del_gen, field, dv_type),
+            );
+        }
+        by_gen
+            .get_mut(del_gen)
+            .expect("INVARIANT: the generation was just put")
+    }
+
+    /// Emits, into a single `disk_del_gen` packet, each merged doc of `fi` whose
+    /// current on-disk value differs from the merge-reader baseline (i.e. an
+    /// update flushed during the merge), remapping source docIDs to merged
+    /// docIDs.
+    ///
+    /// Equivalent to the private static `IndexWriter.addDiskDiffToPacket` and the
+    /// three methods it dispatches to: `addNumericDiskDiffToPacket`,
+    /// `addBinaryDiskDiffToPacket` and `addSortedNumericDiskDiffToPacket`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates whatever reading either column raises.
+    fn add_disk_diff_to_packet(
+        fi: &FieldInfo,
+        baseline: &dyn CodecReader,
+        current: &dyn CodecReader,
+        seg_doc_map: &crate::index::merge::DocMap,
+        disk_del_gen: i64,
+        merged_max_doc: i32,
+        by_gen: &mut LongObjectHashMap<DocValuesFieldUpdates>,
+    ) -> Result<()> {
+        /// `cur != null && cur.advanceExact(doc)`.
+        fn advance<D: DocValuesIterator + ?Sized>(
+            values: &mut Option<Box<D>>,
+            doc: i32,
+        ) -> Result<bool> {
+            match values {
+                Some(values) => values.advance_exact(doc),
+                None => Ok(false),
+            }
+        }
+
+        /// The values `advance` just positioned.
+        fn positioned<D: ?Sized>(values: &mut Option<Box<D>>) -> &mut D {
+            values
+                .as_deref_mut()
+                .expect("INVARIANT: advance positioned the values")
+        }
+
+        let max_doc = current.max_doc();
+        match fi.doc_values_type {
+            DocValuesType::NUMERIC => {
+                let mut cur = current.get_numeric_doc_values(&fi.name)?;
+                let mut base = baseline.get_numeric_doc_values(&fi.name)?;
+                for doc in 0..max_doc {
+                    let mapped_doc = seg_doc_map(doc);
+                    if mapped_doc == -1 {
+                        continue;
+                    }
+                    let has_cur = advance(&mut cur, doc)?;
+                    let has_base = advance(&mut base, doc)?;
+                    let cur_val = if has_cur {
+                        positioned(&mut cur).long_value()?
+                    } else {
+                        0
+                    };
+                    if has_cur == has_base
+                        && (!has_cur || cur_val == positioned(&mut base).long_value()?)
+                    {
+                        // Unchanged: both absent, or both present with an equal value.
+                        continue;
+                    }
+                    let packet = Self::get_or_create_packet(
+                        by_gen,
+                        disk_del_gen,
+                        &fi.name,
+                        fi.doc_values_type,
+                        merged_max_doc,
+                    );
+                    if has_cur {
+                        packet.add_long(mapped_doc, cur_val)?;
+                    } else {
+                        packet.reset(mapped_doc)?;
+                    }
+                }
+            }
+            DocValuesType::BINARY => {
+                let mut cur = current.get_binary_doc_values(&fi.name)?;
+                let mut base = baseline.get_binary_doc_values(&fi.name)?;
+                for doc in 0..max_doc {
+                    let mapped_doc = seg_doc_map(doc);
+                    if mapped_doc == -1 {
+                        continue;
+                    }
+                    let cur_val = if advance(&mut cur, doc)? {
+                        Some(positioned(&mut cur).binary_value()?)
+                    } else {
+                        None
+                    };
+                    let has_base = advance(&mut base, doc)?;
+                    if cur_val.is_some() == has_base {
+                        let unchanged = match &cur_val {
+                            Some(cur_val) => {
+                                cur_val.bytes_equals(&positioned(&mut base).binary_value()?)
+                            }
+                            None => true,
+                        };
+                        if unchanged {
+                            // Both absent, or both present with an equal value.
+                            continue;
+                        }
+                    }
+                    let packet = Self::get_or_create_packet(
+                        by_gen,
+                        disk_del_gen,
+                        &fi.name,
+                        fi.doc_values_type,
+                        merged_max_doc,
+                    );
+                    match cur_val {
+                        Some(cur_val) => packet.add_binary(mapped_doc, &cur_val)?,
+                        None => packet.reset(mapped_doc)?,
+                    }
+                }
+            }
+            // The sorted-numeric analog: a doc whose whole value set changed
+            // during the merge was updated, and an update always sets a single
+            // value (an unchanged multi-valued doc compares equal and is skipped),
+            // so a changed doc is emitted as either a single value or a reset.
+            DocValuesType::SORTED_NUMERIC => {
+                let mut cur = current.get_sorted_numeric_doc_values(&fi.name)?;
+                let mut base = baseline.get_sorted_numeric_doc_values(&fi.name)?;
+                for doc in 0..max_doc {
+                    let mapped_doc = seg_doc_map(doc);
+                    if mapped_doc == -1 {
+                        continue;
+                    }
+                    let has_cur = advance(&mut cur, doc)?;
+                    if has_cur && positioned(&mut cur).doc_value_count()? > 1 {
+                        // Updates are always single-valued, so a still-multi-valued
+                        // doc cannot have been updated.
+                        continue;
+                    }
+                    let cur_val = if has_cur {
+                        positioned(&mut cur).next_value()?
+                    } else {
+                        0
+                    };
+                    let has_base = advance(&mut base, doc)?;
+                    if !has_cur && !has_base {
+                        continue;
+                    }
+                    if has_cur && has_base {
+                        let base = positioned(&mut base);
+                        if base.doc_value_count()? == 1 && base.next_value()? == cur_val {
+                            continue;
+                        }
+                    }
+                    let packet = Self::get_or_create_packet(
+                        by_gen,
+                        disk_del_gen,
+                        &fi.name,
+                        fi.doc_values_type,
+                        merged_max_doc,
+                    );
+                    if has_cur {
+                        packet.add_long(mapped_doc, cur_val)?;
+                    } else {
+                        packet.reset(mapped_doc)?;
+                    }
+                }
+            }
+            other => {
+                return Err(LuceneError::from(LuceneErrorKind::AssertionError(format!(
+                    "unexpected doc-values type for update carry-over: {other:?}"
+                ))));
+            }
+        }
+        Ok(())
+    }
 }
+
+/// The doc-values updates a merge carries over: field -> delGen -> updates.
+///
+/// Java's `HashMap` of HPPC `LongObjectHashMap`s: the order they are walked in
+/// is the order the carried-over updates reach the merged segment's pooled
+/// entry, so the same structures are used.
+type MappedDvUpdates = JavaHashMap<LongObjectHashMap<DocValuesFieldUpdates>>;
 
 /// The writer seen as a [`MergeContext`] by a policy that runs while the
 /// writer's lock is held.
@@ -8763,6 +9183,11 @@ impl IndexWriter {
                 .map(|(number, files)| (number, files.clone()))
                 .collect::<Vec<_>>(),
         );
+        // Carry over the incremental doc-values overlay generations: the copied
+        // update files keep their generation numbers.
+        for (field_number, packed) in info.get_doc_values_overlays().iter() {
+            new_info_per_commit.set_doc_values_overlay(field_number, packed[0], &packed[1..]);
+        }
 
         let mut copied_files: HashSet<String> = HashSet::new();
         let outcome = (|| -> Result<()> {

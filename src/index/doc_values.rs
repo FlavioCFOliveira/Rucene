@@ -739,6 +739,14 @@ impl DocValues {
         SingletonSortedSetDocValues::new(dv)
     }
 
+    /// Returns whether `dv` is a single-valued view of a [`NumericDocValues`].
+    ///
+    /// Equivalent to the package-private
+    /// `DocValues.isSingleton(SortedNumericDocValues)`.
+    pub fn is_singleton(dv: &dyn SortedNumericDocValues) -> bool {
+        dv.is_singleton()
+    }
+
     /// Returns the single-valued [`NumericDocValues`] wrapped by
     /// [`SingletonSortedNumericDocValues`], if any.
     ///

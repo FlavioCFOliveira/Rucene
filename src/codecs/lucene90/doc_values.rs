@@ -2,13 +2,15 @@
 //!
 //! Ports `org.apache.lucene.codecs.lucene90.Lucene90DocValuesFormat`,
 //! `Lucene90DocValuesConsumer`, `Lucene90DocValuesProducer` and `IndexedDISI`
-//! from Apache Lucene Core 10.5.0.
+//! from Apache Lucene Core 10.6.1.
 //!
-//! Three files are written per segment:
+//! Four files are written per segment:
 //!
 //! * `.dvd` – doc-values data.
 //! * `.dvm` – doc-values metadata.
-//! * `.dvs` – doc-values skip index.
+//! * `.dvs` – doc-values skip index (since version 1).
+//! * `.dvp` – doc-values presence, i.e. the `IndexedDISI` for sparse fields
+//!   (since version 3; older segments keep it in `.dvd`).
 //!
 //! The format supports numeric, binary, sorted, sorted-set and sorted-numeric
 //! doc values, using `IndexedDISI` for documents-with-values, `DirectMonotonic`
@@ -72,19 +74,24 @@ static DOC_VALUES_BULK_DECODE_SUPPORT: std::sync::LazyLock<
 const DATA_CODEC: &str = "Lucene90DocValuesData";
 const META_CODEC: &str = "Lucene90DocValuesMetadata";
 const SKIP_INDEX_CODEC: &str = "Lucene90DocValuesSkipIndex";
+const DISI_CODEC: &str = "Lucene90DocValuesDISI";
 
 /// `Lucene90DocValuesFormat.DATA_EXTENSION`; package-private in Java, `pub` for the
 /// core tests.
 pub const DATA_EXTENSION: &str = "dvd";
 const META_EXTENSION: &str = "dvm";
 const SKIP_INDEX_EXTENSION: &str = "dvs";
+const DISI_EXTENSION: &str = "dvp";
 
 const VERSION_START: i32 = 0;
 #[allow(dead_code)]
 const VERSION_SKIPPER_SEPARATE_FILE: i32 = 1;
 #[allow(dead_code)]
 const VERSION_SKIPPER_MAX_VALUE_COUNT: i32 = 2;
-const VERSION_CURRENT: i32 = VERSION_SKIPPER_MAX_VALUE_COUNT;
+/// Moves the sparse-field `IndexedDISI` from `.dvd` into a dedicated `.dvp`
+/// file.
+const VERSION_DISI_SEPARATE_FILE: i32 = 3;
+const VERSION_CURRENT: i32 = VERSION_DISI_SEPARATE_FILE;
 
 const TYPE_NUMERIC: u8 = 0;
 const TYPE_BINARY: u8 = 1;
@@ -219,14 +226,18 @@ impl DocValuesFormat for Lucene90DocValuesFormat {
 
 /// Writer for [`Lucene90DocValuesFormat`].
 ///
-/// The three outputs are opened in the segment's directory by the constructor
+/// The four outputs are opened in the segment's directory by the constructor
 /// and written as each field arrives, as Java's are
 /// (`Lucene90DocValuesConsumer.java:73-125`).
 pub struct Lucene90DocValuesConsumer<'a> {
     data: Box<dyn IndexOutput>,
     meta: Box<dyn IndexOutput>,
     skip_index: Box<dyn IndexOutput>,
-    /// Set once [`close`](DocValuesConsumer::close) ran: Java nulls the three
+    /// The `.dvp` file, which takes the `IndexedDISI` of every sparse field. It
+    /// is always created: without a sparse field it holds only its header and
+    /// its footer.
+    disi_data: Box<dyn IndexOutput>,
+    /// Set once [`close`](DocValuesConsumer::close) ran: Java nulls the four
     /// outputs (`:147`), so a second close does nothing.
     closed: bool,
     /// Scratch buffer for the terms dictionary, reused across every field of
@@ -514,14 +525,15 @@ impl Lucene90DocValuesConsumer<'_> {
 
 impl<'a> Lucene90DocValuesConsumer<'a> {
     /// Equivalent to `Lucene90DocValuesConsumer(SegmentWriteState, int,
-    /// String, String, String, String, String, String)`
-    /// (`Lucene90DocValuesConsumer.java:73-125`): when it fails,
+    /// String, String, String, String, String, String, String, String)`
+    /// (`Lucene90DocValuesConsumer.java:73-137`): when it fails,
     /// `IOUtils.closeWhileHandlingException(this)` runs `close()` over the
     /// outputs created so far.
     fn new(state: &SegmentWriteState<'a>, skip_index_interval_size: i32) -> Result<Self> {
         let mut data: Option<Box<dyn IndexOutput>> = None;
         let mut meta: Option<Box<dyn IndexOutput>> = None;
         let mut skip_index: Option<Box<dyn IndexOutput>> = None;
+        let mut disi_data: Option<Box<dyn IndexOutput>> = None;
         let opened = (|| -> Result<i32> {
             let data_name = segment_file_name(
                 &state.segment_info.name,
@@ -565,6 +577,21 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
                 &state.segment_info.id(),
                 &state.segment_suffix,
             )?;
+
+            let disi_name = segment_file_name(
+                &state.segment_info.name,
+                &state.segment_suffix,
+                DISI_EXTENSION,
+            );
+            let disi_data =
+                disi_data.insert(state.directory.create_output(&disi_name, state.context)?);
+            write_index_header(
+                disi_data.as_mut(),
+                DISI_CODEC,
+                VERSION_CURRENT,
+                &state.segment_info.id(),
+                &state.segment_suffix,
+            )?;
             state.segment_info.max_doc()
         })();
         let max_doc = match opened {
@@ -573,7 +600,12 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
                 // `IOUtils.closeWhileHandlingException(this)`
                 // (`Lucene90DocValuesConsumer.java:119-123`).
                 IOUtils::close_while_handling_exception([Some(|| {
-                    Self::close_outputs(data.as_mut(), meta.as_mut(), skip_index.as_mut())
+                    Self::close_outputs(
+                        data.as_mut(),
+                        meta.as_mut(),
+                        skip_index.as_mut(),
+                        disi_data.as_mut(),
+                    )
                 })])?;
                 return Err(error);
             }
@@ -584,6 +616,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
             data: data.expect(expect),
             meta: meta.expect(expect),
             skip_index: skip_index.expect(expect),
+            disi_data: disi_data.expect(expect),
             // `this.termsDictBuffer = new byte[1 << 14]`,
             // `Lucene90DocValuesConsumer.java:83`. A Java array of that length
             // is zero-filled and *has* that length; a `Vec::with_capacity`
@@ -806,17 +839,28 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
             self.meta.write_short(-1)?; // jumpTableEntryCount
             self.meta.write_byte(-1i8 as u8)?; // denseRankPower
         } else {
-            // meta[data.offset, data.length]: IndexedDISI structure for
+            // meta[disi.offset, disi.length]: IndexedDISI region in .dvp for
             // documents with values
-            let offset = self.data.file_pointer();
-            self.meta.write_long(offset)?; // docsWithFieldOffset
-            let mut docs = docs()?;
-            let jump_table_entry_count =
-                write_bit_set(docs.as_mut(), self.data.as_mut(), DEFAULT_DENSE_RANK_POWER)?;
-            self.meta.write_long(self.data.file_pointer() - offset)?; // docsWithFieldLength
-            self.meta.write_short(jump_table_entry_count)?;
-            self.meta.write_byte(DEFAULT_DENSE_RANK_POWER as u8)?;
+            self.write_disi(docs()?.as_mut())?;
         }
+        Ok(())
+    }
+
+    /// Writes a sparse field's `IndexedDISI` to the `.dvp` file and records its
+    /// offset, length and shape in the metadata.
+    ///
+    /// Equivalent to the private
+    /// `Lucene90DocValuesConsumer.writeDISI(DocIdSetIterator)`.
+    fn write_disi(&mut self, values: &mut dyn DocIdSetIterator) -> Result<()> {
+        let offset = self.disi_data.file_pointer();
+        self.meta.write_long(offset)?; // docsWithFieldOffset (into .dvp)
+        let jump_table_entry_count =
+            write_bit_set(values, self.disi_data.as_mut(), DEFAULT_DENSE_RANK_POWER)?;
+        // docsWithFieldLength (region in .dvp)
+        self.meta
+            .write_long(self.disi_data.file_pointer() - offset)?;
+        self.meta.write_short(jump_table_entry_count)?;
+        self.meta.write_byte(DEFAULT_DENSE_RANK_POWER as u8)?;
         Ok(())
     }
 
@@ -1642,7 +1686,7 @@ impl<'a> DocValuesConsumer for Lucene90DocValuesConsumer<'a> {
     }
 
     /// Equivalent to `Lucene90DocValuesConsumer.close()`
-    /// (`Lucene90DocValuesConsumer.java:127-149`): the EOF marker and the three
+    /// (`Lucene90DocValuesConsumer.java:127-149`): the EOF marker and the four
     /// footers, then the outputs closed in Java's order.
     fn close(&mut self) -> Result<()> {
         if self.closed {
@@ -1653,6 +1697,7 @@ impl<'a> DocValuesConsumer for Lucene90DocValuesConsumer<'a> {
             Some(&mut self.data),
             Some(&mut self.meta),
             Some(&mut self.skip_index),
+            Some(&mut self.disi_data),
         )
     }
 }
@@ -1661,13 +1706,14 @@ impl Lucene90DocValuesConsumer<'_> {
     /// The body of `Lucene90DocValuesConsumer.close()`
     /// (`Lucene90DocValuesConsumer.java:127-149`) over the outputs that are
     /// not null: the EOF marker and the footers, then
-    /// `IOUtils.close(data, meta, skipIndex)`, or
-    /// `IOUtils.closeWhileHandlingException(data, meta, skipIndex)` when
+    /// `IOUtils.close(data, meta, skipIndex, disiData)`, or
+    /// `IOUtils.closeWhileHandlingException(data, meta, skipIndex, disiData)` when
     /// writing them failed.
     fn close_outputs(
         mut data: Option<&mut Box<dyn IndexOutput>>,
         mut meta: Option<&mut Box<dyn IndexOutput>>,
         mut skip_index: Option<&mut Box<dyn IndexOutput>>,
+        mut disi_data: Option<&mut Box<dyn IndexOutput>>,
     ) -> Result<()> {
         let written = (|| -> Result<()> {
             if let Some(meta) = meta.as_deref_mut() {
@@ -1680,9 +1726,12 @@ impl Lucene90DocValuesConsumer<'_> {
             if let Some(skip_index) = skip_index.as_deref_mut() {
                 write_footer(skip_index.as_mut())?;
             }
+            if let Some(disi_data) = disi_data.as_deref_mut() {
+                write_footer(disi_data.as_mut())?; // write checksum
+            }
             Ok(())
         })();
-        let closeables = [data, meta, skip_index].map(|o| o.map(|o| move || o.close()));
+        let closeables = [data, meta, skip_index, disi_data].map(|o| o.map(|o| move || o.close()));
         match written {
             Ok(()) => IOUtils::close(closeables),
             Err(error) => {
@@ -2050,6 +2099,12 @@ pub struct Lucene90DocValuesProducer {
     /// Equivalent to `Lucene90DocValuesProducer.skipIndexData`
     /// (`Lucene90DocValuesProducer.java:70,155-183`).
     skip_index_data: Option<SharedIndexInput>,
+    /// The `.dvp` file of the sparse fields' `IndexedDISI`s. `None` for a
+    /// segment written before [`VERSION_DISI_SEPARATE_FILE`], which still keeps
+    /// the `IndexedDISI` in `.dvd`.
+    ///
+    /// Equivalent to `Lucene90DocValuesProducer.disiData`.
+    disi_data: Option<SharedIndexInput>,
     /// Set on the instance `get_merge_instance` hands out, exactly as Lucene's
     /// `merging` field is (`Lucene90DocValuesProducer.java:2295-2310`).
     merging: bool,
@@ -2144,7 +2199,7 @@ impl Lucene90DocValuesProducer {
         // `Lucene90DocValuesProducer.java:155-183`: from
         // VERSION_SKIPPER_SEPARATE_FILE on, the skip index lives in its own
         // file, whose header must carry the metadata's version.
-        let skip_index_data = if version >= VERSION_SKIPPER_SEPARATE_FILE {
+        let mut skip_index_data = if version >= VERSION_SKIPPER_SEPARATE_FILE {
             let mut skip_in: Option<Box<dyn IndexInput>> = None;
             let opened = (|| -> Result<()> {
                 let skip_index_name = segment_file_name(
@@ -2193,11 +2248,60 @@ impl Lucene90DocValuesProducer {
         } else {
             None
         };
+
+        let disi_data = if version >= VERSION_DISI_SEPARATE_FILE {
+            let mut disi_in: Option<Box<dyn IndexInput>> = None;
+            let opened = (|| -> Result<()> {
+                let disi_name = segment_file_name(
+                    &state.segment_info.name,
+                    &state.segment_suffix,
+                    DISI_EXTENSION,
+                );
+                let disi_in = disi_in.insert(
+                    state.directory.open_input(
+                        &disi_name,
+                        state
+                            .context
+                            .with_hints(&[crate::store::FileTypeHint::Index.shared()])
+                            .as_ref(),
+                    )?,
+                );
+                let disi_version = check_index_header(
+                    &mut **disi_in,
+                    DISI_CODEC,
+                    VERSION_DISI_SEPARATE_FILE,
+                    VERSION_CURRENT,
+                    &state.segment_info.id(),
+                    &state.segment_suffix,
+                )?;
+                if version != disi_version {
+                    return Err(LuceneError::corrupt_index(
+                        format!("Format versions mismatch: meta={version}, disi={disi_version}"),
+                        disi_in.resource_description(),
+                    ));
+                }
+                let _ = retrieve_checksum(&mut **disi_in)?;
+                Ok(())
+            })();
+            if let Err(t) = opened {
+                // `IOUtils.closeWhileSuppressingExceptions(t, data,
+                // skipIndexData, disiIn)`, then `throw t`.
+                return Err(IOUtils::close_while_suppressing_exceptions(
+                    t,
+                    [Some(&mut data), skip_index_data.as_mut(), disi_in.as_mut()]
+                        .map(|i| i.map(|i| move || i.close())),
+                ));
+            }
+            disi_in
+        } else {
+            None
+        };
         Ok(Self {
             data: SharedIndexInput::new(data),
             max_doc,
             entries: Arc::new(entries),
             skip_index_data: skip_index_data.map(SharedIndexInput::new),
+            disi_data: disi_data.map(SharedIndexInput::new),
             merging: false,
         })
     }
@@ -2944,8 +3048,16 @@ impl DocsCursor {
         }
     }
 
+    /// The cursor over the documents of an entry. A sparse one is what
+    /// `Lucene90DocValuesProducer.newIndexedDISI` builds: since
+    /// [`VERSION_DISI_SEPARATE_FILE`] its bytes live in the `.dvp` file,
+    /// `disi_data`; for older segments, which have none, they are inline in
+    /// `.dvd`, `data`. The offset, length and shape are read from the metadata
+    /// in both cases.
+    #[allow(clippy::too_many_arguments)]
     fn new(
         data: &dyn IndexInput,
+        disi_data: Option<&dyn IndexInput>,
         max_doc: i32,
         offset: i64,
         length: i64,
@@ -2961,7 +3073,7 @@ impl DocsCursor {
         }
         Ok(Self::Sparse {
             disi: IndexedDISI::new(
-                data,
+                disi_data.unwrap_or(data),
                 offset,
                 length,
                 i32::from(jump_table_entry_count),
@@ -3396,12 +3508,14 @@ struct LazyNumericDocValues {
 impl LazyNumericDocValues {
     fn new(
         data: &dyn IndexInput,
+        disi_data: Option<&dyn IndexInput>,
         max_doc: i32,
         entry: &NumericEntry,
         merging: bool,
     ) -> Result<Self> {
         let docs = DocsCursor::new(
             data,
+            disi_data,
             max_doc,
             entry.docs_with_field_offset,
             entry.docs_with_field_length,
@@ -3666,9 +3780,15 @@ struct LazyBinaryDocValues {
 }
 
 impl LazyBinaryDocValues {
-    fn new(data: &dyn IndexInput, max_doc: i32, entry: &BinaryEntry) -> Result<Self> {
+    fn new(
+        data: &dyn IndexInput,
+        disi_data: Option<&dyn IndexInput>,
+        max_doc: i32,
+        entry: &BinaryEntry,
+    ) -> Result<Self> {
         let docs = DocsCursor::new(
             data,
+            disi_data,
             max_doc,
             entry.docs_with_field_offset,
             entry.docs_with_field_length,
@@ -4331,13 +4451,14 @@ struct LazySortedDocValues {
 impl LazySortedDocValues {
     fn new(
         data: &dyn IndexInput,
+        disi_data: Option<&dyn IndexInput>,
         max_doc: i32,
         entry: &SortedEntry,
         merging: bool,
     ) -> Result<Self> {
         check_ordinals_entry(&entry.ords)?;
         Ok(Self {
-            ords: LazyNumericDocValues::new(data, max_doc, &entry.ords, merging)?,
+            ords: LazyNumericDocValues::new(data, disi_data, max_doc, &entry.ords, merging)?,
             terms: TermsDict::new(data, &entry.terms_dict)?,
             value_count: entry.terms_dict.terms_dict_size,
             data: data.clone_input()?,
@@ -4453,6 +4574,7 @@ struct LazySortedNumericDocValues {
 impl LazySortedNumericDocValues {
     fn new(
         data: &dyn IndexInput,
+        disi_data: Option<&dyn IndexInput>,
         max_doc: i32,
         entry: &SortedNumericEntry,
         dense_fixed_cardinality: i32,
@@ -4460,6 +4582,7 @@ impl LazySortedNumericDocValues {
     ) -> Result<Self> {
         let docs = DocsCursor::new(
             data,
+            disi_data,
             max_doc,
             entry.numeric.docs_with_field_offset,
             entry.numeric.docs_with_field_length,
@@ -4725,6 +4848,7 @@ struct LazySortedSetDocValues {
 impl LazySortedSetDocValues {
     fn new(
         data: &dyn IndexInput,
+        disi_data: Option<&dyn IndexInput>,
         max_doc: i32,
         entry: &SortedSetEntry,
         merging: bool,
@@ -4752,7 +4876,14 @@ impl LazySortedSetDocValues {
             SortedSetEntry::Multi { ords, terms_dict } => (ords.clone(), terms_dict),
         };
         Ok(Self {
-            ords: LazySortedNumericDocValues::new(data, max_doc, &ords_entry, -1, merging)?,
+            ords: LazySortedNumericDocValues::new(
+                data,
+                disi_data,
+                max_doc,
+                &ords_entry,
+                -1,
+                merging,
+            )?,
             terms: TermsDict::new(data, terms_dict)?,
             value_count: terms_dict.terms_dict_size,
             data: data.clone_input()?,
@@ -4877,10 +5008,12 @@ fn null_entry(field: &str) -> LuceneError {
 
 impl DocValuesProducer for Lucene90DocValuesProducer {
     fn get_numeric(&self, field: &FieldInfo) -> Result<Option<Box<dyn NumericDocValues>>> {
+        let disi_data = self.disi_data.as_ref().map(SharedIndexInput::read);
         let values: Result<Box<dyn NumericDocValues>> = {
             match self.entries.numerics.get(&field.number) {
                 Some(entry) => Ok(Box::new(LazyNumericDocValues::new(
                     &**self.data.read(),
+                    disi_data.as_ref().map(|disi| &***disi),
                     self.max_doc,
                     entry,
                     self.merging,
@@ -4895,6 +5028,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
     }
 
     fn get_binary(&self, field: &FieldInfo) -> Result<Option<Box<dyn BinaryDocValues>>> {
+        let disi_data = self.disi_data.as_ref().map(SharedIndexInput::read);
         let values: Result<Box<dyn BinaryDocValues>> = {
             match self.entries.binaries.get(&field.number) {
                 // A field no document has a value for: `DocValues.emptyBinary()`,
@@ -4908,6 +5042,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
                 }
                 Some(entry) => Ok(Box::new(LazyBinaryDocValues::new(
                     &**self.data.read(),
+                    disi_data.as_ref().map(|disi| &***disi),
                     self.max_doc,
                     entry,
                 )?)),
@@ -4920,10 +5055,12 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
     }
 
     fn get_sorted(&self, field: &FieldInfo) -> Result<Option<Box<dyn SortedDocValues>>> {
+        let disi_data = self.disi_data.as_ref().map(SharedIndexInput::read);
         let values: Result<Box<dyn SortedDocValues>> = {
             match self.entries.sorted.get(&field.number) {
                 Some(entry) => Ok(Box::new(LazySortedDocValues::new(
                     &**self.data.read(),
+                    disi_data.as_ref().map(|disi| &***disi),
                     self.max_doc,
                     entry,
                     self.merging,
@@ -4940,6 +5077,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
         &self,
         field: &FieldInfo,
     ) -> Result<Option<Box<dyn SortedNumericDocValues>>> {
+        let disi_data = self.disi_data.as_ref().map(SharedIndexInput::read);
         let values: Result<Box<dyn SortedNumericDocValues>> = {
             match self.entries.sorted_numerics.get(&field.number) {
                 // `if (entry.numValues == entry.numDocsWithField) return
@@ -4950,6 +5088,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
                     Ok(Box::new(crate::index::DocValues::singleton_numeric(
                         Box::new(LazyNumericDocValues::new(
                             &**self.data.read(),
+                            disi_data.as_ref().map(|disi| &***disi),
                             self.max_doc,
                             &entry.numeric,
                             self.merging,
@@ -4968,6 +5107,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
                     );
                     Ok(Box::new(LazySortedNumericDocValues::new(
                         &**self.data.read(),
+                        disi_data.as_ref().map(|disi| &***disi),
                         self.max_doc,
                         entry,
                         dense_fixed_cardinality,
@@ -4984,6 +5124,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
     }
 
     fn get_sorted_set(&self, field: &FieldInfo) -> Result<Option<Box<dyn SortedSetDocValues>>> {
+        let disi_data = self.disi_data.as_ref().map(SharedIndexInput::read);
         let values: Result<Box<dyn SortedSetDocValues>> = {
             match self.entries.sorted_sets.get(&field.number) {
                 // `if (entry.singleValueEntry != null) return
@@ -4993,6 +5134,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
                 Some(SortedSetEntry::Single(single)) => Ok(Box::new(
                     crate::index::DocValues::singleton_sorted(Box::new(LazySortedDocValues::new(
                         &**self.data.read(),
+                        disi_data.as_ref().map(|disi| &***disi),
                         self.max_doc,
                         single,
                         self.merging,
@@ -5000,6 +5142,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
                 )),
                 Some(entry) => Ok(Box::new(LazySortedSetDocValues::new(
                     &**self.data.read(),
+                    disi_data.as_ref().map(|disi| &***disi),
                     self.max_doc,
                     entry,
                     self.merging,
@@ -5054,6 +5197,10 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
             let mut skip = skip_index_data.clone_input()?;
             checksum_entire_file(&mut *skip)?;
         }
+        if let Some(disi_data) = &self.disi_data {
+            let mut disi = disi_data.clone_input()?;
+            checksum_entire_file(&mut *disi)?;
+        }
         Ok(())
     }
 
@@ -5068,15 +5215,24 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
                 }
                 None => None,
             },
+            disi_data: match &self.disi_data {
+                Some(disi_data) => Some(SharedIndexInput::new(disi_data.clone_input()?)),
+                None => None,
+            },
             merging: true,
         }))
     }
 
-    /// Equivalent to `IOUtils.close(data, skipIndexData)`: both are closed,
+    /// Equivalent to `IOUtils.close(data, skipIndexData, disiData)`: all are closed,
     /// and the first error is reported, whoever else shares the producer.
     fn close(&self) -> Result<()> {
         IOUtils::close(
-            [Some(&self.data), self.skip_index_data.as_ref()].map(|i| i.map(|i| move || i.close())),
+            [
+                Some(&self.data),
+                self.skip_index_data.as_ref(),
+                self.disi_data.as_ref(),
+            ]
+            .map(|i| i.map(|i| move || i.close())),
         )
     }
 }
@@ -6191,7 +6347,7 @@ mod tests {
             .unwrap();
         let mut files = dir.list_all().unwrap();
         files.sort();
-        assert_eq!(files, vec!["_0.dvd", "_0.dvm", "_0.dvs"]);
+        assert_eq!(files, vec!["_0.dvd", "_0.dvm", "_0.dvp", "_0.dvs"]);
         // Still being written: listed, but empty, as `ByteBuffersDirectory`
         // reports it.
         assert_eq!(dir.file_length("_0.dvm").unwrap(), 0);
