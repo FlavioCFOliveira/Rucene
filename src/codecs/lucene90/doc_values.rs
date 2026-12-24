@@ -43,7 +43,7 @@ use crate::search::{DocIdSetIterator, SortedSetSelector, SortedSetSelectorType, 
 use crate::store::SharedIndexInput;
 use crate::store::{
     ByteArrayDataOutput, ByteBuffersDataOutput, ByteBuffersIndexOutput, DataOutput, IOContext,
-    IndexInput, IndexOutput, RandomAccessInput,
+    IndexInput, IndexOutput, MemorySegment, RandomAccessInput,
 };
 use crate::util::compress::{FastCompressionHashTable, Lz4};
 use crate::util::packed::{
@@ -3077,6 +3077,17 @@ fn shared_random_access(
     ))
 }
 
+/// The bytes of the region [`shared_random_access`] slices, when `data` is a
+/// memory-mapped input that holds the region in one mapped segment, and `None`
+/// otherwise. Reached through Lucene's own
+/// `MemorySegmentAccessInput.segmentSliceOrNull`, as the norms' values are.
+fn segment_of(data: &dyn IndexInput, offset: i64, length: i64) -> Option<MemorySegment> {
+    data.as_memory_segment_access_input()?
+        .segment_slice_or_null(offset, length)
+        .ok()
+        .flatten()
+}
+
 // -----------------------------------------------------------------------------
 // Lazy views over the data file
 // -----------------------------------------------------------------------------
@@ -3359,11 +3370,18 @@ impl NumericValueSource {
                 entry.num_values,
             ))
         } else {
-            DirectReaderValues::Direct(DirectReader::with_random_access(
-                Arc::clone(&slice),
-                i32::from(entry.bits_per_value),
-                0,
-            )?)
+            DirectReaderValues::Direct(
+                DirectReader::with_random_access(
+                    Arc::clone(&slice),
+                    i32::from(entry.bits_per_value),
+                    0,
+                )?
+                .with_segment(segment_of(
+                    data,
+                    entry.values_offset,
+                    entry.values_length,
+                )),
+            )
         };
         let bits_per_value = i32::from(entry.bits_per_value);
         Ok(match entry.table {

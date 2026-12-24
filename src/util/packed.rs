@@ -14,7 +14,7 @@ use std::{
 
 use crate::error::{LuceneError, LuceneErrorKind, Result};
 use crate::store::{
-    ByteBuffersDataInput, ByteBuffersIndexInput, DataInput, DataOutput, IndexOutput,
+    ByteBuffersDataInput, ByteBuffersIndexInput, DataInput, DataOutput, IndexOutput, MemorySegment,
     RandomAccessInput,
 };
 use crate::util::{BitUtil, LongValues};
@@ -662,6 +662,9 @@ pub struct DirectReader {
     input: SharedRandomAccessInput,
     bits_per_value: i32,
     offset: i64,
+    /// The bytes of `input` in memory, when the caller has them
+    /// ([`with_segment`](Self::with_segment)).
+    segment: Option<MemorySegment>,
 }
 
 impl DirectReader {
@@ -687,7 +690,20 @@ impl DirectReader {
             input,
             bits_per_value,
             offset: 0,
+            segment: None,
         })
+    }
+
+    /// Reads the values from `segment`, the bytes of this reader's input when
+    /// it is memory-mapped in one segment, and from the input otherwise.
+    ///
+    /// PERF (rmp #768): Java reads the mapped slice without any lock. The input
+    /// is shared behind a `Mutex` here, whose two atomic operations and the
+    /// dynamic read cost more than decoding the value. The bytes are read-only,
+    /// so that they need neither.
+    pub(crate) fn with_segment(mut self, segment: Option<MemorySegment>) -> Self {
+        self.segment = segment;
+        self
     }
 
     /// Builds a reader over a live input instead of a copy of its bytes.
@@ -743,6 +759,7 @@ impl DirectReader {
             input,
             bits_per_value,
             offset,
+            segment: None,
         })
     }
 
@@ -764,7 +781,20 @@ impl DirectReader {
         self.get_inner(index)
     }
 
+    #[inline]
     fn get_inner(&self, index: i64) -> Result<i64> {
+        if let Some(segment) = self.segment.as_ref().filter(|s| s.is_alive()) {
+            let mut bytes = SegmentReads(segment);
+            if let Ok(value) = Self::decode(&mut bytes, self.bits_per_value, self.offset, index) {
+                return Ok(value);
+            }
+            // A read past the end: the input below reports it.
+        }
+        self.get_from_input(index)
+    }
+
+    /// [`get_inner`](Self::get_inner) through the shared input.
+    fn get_from_input(&self, index: i64) -> Result<i64> {
         let mut input_ref = lock_random_access_input(&self.input);
         Self::decode(input_ref.as_mut(), self.bits_per_value, self.offset, index)
     }
@@ -775,6 +805,7 @@ impl DirectReader {
     /// The body of `DirectReader`'s per-width `LongValues.get(long)`
     /// implementations (`DirectReader.java:189-463`), shared by
     /// [`DirectReader`] and [`SharedDirectMonotonicReader`].
+    #[inline]
     fn decode<R: PositionalRead + ?Sized>(
         input_ref: &mut R,
         bits_per_value: i32,
@@ -1381,6 +1412,40 @@ impl PositionalRead for dyn RandomAccessInput + '_ {
 
     fn read_long_at(&mut self, pos: i64) -> Result<i64> {
         RandomAccessInput::read_long_at(self, pos)
+    }
+}
+
+/// The reads of [`DirectReader::with_segment`]. The error of a read outside the
+/// segment is only a signal to read through the input instead.
+struct SegmentReads<'a>(&'a MemorySegment);
+
+impl PositionalRead for SegmentReads<'_> {
+    #[inline]
+    fn read_byte_at(&mut self, pos: i64) -> Result<u8> {
+        self.0
+            .get_u8(pos)
+            .ok_or_else(crate::store::index_out_of_bounds_no_message)
+    }
+
+    #[inline]
+    fn read_short_at(&mut self, pos: i64) -> Result<i16> {
+        self.0
+            .get_i16_le(pos)
+            .ok_or_else(crate::store::index_out_of_bounds_no_message)
+    }
+
+    #[inline]
+    fn read_int_at(&mut self, pos: i64) -> Result<i32> {
+        self.0
+            .get_i32_le(pos)
+            .ok_or_else(crate::store::index_out_of_bounds_no_message)
+    }
+
+    #[inline]
+    fn read_long_at(&mut self, pos: i64) -> Result<i64> {
+        self.0
+            .get_i64_le(pos)
+            .ok_or_else(crate::store::index_out_of_bounds_no_message)
     }
 }
 
@@ -2288,6 +2353,67 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// rmp #768: a reader over the mapped bytes answers every index, those past
+    /// the end included, as the reader over the input alone, and once the
+    /// mapping is closed it fails like it.
+    #[test]
+    fn direct_reader_over_a_segment_equals_the_one_over_its_input() {
+        use crate::store::mmap::MMapDirectory;
+        use crate::store::{Directory, IOContext};
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = MMapDirectory::open(temp.path().canonicalize().unwrap()).unwrap();
+        let context: &dyn IOContext = &*crate::store::DEFAULT_IO_CONTEXT;
+        for &bpv in SUPPORTED_BITS_PER_VALUE {
+            let count = 150i64;
+            let values = random_values(PackedInts::max_value(bpv), count as usize, bpv as u64);
+            let name = format!("values_{bpv}");
+            let mut out = dir.create_output(&name, context).unwrap();
+            out.write_byte(0x5A).unwrap();
+            let mut writer = DirectWriter::new(&mut *out, count, bpv).unwrap();
+            for &v in &values {
+                writer.add(v).unwrap();
+            }
+            writer.finish().unwrap();
+            out.close().unwrap();
+
+            let mut data = dir.open_input(&name, context).unwrap();
+            let length = data.length() - 1;
+            let segment = data
+                .as_memory_segment_access_input()
+                .unwrap()
+                .segment_slice_or_null(1, length)
+                .unwrap();
+            assert!(segment.is_some());
+            let input = shared_random_access_input(data.random_access_slice(1, length).unwrap());
+            let plain = DirectReader::with_random_access(Arc::clone(&input), bpv, 0).unwrap();
+            let mapped = DirectReader::with_random_access(input, bpv, 0)
+                .unwrap()
+                .with_segment(segment);
+            let answer = |reader: &DirectReader, index: i64| {
+                reader.get_checked(index).map_err(|e| e.to_string())
+            };
+            for (i, &expected) in values.iter().enumerate() {
+                assert_eq!(
+                    answer(&mapped, i as i64),
+                    Ok(expected),
+                    "bpv {bpv} index {i}"
+                );
+            }
+            for index in (-3..0).chain(0..count + 200) {
+                assert_eq!(
+                    answer(&mapped, index),
+                    answer(&plain, index),
+                    "bpv {bpv} index {index}"
+                );
+            }
+            assert!(answer(&mapped, 8 * length + 8).is_err());
+            data.close().unwrap();
+            assert!(answer(&mapped, 0).is_err(), "bpv {bpv}: read after close");
+            assert_eq!(answer(&mapped, 0), answer(&plain, 0));
         }
     }
 

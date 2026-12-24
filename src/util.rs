@@ -4629,6 +4629,31 @@ pub trait Bits: Send + Sync + Debug {
         Ok(())
     }
 
+    /// Keeps the entries of the parallel arrays `docs` and `features` whose doc
+    /// ID is set in these bits, moves them to the front in their order, and
+    /// returns how many there are. What lies past them is unspecified.
+    ///
+    /// **This has no counterpart in Lucene.** It is the loop of
+    /// `DocAndFloatFeatureBuffer.apply(Bits)`, which calls [`get`](Self::get)
+    /// once per document. HotSpot can inline that call; Rust would dispatch it
+    /// dynamically for every document. As a method of the trait the loop is
+    /// compiled once per implementation, with a direct call of its `get`, and
+    /// only the batch is dispatched. An implementation that wraps other bits
+    /// may forward it; none should change its result.
+    fn retain_set(&self, docs: &mut [i32], features: &mut [f32]) -> usize {
+        let features = &mut features[..docs.len()];
+        let mut new_size = 0;
+        for i in 0..docs.len() {
+            let doc = docs[i];
+            // PERF: `new_size <= i`, so the entry is copied whether or not it is
+            // kept, and no branch depends on the bit.
+            docs[new_size] = doc;
+            features[new_size] = features[i];
+            new_size += usize::from(self.get(doc as usize));
+        }
+        new_size
+    }
+
     /// Consumes these bits and returns them as
     /// [`LiveDocs`] when they are one, or
     /// `None` when they are not.

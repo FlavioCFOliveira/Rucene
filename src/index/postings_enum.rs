@@ -185,16 +185,12 @@ impl DocAndFloatFeatureBuffer {
     }
 
     /// Removes entries whose doc ID is unset in `live_docs`.
+    ///
+    /// Equivalent to `DocAndFloatFeatureBuffer.apply(Bits)`, whose loop is
+    /// [`Bits::retain_set`](crate::util::Bits::retain_set).
     pub fn apply(&mut self, live_docs: &dyn crate::util::Bits) {
-        let mut new_size = 0;
-        for i in 0..self.size {
-            if live_docs.get(self.docs[i] as usize) {
-                self.docs[new_size] = self.docs[i];
-                self.features[new_size] = self.features[i];
-                new_size += 1;
-            }
-        }
-        self.size = new_size;
+        let size = self.size;
+        self.size = live_docs.retain_set(&mut self.docs[..size], &mut self.features[..size]);
     }
 }
 
@@ -557,6 +553,40 @@ mod tests {
             } else {
                 Ok(self.payloads[self.idx as usize].as_ref().map(|b| b.slice()))
             }
+        }
+    }
+
+    /// rmp #768: `apply` keeps the pairs whose bit is set, in their order, as
+    /// the loop of `DocAndFloatFeatureBuffer.apply(Bits)` does.
+    #[test]
+    fn apply_keeps_the_entries_whose_bit_is_set() {
+        use crate::util::FixedBitSet;
+        for (len, step) in [
+            (0usize, 1usize),
+            (1, 1),
+            (1, 2),
+            (128, 3),
+            (300, 7),
+            (300, 1),
+        ] {
+            let mut bits = FixedBitSet::new(1000);
+            (0..1000).step_by(step).for_each(|i| bits.set(i));
+            let mut buffer = DocAndFloatFeatureBuffer::new();
+            buffer.grow_no_copy(len + 5);
+            buffer.size = len;
+            for i in 0..len {
+                buffer.docs[i] = (i * 3 + 1) as i32;
+                buffer.features[i] = i as f32 + 0.5;
+            }
+            let expected: Vec<(i32, f32)> = (0..len)
+                .map(|i| ((i * 3 + 1) as i32, i as f32 + 0.5))
+                .filter(|&(doc, _)| (doc as usize).is_multiple_of(step))
+                .collect();
+            buffer.apply(&bits);
+            let kept: Vec<(i32, f32)> = (0..buffer.size)
+                .map(|i| (buffer.docs[i], buffer.features[i]))
+                .collect();
+            assert_eq!(kept, expected, "{len} docs, every {step}th bit");
         }
     }
 
