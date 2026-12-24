@@ -19,9 +19,7 @@ use crate::search::multi_term_query::{
 use crate::search::query::Query;
 use crate::search::query_visitor::QueryVisitor;
 use crate::util::attribute::AttributeSource;
-use crate::util::automaton::{
-    Automata, ByteRunAutomaton, CompiledAutomaton, MAXIMUM_SUPPORTED_DISTANCE,
-};
+use crate::util::automaton::{CompiledAutomaton, MAXIMUM_SUPPORTED_DISTANCE};
 
 /// The default maximum edit distance.
 ///
@@ -324,19 +322,12 @@ impl Query for FuzzyQuery {
     fn visit(&self, visitor: &mut dyn QueryVisitor) {
         if visitor.accept_field(&self.field) {
             visitor.consume_terms_matching(self, self.term.field(), &|| {
-                // Java's supplier is `() -> getAutomata().runAutomaton`, which
-                // cannot report an error because the automaton was already
-                // built once; a term too complex to determinize would have been
-                // rejected by the constructor of the terms enum. An automaton
-                // accepting nothing stands in for the impossible case rather
-                // than a panic.
+                // `() -> getAutomata().runAutomaton`. The supplier
+                // reports no error, so a term too complex to determinize, for
+                // which Java throws, supplies `None`.
                 self.get_automata()
                     .ok()
                     .and_then(|compiled| compiled.run_automaton)
-                    .unwrap_or_else(|| {
-                        ByteRunAutomaton::new(Automata::make_empty(), true)
-                            .expect("INVARIANT: the empty automaton is deterministic and binary")
-                    })
             });
         }
     }

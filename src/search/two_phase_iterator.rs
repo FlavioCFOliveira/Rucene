@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 
 use crate::error::Result;
+use crate::search::conjunction_disi::{ConjunctionOp, ConjunctionParts};
 use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
 use crate::util::{BitSet, FixedBitSet};
 
@@ -159,6 +160,29 @@ pub trait TwoPhaseIterator {
     fn two_phase_as_any(&self) -> Option<&dyn std::any::Any> {
         None
     }
+
+    /// The match costs of the two-phase iterators this one adds to the
+    /// conjunction it is a clause of, beside those of its approximation.
+    ///
+    /// Equivalent to the class test of `ConjunctionDISI.addTwoPhaseIterator`:
+    /// the default is this two-phase iterator, and a
+    /// `ConjunctionTwoPhaseIterator` answers its clauses; see
+    /// [`conjunction_disi`](crate::search::conjunction_disi). A wrapper Java
+    /// does not have forwards this and
+    /// [`conjunction_matches`](Self::conjunction_matches).
+    fn conjunction_two_phases(&self) -> Vec<f32> {
+        vec![self.match_cost()]
+    }
+
+    /// `matches()` of the two-phase iterator at position `two_phase` of
+    /// [`conjunction_two_phases`](Self::conjunction_two_phases).
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while confirming.
+    fn conjunction_matches(&mut self, _two_phase: usize) -> Result<bool> {
+        self.matches()
+    }
 }
 
 /// The default body of [`TwoPhaseIterator::apply_mask`], which an override
@@ -224,6 +248,14 @@ impl<T: TwoPhaseIterator + ?Sized> TwoPhaseIterator for Box<T> {
 
     fn two_phase_as_any(&self) -> Option<&dyn std::any::Any> {
         (**self).two_phase_as_any()
+    }
+
+    fn conjunction_two_phases(&self) -> Vec<f32> {
+        (**self).conjunction_two_phases()
+    }
+
+    fn conjunction_matches(&mut self, two_phase: usize) -> Result<bool> {
+        (**self).conjunction_matches(two_phase)
     }
 }
 
@@ -301,6 +333,21 @@ impl<T: TwoPhaseIterator + ?Sized> DocIdSetIterator for TwoPhaseIteratorAsDocIdS
 
     fn cost(&self) -> i64 {
         self.two_phase.approximation_ref().cost()
+    }
+
+    fn conjunction_parts(&mut self) -> ConjunctionParts {
+        ConjunctionParts::of_confirming(&mut *self.two_phase)
+    }
+
+    fn conjunction_part(&mut self, part: Option<usize>, op: ConjunctionOp<'_>) -> Result<i32> {
+        match part {
+            None => op.apply_to(self),
+            Some(part) => ConjunctionParts::move_confirming(&mut *self.two_phase, part, op),
+        }
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        ConjunctionParts::confirm_two_phase(&mut *self.two_phase, two_phase)
     }
 }
 

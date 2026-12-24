@@ -53,7 +53,7 @@ pub struct CompiledAutomaton {
 
     /// Matcher for quickly determining if a byte slice is accepted; only valid for
     /// [`AutomatonType::Normal`].
-    pub run_automaton: Option<ByteRunAutomaton>,
+    pub run_automaton: Option<Arc<ByteRunAutomaton>>,
 
     /// Transitions indexed by state number for traversal. The state numbering is
     /// consistent with [`CompiledAutomaton::run_automaton`]. Only valid for
@@ -273,7 +273,7 @@ impl CompiledAutomaton {
                 automaton_type: AutomatonType::Normal,
                 term: None,
                 common_suffix_ref,
-                run_automaton: Some(run_automaton),
+                run_automaton: Some(Arc::new(run_automaton)),
                 automaton: Some(automaton),
                 finite,
                 sink_state,
@@ -482,7 +482,10 @@ impl CompiledAutomaton {
         // they can be both None but not both Some
         debug_assert!(self.nfa_run_automaton.is_none() || self.run_automaton.is_none());
         match &self.nfa_run_automaton {
-            None => self.run_automaton.as_ref().map(|r| r as &dyn ByteRunnable),
+            None => self
+                .run_automaton
+                .as_ref()
+                .map(|r| &**r as &dyn ByteRunnable),
             Some(nfa) => Some(&**nfa as &dyn ByteRunnable),
         }
     }
@@ -518,31 +521,20 @@ impl CompiledAutomaton {
     ///
     /// Equivalent to `org.apache.lucene.util.automaton.CompiledAutomaton#visit`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's supplier hands the visitor the
-    /// very `runAutomaton` instance this object holds; the port's
-    /// `QueryVisitor::consume_terms_matching` takes a closure returning an owned
-    /// [`ByteRunAutomaton`], so the [`AutomatonType::Normal`] branch clones it.
-    /// The visitor observes the same automaton either way. The two suppliers
-    /// also cannot fail in Java, while this port's [`ByteRunAutomaton`]
-    /// constructors return a [`Result`]; neither call can actually fail — a
-    /// `Normal` automaton always has a run automaton, and the "any string"
-    /// automaton is a constant — so the impossible case yields an automaton that
-    /// accepts nothing rather than a panic.
+    /// The supplier of the [`AutomatonType::Normal`] branch returns the
+    /// [`run_automaton`](Self::run_automaton) this object holds, which is
+    /// `None` for an NFA.
     pub fn visit(&self, visitor: &mut dyn QueryVisitor, parent: &dyn Query, field: &str) {
         if visitor.accept_field(field) {
             match self.automaton_type {
                 AutomatonType::Normal => {
-                    visitor.consume_terms_matching(parent, field, &|| {
-                        self.run_automaton
-                            .clone()
-                            .unwrap_or_else(Self::empty_run_automaton)
-                    });
+                    visitor.consume_terms_matching(parent, field, &|| self.run_automaton.clone());
                 }
                 AutomatonType::None => {}
                 AutomatonType::All => {
                     visitor.consume_terms_matching(parent, field, &|| {
-                        Self::any_string_run_automaton()
-                            .unwrap_or_else(|_| Self::empty_run_automaton())
+                        // A constant automaton, whose compilation cannot fail.
+                        Self::any_string_run_automaton().ok().map(Arc::new)
                     });
                 }
                 AutomatonType::Single => {
@@ -554,14 +546,6 @@ impl CompiledAutomaton {
                 }
             }
         }
-    }
-
-    /// The run automaton that accepts nothing, used where Java cannot fail.
-    ///
-    /// See the divergence documented on [`CompiledAutomaton::visit`].
-    fn empty_run_automaton() -> ByteRunAutomaton {
-        ByteRunAutomaton::new(Automata::make_empty(), true)
-            .expect("INVARIANT: the empty automaton is deterministic and binary")
     }
 }
 
@@ -604,7 +588,7 @@ impl CompiledAutomaton {
         result = PRIME.wrapping_mul(result).wrapping_add(
             self.run_automaton
                 .as_ref()
-                .map_or(0, ByteRunAutomaton::hash_code),
+                .map_or(0, |run_automaton| run_automaton.hash_code()),
         );
         result = PRIME
             .wrapping_mul(result)
@@ -724,7 +708,7 @@ impl Accountable for CompiledAutomaton {
             + RamUsageEstimator::size_of_object(
                 self.run_automaton
                     .as_ref()
-                    .map(|a| SizedObject::Accountable(a as &dyn Accountable)),
+                    .map(|a| SizedObject::Accountable(&**a as &dyn Accountable)),
             )
             + RamUsageEstimator::size_of_object(
                 self.nfa_run_automaton

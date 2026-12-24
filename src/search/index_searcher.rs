@@ -452,7 +452,7 @@ impl QueryVisitor for NumClausesCheckVisitor {
         &mut self,
         _query: &dyn Query,
         _field: &str,
-        _automaton: &dyn Fn() -> ByteRunAutomaton,
+        _automaton: &dyn Fn() -> Option<Arc<ByteRunAutomaton>>,
     ) {
         self.count_one();
     }

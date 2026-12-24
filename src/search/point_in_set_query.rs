@@ -21,7 +21,7 @@ use crate::search::query::Query;
 use crate::search::query_visitor::QueryVisitor;
 use crate::search::score_mode::ScoreMode;
 use crate::search::scorer::Scorer;
-use crate::search::scorer_supplier::ScorerSupplier;
+use crate::search::scorer_supplier::{LazyCost, ScorerSupplier};
 use crate::search::weight::Weight;
 use crate::util::{
     Accountable, ArrayUtil, ByteArrayComparator, BytesRef, BytesRefIterator, DocIdSetBuilder,
@@ -521,14 +521,14 @@ struct PointInSetScorerSupplier {
     score: f32,
     score_mode: ScoreMode,
     /// Calculated lazily, only once.
-    cost: Option<i64>,
+    cost: LazyCost,
 }
 
 impl std::fmt::Debug for PointInSetScorerSupplier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PointInSetScorerSupplier")
             .field("max_doc", &self.max_doc)
-            .field("cost", &self.cost)
+            .field("cost", &self.cost.computed())
             .finish_non_exhaustive()
     }
 }
@@ -574,6 +574,7 @@ impl PointInSetScorerSupplier {
 
 impl ScorerSupplier for PointInSetScorerSupplier {
     fn get(&mut self, _lead_cost: i64) -> Result<Box<dyn Scorer>> {
+        self.cost.raise()?;
         let (result, _) = self.build(false)?;
         let iterator = result.build()?.iterator()?;
         Ok(Box::new(ConstantScoreScorer::from_iterator(
@@ -584,36 +585,10 @@ impl ScorerSupplier for PointInSetScorerSupplier {
     }
 
     fn cost(&self) -> i64 {
-        match self.cost {
-            Some(cost) => cost,
-            // Computing the cost may be expensive, so it is only done if
-            // necessary.
-            //
-            // **Divergence from Lucene 10.5.0.** Java memoises the estimate in a
-            // mutable field; `ScorerSupplier::cost` takes `&self` here, so the
-            // estimate is recomputed when it was not primed by
-            // [`prime_cost`](Self::prime_cost). The value is the same either
-            // way.
-            None => self.build(true).map(|(_, cost)| cost).unwrap_or(0),
-        }
-    }
-}
-
-impl PointInSetScorerSupplier {
-    /// Computes and memoises the cost estimate.
-    ///
-    /// Equivalent to the first call of Java's lazily-initialised `cost()`.
-    ///
-    /// # Errors
-    ///
-    /// Propagates any I/O error raised while estimating.
-    fn prime_cost(&mut self) -> Result<()> {
-        if self.cost.is_none() {
-            let (_, cost) = self.build(true)?;
-            debug_assert!(cost >= 0);
-            self.cost = Some(cost);
-        }
-        Ok(())
+        // Computing the cost may be expensive, so it is only done if
+        // necessary.
+        self.cost
+            .get_or_compute(|| self.build(true).map(|(_, cost)| cost))
     }
 }
 
@@ -678,16 +653,14 @@ impl ConstantScoreWeightImpl for PointInSetWeight {
             }
         }
 
-        let mut supplier = PointInSetScorerSupplier {
+        Ok(Some(Box::new(PointInSetScorerSupplier {
             query: Arc::clone(&self.query),
             values,
             max_doc: reader.max_doc(),
             score,
             score_mode: self.score_mode,
-            cost: None,
-        };
-        supplier.prime_cost()?;
-        Ok(Some(Box::new(supplier)))
+            cost: LazyCost::default(),
+        })))
     }
 
     fn is_cacheable(&self, _ctx: &LeafReaderContext) -> bool {

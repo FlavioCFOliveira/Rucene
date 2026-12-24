@@ -390,6 +390,32 @@ impl DocIdSetIterator for SharedScorerIterator {
     fn doc_id_run_end(&mut self) -> Result<i32> {
         self.scorer.borrow_mut().iterator().doc_id_run_end()
     }
+
+    /// `scorer.iterator()` answers for itself.
+    fn conjunction_parts(&mut self) -> rucene::search::conjunction_disi::ConjunctionParts {
+        rucene::search::conjunction_disi::ConjunctionParts::of_scorer_iterator(
+            &mut **self.scorer.borrow_mut(),
+        )
+    }
+
+    fn conjunction_part(
+        &mut self,
+        part: Option<usize>,
+        op: rucene::search::conjunction_disi::ConjunctionOp<'_>,
+    ) -> Result<i32> {
+        rucene::search::conjunction_disi::ConjunctionParts::move_scorer_iterator(
+            &mut **self.scorer.borrow_mut(),
+            part,
+            op,
+        )
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        rucene::search::conjunction_disi::ConjunctionParts::confirm_scorer_iterator(
+            &mut **self.scorer.borrow_mut(),
+            two_phase,
+        )
+    }
 }
 
 /// The approximation of `in.twoPhaseIterator()` of a [`SharedScorer`].
@@ -434,6 +460,22 @@ impl DocIdSetIterator for SharedScorerApproximation {
 
     fn doc_id_run_end(&mut self) -> Result<i32> {
         self.with(|a| a.doc_id_run_end())
+    }
+
+    fn conjunction_parts(&mut self) -> rucene::search::conjunction_disi::ConjunctionParts {
+        self.with(|a| a.conjunction_parts())
+    }
+
+    fn conjunction_part(
+        &mut self,
+        part: Option<usize>,
+        op: rucene::search::conjunction_disi::ConjunctionOp<'_>,
+    ) -> Result<i32> {
+        self.with(|a| a.conjunction_part(part, op))
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        self.with(|a| a.conjunction_confirm(two_phase))
     }
 }
 
@@ -490,6 +532,22 @@ impl TwoPhaseIterator for SharedScorerTwoPhase {
             .two_phase_iterator()
             .expect("INVARIANT: the wrapped scorer was observed to have a two-phase view")
             .apply_mask(up_to, bit_set, offset)
+    }
+
+    fn conjunction_two_phases(&self) -> Vec<f32> {
+        let mut scorer = self.scorer.borrow_mut();
+        scorer
+            .two_phase_iterator()
+            .expect("INVARIANT: the wrapped scorer was observed to have a two-phase view")
+            .conjunction_two_phases()
+    }
+
+    fn conjunction_matches(&mut self, two_phase: usize) -> Result<bool> {
+        let mut scorer = self.scorer.borrow_mut();
+        scorer
+            .two_phase_iterator()
+            .expect("INVARIANT: the wrapped scorer was observed to have a two-phase view")
+            .conjunction_matches(two_phase)
     }
 }
 

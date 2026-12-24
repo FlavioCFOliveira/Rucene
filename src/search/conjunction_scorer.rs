@@ -4,7 +4,9 @@
 #![deny(unsafe_code)]
 
 use crate::error::Result;
-use crate::search::conjunction_disi::{ConjunctionDISI, ConjunctionMember};
+use crate::search::conjunction_disi::{
+    ConjunctionDISI, ConjunctionMember, ConjunctionOp, ConjunctionParts,
+};
 use crate::search::conjunction_utils::ConjunctionUtils;
 use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
 use crate::search::scorable::{ChildScorable, Scorable};
@@ -123,6 +125,24 @@ impl DocIdSetIterator for ConjunctionScorer {
 
     fn cost(&self) -> i64 {
         DocIdSetIterator::cost(&self.disi)
+    }
+
+    /// Java's iterator is a `TwoPhaseIteratorAsDocIdSetIterator` over the
+    /// conjunction; without a two-phase clause `iterator()` returns the
+    /// conjunction itself, which answers these calls.
+    fn conjunction_parts(&mut self) -> ConjunctionParts {
+        ConjunctionParts::of_confirming(&mut self.disi)
+    }
+
+    fn conjunction_part(&mut self, part: Option<usize>, op: ConjunctionOp<'_>) -> Result<i32> {
+        match part {
+            None => op.apply_to(self),
+            Some(part) => ConjunctionParts::move_confirming(&mut self.disi, part, op),
+        }
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        ConjunctionParts::confirm_two_phase(&mut self.disi, two_phase)
     }
 }
 

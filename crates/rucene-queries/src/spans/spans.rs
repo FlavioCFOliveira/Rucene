@@ -534,6 +534,37 @@ impl DocIdSetIterator for SharedSpansApproximation {
             .approximation()
             .doc_id_run_end()
     }
+
+    fn conjunction_parts(&mut self) -> rucene::search::conjunction_disi::ConjunctionParts {
+        self.inner
+            .borrow_mut()
+            .as_two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .conjunction_parts()
+    }
+
+    fn conjunction_part(
+        &mut self,
+        part: Option<usize>,
+        op: rucene::search::conjunction_disi::ConjunctionOp<'_>,
+    ) -> Result<i32> {
+        self.inner
+            .borrow_mut()
+            .as_two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .conjunction_part(part, op)
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        self.inner
+            .borrow_mut()
+            .as_two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .conjunction_confirm(two_phase)
+    }
 }
 
 /// The two-phase view of a [`SharedSpans`].
@@ -620,5 +651,21 @@ impl TwoPhaseIterator for SharedSpansTwoPhase {
             .as_two_phase_iterator()
             .expect(TWO_PHASE_INVARIANT)
             .apply_mask(up_to, bit_set, offset)
+    }
+
+    fn conjunction_two_phases(&self) -> Vec<f32> {
+        self.inner
+            .borrow()
+            .as_two_phase_iterator_ref()
+            .expect(TWO_PHASE_INVARIANT)
+            .conjunction_two_phases()
+    }
+
+    fn conjunction_matches(&mut self, two_phase: usize) -> Result<bool> {
+        self.inner
+            .borrow_mut()
+            .as_two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .conjunction_matches(two_phase)
     }
 }

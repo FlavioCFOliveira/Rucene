@@ -2,6 +2,8 @@
 
 #![deny(unsafe_code)]
 
+use std::sync::Arc;
+
 use crate::index::Term;
 use crate::search::boolean_clause::Occur;
 use crate::search::query::Query;
@@ -23,13 +25,15 @@ pub trait QueryVisitor {
     /// Equivalent to
     /// `QueryVisitor.consumeTermsMatching(Query, String, Supplier<ByteRunAutomaton>)`,
     /// whose default delegates to [`visit_leaf`](Self::visit_leaf) for backward
-    /// compatibility. The Java `Supplier` becomes a closure so that building
-    /// the automaton stays lazy.
+    /// compatibility. The Java `Supplier` becomes a closure, so that building
+    /// the automaton stays lazy; the reference it returns is an [`Arc`], so
+    /// that a query can hand out the very automaton it holds, and `None` is
+    /// Java's `null`, which a query over an NFA supplies.
     fn consume_terms_matching(
         &mut self,
         query: &dyn Query,
         _field: &str,
-        _automaton: &dyn Fn() -> ByteRunAutomaton,
+        _automaton: &dyn Fn() -> Option<Arc<ByteRunAutomaton>>,
     ) {
         self.visit_leaf(query); // default impl for backward compatibility
     }
@@ -95,7 +99,7 @@ impl<T: QueryVisitor + ?Sized> QueryVisitor for &mut T {
         &mut self,
         query: &dyn Query,
         field: &str,
-        automaton: &dyn Fn() -> ByteRunAutomaton,
+        automaton: &dyn Fn() -> Option<Arc<ByteRunAutomaton>>,
     ) {
         (**self).consume_terms_matching(query, field, automaton);
     }

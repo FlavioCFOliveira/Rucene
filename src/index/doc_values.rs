@@ -1631,6 +1631,22 @@ impl<T: DocIdSetIterator + ?Sized> DocIdSetIterator for Box<T> {
     fn disi_as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         (**self).disi_as_any_mut()
     }
+
+    fn conjunction_parts(&mut self) -> crate::search::conjunction_disi::ConjunctionParts {
+        (**self).conjunction_parts()
+    }
+
+    fn conjunction_part(
+        &mut self,
+        part: Option<usize>,
+        op: crate::search::conjunction_disi::ConjunctionOp<'_>,
+    ) -> Result<i32> {
+        (**self).conjunction_part(part, op)
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        (**self).conjunction_confirm(two_phase)
+    }
 }
 
 impl<T: DocValuesIterator + ?Sized> DocValuesIterator for Box<T> {

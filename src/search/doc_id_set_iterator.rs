@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use crate::error::{LuceneError, LuceneErrorKind, Result};
+use crate::search::conjunction_disi::{ConjunctionOp, ConjunctionParts};
 use crate::util::{bit_set_of, BitSet, BitSetIterator, Bits, FixedBitSet};
 
 /// Sentinel returned by [`DocIdSetIterator`] methods when no more documents
@@ -183,6 +184,46 @@ pub trait DocIdSetIterator {
     #[doc(hidden)]
     fn disi_into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
         None
+    }
+
+    /// The iterators and two-phase iterators this iterator adds to the
+    /// conjunction it is a clause of.
+    ///
+    /// Equivalent to `ConjunctionDISI.addIterator`, whose class tests
+    /// (`TwoPhaseIterator.unwrap`, `ConjunctionDISI`, `BitSetConjunctionDISI`)
+    /// are asked of the iterator itself; see
+    /// [`conjunction_disi`](crate::search::conjunction_disi). The default is
+    /// the iterator as it is. An iterator whose class those tests recognise
+    /// overrides it, together with [`conjunction_part`](Self::conjunction_part)
+    /// and [`conjunction_confirm`](Self::conjunction_confirm), and a wrapper
+    /// Java does not have forwards the three.
+    fn conjunction_parts(&mut self) -> ConjunctionParts {
+        ConjunctionParts::opaque(self)
+    }
+
+    /// Moves the iterator named `part` by
+    /// [`conjunction_parts`](Self::conjunction_parts), and returns the
+    /// document it is then on; `None` is this iterator.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while moving.
+    fn conjunction_part(&mut self, _part: Option<usize>, op: ConjunctionOp<'_>) -> Result<i32> {
+        op.apply_to(self)
+    }
+
+    /// `matches()` of the two-phase iterator named `two_phase` by
+    /// [`conjunction_parts`](Self::conjunction_parts).
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while confirming; the default, for an
+    /// iterator that names none, returns an
+    /// [`IllegalState`](crate::error::LuceneErrorKind::IllegalState) error.
+    fn conjunction_confirm(&mut self, _two_phase: usize) -> Result<bool> {
+        Err(LuceneError::illegal_state(
+            "this iterator adds no two-phase iterator to a conjunction".to_string(),
+        ))
     }
 }
 

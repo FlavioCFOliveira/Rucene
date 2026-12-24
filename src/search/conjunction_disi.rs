@@ -23,14 +23,20 @@
 //! not advanced but tested against their bit sets, and positioned with
 //! `setDocId` on a match (`ConjunctionDISI.java:113-137, 226-299`).
 //!
-//! # Divergence: no `instanceof` collapsing
+//! # Collapsing nested conjunctions
 //!
-//! `ConjunctionDISI.addIterator` recognises three erased shapes with
-//! `instanceof` — a `TwoPhaseIterator` behind `TwoPhaseIterator.unwrap`, a
-//! nested `ConjunctionDISI`, and a `BitSetConjunctionDISI` — and flattens them
-//! into the parent conjunction. This port's members are owned by the
-//! conjunction that holds them, so a nested conjunction stays nested. The same
-//! documents match; only the depth of the call chain differs.
+//! `ConjunctionDISI.addIterator` and `addTwoPhaseIterator` recognise, with
+//! class tests, a `TwoPhaseIterator` behind `TwoPhaseIterator.unwrap`, a nested
+//! `ConjunctionDISI`, `BitSetConjunctionDISI` or `ConjunctionTwoPhaseIterator`,
+//! and move the clauses of that object up to the parent. In Java those clauses
+//! stay referenced by the nested object too: its scorer still reads their
+//! scores and positions. Here the nested object keeps owning them and answers
+//! [`DocIdSetIterator::conjunction_parts`] with one [`ConjunctionPart`] per
+//! iterator Java would move up, and the parent orders and moves each part by
+//! itself, through [`DocIdSetIterator::conjunction_part`] and
+//! [`DocIdSetIterator::conjunction_confirm`]. Because parts are named rather
+//! than lent, a handle that shares its object through a `RefCell` forwards the
+//! three calls and hides nothing.
 
 #![deny(unsafe_code)]
 
@@ -48,7 +54,224 @@ use crate::util::FixedBitSet;
 const TWO_PHASE_INVARIANT: &str =
     "INVARIANT: the member was built two-phase and a Scorer returns a stable view";
 
-/// One clause of a [`ConjunctionDISI`].
+/// One iterator that an object contributes to the conjunction it is added to:
+/// an entry that `ConjunctionDISI.addIterator` appends to `allIterators`.
+pub struct ConjunctionPart {
+    /// The name the object gives this iterator, or `None` when the iterator is
+    /// the object itself.
+    pub id: Option<usize>,
+    /// `iterator.cost()`.
+    pub cost: i64,
+    /// `iterator.docID()`.
+    pub doc: i32,
+    /// `((BitSetIterator) iterator).getBitSet()`, when the iterator is a
+    /// [`BitSetIterator`].
+    pub bit_set: Option<Arc<dyn BitSet>>,
+}
+
+/// One two-phase iterator that an object contributes to the conjunction it is
+/// added to: an entry that `ConjunctionDISI.addTwoPhaseIterator` appends to
+/// `twoPhaseIterators`.
+pub struct ConjunctionTwoPhasePart {
+    /// The name the object gives this two-phase iterator.
+    pub id: usize,
+    /// `twoPhase.matchCost()`.
+    pub match_cost: f32,
+}
+
+/// What an object contributes to the conjunction it is added to, in the order
+/// Java appends it; see the [module documentation](self).
+pub struct ConjunctionParts {
+    /// The entries for `allIterators`.
+    pub iterators: Vec<ConjunctionPart>,
+    /// The entries for `twoPhaseIterators`.
+    pub two_phases: Vec<ConjunctionTwoPhasePart>,
+}
+
+impl ConjunctionParts {
+    /// The object as one iterator, which is `allIterators.add(disi)`.
+    pub fn opaque<T: DocIdSetIterator + ?Sized>(iterator: &mut T) -> Self {
+        let bit_set = iterator
+            .disi_as_any_mut()
+            .and_then(|any| any.downcast_mut::<BitSetIterator>())
+            .map(|iterator| Arc::clone(iterator.get_bit_set()));
+        Self {
+            iterators: vec![ConjunctionPart {
+                id: None,
+                cost: iterator.cost(),
+                doc: iterator.doc_id(),
+                bit_set,
+            }],
+            two_phases: Vec::new(),
+        }
+    }
+
+    /// The parts of `two_phase`: those of its approximation, then its own
+    /// two-phase iterators.
+    ///
+    /// Equivalent to `ConjunctionDISI.addTwoPhaseIterator`. The two-phase
+    /// iterators of the approximation get the odd names, those of `two_phase`
+    /// the even ones; [`confirm_two_phase`](Self::confirm_two_phase) reads
+    /// them back.
+    pub fn of_two_phase<T: TwoPhaseIterator + ?Sized>(two_phase: &mut T) -> Self {
+        let mut parts = two_phase.approximation().conjunction_parts();
+        for part in &mut parts.two_phases {
+            part.id = part.id * 2 + 1;
+        }
+        let own = two_phase.conjunction_two_phases();
+        parts
+            .two_phases
+            .extend(
+                own.into_iter()
+                    .enumerate()
+                    .map(|(k, match_cost)| ConjunctionTwoPhasePart {
+                        id: k * 2,
+                        match_cost,
+                    }),
+            );
+        parts
+    }
+
+    /// `matches()` of the two-phase iterator named `id` by
+    /// [`of_two_phase`](Self::of_two_phase).
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while confirming.
+    pub fn confirm_two_phase<T: TwoPhaseIterator + ?Sized>(
+        two_phase: &mut T,
+        id: usize,
+    ) -> Result<bool> {
+        if id.is_multiple_of(2) {
+            two_phase.conjunction_matches(id / 2)
+        } else {
+            two_phase.approximation().conjunction_confirm(id / 2)
+        }
+    }
+
+    /// The parts of an iterator that confirms the candidates of `two_phase`,
+    /// which `TwoPhaseIterator.unwrap` sees through.
+    ///
+    /// No part is the confirming iterator itself, so each has a name: `0` for
+    /// the approximation itself, `k + 1` for its part `k`;
+    /// [`move_confirming`](Self::move_confirming) reads them back.
+    pub fn of_confirming<T: TwoPhaseIterator + ?Sized>(two_phase: &mut T) -> Self {
+        let mut parts = Self::of_two_phase(two_phase);
+        for part in &mut parts.iterators {
+            part.id = Some(part.id.map_or(0, |id| id + 1));
+        }
+        parts
+    }
+
+    /// Moves the iterator named `id` by [`of_confirming`](Self::of_confirming).
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while moving.
+    pub fn move_confirming<T: TwoPhaseIterator + ?Sized>(
+        two_phase: &mut T,
+        id: usize,
+        op: ConjunctionOp<'_>,
+    ) -> Result<i32> {
+        two_phase
+            .approximation()
+            .conjunction_part(id.checked_sub(1), op)
+    }
+
+    /// The parts of `scorer.iterator()`, which unwraps to
+    /// `scorer.twoPhaseIterator()` when the scorer has one.
+    pub fn of_scorer_iterator(scorer: &mut dyn Scorer) -> Self {
+        if let Some(two_phase) = scorer.two_phase_iterator() {
+            return Self::of_confirming(two_phase);
+        }
+        scorer.iterator().conjunction_parts()
+    }
+
+    /// Moves the iterator named `id` by
+    /// [`of_scorer_iterator`](Self::of_scorer_iterator).
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while moving.
+    pub fn move_scorer_iterator(
+        scorer: &mut dyn Scorer,
+        id: Option<usize>,
+        op: ConjunctionOp<'_>,
+    ) -> Result<i32> {
+        if let (Some(id), Some(two_phase)) = (id, scorer.two_phase_iterator()) {
+            return Self::move_confirming(two_phase, id, op);
+        }
+        scorer.iterator().conjunction_part(id, op)
+    }
+
+    /// `matches()` of the two-phase iterator named `id` by
+    /// [`of_scorer_iterator`](Self::of_scorer_iterator).
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while confirming.
+    pub fn confirm_scorer_iterator(scorer: &mut dyn Scorer, id: usize) -> Result<bool> {
+        if let Some(two_phase) = scorer.two_phase_iterator() {
+            return Self::confirm_two_phase(two_phase, id);
+        }
+        scorer.iterator().conjunction_confirm(id)
+    }
+}
+
+/// What a conjunction does to one [`ConjunctionPart`].
+pub enum ConjunctionOp<'a> {
+    /// `iterator.nextDoc()`.
+    NextDoc,
+    /// `iterator.advance(target)`.
+    Advance(i32),
+    /// `((BitSetIterator) iterator).setDocId(doc)`.
+    SetDocId(i32),
+    /// `iterator.intoBitSet(upTo, bitSet, offset)`.
+    IntoBitSet {
+        /// The first document that is not loaded.
+        up_to: i32,
+        /// The set the documents are loaded into.
+        bit_set: &'a mut FixedBitSet,
+        /// The document of the first bit.
+        offset: i32,
+    },
+}
+
+impl ConjunctionOp<'_> {
+    /// Applies the operation to `iterator` and returns the document it is on
+    /// afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised by the iterator, and returns an
+    /// [`IllegalState`](crate::error::LuceneErrorKind::IllegalState) error for
+    /// [`SetDocId`](Self::SetDocId) on another class than [`BitSetIterator`].
+    #[inline]
+    pub fn apply_to<T: DocIdSetIterator + ?Sized>(self, iterator: &mut T) -> Result<i32> {
+        match self {
+            Self::NextDoc => iterator.next_doc(),
+            Self::Advance(target) => iterator.advance(target),
+            Self::SetDocId(doc) => {
+                iterator
+                    .disi_as_any_mut()
+                    .and_then(|any| any.downcast_mut::<BitSetIterator>())
+                    .ok_or_else(|| LuceneError::illegal_state("not a BitSetIterator".to_string()))?
+                    .set_doc_id(doc);
+                Ok(doc)
+            }
+            Self::IntoBitSet {
+                up_to,
+                bit_set,
+                offset,
+            } => {
+                iterator.into_bit_set(up_to, bit_set, offset)?;
+                Ok(iterator.doc_id())
+            }
+        }
+    }
+}
+
+/// One member of a [`ConjunctionDISI`].
 ///
 /// Equivalent to one entry of the `allIterators` / `twoPhaseIterators` pair
 /// Java threads through `ConjunctionDISI.createConjunction`, plus — for the
@@ -60,6 +283,10 @@ pub struct ConjunctionMember {
     cost: i64,
     match_cost: f32,
     has_two_phase: bool,
+    /// Whether the member was added through `addScorer`, `addIterator` or
+    /// `addTwoPhaseIterator`, which collapse a nested conjunction, rather than
+    /// put in the lists of `createConjunction` as it is.
+    collapse: bool,
     /// The current doc ID of a scorer member's approximation. Java's
     /// conjunction keeps the scorer's approximation — its two-phase view's,
     /// or its iterator — and reads `docID()` off that iterator, never off the
@@ -88,8 +315,9 @@ impl std::fmt::Debug for ConjunctionMember {
 impl ConjunctionMember {
     /// Wraps a plain iterator, which needs no confirmation.
     ///
-    /// Equivalent to an entry that `ConjunctionDISI.addIterator` appends to
-    /// `allIterators` without appending anything to `twoPhaseIterators`.
+    /// Equivalent to an entry of the `allIterators` list given to
+    /// `ConjunctionDISI.createConjunction`; [`add_iterator`] also collapses a
+    /// nested conjunction.
     pub fn from_iterator(iterator: Box<dyn DocIdSetIterator>) -> Self {
         let cost = iterator.cost();
         Self {
@@ -97,6 +325,7 @@ impl ConjunctionMember {
             cost,
             match_cost: 0.0,
             has_two_phase: false,
+            collapse: false,
             scorer_doc: -1,
         }
     }
@@ -104,7 +333,10 @@ impl ConjunctionMember {
     /// Wraps a two-phase iterator, whose approximation drives iteration and
     /// whose `matches()` confirms.
     ///
-    /// Equivalent to what `ConjunctionDISI.addTwoPhaseIterator` records.
+    /// Equivalent to an entry of the `twoPhaseIterators` list given to
+    /// `ConjunctionDISI.createConjunction` and its approximation in
+    /// `allIterators`; [`add_two_phase_iterator`] also collapses a nested
+    /// conjunction.
     pub fn from_two_phase(two_phase: Box<dyn TwoPhaseIterator>) -> Self {
         let cost = two_phase.approximation_ref().cost();
         let match_cost = two_phase.match_cost();
@@ -113,6 +345,7 @@ impl ConjunctionMember {
             cost,
             match_cost,
             has_two_phase: true,
+            collapse: false,
             scorer_doc: -1,
         }
     }
@@ -152,7 +385,37 @@ impl ConjunctionMember {
             cost,
             match_cost,
             has_two_phase,
+            collapse: false,
             scorer_doc,
+        }
+    }
+
+    /// This member with its nested conjunctions collapsed into the parent.
+    fn collapsed(mut self) -> Self {
+        self.collapse = true;
+        self
+    }
+
+    /// The entries this member adds to `allIterators` and `twoPhaseIterators`.
+    fn parts(&mut self) -> ConjunctionParts {
+        if !self.collapse {
+            return ConjunctionParts::opaque(self.approximation());
+        }
+        match self.two_phase() {
+            Some(two_phase) => ConjunctionParts::of_two_phase(two_phase),
+            None => self.approximation().conjunction_parts(),
+        }
+    }
+
+    /// Confirms the two-phase iterator [`parts`](Self::parts) named `id`.
+    fn confirm(&mut self, id: usize) -> Result<bool> {
+        if self.has_two_phase {
+            let two_phase = self
+                .two_phase()
+                .expect("INVARIANT: has_two_phase implies a two-phase view");
+            ConjunctionParts::confirm_two_phase(two_phase, id)
+        } else {
+            self.approximation().conjunction_confirm(id)
         }
     }
 
@@ -353,6 +616,27 @@ impl ConjunctionMember {
     }
 }
 
+/// One entry of `allIterators`: a [`ConjunctionPart`] of a member.
+struct Clause {
+    /// The position of the member.
+    member: usize,
+    /// The name of the part, `None` for the member's whole approximation.
+    part: Option<usize>,
+    cost: i64,
+    /// The current doc ID of a named part, as its last move returned it.
+    doc: i32,
+    bit_set: Option<Arc<dyn BitSet>>,
+}
+
+/// One entry of `twoPhaseIterators`: a [`ConjunctionTwoPhasePart`] of a member.
+struct TwoPhaseClause {
+    /// The position of the member.
+    member: usize,
+    /// The name of the part, `None` for the member's whole two-phase view.
+    part: Option<usize>,
+    match_cost: f32,
+}
+
 /// A conjunction of [`DocIdSetIterator`]s.
 ///
 /// Equivalent to the `final class org.apache.lucene.search.ConjunctionDISI`
@@ -361,11 +645,13 @@ impl ConjunctionMember {
 /// at all times; this iterates the doc IDs present in every one of them.
 pub struct ConjunctionDISI {
     members: Vec<ConjunctionMember>,
-    /// Positions of the members in ascending cost order: `[0]` is Java's
+    /// The iterators the members contribute, in the order Java adds them.
+    clauses: Vec<Clause>,
+    /// Positions of the clauses in ascending cost order: `[0]` is Java's
     /// `lead1`, `[1]` its `lead2`, the rest its `others`.
     approx_order: Vec<usize>,
-    /// `BitSetConjunctionDISI.bitSetIterators`: the positions of the members
-    /// whose approximation is a [`BitSetIterator`] costlier than the cheapest
+    /// `BitSetConjunctionDISI.bitSetIterators`: the positions of the clauses
+    /// that are a [`BitSetIterator`] costlier than the cheapest
     /// clause, least costly first. They are not in `approx_order`.
     bit_set_order: Vec<usize>,
     /// `BitSetConjunctionDISI.bitSets`, the sets of those iterators.
@@ -375,8 +661,9 @@ pub struct ConjunctionDISI {
     /// `BitSetConjunctionDISI.scratch`, the set the lead is loaded into by
     /// [`into_bit_set`](DocIdSetIterator::into_bit_set).
     scratch: Option<FixedBitSet>,
-    /// Positions of the two-phase members, in ascending match-cost order.
-    two_phase_order: Vec<usize>,
+    /// `ConjunctionTwoPhaseIterator.twoPhaseIterators`, in ascending
+    /// match-cost order.
+    two_phases: Vec<TwoPhaseClause>,
     match_cost: f32,
     cost: i64,
 }
@@ -385,7 +672,8 @@ impl std::fmt::Debug for ConjunctionDISI {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ConjunctionDISI")
             .field("members", &self.members.len())
-            .field("two_phase", &self.two_phase_order.len())
+            .field("clauses", &self.clauses.len())
+            .field("two_phase", &self.two_phases.len())
             .field("cost", &self.cost)
             .finish()
     }
@@ -405,93 +693,123 @@ impl ConjunctionDISI {
     /// which is the `IllegalArgumentException` Java throws from
     /// `throwSubIteratorsNotOnSameDocument`.
     pub fn new(mut members: Vec<ConjunctionMember>) -> Result<Self> {
-        if members.len() < 2 {
+        let mut clauses: Vec<Clause> = Vec::with_capacity(members.len());
+        let mut two_phases: Vec<TwoPhaseClause> = Vec::new();
+        for (member, m) in members.iter_mut().enumerate() {
+            let parts = m.parts();
+            clauses.extend(parts.iterators.into_iter().map(|part| Clause {
+                member,
+                part: part.id,
+                cost: part.cost,
+                doc: part.doc,
+                bit_set: part.bit_set,
+            }));
+            if m.collapse {
+                two_phases.extend(parts.two_phases.into_iter().map(|part| TwoPhaseClause {
+                    member,
+                    part: Some(part.id),
+                    match_cost: part.match_cost,
+                }));
+            } else if m.has_two_phase() {
+                two_phases.push(TwoPhaseClause {
+                    member,
+                    part: None,
+                    match_cost: m.match_cost(),
+                });
+            }
+        }
+        if clauses.len() < 2 {
             return Err(LuceneError::illegal_argument(
                 "Cannot make a ConjunctionDISI of less than 2 iterators".to_string(),
             ));
         }
 
-        // check that all sub-iterators are on the same doc ID
-        let cur_doc = members[0].doc_id();
-        for member in &members {
-            if member.doc_id() != cur_doc {
-                return Err(throw_sub_iterators_not_on_same_document());
-            }
+        // check that all sub-iterators are on the same doc ID; the
+        // approximation of every two-phase iterator is among them
+        let cur_doc = clauses[0].doc;
+        if clauses.iter().any(|clause| clause.doc != cur_doc) {
+            return Err(throw_sub_iterators_not_on_same_document());
         }
 
         // `ConjunctionDISI.createConjunction` (`ConjunctionDISI.java:113-137`):
         // every bit set iterator goes to the bit set clauses, except when it
         // has the minimum cost, since it then has to lead the iteration.
-        let min_cost = members
+        let min_cost = clauses
             .iter()
-            .map(ConjunctionMember::cost)
+            .map(|clause| clause.cost)
             .min()
             .unwrap_or(i64::MAX);
-        let mut approx_order: Vec<usize> = Vec::with_capacity(members.len());
-        let mut bit_set_order: Vec<usize> = Vec::new();
-        for (i, member) in members.iter_mut().enumerate() {
-            if member.cost() > min_cost && Self::bit_set_iterator(member).is_some() {
-                bit_set_order.push(i);
-            } else {
-                approx_order.push(i);
-            }
-        }
+        let (mut bit_set_order, mut approx_order): (Vec<usize>, Vec<usize>) = (0..clauses.len())
+            .partition(|&i| clauses[i].cost > min_cost && clauses[i].bit_set.is_some());
         // Sort the list first to allow the sparser iterator to lead the
         // matching. Java's CollectionUtil.timSort is stable, and so is
-        // `sort_by`.
-        approx_order.sort_by(|a, b| members[*a].cost().cmp(&members[*b].cost()));
+        // `sort_by_key`.
+        approx_order.sort_by_key(|&i| clauses[i].cost);
         // Put the least costly bit set iterators first so that we exit as soon
         // as possible (`ArrayUtil.timSort`, stable).
-        bit_set_order.sort_by(|a, b| members[*a].cost().cmp(&members[*b].cost()));
-        let mut bit_sets = Vec::with_capacity(bit_set_order.len());
-        let mut min_length = i32::MAX;
-        for &i in &bit_set_order {
-            let bit_set = Arc::clone(
-                Self::bit_set_iterator(&mut members[i])
-                    .expect("INVARIANT: the member was narrowed to a BitSetIterator above")
-                    .get_bit_set(),
-            );
-            min_length = min_length.min(bit_set.length() as i32);
-            bit_sets.push(bit_set);
-        }
-
-        let mut two_phase_order: Vec<usize> = (0..members.len())
-            .filter(|i| members[*i].has_two_phase())
+        bit_set_order.sort_by_key(|&i| clauses[i].cost);
+        let bit_sets: Vec<Arc<dyn BitSet>> = bit_set_order
+            .iter()
+            .filter_map(|&i| clauses[i].bit_set.clone())
             .collect();
-        two_phase_order.sort_by(|a, b| {
-            members[*a]
-                .match_cost()
-                .total_cmp(&members[*b].match_cost())
-        });
+        let min_length = bit_sets
+            .iter()
+            .map(|bit_set| bit_set.length() as i32)
+            .min()
+            .unwrap_or(i32::MAX);
+
+        two_phases.sort_by(|a, b| a.match_cost.total_cmp(&b.match_cost));
 
         // Compute the matchCost as the total matchCost of the sub iterators.
         let mut match_cost = 0.0f32;
-        for i in &two_phase_order {
-            match_cost += members[*i].match_cost();
+        for two_phase in &two_phases {
+            match_cost += two_phase.match_cost;
         }
 
-        let cost = members[approx_order[0]].cost();
+        let cost = clauses[approx_order[0]].cost;
 
         Ok(Self {
             members,
+            clauses,
             approx_order,
             bit_set_order,
             bit_sets,
             min_length,
             scratch: None,
-            two_phase_order,
+            two_phases,
             match_cost,
             cost,
         })
     }
 
-    /// `iterator instanceof BitSetIterator` on the member's approximation,
-    /// with the cast.
-    fn bit_set_iterator(member: &mut ConjunctionMember) -> Option<&mut BitSetIterator> {
-        member
-            .approximation()
-            .disi_as_any_mut()
-            .and_then(|any| any.downcast_mut::<BitSetIterator>())
+    /// `iterator.docID()` of a clause.
+    #[inline]
+    fn clause_doc(&self, clause: usize) -> i32 {
+        let clause = &self.clauses[clause];
+        match clause.part {
+            None => self.members[clause.member].doc_id(),
+            Some(_) => clause.doc,
+        }
+    }
+
+    /// `iterator.advance(target)` of a clause.
+    #[inline]
+    fn clause_advance(&mut self, clause: usize, target: i32) -> Result<i32> {
+        if self.clauses[clause].part.is_none() {
+            let member = self.clauses[clause].member;
+            return self.members[member].advance(target);
+        }
+        self.move_clause(clause, ConjunctionOp::Advance(target))
+    }
+
+    /// Applies `op` to a clause and returns the document it is then on.
+    fn move_clause(&mut self, clause: usize, op: ConjunctionOp<'_>) -> Result<i32> {
+        let clause = &mut self.clauses[clause];
+        let member = &mut self.members[clause.member];
+        let doc = member.approximation().conjunction_part(clause.part, op)?;
+        clause.doc = doc;
+        member.scorer_doc = doc;
+        Ok(doc)
     }
 
     /// Positions the conjunction of the approximations other than the bit set
@@ -502,14 +820,19 @@ impl ConjunctionDISI {
     /// is left (`ConjunctionDISI.java:126-133`).
     fn approximation_next_doc(&mut self) -> Result<i32> {
         let lead1 = self.approx_order[0];
-        let doc = self.members[lead1].next_doc()?;
+        let clause = &self.clauses[lead1];
+        let doc = if clause.part.is_none() {
+            self.members[clause.member].next_doc()?
+        } else {
+            self.move_clause(lead1, ConjunctionOp::NextDoc)?
+        };
         self.do_next(doc)
     }
 
     /// `lead.advance(target)`; see [`Self::approximation_next_doc`].
     fn approximation_advance(&mut self, target: i32) -> Result<i32> {
         let lead1 = self.approx_order[0];
-        let doc = self.members[lead1].advance(target)?;
+        let doc = self.clause_advance(lead1, target)?;
         self.do_next(doc)
     }
 
@@ -524,11 +847,14 @@ impl ConjunctionDISI {
         offset: i32,
     ) -> Result<()> {
         if let [lead] = self.approx_order[..] {
-            let member = &mut self.members[lead];
-            member
-                .approximation()
-                .into_bit_set(up_to, bit_set, offset)?;
-            member.sync_scorer_doc();
+            self.move_clause(
+                lead,
+                ConjunctionOp::IntoBitSet {
+                    up_to,
+                    bit_set,
+                    offset,
+                },
+            )?;
             return Ok(());
         }
         let mut doc = self.doc_id();
@@ -541,14 +867,11 @@ impl ConjunctionDISI {
 
     /// `iterator.setDocId(doc)` on every `BitSetIterator` of
     /// `BitSetConjunctionDISI.bitSetIterators`.
-    fn set_bit_set_doc_ids(&mut self, doc: i32) {
+    fn set_bit_set_doc_ids(&mut self, doc: i32) -> Result<()> {
         for k in 0..self.bit_set_order.len() {
-            let member = self.bit_set_order[k];
-            Self::bit_set_iterator(&mut self.members[member])
-                .expect("INVARIANT: bit set members were narrowed at construction")
-                .set_doc_id(doc);
-            self.members[member].sync_scorer_doc();
+            self.move_clause(self.bit_set_order[k], ConjunctionOp::SetDocId(doc))?;
         }
+        Ok(())
     }
 
     /// Equivalent to `BitSetConjunctionDISI.doNext(int)`: skips the docs one
@@ -564,7 +887,7 @@ impl ConjunctionDISI {
                 if doc != NO_MORE_DOCS {
                     self.approximation_advance(NO_MORE_DOCS)?;
                 }
-                self.set_bit_set_doc_ids(NO_MORE_DOCS);
+                self.set_bit_set_doc_ids(NO_MORE_DOCS)?;
                 return Ok(NO_MORE_DOCS);
             }
             for bit_set in &self.bit_sets {
@@ -573,18 +896,18 @@ impl ConjunctionDISI {
                     continue 'advance_lead;
                 }
             }
-            self.set_bit_set_doc_ids(doc);
+            self.set_bit_set_doc_ids(doc)?;
             return Ok(doc);
         }
     }
 
-    /// Returns the number of clauses.
+    /// Returns the number of members.
     pub fn len(&self) -> usize {
         self.members.len()
     }
 
-    /// Returns whether this conjunction has no clause; it never has, because
-    /// [`new`](Self::new) rejects fewer than two.
+    /// Returns whether this conjunction has no member; it never has, because
+    /// [`new`](Self::new) rejects fewer than two clauses.
     pub fn is_empty(&self) -> bool {
         self.members.is_empty()
     }
@@ -593,15 +916,15 @@ impl ConjunctionDISI {
     /// whether Java's `TwoPhaseIterator.unwrap` on the created conjunction
     /// would return non-`null`.
     pub fn has_two_phase(&self) -> bool {
-        !self.two_phase_order.is_empty()
+        !self.two_phases.is_empty()
     }
 
-    /// Returns the clause at `position`, in construction order.
+    /// Returns the member at `position`, in construction order.
     pub fn member(&mut self, position: usize) -> &mut ConjunctionMember {
         &mut self.members[position]
     }
 
-    /// Returns the clauses, in construction order.
+    /// Returns the members, in construction order.
     pub fn members(&mut self) -> &mut [ConjunctionMember] {
         &mut self.members
     }
@@ -616,14 +939,14 @@ impl ConjunctionDISI {
         let lead1 = self.approx_order[0];
         let lead2 = self.approx_order[1];
         'advance_head: loop {
-            debug_assert_eq!(doc, self.members[lead1].doc_id());
+            debug_assert_eq!(doc, self.clause_doc(lead1));
 
             // find agreement between the two iterators with the lower costs; we
             // special case them because they do not need the
             // `other.docID() < doc` check that the `others` iterators need
-            let next2 = self.members[lead2].advance(doc)?;
+            let next2 = self.clause_advance(lead2, doc)?;
             if next2 != doc {
-                doc = self.members[lead1].advance(next2)?;
+                doc = self.clause_advance(lead1, next2)?;
                 if next2 != doc {
                     continue 'advance_head;
                 }
@@ -635,12 +958,12 @@ impl ConjunctionDISI {
                 // other.doc may already be equal to doc if we "continued
                 // advanceHead" on the previous iteration and the advance on the
                 // lead scorer exactly matched.
-                if self.members[other].doc_id() < doc {
-                    let next = self.members[other].advance(doc)?;
+                if self.clause_doc(other) < doc {
+                    let next = self.clause_advance(other, doc)?;
                     if next > doc {
                         // iterator beyond the current doc - advance lead and
                         // continue to the new highest doc.
-                        doc = self.members[lead1].advance(next)?;
+                        doc = self.clause_advance(lead1, next)?;
                         continue 'advance_head;
                     }
                 }
@@ -663,17 +986,17 @@ impl ConjunctionDISI {
         // `BitSetConjunctionDISI.assertItersOnSameDoc()` over the bit set
         // iterators: every one is on the lead's doc.
         let lead1 = self.approx_order[0];
-        let cur_doc = self.members[lead1].doc_id();
+        let cur_doc = self.clause_doc(lead1);
         self.approx_order[1..]
             .iter()
             .chain(&self.bit_set_order)
-            .all(|&i| self.members[i].doc_id() == cur_doc)
+            .all(|&i| self.clause_doc(i) == cur_doc)
     }
 }
 
 impl DocIdSetIterator for ConjunctionDISI {
     fn doc_id(&self) -> i32 {
-        self.members[self.approx_order[0]].doc_id()
+        self.clause_doc(self.approx_order[0])
     }
 
     fn next_doc(&mut self) -> Result<i32> {
@@ -749,6 +1072,68 @@ impl DocIdSetIterator for ConjunctionDISI {
         }
         Ok(())
     }
+
+    /// The iterators `ConjunctionDISI.addIterator` moves up
+    /// (`ConjunctionDISI.java:61-76`): `lead1`, `lead2` and `others`, or, with
+    /// bit set clauses, the `lead` as it is and the `bitSetIterators`.
+    ///
+    /// A clause is named by its position plus one; `0` names a `lead` that is
+    /// itself a `ConjunctionDISI`.
+    fn conjunction_parts(&mut self) -> ConjunctionParts {
+        let part_of = |i: &usize| {
+            let clause = &self.clauses[*i];
+            ConjunctionPart {
+                id: Some(i + 1),
+                cost: clause.cost,
+                doc: self.clause_doc(*i),
+                bit_set: clause.bit_set.clone(),
+            }
+        };
+        let iterators = if self.bit_set_order.is_empty() || self.approx_order.len() == 1 {
+            self.approx_order
+                .iter()
+                .chain(&self.bit_set_order)
+                .map(part_of)
+                .collect()
+        } else {
+            let lead = ConjunctionPart {
+                id: Some(0),
+                cost: self.cost,
+                doc: self.doc_id(),
+                bit_set: None,
+            };
+            std::iter::once(lead)
+                .chain(self.bit_set_order.iter().map(part_of))
+                .collect()
+        };
+        ConjunctionParts {
+            iterators,
+            two_phases: Vec::new(),
+        }
+    }
+
+    fn conjunction_part(&mut self, part: Option<usize>, op: ConjunctionOp<'_>) -> Result<i32> {
+        match (part, op) {
+            (None, op) => op.apply_to(self),
+            (Some(0), ConjunctionOp::NextDoc) => self.approximation_next_doc(),
+            (Some(0), ConjunctionOp::Advance(target)) => self.approximation_advance(target),
+            (
+                Some(0),
+                ConjunctionOp::IntoBitSet {
+                    up_to,
+                    bit_set,
+                    offset,
+                },
+            ) => {
+                self.approximation_into_bit_set(up_to, bit_set, offset)?;
+                Ok(self.doc_id())
+            }
+            (Some(0), ConjunctionOp::SetDocId(_)) => Err(LuceneError::illegal_state(
+                "a ConjunctionDISI is not a BitSetIterator".to_string(),
+            )),
+            (Some(id), op) => self.move_clause(id - 1, op),
+        }
+    }
 }
 
 impl TwoPhaseIterator for ConjunctionDISI {
@@ -762,9 +1147,8 @@ impl TwoPhaseIterator for ConjunctionDISI {
 
     fn matches(&mut self) -> Result<bool> {
         // match cheapest first
-        for k in 0..self.two_phase_order.len() {
-            let member = self.two_phase_order[k];
-            if !self.members[member].matches()? {
+        for k in 0..self.two_phases.len() {
+            if !self.conjunction_matches(k)? {
                 return Ok(false);
             }
         }
@@ -773,6 +1157,21 @@ impl TwoPhaseIterator for ConjunctionDISI {
 
     fn match_cost(&self) -> f32 {
         self.match_cost
+    }
+
+    /// `ConjunctionTwoPhaseIterator.twoPhaseIterators`, which
+    /// `addTwoPhaseIterator` adds one by one (`ConjunctionDISI.java:84-88`).
+    fn conjunction_two_phases(&self) -> Vec<f32> {
+        self.two_phases.iter().map(|t| t.match_cost).collect()
+    }
+
+    fn conjunction_matches(&mut self, two_phase: usize) -> Result<bool> {
+        let clause = &self.two_phases[two_phase];
+        let member = &mut self.members[clause.member];
+        match clause.part {
+            None => member.matches(),
+            Some(part) => member.confirm(part),
+        }
     }
 }
 
@@ -787,25 +1186,18 @@ impl TwoPhaseIterator for ConjunctionDISI {
 /// itself so that [`ConjunctionScorer`](crate::search::ConjunctionScorer) can
 /// score the matches; see the [module documentation](self).
 pub fn add_scorer(scorer: Box<dyn Scorer>, members: &mut Vec<ConjunctionMember>) {
-    members.push(ConjunctionMember::from_scorer(scorer));
+    members.push(ConjunctionMember::from_scorer(scorer).collapsed());
 }
 
-/// Adds `disi` to `members` as a clause that needs no confirmation.
+/// Adds `disi` to `members`, collapsing it when it is another conjunction.
 ///
 /// Equivalent to `ConjunctionDISI.addIterator(DocIdSetIterator,
 /// List<DocIdSetIterator>, List<TwoPhaseIterator>)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java first probes the erased iterator
-/// with `TwoPhaseIterator.unwrap` and then with two `getClass()` tests, so
-/// that a two-phase iterator, a nested `ConjunctionDISI` or a
-/// `BitSetConjunctionDISI` is collapsed into the parent conjunction
-/// (`ConjunctionDISI.java` lines 53-76). Rust cannot downcast a
-/// `dyn DocIdSetIterator`, so the clause is appended as it is and a nested
-/// conjunction stays nested; the same documents match, only the depth of the
-/// call chain differs. Callers that hold the unerased shape should call
-/// [`add_two_phase_iterator`] instead. See the [module documentation](self).
+/// A two-phase iterator behind `disi` and the clauses of a nested conjunction
+/// become clauses of the parent; see the [module documentation](self).
 pub fn add_iterator(disi: Box<dyn DocIdSetIterator>, members: &mut Vec<ConjunctionMember>) {
-    members.push(ConjunctionMember::from_iterator(disi));
+    members.push(ConjunctionMember::from_iterator(disi).collapsed());
 }
 
 /// Adds `two_phase` to `members` as a clause whose candidates still need
@@ -816,17 +1208,13 @@ pub fn add_iterator(disi: Box<dyn DocIdSetIterator>, members: &mut Vec<Conjuncti
 /// approximation to `allIterators` and the two-phase iterator itself to
 /// `twoPhaseIterators`. Here a single [`ConjunctionMember`] carries both,
 /// because Rust cannot own an approximation apart from the iterator that
-/// produces it; see the [module documentation](self).
-///
-/// **Divergence from Lucene 10.5.0.** Java also collapses a nested
-/// `ConjunctionTwoPhaseIterator` into the parent by a `getClass()` test
-/// (`ConjunctionDISI.java` lines 84-88), which Rust cannot reproduce for the
-/// reason [`add_iterator`] records.
+/// produces it. The approximation, and a `two_phase` that is itself a
+/// conjunction, are collapsed; see the [module documentation](self).
 pub fn add_two_phase_iterator(
     two_phase: Box<dyn TwoPhaseIterator>,
     members: &mut Vec<ConjunctionMember>,
 ) {
-    members.push(ConjunctionMember::from_two_phase(two_phase));
+    members.push(ConjunctionMember::from_two_phase(two_phase).collapsed());
 }
 
 /// Builds a conjunction over the given clauses and returns it in the shape a

@@ -919,7 +919,7 @@ impl QueryVisitor for TreeVisitor<'_> {
         &mut self,
         query: &dyn Query,
         field: &str,
-        _automaton: &dyn Fn() -> ByteRunAutomaton,
+        _automaton: &dyn Fn() -> Option<std::sync::Arc<ByteRunAutomaton>>,
     ) {
         self.out.push(TreeNode {
             label: format!("matching:{}:{}", query.java_class_name(), escape(field)),

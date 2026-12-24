@@ -130,6 +130,22 @@ impl DocIdSetIterator for ReqExclTwoPhase {
     fn doc_id_run_end(&mut self) -> Result<i32> {
         self.req_approximation().doc_id_run_end()
     }
+
+    fn conjunction_parts(&mut self) -> crate::search::conjunction_disi::ConjunctionParts {
+        self.req_approximation().conjunction_parts()
+    }
+
+    fn conjunction_part(
+        &mut self,
+        part: Option<usize>,
+        op: crate::search::conjunction_disi::ConjunctionOp<'_>,
+    ) -> Result<i32> {
+        self.req_approximation().conjunction_part(part, op)
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        self.req_approximation().conjunction_confirm(two_phase)
+    }
 }
 
 impl TwoPhaseIterator for ReqExclTwoPhase {

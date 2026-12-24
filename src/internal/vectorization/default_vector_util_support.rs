@@ -226,7 +226,7 @@ pub(crate) fn java_math_max(a: f32, b: f32) -> f32 {
 /// The scalar quantizer stores the result in a byte, so the difference is
 /// directly observable in the quantized vector.
 #[inline]
-fn java_math_round(a: f32) -> i32 {
+pub(crate) fn java_math_round(a: f32) -> i32 {
     /// `FloatConsts.SIGNIFICAND_WIDTH`.
     const SIGNIFICAND_WIDTH: i32 = 24;
     /// `FloatConsts.EXP_BIAS`.

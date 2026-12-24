@@ -4,7 +4,7 @@
 #![deny(unsafe_code)]
 
 use std::any::Any;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 use crate::error::{LuceneError, Result};
 use crate::index::{Term, Terms, TermsEnum};
@@ -39,19 +39,9 @@ pub struct AutomatonQuery {
     /// The automaton to match index terms against, shared with [`Self::compiled`]
     /// when that one retains it.
     automaton: Arc<Automaton>,
-    /// **Divergence from Lucene 10.5.0.** Java stores the `CompiledAutomaton`
-    /// in a plain field. This port's [`CompiledAutomaton`] may hold an
-    /// [`NFARunAutomaton`](crate::util::automaton::NFARunAutomaton), whose
-    /// on-demand determinization cache is a `RefCell`, so the compiled
-    /// automaton is not `Sync` while a [`Query`] must be. The lock restores
-    /// that: it is taken only to read the compiled form and to build a terms
-    /// enum, which copies what it needs, so no work is serialised beyond that
-    /// copy. Java documents the very same object as *not* thread-safe and warns
-    /// against using an executor with a non-determinized `RegexpQuery`; here it
-    /// is simply safe. It is shared behind an [`Arc`] so that a clone of the
-    /// query shares the one compiled automaton, as every reference to a Java
-    /// query object does.
-    compiled: Arc<Mutex<CompiledAutomaton>>,
+    /// Shared behind an [`Arc`], so that a clone of the query holds the one
+    /// compiled automaton, as every reference to a Java query object does.
+    compiled: Arc<CompiledAutomaton>,
     /// The term containing the field, and possibly some pattern structure.
     term: Term,
     automaton_is_binary: bool,
@@ -139,7 +129,7 @@ impl AutomatonQuery {
             field,
             rewrite_method,
             automaton,
-            compiled: Arc::new(Mutex::new(compiled)),
+            compiled: Arc::new(compiled),
             term,
             automaton_is_binary: is_binary,
             ram_bytes_used,
@@ -155,16 +145,9 @@ impl AutomatonQuery {
 
     /// Returns the compiled automaton.
     ///
-    /// Equivalent to `AutomatonQuery.getCompiled()`; the guard is what the
-    /// lock described on the field requires.
-    pub fn get_compiled(&self) -> MutexGuard<'_, CompiledAutomaton> {
-        self.lock_compiled()
-    }
-
-    fn lock_compiled(&self) -> MutexGuard<'_, CompiledAutomaton> {
-        self.compiled
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// Equivalent to `AutomatonQuery.getCompiled()`.
+    pub fn get_compiled(&self) -> &CompiledAutomaton {
+        &self.compiled
     }
 
     /// Whether this is a binary (byte) oriented automaton.
@@ -205,7 +188,7 @@ impl AutomatonQuery {
     /// Propagates any I/O error raised while intersecting the terms
     /// dictionary.
     pub fn terms_enum(&self, terms: &dyn Terms) -> Result<Box<dyn TermsEnum>> {
-        self.lock_compiled().get_terms_enum(terms)
+        self.compiled.get_terms_enum(terms)
     }
 }
 
@@ -231,7 +214,7 @@ pub fn automaton_query_hash(outer: &dyn MultiTermQuery, inner: &AutomatonQuery) 
     let mut result = multi_term_query_hash(outer);
     result = prime
         .wrapping_mul(result)
-        .wrapping_add(compiled_automaton_hash(&inner.lock_compiled()));
+        .wrapping_add(compiled_automaton_hash(&inner.compiled));
     prime
         .wrapping_mul(result)
         .wrapping_add(term_hash(&inner.term))
@@ -251,11 +234,7 @@ pub fn automaton_query_eq(
     if !multi_term_query_eq(outer_a, outer_b) {
         return false;
     }
-    // Locking the same mutex twice would deadlock, and two clones of one query
-    // share it; comparing the pointers first both short-circuits that and
-    // answers `true`, which is what comparing the contents would answer.
-    let compiled_eq =
-        Arc::ptr_eq(&a.compiled, &b.compiled) || *a.lock_compiled() == *b.lock_compiled();
+    let compiled_eq = Arc::ptr_eq(&a.compiled, &b.compiled) || a.compiled == b.compiled;
     compiled_eq && a.term == b.term
 }
 
@@ -272,7 +251,7 @@ pub fn automaton_query_visit(
         return;
     }
     // `CompiledAutomaton.visit` re-checks `acceptField` itself.
-    inner.lock_compiled().visit(visitor, parent, &inner.field);
+    inner.compiled.visit(visitor, parent, &inner.field);
 }
 
 impl Accountable for AutomatonQuery {
@@ -299,13 +278,11 @@ impl Query for AutomatonQuery {
         buffer.push_str("AutomatonQuery");
         buffer.push_str(" {");
         buffer.push('\n');
-        // **Divergence from Lucene 10.5.0.** Java appends
-        // `automaton.toString()`, and `Automaton` does not override
-        // `Object.toString()`, so the text is the JVM identity string
-        // (`...Automaton@1b6d3586`) — neither reproducible nor informative.
-        // This port appends the dot rendering instead. Only display text
-        // changes.
-        buffer.push_str(&self.automaton.to_dot());
+        // `automaton.toString()`: `Automaton` inherits `Object.toString()`.
+        buffer.push_str(&crate::index::index_reader::java_object_to_string(
+            "org.apache.lucene.util.automaton.Automaton",
+            &*self.automaton,
+        ));
         buffer.push('}');
         buffer
     }

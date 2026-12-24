@@ -8,6 +8,7 @@ use std::sync::{Arc, LazyLock};
 
 use crate::error::Result;
 use crate::index::{DocAndFloatFeatureBuffer, DocValuesIterator, LeafReader, NumericDocValues};
+use crate::internal::vectorization::default_vector_util_support::java_math_round;
 use crate::search::combined_field_query::FieldAndWeight;
 use crate::search::doc_id_set_iterator::DocIdSetIterator;
 use crate::search::sim_scorer_source::{SharedSimScorer, SharedSimScorerRef};
@@ -238,28 +239,12 @@ impl std::fmt::Debug for MultiFieldNormValues {
 /// Encodes a summed norm the way `SmallFloat.intToByte4(Math.round(value))`
 /// does.
 ///
-/// `Math.round(float)` is `floor(value + 0.5)` and saturates at
-/// [`i32::MIN`]/[`i32::MAX`]; `SmallFloat.intToByte4` rejects a negative
+/// `SmallFloat.intToByte4` rejects a negative
 /// argument, which cannot arise here because every weight and every decoded
 /// norm is positive.
 fn encode_norm(value: f32) -> i64 {
     let rounded = java_math_round(value);
     i64::from(SmallFloat::int_to_byte4(rounded.max(0)).unwrap_or(0))
-}
-
-/// Java's `Math.round(float)`.
-fn java_math_round(value: f32) -> i32 {
-    if value.is_nan() {
-        return 0;
-    }
-    let rounded = (value + 0.5).floor();
-    if rounded >= i32::MAX as f32 {
-        i32::MAX
-    } else if rounded <= i32::MIN as f32 {
-        i32::MIN
-    } else {
-        rounded as i32
-    }
 }
 
 impl DocIdSetIterator for MultiFieldNormValues {

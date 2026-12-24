@@ -294,15 +294,9 @@ impl Query for TermInSetQuery {
         }
         if self.term_data.size() > 1 {
             visitor.consume_terms_matching(self, &self.field, &|| {
-                // `QueryVisitor.consumeTermsMatching` takes a supplier that
-                // cannot report an error, and Java wraps the impossible
-                // `IOException` in an `UncheckedIOException`; the union of a
-                // fixed, sorted term list cannot fail either, so an automaton
-                // accepting nothing stands in for the impossible case.
-                self.as_byte_run_automaton().unwrap_or_else(|_| {
-                    ByteRunAutomaton::new(Automata::make_empty(), true)
-                        .expect("INVARIANT: the empty automaton is deterministic and binary")
-                })
+                // Java wraps the `IOException` in an `UncheckedIOException`;
+                // the union of a sorted term list held in memory cannot fail.
+                self.as_byte_run_automaton().ok().map(Arc::new)
             });
         }
     }

@@ -12,6 +12,7 @@ use crate::index::{
     DocAndFloatFeatureBuffer, FreqAndNormBuffer, Impacts, ImpactsEnum, ImpactsRef, ImpactsSource,
     PostingsEnum,
 };
+use crate::search::conjunction_disi::{ConjunctionOp, ConjunctionPart, ConjunctionParts};
 use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
 use crate::search::impacts_disi::ImpactsDISI;
 use crate::search::two_phase_iterator::ScorerIterator;
@@ -337,6 +338,11 @@ impl PhrasePostings {
         with_enum!(&mut self.inner, e => e.next_doc())
     }
 
+    #[allow(clippy::wrong_self_convention)]
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        with_enum!(&mut self.inner, e => e.into_bit_set(up_to, bit_set, offset))
+    }
+
     #[inline]
     fn advance(&mut self, target: i32) -> Result<i32> {
         with_enum!(&mut self.inner, e => e.advance(target))
@@ -537,6 +543,48 @@ impl DocIdSetIterator for PhraseConjunction {
     /// `ConjunctionDISI.cost()`: the cost of the cheapest iterator.
     fn cost(&self) -> i64 {
         self.postings[self.lead1].cost()
+    }
+
+    /// The clauses Java moves up when this `ConjunctionDISI` is nested in
+    /// another: `lead1`, `lead2`, `others`, each named by its position in the
+    /// postings.
+    fn conjunction_parts(&mut self) -> ConjunctionParts {
+        let iterators = [self.lead1, self.lead2]
+            .iter()
+            .chain(&self.others)
+            .map(|&i| ConjunctionPart {
+                id: Some(i),
+                cost: self.postings[i].cost(),
+                doc: self.postings[i].doc_id(),
+                bit_set: None,
+            })
+            .collect();
+        ConjunctionParts {
+            iterators,
+            two_phases: Vec::new(),
+        }
+    }
+
+    fn conjunction_part(&mut self, part: Option<usize>, op: ConjunctionOp<'_>) -> Result<i32> {
+        let Some(part) = part else {
+            return op.apply_to(self);
+        };
+        let postings = &mut self.postings[part];
+        match op {
+            ConjunctionOp::NextDoc => postings.next_doc(),
+            ConjunctionOp::Advance(target) => postings.advance(target),
+            ConjunctionOp::IntoBitSet {
+                up_to,
+                bit_set,
+                offset,
+            } => {
+                postings.into_bit_set(up_to, bit_set, offset)?;
+                Ok(postings.doc_id())
+            }
+            ConjunctionOp::SetDocId(_) => Err(crate::error::LuceneError::illegal_state(
+                "a PostingsEnum is not a BitSetIterator".to_string(),
+            )),
+        }
     }
 }
 

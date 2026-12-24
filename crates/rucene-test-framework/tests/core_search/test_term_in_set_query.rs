@@ -840,7 +840,7 @@ impl QueryVisitor for SingletonVisitor {
         &mut self,
         _query: &dyn Query,
         _field: &str,
-        _automaton: &dyn Fn() -> ByteRunAutomaton,
+        _automaton: &dyn Fn() -> Option<std::sync::Arc<ByteRunAutomaton>>,
     ) {
         Assert::fail("Singleton TermInSetQuery should not try to build ByteRunAutomaton");
     }
@@ -860,9 +860,9 @@ impl QueryVisitor for AutomatonVisitor {
         &mut self,
         _query: &dyn Query,
         _field: &str,
-        automaton: &dyn Fn() -> ByteRunAutomaton,
+        automaton: &dyn Fn() -> Option<std::sync::Arc<ByteRunAutomaton>>,
     ) {
-        let a = automaton();
+        let a = automaton().expect("the query has a run automaton");
         let test = nbr("nonmatching");
         Assert::assert_false(a.run_range(&test.bytes, test.offset, test.length));
         for term in &self.terms {

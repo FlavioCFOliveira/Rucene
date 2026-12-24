@@ -320,6 +320,30 @@ impl DocIdSetIterator for ScorerAsIterator {
     fn disi_as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         self.scorer.iterator().disi_as_any_mut()
     }
+
+    /// `scorer.iterator()` answers for itself.
+    fn conjunction_parts(&mut self) -> crate::search::conjunction_disi::ConjunctionParts {
+        crate::search::conjunction_disi::ConjunctionParts::of_scorer_iterator(&mut *self.scorer)
+    }
+
+    fn conjunction_part(
+        &mut self,
+        part: Option<usize>,
+        op: crate::search::conjunction_disi::ConjunctionOp<'_>,
+    ) -> Result<i32> {
+        crate::search::conjunction_disi::ConjunctionParts::move_scorer_iterator(
+            &mut *self.scorer,
+            part,
+            op,
+        )
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        crate::search::conjunction_disi::ConjunctionParts::confirm_scorer_iterator(
+            &mut *self.scorer,
+            two_phase,
+        )
+    }
 }
 
 /// A [`TwoPhaseIterator`] that owns the [`Scorer`] whose two-phase view it
@@ -334,6 +358,8 @@ pub struct ScorerAsTwoPhaseIterator {
     scorer: Box<dyn Scorer>,
     cost: i64,
     match_cost: f32,
+    /// [`TwoPhaseIterator::conjunction_two_phases`] of the view, read once.
+    conjunction_match_costs: Vec<f32>,
 }
 
 impl std::fmt::Debug for ScorerAsTwoPhaseIterator {
@@ -364,11 +390,13 @@ impl ScorerAsTwoPhaseIterator {
             .two_phase_iterator()
             .expect("a ScorerAsTwoPhaseIterator requires a scorer with a two-phase view");
         let match_cost = view.match_cost();
+        let conjunction_match_costs = view.conjunction_two_phases();
         let cost = view.approximation_ref().cost();
         Self {
             scorer,
             cost,
             match_cost,
+            conjunction_match_costs,
         }
     }
 }
@@ -426,6 +454,34 @@ impl DocIdSetIterator for ScorerAsTwoPhaseIterator {
             .approximation()
             .doc_id_run_end()
     }
+
+    fn conjunction_parts(&mut self) -> crate::search::conjunction_disi::ConjunctionParts {
+        self.scorer
+            .two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .conjunction_parts()
+    }
+
+    fn conjunction_part(
+        &mut self,
+        part: Option<usize>,
+        op: crate::search::conjunction_disi::ConjunctionOp<'_>,
+    ) -> Result<i32> {
+        self.scorer
+            .two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .conjunction_part(part, op)
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        self.scorer
+            .two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .conjunction_confirm(two_phase)
+    }
 }
 
 impl TwoPhaseIterator for ScorerAsTwoPhaseIterator {
@@ -477,6 +533,17 @@ impl TwoPhaseIterator for ScorerAsTwoPhaseIterator {
             .two_phase_iterator()
             .expect(TWO_PHASE_INVARIANT)
             .apply_mask(up_to, bit_set, offset)
+    }
+
+    fn conjunction_two_phases(&self) -> Vec<f32> {
+        self.conjunction_match_costs.clone()
+    }
+
+    fn conjunction_matches(&mut self, two_phase: usize) -> Result<bool> {
+        self.scorer
+            .two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .conjunction_matches(two_phase)
     }
 }
 
