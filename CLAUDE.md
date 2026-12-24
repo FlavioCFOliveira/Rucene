@@ -65,6 +65,7 @@ Internal module organization should mirror the Lucene Core Java structure as clo
    - **Create** and interpret tasks objectively, specifically, and concretely, without digressions or assumptions.
    - Before starting any development, determine the shortest path (strategy) to its objectives and requirements, taking convergences and synergies into account (rule 6); only then proceed with that strategy. The shortest path never lowers the quality of the delivery.
 8. **Effectiveness first, always.** Every deliverable is effective first and efficient second; efficiency never overrides effectiveness. See section 17.
+9. **Data defects come first.** Every defect (error or bug) that makes the project store, update, delete, query, produce, project, or return wrong data is a bug of the **highest severity and the highest priority**, without exception. In `rmp`, register it as a `BUG` with severity `9` and priority `9`, and handle it before any other work. A data defect found outside the scope of the task in progress is reported to the user immediately (see 3.2).
 
 ---
 
