@@ -8,10 +8,10 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use crate::error::{LuceneError, Result};
-use crate::index::point_values::{max_packed_value, min_packed_value};
+use crate::index::point_values::{doc_count, max_packed_value, min_packed_value};
 use crate::index::{
-    DocValuesType, IndexReaderContext, IntersectVisitor, LeafReaderContext, PointTree, PointValues,
-    Relation,
+    DocValuesType, IndexReader, IndexReaderContext, IntersectVisitor, LeafReaderContext, PointTree,
+    PointValues, Relation,
 };
 use crate::search::constant_score_scorer_supplier::{
     ConstantScoreIteratorSupplier, ConstantScoreScorerSupplier,
@@ -304,18 +304,8 @@ impl PointRangeQuery {
 
     /// Equivalent to the private `canRewriteToMatchAllQuery(IndexReader)`.
     fn can_rewrite_to_match_all_query(&self, searcher: &IndexSearcher) -> Result<bool> {
-        for context in Arc::clone(searcher.get_index_reader()).leaves()? {
-            let leaf = context.leaf_reader();
-            match leaf.get_point_values(&self.field)? {
-                None => return Ok(false),
-                Some(values) => {
-                    if values.doc_count()? != leaf.max_doc() {
-                        return Ok(false);
-                    }
-                }
-            }
-        }
-        Ok(true)
+        let reader = searcher.get_index_reader();
+        Ok(reader.max_doc() == doc_count(Arc::clone(reader) as Arc<dyn IndexReader>, &self.field)?)
     }
 
     /// Equivalent to the private `canRewriteToFieldExistsQuery(IndexReader)`,
@@ -614,6 +604,13 @@ impl ConstantScoreIteratorSupplier for PointRangeIteratorSupplier {
         }
 
         let mut result = DocIdSetBuilder::from_point_values(self.max_doc, self.values.as_ref())?;
+        if self.query.num_dims == 1 {
+            // A 1D range has at most two crossing leaves, so its estimate is
+            // accurate enough to choose the builder representation up front.
+            // Java also tests `cost != -1`, "not computed yet"; the cost is
+            // always known here, see `new`.
+            result.expect_more(self.cost);
+        }
         {
             let mut visitor = MatchingVisitor {
                 query: self.query.as_ref(),

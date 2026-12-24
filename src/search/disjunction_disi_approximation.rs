@@ -9,6 +9,15 @@ use crate::search::disi_wrapper::DisiWrapper;
 use crate::search::doc_id_set_iterator::DocIdSetIterator;
 use crate::util::FixedBitSet;
 
+/// The doc ID window a single
+/// [`into_array`](DocIdSetIterator::into_array) call loads at a time.
+///
+/// Equivalent to the private `DisjunctionDISIApproximation.WINDOW_SIZE`. It
+/// matches the window sizes of `MaxScoreBulkScorer` and
+/// `DenseConjunctionBulkScorer`, so that a single window covers a full scoring
+/// window with a bit set that stays cache-resident.
+const WINDOW_SIZE: usize = 4096;
+
 /// A [`DocIdSetIterator`] which is a disjunction of the approximations of the
 /// provided iterators.
 ///
@@ -44,6 +53,9 @@ pub struct DisjunctionDISIApproximation {
     /// collects the heap's top list into. Java walks the `DisiWrapper.next`
     /// chain and allocates nothing (`DisjunctionDISIApproximation.java:194-198`).
     top_list_scratch: Vec<usize>,
+    /// The window [`into_array`](DocIdSetIterator::into_array) loads, allocated
+    /// on its first use.
+    window: Option<FixedBitSet>,
 }
 
 impl std::fmt::Debug for DisjunctionDISIApproximation {
@@ -178,6 +190,7 @@ impl DisjunctionDISIApproximation {
             min_other_doc,
             doc: -1,
             top_list_scratch: Vec::new(),
+            window: None,
         }
     }
 
@@ -358,6 +371,37 @@ impl DocIdSetIterator for DisjunctionDISIApproximation {
 
         self.doc = self.wrappers[self.lead_top].doc.min(self.min_other_doc);
         Ok(())
+    }
+
+    /// Loads a window of doc IDs through
+    /// [`into_bit_set`](DocIdSetIterator::into_bit_set), which performs one
+    /// bulk load and one heap update per sub-iterator, while advancing one doc
+    /// at a time performs a heap update per matching doc.
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        debug_assert!(!docs.is_empty());
+        // The current doc always falls into the first window, so the loop below
+        // normally runs a single iteration. It only guards against a window
+        // that yields no doc, which callers would read as "no doc left below
+        // up_to".
+        let window_size = docs.len().min(WINDOW_SIZE) as i64;
+        while self.doc < up_to {
+            let mut window = match self.window.take() {
+                Some(mut window) => {
+                    window.clear_all();
+                    window
+                }
+                None => FixedBitSet::new(WINDOW_SIZE),
+            };
+            let window_min = self.doc;
+            let window_max = i64::from(up_to).min(i64::from(window_min) + window_size) as i32;
+            self.into_bit_set(window_max, &mut window, window_min)?;
+            let size = window.into_array(0, (window_max - window_min) as usize, window_min, docs);
+            self.window = Some(window);
+            if size != 0 {
+                return Ok(size);
+            }
+        }
+        Ok(0)
     }
 
     /// Trades off longer run detection for a cheaper per-doc call: only the

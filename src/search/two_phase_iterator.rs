@@ -5,7 +5,7 @@
 
 use crate::error::Result;
 use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
-use crate::util::FixedBitSet;
+use crate::util::{BitSet, FixedBitSet};
 
 /// Exposes an approximation of a [`DocIdSetIterator`], returned by
 /// [`Scorer::two_phase_iterator`](crate::search::Scorer::two_phase_iterator).
@@ -63,11 +63,20 @@ pub trait TwoPhaseIterator {
     /// iterator and that contains the current doc ID of the approximation, that
     /// is: one plus the last doc ID of the run.
     ///
-    /// Equivalent to `TwoPhaseIterator.docIDRunEnd()`, whose default returns
-    /// the current doc ID of the approximation.
+    /// Equivalent to `TwoPhaseIterator.docIDRunEnd()`. It is illegal to call
+    /// this method when the approximation is exhausted or not positioned.
     ///
-    /// It is illegal to call this method when the approximation is exhausted or
-    /// not positioned.
+    /// The default implementation is conservative and returns the current doc
+    /// ID of the approximation, that is, it reports no matching run. Unlike a
+    /// positioned [`DocIdSetIterator`], whose current doc is by definition a
+    /// match, a positioned two-phase iterator has not yet confirmed that the
+    /// current doc matches, so the default cannot claim it as part of a
+    /// matching run without a potentially side-effecting
+    /// [`matches`](Self::matches) call. Callers must therefore treat a return
+    /// value equal to the approximation's doc ID as "no known matching run" and
+    /// fall back to confirming each doc. Implementations that can cheaply prove
+    /// that a run of docs matches, such as a doc-values skipper reporting a
+    /// fully matching block, should override this to return the real run end.
     ///
     /// # Errors
     ///
@@ -108,6 +117,34 @@ pub trait TwoPhaseIterator {
         Ok(())
     }
 
+    /// Confirms [`matches`](Self::matches) only for the doc IDs whose bit is
+    /// set in `bit_set`, the document whose ID is `i` being stored at bit
+    /// `i - offset`, and clears the bits of the docs that turn out not to
+    /// match.
+    ///
+    /// Equivalent to `TwoPhaseIterator.applyMask(int, FixedBitSet, int)`. Upon
+    /// return the approximation is positioned on the first doc that is
+    /// `>= up_to`, mirroring [`into_bit_set`](Self::into_bit_set).
+    ///
+    /// Prefer this over [`into_bit_set`](Self::into_bit_set) followed by a
+    /// separate intersection when `bit_set` already holds a candidate set
+    /// narrowed down by other clauses of a conjunction: it avoids confirming
+    /// docs that are already known not to be candidates.
+    ///
+    /// The default implementation walks the set bits of `bit_set` one at a
+    /// time, advancing the approximation to each and calling
+    /// [`matches`](Self::matches). Implementations that can classify a whole
+    /// span of a sparse candidate set in bulk, such as a block-based skip index
+    /// that can tell that an entire span is fully matching or fully
+    /// non-matching without visiting doc values, should override this.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while iterating or confirming.
+    fn apply_mask(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        default_apply_mask(self, up_to, bit_set, offset)
+    }
+
     /// Returns this two-phase iterator as [`Any`](std::any::Any), so that a
     /// caller can test its concrete type, or `None` when the type does not
     /// take part in such a test.
@@ -122,6 +159,38 @@ pub trait TwoPhaseIterator {
     fn two_phase_as_any(&self) -> Option<&dyn std::any::Any> {
         None
     }
+}
+
+/// The default body of [`TwoPhaseIterator::apply_mask`], which an override
+/// reaches as Java's does through `super.applyMask`.
+pub(crate) fn default_apply_mask<T: TwoPhaseIterator + ?Sized>(
+    two_phase: &mut T,
+    up_to: i32,
+    bit_set: &mut FixedBitSet,
+    offset: i32,
+) -> Result<()> {
+    let length = bit_set.length() as i32;
+    let upper_bound = length.min(up_to - offset);
+    let mut i = BitSet::next_set_bit(&*bit_set, 0);
+    while i != NO_MORE_DOCS && i < upper_bound {
+        let doc = offset + i;
+        let mut approx_doc = two_phase.approximation_ref().doc_id();
+        if approx_doc < doc {
+            approx_doc = two_phase.approximation().advance(doc)?;
+        }
+        if approx_doc != doc || !two_phase.matches()? {
+            bit_set.clear(i as usize);
+        }
+        i = if i + 1 >= length {
+            NO_MORE_DOCS
+        } else {
+            BitSet::next_set_bit(&*bit_set, i + 1)
+        };
+    }
+    if two_phase.approximation_ref().doc_id() < up_to {
+        two_phase.approximation().advance(up_to)?;
+    }
+    Ok(())
 }
 
 impl<T: TwoPhaseIterator + ?Sized> TwoPhaseIterator for Box<T> {
@@ -147,6 +216,10 @@ impl<T: TwoPhaseIterator + ?Sized> TwoPhaseIterator for Box<T> {
 
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
         (**self).into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn apply_mask(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        (**self).apply_mask(up_to, bit_set, offset)
     }
 
     fn two_phase_as_any(&self) -> Option<&dyn std::any::Any> {

@@ -10,6 +10,7 @@ use crate::error::Result;
 use crate::index::LeafReaderContext;
 use crate::search::boolean_clause::Occur;
 use crate::search::bulk_scorer::BulkScorer;
+use crate::search::field_exists_query::FieldExistsQuery;
 use crate::search::index_searcher::IndexSearcher;
 use crate::search::match_all_docs_query::MatchAllDocsQuery;
 use crate::search::match_no_docs_query::MatchNoDocsQuery;
@@ -208,6 +209,17 @@ impl Query for IndexOrDocValuesQuery {
             || dv_effective.as_any().is::<MatchNoDocsQuery>()
         {
             return Ok(Some(Arc::new(MatchNoDocsQuery::instance())));
+        }
+        if dv_effective.as_any().is::<FieldExistsQuery>() {
+            return Ok(Some(dv_effective));
+        } else if index_effective.as_any().is::<FieldExistsQuery>() {
+            return Ok(Some(index_effective));
+        }
+        // If both sides rewrite to the same query there is no longer a choice to
+        // make between an index-based and a doc-values-based execution, so drop
+        // the wrapper.
+        if index_effective.query_eq(dv_effective.as_ref()) {
+            return Ok(Some(index_effective));
         }
         if index_rewrite.is_some() || dv_rewrite.is_some() {
             return Ok(Some(Arc::new(IndexOrDocValuesQuery::new(

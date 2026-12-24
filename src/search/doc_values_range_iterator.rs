@@ -10,10 +10,13 @@ use crate::index::{
     DocValuesSkipper, NumericDocValues, SortedDocValues, SortedNumericDocValues,
     SortedSetDocValues, TermsEnum,
 };
-use crate::search::doc_id_set_iterator::{empty, DocIdSetIterator, EmptyDocIdSetIterator};
+use crate::internal::hppc::LongHashSet;
+use crate::search::doc_id_set_iterator::{
+    empty, DocIdSetIterator, EmptyDocIdSetIterator, NO_MORE_DOCS,
+};
 use crate::search::skip_block_range_iterator::{Match, SkipBlockRangeIterator};
-use crate::search::two_phase_iterator::TwoPhaseIterator;
-use crate::util::{FixedBitSet, LongBitSet};
+use crate::search::two_phase_iterator::{default_apply_mask, TwoPhaseIterator};
+use crate::util::{BitSet, FixedBitSet, LongBitSet};
 
 /// The doc values a [`DocValuesRangeIterator`] confirms matches against.
 ///
@@ -66,15 +69,43 @@ enum RangePredicate {
     /// The first ordinal that is `>= min` is also `<= max`.
     SortedSetOrdinalRange { min: i64, max: i64 },
     /// `ords` holds `values.ordValue()`.
-    SortedOrdinalSet { ords: Arc<LongBitSet> },
-    /// Some ordinal of the document is in `[min, max]` and is set in `ords`.
+    SortedOrdinalSet { ords: OrdinalPredicate },
+    /// Some ordinal of the document is in `[min, max]` and belongs to `ords`.
     SortedSetOrdinalSet {
         min: i64,
         max: i64,
-        ords: Arc<LongBitSet>,
+        ords: OrdinalPredicate,
     },
     /// Nothing ever matches, as in `EmptyRangeIterator`.
     Never,
+}
+
+/// The membership test of an [`OrdinalSet`].
+///
+/// Equivalent to the `LongPredicate ords` component of the record
+/// `DocValuesRangeIterator.OrdinalSet`, one variant per predicate Java
+/// installs there.
+enum OrdinalPredicate {
+    /// `ord -> true`: every ordinal of the bounds belongs to the set, so no set
+    /// is built.
+    All,
+    /// `LongHashSet::contains`, whose size follows the number of matching
+    /// terms rather than the number of distinct values of the segment.
+    Hash(LongHashSet),
+    /// `LongBitSet::get`, for the callers that bring their own bit set.
+    Bits(Arc<LongBitSet>),
+}
+
+impl OrdinalPredicate {
+    /// Equivalent to `LongPredicate.test(long)`.
+    #[inline]
+    fn test(&self, ord: i64) -> bool {
+        match self {
+            OrdinalPredicate::All => true,
+            OrdinalPredicate::Hash(ords) => ords.contains(ord),
+            OrdinalPredicate::Bits(ords) => ords.get(ord),
+        }
+    }
 }
 
 /// A set of ordinals a query matches, with the bounds that frame it.
@@ -83,7 +114,9 @@ enum RangePredicate {
 pub(crate) struct OrdinalSet {
     min: i64,
     max: i64,
-    ords: Arc<LongBitSet>,
+    ords: OrdinalPredicate,
+    /// Whether every ordinal in `[min, max]` is in the set, in which case the
+    /// cheaper range check can replace the per-document lookup.
     contiguous: bool,
 }
 
@@ -104,44 +137,63 @@ impl OrdinalSet {
 /// Builds the set of ordinals a terms enumeration covers.
 ///
 /// Equivalent to the private static
-/// `DocValuesRangeIterator.buildOrdinalSet(TermsEnum, long)`, which returns
-/// `null` for an empty enumeration.
+/// `DocValuesRangeIterator.buildOrdinalSet(TermsEnum)`, which returns `null`
+/// for an empty enumeration.
 ///
 /// # Errors
 ///
-/// Propagates any I/O error raised while enumerating, and the [`LongBitSet`]
-/// construction error for an invalid ordinal count.
-pub(crate) fn build_ordinal_set(
-    terms_enum: &mut dyn TermsEnum,
-    ord_count: i64,
-) -> Result<Option<OrdinalSet>> {
+/// Propagates any I/O error raised while enumerating.
+pub(crate) fn build_ordinal_set(terms_enum: &mut dyn TermsEnum) -> Result<Option<OrdinalSet>> {
     if terms_enum.next()?.is_none() {
         return Ok(None);
     }
-    let mut ords = LongBitSet::new(ord_count)?;
     let min = terms_enum.ord()?;
-    ords.set(min);
     let mut max = min;
-    // Distinct ordinals are counted through `get_and_set`, so that a terms
-    // enumeration yielding a duplicate ordinal does not fool the contiguity
-    // check below. The first set bit — the minimum — is always new on a fresh
-    // bit set.
+    let mut collected = vec![min];
+    let mut prev = min;
     let mut distinct_count: i64 = 1;
+    // Distinct ordinals are tracked because a terms enumeration may yield
+    // duplicate ordinals.
     while terms_enum.next()?.is_some() {
-        max = terms_enum.ord()?;
-        if !ords.get_and_set(max) {
+        let ord = terms_enum.ord()?;
+        if ord != prev {
             distinct_count += 1;
+            prev = ord;
         }
+        max = ord;
+        collected.push(ord);
     }
-    // If every ordinal in `[min, max]` is set, the set is equivalent to an
+    // If every ordinal in `[min, max]` is present, the set is equivalent to an
     // ordinal range and can use the cheaper range check plus the block-level
     // "YES" short circuit.
+    let contiguous = distinct_count == max - min + 1;
+    if contiguous {
+        return Ok(Some(OrdinalSet {
+            min,
+            max,
+            ords: OrdinalPredicate::All,
+            contiguous,
+        }));
+    }
+    let mut ords = LongHashSet::with_expected_elements(collected.len() as i32);
+    for ord in collected {
+        ords.add(ord);
+    }
     Ok(Some(OrdinalSet {
         min,
         max,
-        ords: Arc::new(ords),
-        contiguous: distinct_count == max - min + 1,
+        ords: OrdinalPredicate::Hash(ords),
+        contiguous,
     }))
+}
+
+/// The end of the step a bulk evaluation takes from the current block: the
+/// block boundary, or, for a [`Match::Yes`] block, the end of the run over
+/// several levels.
+///
+/// Equivalent to the private `BulkBlockRangeIterator.blockEnd(int)`.
+fn block_end(block_iterator: &mut SkipBlockRangeIterator, up_to: i32) -> Result<i32> {
+    Ok(up_to.min(block_iterator.doc_id_run_end()?))
 }
 
 /// A [`TwoPhaseIterator`] that confirms doc-values matches, using a
@@ -319,8 +371,7 @@ impl DocValuesRangeIterator {
         skipper: Option<Box<dyn DocValuesSkipper>>,
         terms: &mut dyn TermsEnum,
     ) -> Result<Self> {
-        let ord_count = i64::from(values.get_value_count()?);
-        let ordinal_set = build_ordinal_set(terms, ord_count)?;
+        let ordinal_set = build_ordinal_set(terms)?;
         Ok(Self::for_ordinal_set_inner(values, skipper, ordinal_set))
     }
 
@@ -341,7 +392,7 @@ impl DocValuesRangeIterator {
             return Self::for_ordinal_range(values, skipper, ordinal_set.min, ordinal_set.max);
         }
         let predicate = RangePredicate::SortedOrdinalSet {
-            ords: Arc::clone(&ordinal_set.ords),
+            ords: ordinal_set.ords,
         };
         Self {
             values: RangeValues::Sorted(values),
@@ -371,8 +422,7 @@ impl DocValuesRangeIterator {
         skipper: Option<Box<dyn DocValuesSkipper>>,
         terms: &mut dyn TermsEnum,
     ) -> Result<Self> {
-        let ord_count = values.get_value_count()?;
-        let ordinal_set = build_ordinal_set(terms, ord_count)?;
+        let ordinal_set = build_ordinal_set(terms)?;
         Ok(Self::for_sorted_set_ordinal_set_inner(
             values,
             skipper,
@@ -401,7 +451,7 @@ impl DocValuesRangeIterator {
             Some(OrdinalSet {
                 min: min_ord,
                 max: max_ord,
-                ords,
+                ords: OrdinalPredicate::Bits(ords),
                 contiguous: false,
             }),
         )
@@ -431,7 +481,7 @@ impl DocValuesRangeIterator {
         let predicate = RangePredicate::SortedSetOrdinalSet {
             min: ordinal_set.min,
             max: ordinal_set.max,
-            ords: Arc::clone(&ordinal_set.ords),
+            ords: ordinal_set.ords,
         };
         Self {
             values: RangeValues::SortedSet(values),
@@ -521,16 +571,14 @@ impl DocValuesRangeIterator {
                 Ok(false)
             }
             RangePredicate::SortedOrdinalSet { ords } => {
-                let ords = Arc::clone(ords);
                 let RangeValues::Sorted(values) = &mut self.values else {
                     return Ok(false);
                 };
                 let ord = i64::from(values.ord_value()?);
-                Ok(ords.get(ord))
+                Ok(ords.test(ord))
             }
             RangePredicate::SortedSetOrdinalSet { min, max, ords } => {
                 let (min, max) = (*min, *max);
-                let ords = Arc::clone(ords);
                 let RangeValues::SortedSet(values) = &mut self.values else {
                     return Ok(false);
                 };
@@ -541,7 +589,7 @@ impl DocValuesRangeIterator {
                     if v > max {
                         return Ok(false);
                     }
-                    if v >= min && ords.get(v) {
+                    if v >= min && ords.test(v) {
                         return Ok(true);
                     }
                 }
@@ -638,16 +686,19 @@ impl TwoPhaseIterator for DocValuesRangeIterator {
         self.match_cost
     }
 
+    /// Equivalent to `BulkBlockRangeIterator.docIDRunEnd()` for the bulk
+    /// shape, and to the inherited `TwoPhaseIterator.docIDRunEnd()` for the
+    /// others.
+    ///
+    /// This may be called on non-matches, so only [`Match::Yes`] proves that
+    /// the current document and the rest of the run are actual matches; every
+    /// other answer is the current document, "no known matching run".
     fn doc_id_run_end(&mut self) -> Result<i32> {
         match self.block_iterator.as_mut() {
-            None => Ok(self.approximation_ref().doc_id()),
-            Some(block_iterator) => {
-                if self.bulk {
-                    block_iterator.doc_id_run_end()
-                } else {
-                    Ok(block_iterator.doc_id() + 1)
-                }
+            Some(block_iterator) if self.bulk && block_iterator.get_match() == Match::Yes => {
+                block_iterator.doc_id_run_end()
             }
+            _ => Ok(self.approximation_ref().doc_id()),
         }
     }
 
@@ -677,15 +728,7 @@ impl TwoPhaseIterator for DocValuesRangeIterator {
                     break;
                 }
                 let r#match = block_iterator.get_match();
-                // For MAYBE blocks `doc_id_run_end()` is conservative — one past
-                // the current doc — so the full block boundary is used to
-                // evaluate the whole block at once.
-                let block_end = if r#match == Match::Maybe {
-                    up_to.min(block_iterator.block_end())
-                } else {
-                    up_to.min(block_iterator.doc_id_run_end()?)
-                };
-                (block_start, r#match, block_end)
+                (block_start, r#match, block_end(block_iterator, up_to)?)
             };
 
             match r#match {
@@ -714,6 +757,80 @@ impl TwoPhaseIterator for DocValuesRangeIterator {
                 .as_mut()
                 .expect("INVARIANT: the block iterator was just observed to be present")
                 .advance(block_end)?;
+        }
+        Ok(())
+    }
+
+    fn apply_mask(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        if !self.bulk || self.block_iterator.is_none() {
+            // The default confirmation walk, which Java inherits from
+            // `TwoPhaseIterator`.
+            return default_apply_mask(self, up_to, bit_set, offset);
+        }
+
+        // Equivalent to `BulkBlockRangeIterator.applyMask`.
+        let mut cursor = offset;
+        let mut scratch: Option<FixedBitSet> = None;
+        loop {
+            let (block_start, r#match, block_end) = {
+                let block_iterator = self
+                    .block_iterator
+                    .as_mut()
+                    .expect("INVARIANT: the block iterator was just observed to be present");
+                let block_start = block_iterator.doc_id();
+                if block_start >= up_to {
+                    break;
+                }
+                let r#match = block_iterator.get_match();
+                (block_start, r#match, block_end(block_iterator, up_to)?)
+            };
+            if cursor < block_start {
+                // `[cursor, block_start)` does not intersect the query range at
+                // all: clear all the bits of this range.
+                bit_set.clear_range((cursor - offset) as usize, (block_start - offset) as usize);
+            }
+
+            if r#match != Match::Yes
+                && BitSet::next_set_bit_in_range(
+                    &*bit_set,
+                    block_start - offset,
+                    block_end - offset,
+                ) != NO_MORE_DOCS
+            {
+                let block_length = (block_end - block_start) as usize;
+                let scratch = match &mut scratch {
+                    Some(scratch) if scratch.length() >= block_length => scratch,
+                    slot => slot.insert(FixedBitSet::new(block_length)),
+                };
+                if r#match == Match::YesIfPresent {
+                    if self.values.as_iterator().doc_id() < block_start {
+                        self.values.as_iterator().advance(block_start)?;
+                    }
+                    self.values
+                        .as_iterator()
+                        .into_bit_set(block_end, scratch, block_start)?;
+                } else {
+                    self.into_maybe_block(block_start, block_end, scratch, block_start)?;
+                }
+                FixedBitSet::and_range(
+                    scratch,
+                    0,
+                    bit_set,
+                    (block_start - offset) as usize,
+                    block_length,
+                );
+                scratch.clear_range(0, block_length);
+            }
+            cursor = block_end;
+            self.block_iterator
+                .as_mut()
+                .expect("INVARIANT: the block iterator was just observed to be present")
+                .advance(block_end)?;
+        }
+        if cursor < up_to {
+            // The block iterator has moved past `up_to`, so any remaining bit
+            // above the cursor does not match.
+            bit_set.clear_range((cursor - offset) as usize, (up_to - offset) as usize);
         }
         Ok(())
     }

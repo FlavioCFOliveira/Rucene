@@ -35,8 +35,8 @@ use crate::geo::Component2D;
 use crate::index::point_values::{IntersectVisitor, PointValues, Relation};
 use crate::index::{LeafReader, SortedNumericDocValues};
 use crate::search::{
-    ConstantScoreScorer, DefaultScorerSupplier, DocIdSetIterator, Scorer, ScorerSupplier,
-    TwoPhaseIterator, TwoPhaseIteratorAsDocIdSetIterator, NO_MORE_DOCS,
+    ConstantScoreScorer, ConstantScoreScorerSupplier, DocIdSetIterator, Scorer, ScorerIterator,
+    ScorerSupplier, TwoPhaseIterator, TwoPhaseIteratorAsDocIdSetIterator, NO_MORE_DOCS,
 };
 use crate::search::{IndexSearcher, Query, QueryVisitor, ScoreMode, Weight};
 use crate::util::doc_id_set::DocIdSetBuilder;
@@ -342,17 +342,22 @@ fn as_doc_id_set_iterator(two_phase: SortedNumericTwoPhaseIterator) -> Box<dyn D
 }
 
 /// The scorer supplier of the `ConstantScoreWeight` each doc-values query
-/// builds: `new DefaultScorerSupplier(new ConstantScoreScorer(boost,
-/// scoreMode, iterator))` (`LatLonDocValuesBoxQuery.java:156-157`,
-/// `LatLonDocValuesQuery.java:161-162`,
-/// `XYDocValuesPointInGeometryQuery.java:133-134`).
+/// builds: `ConstantScoreScorerSupplier.fromIterator(
+/// TwoPhaseIterator.asDocIdSetIterator(iterator), boost, scoreMode,
+/// context.reader().maxDoc())` in `LatLonDocValuesBoxQuery`,
+/// `LatLonDocValuesQuery` and `XYDocValuesPointInGeometryQuery`.
 fn two_phase_scorer_supplier(
     two_phase: SortedNumericTwoPhaseIterator,
     score_mode: ScoreMode,
     boost: f32,
+    max_doc: i32,
 ) -> Box<dyn ScorerSupplier> {
-    let scorer = ConstantScoreScorer::from_two_phase(boost, score_mode, Box::new(two_phase));
-    Box::new(DefaultScorerSupplier::new(Box::new(scorer)))
+    Box::new(ConstantScoreScorerSupplier::from_iterator(
+        ScorerIterator::TwoPhase(Box::new(two_phase)),
+        boost,
+        score_mode,
+        max_doc,
+    ))
 }
 
 /// Splits one packed location value into its two encoded coordinates.
@@ -610,6 +615,7 @@ impl LatLonDocValuesQuery {
             self.two_phase_iterator(values)?,
             score_mode,
             boost,
+            reader.max_doc(),
         )))
     }
 
@@ -802,6 +808,7 @@ impl LatLonDocValuesBoxQuery {
             self.two_phase_iterator(values),
             score_mode,
             boost,
+            reader.max_doc(),
         )))
     }
 
@@ -960,6 +967,7 @@ impl XYDocValuesPointInGeometryQuery {
             self.two_phase_iterator(values),
             score_mode,
             boost,
+            reader.max_doc(),
         )))
     }
 

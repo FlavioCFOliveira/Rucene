@@ -15,6 +15,8 @@ use crate::search::collection_terminated_exception::CollectionResult;
 use crate::search::collector::LeafCollector;
 use crate::search::conjunction_bulk_scorer::ConjunctionBulkScorer;
 use crate::search::conjunction_scorer::ConjunctionScorer;
+use crate::search::conjunction_utils::ConjunctionUtils;
+use crate::search::constant_score_bulk_scorer::ConstantScoreBulkScorer;
 use crate::search::constant_score_scorer::ConstantScoreScorer;
 use crate::search::dense_conjunction_bulk_scorer::{
     DenseConjunctionBulkScorer, DENSITY_THRESHOLD_INVERSE, WINDOW_SIZE,
@@ -370,6 +372,13 @@ impl BooleanScorerSupplier {
         let num_must_clauses = self.subs.must.len();
         let num_required_clauses = num_must_clauses + self.subs.filter.len();
 
+        // `ReqExclScorer` avoids the overhead of bulk-loading prohibited
+        // matches when required clauses match at most 0.3% of documents; denser
+        // required clauses benefit from `ReqExclBulkScorer`.
+        if !self.subs.must_not.is_empty() && self.cost() <= 3 * i64::from(self.max_doc) / 1000 {
+            return Ok(None);
+        }
+
         let positive_scorer = if num_required_clauses == 0 {
             // TODO(lucene): what is the right heuristic here?
             let cost_threshold: i64 = if self.min_should_match <= 1 {
@@ -406,16 +415,20 @@ impl BooleanScorerSupplier {
         let Some(positive_scorer) = positive_scorer else {
             return Ok(None);
         };
-        let positive_scorer_cost = positive_scorer.cost();
 
+        // Prohibited clauses are bulk-loaded within each window, so use an
+        // unbounded lead cost when selecting their implementations. The
+        // disjunction keeps the positive scorer's cost, since the positive side
+        // drives which windows need exclusion.
         let mut prohibited = Vec::with_capacity(self.subs.must_not.len());
         for supplier in &mut self.subs.must_not {
-            prohibited.push(supplier.get(positive_scorer_cost)?);
+            prohibited.push(supplier.get(i64::MAX)?);
         }
 
         if prohibited.is_empty() {
             Ok(Some(positive_scorer))
         } else {
+            let positive_scorer_cost = positive_scorer.cost();
             let prohibited_scorer: Box<dyn Scorer> = if prohibited.len() == 1 {
                 prohibited
                     .pop()
@@ -543,6 +556,21 @@ impl BooleanScorerSupplier {
                 )?)));
             }
 
+            // Java builds the `ConjunctionScorer` in both cases and takes its
+            // iterator out of it, which is
+            // `ConjunctionUtils.intersectScorers(filters)`; this port asks for
+            // that iterator directly, because the scorer owns its own.
+            if (cost >> 1) >= i64::from(WINDOW_SIZE) {
+                let bulk_scorer = match ConjunctionUtils::intersect_scorers(filters)? {
+                    ScorerIterator::Simple(iterator) => {
+                        ConstantScoreBulkScorer::from_iterator(0.0, self.score_mode, iterator)?
+                    }
+                    ScorerIterator::TwoPhase(two_phase) => {
+                        ConstantScoreBulkScorer::from_two_phase(0.0, self.score_mode, two_phase)?
+                    }
+                };
+                return Ok(Some(Box::new(bulk_scorer)));
+            }
             Ok(Some(Box::new(DefaultBulkScorer::new(Box::new(
                 ConjunctionScorer::new(filters, Vec::new())?,
             )))))

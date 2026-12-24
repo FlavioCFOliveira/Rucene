@@ -98,16 +98,34 @@ pub trait DocIdSetIterator {
     /// The iterator is advanced to the first doc ID that is `>= up_to`.
     #[allow(clippy::wrong_self_convention)]
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
-        let mut doc = self.doc_id();
-        if doc == -1 {
-            doc = self.next_doc()?;
-        }
-        debug_assert!(offset <= doc, "offset={offset} docID()={doc} upTo={up_to}");
-        while doc < up_to {
-            bit_set.set((doc - offset) as usize);
-            doc = self.next_doc()?;
-        }
-        Ok(())
+        default_into_bit_set(self, up_to, bit_set, offset)
+    }
+
+    /// Copies doc IDs of this iterator into `docs`, starting at the current
+    /// [`doc_id`](Self::doc_id) and stopping before `up_to`, and returns the
+    /// number of copied doc IDs.
+    ///
+    /// Equivalent to `DocIdSetIterator.intoArray(int, int[])`. At most
+    /// `docs.len()` doc IDs are copied, so callers must call this method
+    /// repeatedly in order to consume all doc IDs below `up_to`. Upon return,
+    /// this iterator is positioned on the first doc ID that has not been
+    /// copied.
+    ///
+    /// A return value of `0` means that this iterator has no doc ID left below
+    /// `up_to`: implementations must never return `0` while doc IDs below
+    /// `up_to` remain.
+    ///
+    /// `docs` must not be empty, and the behaviour is undefined if this
+    /// iterator is unpositioned.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while iterating.
+    // Lucene's name; the method fills a caller-supplied array rather than
+    // consuming the iterator, so it takes `&mut self`.
+    #[allow(clippy::wrong_self_convention)]
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        default_into_array(self, up_to, docs)
     }
 
     /// Returns one past the end of the current run of consecutive matching doc
@@ -166,6 +184,43 @@ pub trait DocIdSetIterator {
     fn disi_into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
         None
     }
+}
+
+/// The default body of [`DocIdSetIterator::into_bit_set`], which an override
+/// reaches as Java's does through `super.intoBitSet`.
+pub(crate) fn default_into_bit_set<T: DocIdSetIterator + ?Sized>(
+    iterator: &mut T,
+    up_to: i32,
+    bit_set: &mut FixedBitSet,
+    offset: i32,
+) -> Result<()> {
+    let mut doc = iterator.doc_id();
+    if doc == -1 {
+        doc = iterator.next_doc()?;
+    }
+    debug_assert!(offset <= doc, "offset={offset} docID()={doc} upTo={up_to}");
+    while doc < up_to {
+        bit_set.set((doc - offset) as usize);
+        doc = iterator.next_doc()?;
+    }
+    Ok(())
+}
+
+/// The default body of [`DocIdSetIterator::into_array`], which an override
+/// reaches as Java's does through `super.intoArray`.
+pub(crate) fn default_into_array<T: DocIdSetIterator + ?Sized>(
+    iterator: &mut T,
+    up_to: i32,
+    docs: &mut [i32],
+) -> Result<usize> {
+    let mut size = 0;
+    let mut doc = iterator.doc_id();
+    while doc < up_to && size < docs.len() {
+        docs[size] = doc;
+        size += 1;
+        doc = iterator.next_doc()?;
+    }
+    Ok(size)
 }
 
 /// An empty [`DocIdSetIterator`] instance.
@@ -621,9 +676,11 @@ impl<S: DocIdSetIteratorSupplier> IteratorAcceptDocs<S> {
     /// Equivalent to `DocIdSetIteratorAcceptDocs.createBitSetAcceptDocsIfNecessary()`.
     fn ensure_cached_bits(&mut self) -> Result<()> {
         if self.accept_bit_set.is_none() {
-            // Java passes `iterator()`, which while the bit set is absent is
-            // exactly the live-docs-filtered iterator built here.
-            let iterator = self.filtered_iterator()?;
+            // The raw iterator is passed: `create_bit_set` applies the live
+            // docs itself, and filtering upfront would hide
+            // `DocIdSetIterator::into_bit_set` behind a wrapper that has no
+            // bulk implementation.
+            let iterator = require_non_null(self.supplier.get()?)?;
             let bit_set: Arc<dyn BitSet> = create_bit_set(
                 iterator,
                 self.live_docs.as_ref().map(Arc::clone),

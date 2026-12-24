@@ -66,6 +66,10 @@ impl DocIdSetIterator for BoxedImpactsEnum {
     ) -> Result<()> {
         self.0.into_bit_set(up_to, bit_set, offset)
     }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.0.into_array(up_to, docs)
+    }
 }
 
 impl std::fmt::Display for BoxedImpactsEnum {

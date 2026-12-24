@@ -100,10 +100,10 @@ impl SkipBlockRangeIterator {
     /// the skipper reports — regardless of the match state.
     ///
     /// Equivalent to `SkipBlockRangeIterator.blockEnd()`, whose `int`
-    /// addition wraps (`SkipBlockRangeIterator.java:120-122`). Unlike
-    /// [`doc_id_run_end`](DocIdSetIterator::doc_id_run_end), which returns
-    /// `doc + 1` for a [`Match::Maybe`] block, this always returns the full
-    /// block boundary so that callers can bulk-evaluate the whole block at once.
+    /// addition wraps.
+    /// [`doc_id_run_end`](DocIdSetIterator::doc_id_run_end) returns the same
+    /// boundary for [`Match::Maybe`] and [`Match::YesIfPresent`] blocks, but
+    /// may extend beyond it for [`Match::Yes`] blocks.
     pub fn block_end(&self) -> i32 {
         self.skipper.max_doc_id(0).wrapping_add(1)
     }
@@ -142,24 +142,28 @@ impl DocIdSetIterator for SkipBlockRangeIterator {
         Ok(self.base.set(next_doc))
     }
 
+    /// The number of documents that have a value, `skipper.docCount()`.
     fn cost(&self) -> i64 {
-        i64::from(NO_MORE_DOCS)
+        i64::from(self.skipper.global_doc_count())
     }
 
+    /// The end of the current skip block for every match state, since this
+    /// iterator returns every document of a block that intersects the range;
+    /// for a [`Match::Yes`] block the run extends over the higher levels that
+    /// match in full.
     fn doc_id_run_end(&mut self) -> Result<i32> {
-        if self.r#match != Match::Yes {
-            return Ok(self.base.doc.wrapping_add(1));
-        }
         let mut max_doc = self.skipper.max_doc_id(0);
-        let mut next_level = 1;
-        while next_level < self.skipper.num_levels()
-            && self.skipper.min_value(next_level) >= self.min_value
-            && self.skipper.max_value(next_level) <= self.max_value
-            && self.skipper.max_doc_id(next_level) - self.skipper.min_doc_id(next_level)
-                == self.skipper.doc_count(next_level) - 1
-        {
-            max_doc = self.skipper.max_doc_id(next_level);
-            next_level += 1;
+        if self.r#match == Match::Yes {
+            let mut next_level = 1;
+            while next_level < self.skipper.num_levels()
+                && self.skipper.min_value(next_level) >= self.min_value
+                && self.skipper.max_value(next_level) <= self.max_value
+                && self.skipper.max_doc_id(next_level) - self.skipper.min_doc_id(next_level)
+                    == self.skipper.doc_count(next_level) - 1
+            {
+                max_doc = self.skipper.max_doc_id(next_level);
+                next_level += 1;
+            }
         }
         Ok(max_doc.wrapping_add(1))
     }

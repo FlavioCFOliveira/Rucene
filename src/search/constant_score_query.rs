@@ -16,6 +16,7 @@ use crate::search::collection_terminated_exception::CollectionResult;
 use crate::search::collector::LeafCollector;
 use crate::search::constant_score_scorer::ConstantScoreScorer;
 use crate::search::constant_score_weight::{ConstantScoreWeight, ConstantScoreWeightImpl};
+use crate::search::doc_id_stream::DocIdStream;
 use crate::search::index_searcher::IndexSearcher;
 use crate::search::match_no_docs_query::MatchNoDocsQuery;
 use crate::search::matches::Matches;
@@ -87,9 +88,8 @@ impl Scorable for ConstantScorable<'_> {
 /// `setScorer`, because the wrapped collector stores it. This port passes the
 /// scorable to every collection call, so the wrapper is rebuilt around each —
 /// see the [collector module documentation](crate::search::collector). As in
-/// Java, the bulk collection paths keep [`LeafCollector`]'s defaults, which
-/// route through [`collect`](LeafCollector::collect) and therefore also see the
-/// constant score.
+/// Java, the bulk collection paths call the same method of the wrapped
+/// collector, which therefore also sees the constant score.
 struct ConstantScoreLeafCollector<'a> {
     inner: &'a mut dyn LeafCollector,
     the_score: f32,
@@ -111,6 +111,31 @@ impl LeafCollector for ConstantScoreLeafCollector<'_> {
             score: self.the_score,
         };
         self.inner.collect(doc, &mut wrapped)
+    }
+
+    fn collect_stream(
+        &mut self,
+        stream: &mut dyn DocIdStream,
+        scorer: &mut dyn Scorable,
+    ) -> CollectionResult<()> {
+        let mut wrapped = ConstantScorable {
+            inner: scorer,
+            score: self.the_score,
+        };
+        self.inner.collect_stream(stream, &mut wrapped)
+    }
+
+    fn collect_range(
+        &mut self,
+        min: i32,
+        max: i32,
+        scorer: &mut dyn Scorable,
+    ) -> CollectionResult<()> {
+        let mut wrapped = ConstantScorable {
+            inner: scorer,
+            score: self.the_score,
+        };
+        self.inner.collect_range(min, max, &mut wrapped)
     }
 
     fn finish(&mut self) -> Result<()> {

@@ -37,7 +37,7 @@
 use std::sync::Arc;
 
 use crate::error::{LuceneError, Result};
-use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
+use crate::search::doc_id_set_iterator::{default_into_bit_set, DocIdSetIterator, NO_MORE_DOCS};
 use crate::search::scorer::Scorer;
 use crate::search::two_phase_iterator::{ScorerIterator, TwoPhaseIterator};
 use crate::util::bit_set::{BitSet, BitSetIterator};
@@ -73,28 +73,6 @@ enum MemberKind {
     Plain(Box<dyn DocIdSetIterator>),
     TwoPhase(Box<dyn TwoPhaseIterator>),
     Scorer(Box<dyn Scorer>),
-}
-
-/// A [`ConjunctionMember`]'s iteration view, borrowed once by
-/// [`ConjunctionMember::view`].
-pub(crate) enum MemberView<'a> {
-    /// A member that needs no confirmation: its approximation is its
-    /// iterator.
-    Iterator(&'a mut dyn DocIdSetIterator),
-    /// A member confirmed by a two-phase view, whose approximation drives
-    /// iteration.
-    TwoPhase(&'a mut dyn TwoPhaseIterator),
-}
-
-impl MemberView<'_> {
-    /// The approximation: the iterator itself, or the two-phase view's.
-    #[inline]
-    pub(crate) fn approximation(&mut self) -> &mut dyn DocIdSetIterator {
-        match self {
-            MemberView::Iterator(iterator) => &mut **iterator,
-            MemberView::TwoPhase(two_phase) => two_phase.approximation(),
-        }
-    }
 }
 
 impl std::fmt::Debug for ConjunctionMember {
@@ -248,33 +226,11 @@ impl ConjunctionMember {
     }
 
     /// Records the doc ID of a scorer member's approximation after it was
-    /// moved through [`approximation`](Self::approximation) or
-    /// [`view`](Self::view) rather than through [`advance`](Self::advance) or
-    /// [`next_doc`](Self::next_doc).
+    /// moved through [`approximation`](Self::approximation) rather than
+    /// through [`advance`](Self::advance) or [`next_doc`](Self::next_doc).
     pub(crate) fn sync_scorer_doc(&mut self) {
         if matches!(self.kind, MemberKind::Scorer(_)) {
             self.scorer_doc = self.approximation().doc_id();
-        }
-    }
-
-    /// Borrows this member's iteration view once, for a run of moves.
-    ///
-    /// Equivalent to the `approximation` and `twoPhase` fields Java stores
-    /// once per member (`ReqExclBulkScorer.java:24-48`): a scorer member's
-    /// two-phase view or iterator is fetched here once instead of on every
-    /// move. A caller that moves the approximation through the view calls
-    /// [`sync_scorer_doc`](Self::sync_scorer_doc) when it is done.
-    pub(crate) fn view(&mut self) -> MemberView<'_> {
-        match &mut self.kind {
-            MemberKind::Plain(iterator) => MemberView::Iterator(&mut **iterator),
-            MemberKind::TwoPhase(two_phase) => MemberView::TwoPhase(&mut **two_phase),
-            MemberKind::Scorer(scorer) => {
-                if self.has_two_phase {
-                    MemberView::TwoPhase(scorer.two_phase_iterator().expect(TWO_PHASE_INVARIANT))
-                } else {
-                    MemberView::Iterator(scorer.iterator())
-                }
-            }
         }
     }
 
@@ -371,6 +327,30 @@ impl ConjunctionMember {
         self.scorer_doc = self.approximation().doc_id();
         Ok(())
     }
+
+    /// Clears the bits of `bit_set` whose documents this member does not
+    /// match, in `[offset, up_to)`.
+    ///
+    /// Equivalent to `twoPhase.applyMask(int, FixedBitSet, int)` on the
+    /// two-phase view, the only shape Java calls it on. A member that needs no
+    /// confirmation is loaded with [`into_bit_set`](Self::into_bit_set) and
+    /// intersected by its caller instead.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while iterating or confirming.
+    ///
+    /// # Panics
+    ///
+    /// Panics when this member has no two-phase view; see
+    /// [`has_two_phase`](Self::has_two_phase).
+    pub fn apply_mask(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.two_phase()
+            .expect("INVARIANT: apply_mask is only called on a member with a two-phase view")
+            .apply_mask(up_to, bit_set, offset)?;
+        self.sync_scorer_doc();
+        Ok(())
+    }
 }
 
 /// A conjunction of [`DocIdSetIterator`]s.
@@ -392,6 +372,9 @@ pub struct ConjunctionDISI {
     bit_sets: Vec<Arc<dyn BitSet>>,
     /// `BitSetConjunctionDISI.minLength`, the shortest of those sets.
     min_length: i32,
+    /// `BitSetConjunctionDISI.scratch`, the set the lead is loaded into by
+    /// [`into_bit_set`](DocIdSetIterator::into_bit_set).
+    scratch: Option<FixedBitSet>,
     /// Positions of the two-phase members, in ascending match-cost order.
     two_phase_order: Vec<usize>,
     match_cost: f32,
@@ -495,6 +478,7 @@ impl ConjunctionDISI {
             bit_set_order,
             bit_sets,
             min_length,
+            scratch: None,
             two_phase_order,
             match_cost,
             cost,
@@ -529,10 +513,48 @@ impl ConjunctionDISI {
         self.do_next(doc)
     }
 
-    /// Equivalent to `BitSetConjunctionDISI.doNext(int)`
-    /// (`ConjunctionDISI.java:265-286`): skips the docs one of the bit sets
-    /// does not hold, and positions every bit set iterator on a match. With no
-    /// bit set clause there is no `BitSetConjunctionDISI`, and `doc` stands.
+    /// `lead.intoBitSet(upTo, bitSet, offset)`; see
+    /// [`Self::approximation_next_doc`]. A single lead loads itself, in bulk
+    /// when it can; several leads are a `ConjunctionDISI`, which inherits the
+    /// default loop of `DocIdSetIterator.intoBitSet`.
+    fn approximation_into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        if let [lead] = self.approx_order[..] {
+            let member = &mut self.members[lead];
+            member
+                .approximation()
+                .into_bit_set(up_to, bit_set, offset)?;
+            member.sync_scorer_doc();
+            return Ok(());
+        }
+        let mut doc = self.doc_id();
+        while doc < up_to {
+            bit_set.set((doc - offset) as usize);
+            doc = self.approximation_next_doc()?;
+        }
+        Ok(())
+    }
+
+    /// `iterator.setDocId(doc)` on every `BitSetIterator` of
+    /// `BitSetConjunctionDISI.bitSetIterators`.
+    fn set_bit_set_doc_ids(&mut self, doc: i32) {
+        for k in 0..self.bit_set_order.len() {
+            let member = self.bit_set_order[k];
+            Self::bit_set_iterator(&mut self.members[member])
+                .expect("INVARIANT: bit set members were narrowed at construction")
+                .set_doc_id(doc);
+            self.members[member].sync_scorer_doc();
+        }
+    }
+
+    /// Equivalent to `BitSetConjunctionDISI.doNext(int)`: skips the docs one
+    /// of the bit sets does not hold, and positions every bit set iterator on
+    /// a match, or on [`NO_MORE_DOCS`] once the lead is exhausted. With no bit
+    /// set clause there is no `BitSetConjunctionDISI`, and `doc` stands.
     fn bit_set_do_next(&mut self, mut doc: i32) -> Result<i32> {
         if self.bit_set_order.is_empty() {
             return Ok(doc);
@@ -542,6 +564,7 @@ impl ConjunctionDISI {
                 if doc != NO_MORE_DOCS {
                     self.approximation_advance(NO_MORE_DOCS)?;
                 }
+                self.set_bit_set_doc_ids(NO_MORE_DOCS);
                 return Ok(NO_MORE_DOCS);
             }
             for bit_set in &self.bit_sets {
@@ -550,13 +573,7 @@ impl ConjunctionDISI {
                     continue 'advance_lead;
                 }
             }
-            for k in 0..self.bit_set_order.len() {
-                let member = self.bit_set_order[k];
-                Self::bit_set_iterator(&mut self.members[member])
-                    .expect("INVARIANT: bit set members were narrowed at construction")
-                    .set_doc_id(doc);
-                self.members[member].sync_scorer_doc();
-            }
+            self.set_bit_set_doc_ids(doc);
             return Ok(doc);
         }
     }
@@ -679,6 +696,58 @@ impl DocIdSetIterator for ConjunctionDISI {
 
     fn cost(&self) -> i64 {
         self.cost
+    }
+
+    /// Equivalent to `BitSetConjunctionDISI.intoBitSet(int, FixedBitSet, int)`
+    /// when there are bit set clauses: the lead is loaded into a scratch set
+    /// and the bit sets are applied to it as masks. Without bit set clauses
+    /// this is Java's plain `ConjunctionDISI`, which keeps the default loop.
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        if self.bit_set_order.is_empty() {
+            return default_into_bit_set(self, up_to, bit_set, offset);
+        }
+        let doc = self.doc_id();
+        debug_assert!(offset <= doc, "offset={offset} docID()={doc} upTo={up_to}");
+        if doc >= up_to {
+            return Ok(());
+        }
+
+        // Bulk masking has a fixed cost per window; sparse leads are cheaper to
+        // advance doc by doc. `self.cost` is `lead.cost()`.
+        if self.cost < bit_set.length() as i64 {
+            return default_into_bit_set(self, up_to, bit_set, offset);
+        }
+
+        let mut bulk_up_to = up_to.min(self.min_length);
+        let destination_end = i64::from(offset) + bit_set.length() as i64;
+        if destination_end < i64::from(bulk_up_to) {
+            bulk_up_to = destination_end as i32;
+        }
+
+        if doc < bulk_up_to {
+            let mut scratch = match self.scratch.take() {
+                Some(mut scratch) if scratch.length() == bit_set.length() => {
+                    scratch.clear_all();
+                    scratch
+                }
+                _ => FixedBitSet::new(bit_set.length()),
+            };
+
+            self.approximation_into_bit_set(bulk_up_to, &mut scratch, offset)?;
+            for bit_set_mask in &self.bit_sets {
+                bit_set_mask.apply_mask(&mut scratch, offset as usize)?;
+            }
+            bit_set.or_set(&scratch);
+            self.scratch = Some(scratch);
+
+            let lead_doc = self.doc_id();
+            self.bit_set_do_next(lead_doc)?;
+        }
+
+        if self.doc_id() < up_to {
+            default_into_bit_set(self, up_to, bit_set, offset)?;
+        }
+        Ok(())
     }
 }
 
@@ -832,8 +901,7 @@ mod bit_set_conjunction_tests {
     /// rmp #297: `createConjunction` moves a `BitSetIterator` costlier than
     /// the cheapest clause into a `BitSetConjunctionDISI`, which tests its bit
     /// set instead of advancing it and only positions it, with `setDocId`, on
-    /// a match (`ConjunctionDISI.java:113-137, 265-286`): after the lead runs
-    /// out, the bit set iterator is still on the last match.
+    /// a match, and on `NO_MORE_DOCS` once the lead runs out.
     #[test]
     fn a_costlier_bit_set_iterator_is_tested_not_advanced() {
         let mut set = FixedBitSet::new(6);
@@ -853,7 +921,7 @@ mod bit_set_conjunction_tests {
         assert_eq!(conjunction.next_doc().unwrap(), 1);
         assert_eq!(conjunction.member(1).doc_id(), 1);
         assert_eq!(conjunction.next_doc().unwrap(), NO_MORE_DOCS);
-        assert_eq!(conjunction.member(1).doc_id(), 1);
+        assert_eq!(conjunction.member(1).doc_id(), NO_MORE_DOCS);
         assert_eq!(conjunction.member(0).doc_id(), NO_MORE_DOCS);
         assert_eq!(conjunction.cost(), 2);
     }

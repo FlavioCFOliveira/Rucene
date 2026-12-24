@@ -21,7 +21,7 @@ use crate::error::{LuceneError, Result};
 use std::fmt::Debug;
 
 use crate::index::automaton_terms_enum::AutomatonTermsEnum;
-use crate::index::index_reader::CacheKey;
+use crate::index::index_reader::{CacheKey, IndexReader};
 use crate::index::leaf_reader::LeafReader;
 use crate::index::postings_enum::{ImpactsEnum, PostingsEnum};
 use crate::index::reader_context::LeafReaderContext;
@@ -582,6 +582,93 @@ pub trait DocValuesSkipper: Send + Sync {
         }
         Ok(())
     }
+}
+
+/// Returns the minimum value for a field across all segments, or [`i64::MIN`]
+/// if it is not available, which is when a segment has the field without a
+/// skipper.
+///
+/// Equivalent to the static
+/// `DocValuesSkipper.globalMinValue(IndexReader, String)`, named after the
+/// reader it covers because
+/// [`DocValuesSkipper::global_min_value`] is Java's per-segment `minValue()`.
+///
+/// # Errors
+///
+/// Propagates reader errors.
+pub fn reader_global_min_value(
+    reader: std::sync::Arc<dyn IndexReader>,
+    field: &str,
+) -> Result<i64> {
+    let mut min_value = i64::MAX;
+    for ctx in reader.leaves()? {
+        let leaf = ctx.leaf_reader();
+        if leaf.get_field_infos().field_info(field).is_none() {
+            // No field values in this segment, so it can be ignored.
+            continue;
+        }
+        match leaf.get_doc_values_skipper(field)? {
+            // The minimum cannot be computed correctly, since the skipper is
+            // not enabled for some leaf.
+            None => return Ok(i64::MIN),
+            Some(skipper) => min_value = min_value.min(skipper.global_min_value()),
+        }
+    }
+    Ok(min_value)
+}
+
+/// Returns the maximum value for a field across all segments, or [`i64::MAX`]
+/// if it is not available, which is when a segment has the field without a
+/// skipper.
+///
+/// Equivalent to the static
+/// `DocValuesSkipper.globalMaxValue(IndexReader, String)`; see
+/// [`reader_global_min_value`] for the name.
+///
+/// # Errors
+///
+/// Propagates reader errors.
+pub fn reader_global_max_value(
+    reader: std::sync::Arc<dyn IndexReader>,
+    field: &str,
+) -> Result<i64> {
+    let mut max_value = i64::MIN;
+    for ctx in reader.leaves()? {
+        let leaf = ctx.leaf_reader();
+        if leaf.get_field_infos().field_info(field).is_none() {
+            // No field values in this segment, so it can be ignored.
+            continue;
+        }
+        match leaf.get_doc_values_skipper(field)? {
+            // The maximum cannot be computed correctly, since the skipper is
+            // not enabled for some leaf.
+            None => return Ok(i64::MAX),
+            Some(skipper) => max_value = max_value.max(skipper.global_max_value()),
+        }
+    }
+    Ok(max_value)
+}
+
+/// Returns the total skipper document count for a field across all segments.
+///
+/// Equivalent to the static
+/// `DocValuesSkipper.globalDocCount(IndexReader, String)`; see
+/// [`reader_global_min_value`] for the name.
+///
+/// # Errors
+///
+/// Propagates reader errors.
+pub fn reader_global_doc_count(
+    reader: std::sync::Arc<dyn IndexReader>,
+    field: &str,
+) -> Result<i32> {
+    let mut doc_count = 0;
+    for ctx in reader.leaves()? {
+        if let Some(skipper) = ctx.leaf_reader().get_doc_values_skipper(field)? {
+            doc_count += skipper.global_doc_count();
+        }
+    }
+    Ok(doc_count)
 }
 
 // -----------------------------------------------------------------------------
@@ -1305,6 +1392,22 @@ impl SortedNumericDocValues for SingletonSortedNumericDocValues<'_> {
     fn doc_value_count(&self) -> Result<i32> {
         Ok(1)
     }
+
+    /// Equivalent to `SingletonSortedNumericDocValues.rangeIntoBitSet`, which
+    /// delegates to the wrapped values so that the codec's bulk evaluation is
+    /// reached through the view.
+    fn range_into_bit_set(
+        &mut self,
+        from_doc: i32,
+        to_doc: i32,
+        min_value: i64,
+        max_value: i64,
+        bit_set: &mut FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.inner
+            .range_into_bit_set(from_doc, to_doc, min_value, max_value, bit_set, offset)
+    }
 }
 
 /// Multi-valued view over a single-valued [`SortedDocValues`].
@@ -1480,6 +1583,10 @@ impl<T: DocIdSetIterator + ?Sized> DocIdSetIterator for Box<T> {
         (**self).into_bit_set(up_to, bit_set, offset)
     }
 
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        (**self).into_array(up_to, docs)
+    }
+
     /// Forwarded as every overridable member is: Java calls the iterator's
     /// own `docIDRunEnd()` (`BlockPostingsEnum` overrides it,
     /// `Lucene104PostingsReader.java:1100-1128`), which the trait default
@@ -1532,6 +1639,22 @@ impl<T: NumericDocValues + ?Sized> NumericDocValues for Box<T> {
             values_offset,
             default_value,
         )
+    }
+
+    /// Forwarded, so that a call through the box reaches the boxed values' own
+    /// `rangeIntoBitSet`, as Java's virtual call does, instead of the trait
+    /// body over the box, which would hide the codec's bulk evaluation behind
+    /// one `advance_exact` per document.
+    fn range_into_bit_set(
+        &mut self,
+        from_doc: i32,
+        to_doc: i32,
+        min_value: i64,
+        max_value: i64,
+        bit_set: &mut FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        (**self).range_into_bit_set(from_doc, to_doc, min_value, max_value, bit_set, offset)
     }
 }
 

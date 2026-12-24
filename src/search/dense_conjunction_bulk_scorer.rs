@@ -111,12 +111,19 @@ impl DenseConjunctionBulkScorer {
         }
         // Plain approximations before two-phase ones, so matches() only runs on
         // docs that already satisfy every approximation; within each group,
-        // cheapest approximation first (lead skipping). Java's `List.sort` and
-        // Rust's `sort_by` are both stable.
+        // cheapest approximation first (lead skipping). Two-phase clauses that
+        // tie on approximation cost are further ordered by match cost, so that
+        // a cheap confirmation (such as a doc-values range) runs before an
+        // expensive one (such as a script) even when both report the same
+        // approximation cost. Java's `List.sort` and Rust's `sort_by` are both
+        // stable, and the match cost of a plain clause is 0.
         members.sort_by(|a, b| {
             let a_key = u8::from(a.has_two_phase());
             let b_key = u8::from(b.has_two_phase());
-            a_key.cmp(&b_key).then_with(|| a.cost().cmp(&b.cost()))
+            a_key
+                .cmp(&b_key)
+                .then_with(|| a.cost().cmp(&b.cost()))
+                .then_with(|| a.match_cost().total_cmp(&b.match_cost()))
         });
         let mut scorable = SimpleScorable::new();
         scorable.set_score(constant_score);
@@ -201,9 +208,10 @@ impl DenseConjunctionBulkScorer {
         // cheaper.
         //
         // A two-phase clause whose approximation matches every doc (cost >=
-        // maxDoc, e.g. a skip-indexed doc-values range, whose block iterator
-        // reports NO_MORE_DOCS) cannot be skipped and stays on the bit-set path
-        // for its vectorized intoBitSet. A selective approximation (cost <
+        // maxDoc, e.g. a skip-indexed doc-values range over a dense field,
+        // whose block iterator reports the number of documents with a value)
+        // cannot be skipped and stays on the bit-set path for its bulk
+        // evaluation. A selective approximation (cost <
         // maxDoc, e.g. a phrase) can be skipped, so a sparse window is cheaper
         // via leap-frog.
         let mut skippable_two_phase = false;
@@ -214,8 +222,10 @@ impl DenseConjunctionBulkScorer {
                 break;
             }
         }
-        // "sparse" mirrors the bit set's own WINDOW_SIZE/4 bulk-confirm cutoff
-        // (leadCost <= maxDoc/4).
+        // "sparse" means that the lead clause's cost estimates that it matches
+        // at most 1/4 of the document space: cheap enough that leap-frog's
+        // per-survivor confirmation beats materialising a bit set for the whole
+        // window.
         let sparse = !self.window_clauses.is_empty()
             && self.iterators[self.window_clauses[0]].cost() <= i64::from(self.max_doc) / 4;
 
@@ -315,10 +325,6 @@ fn score_window_using_bit_set(
 
     let window_size = window_max - window_base;
     let threshold = window_size / DENSITY_THRESHOLD_INVERSE;
-    // Above this many surviving docs, decoding a two-phase clause's whole
-    // window in one shot beats confirming each survivor one at a time; below it
-    // we confirm survivors only.
-    let bulk_confirm_threshold = window_size / 4;
     // The leading clause at index 0 is already applied.
     let mut up_to = 1;
     let mut cardinality = window_matches.cardinality() as i32;
@@ -327,27 +333,16 @@ fn score_window_using_bit_set(
         if members[other].doc_id() < window_base {
             members[other].advance(window_base)?;
         }
-        if members[other].has_two_phase() && cardinality < bulk_confirm_threshold {
-            // Sparse survivors + per-doc confirmation: confirm only the docs
-            // that survived the cheaper clauses (the bit set gates matches()),
-            // never decoding a doc another clause excluded.
-            let mut window_match = BitSet::next_set_bit(&*window_matches, 0);
-            while window_match != NO_MORE_DOCS {
-                let doc = window_base + window_match;
-                let mut other_doc = members[other].doc_id();
-                if other_doc < doc {
-                    other_doc = members[other].advance(doc)?;
-                }
-                if other_doc != doc || !members[other].matches()? {
-                    window_matches.clear(window_match as usize);
-                }
-                window_match =
-                    DenseConjunctionBulkScorer::advance_in_window(window_matches, window_match + 1);
-            }
+        if members[other].has_two_phase() {
+            // Confirm only against docs that are still candidates: the default
+            // implementation walks survivors one at a time, never decoding a
+            // doc another clause already excluded, while implementations with
+            // real bulk support (such as a block-based skip index) can classify
+            // whole spans of the candidate set without calling matches() at
+            // all.
+            members[other].apply_mask(window_max, window_matches, window_base)?;
         } else {
-            // Dense survivors, or a plain iterator: load this clause's matches
-            // in bulk and intersect. For a two-phase clause this still confirms
-            // matches() via its (possibly vectorized) intoBitSet.
+            // Plain iterator: load its own matches in bulk and intersect.
             members[other].into_bit_set(window_max, clause_window_matches, window_base)?;
             window_matches.and(clause_window_matches);
             clause_window_matches.clear_all();

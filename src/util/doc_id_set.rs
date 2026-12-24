@@ -621,6 +621,21 @@ impl DocIdSetBuilder {
         BulkAdder { builder: self }
     }
 
+    /// Announces how many documents are about to be added.
+    ///
+    /// Equivalent to `DocIdSetBuilder.expectMore(long)`: when the builder is
+    /// still in buffer (sparse) mode and this hint indicates that the total
+    /// number of docs will exceed the threshold above which a [`FixedBitSet`]
+    /// is preferred, it is upgraded to one right away.
+    pub fn expect_more(&mut self, expected_docs: i64) {
+        if self.bit_set.is_some() || expected_docs <= 0 {
+            return;
+        }
+        if self.total_allocated.saturating_add(expected_docs) > self.threshold {
+            self.upgrade_to_bit_set();
+        }
+    }
+
     /// Appends one document to whichever storage is currently active.
     ///
     /// This is the body of Java's two `BulkAdder.add(int)` implementations.

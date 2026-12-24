@@ -126,7 +126,6 @@ pub mod multiset;
 pub mod named_matches;
 pub mod ngram_phrase_query;
 pub mod numeric_doc_values_range_query;
-pub mod numeric_field_stats;
 pub mod patience_knn_vector_query;
 pub mod phrase_matcher;
 pub mod phrase_positions;
@@ -439,7 +438,6 @@ pub use multiset::Multiset;
 pub use named_matches::{wrap_query, NamedMatches, NamedQuery};
 pub use ngram_phrase_query::NGramPhraseQuery;
 pub use numeric_doc_values_range_query::NumericDocValuesRangeQuery;
-pub use numeric_field_stats::{NumericFieldStats, Stats as NumericFieldStatsValues};
 pub use patience_knn_vector_query::PatienceKnnVectorQuery;
 pub use phrase_matcher::{
     DummyImpactsSource, IteratorWithImpacts, PhraseImpactsDISI, PhraseMatcher, SharedPostings,

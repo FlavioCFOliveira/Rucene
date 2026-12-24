@@ -246,6 +246,14 @@ impl BitSet for FixedBitSet {
         next_set_bit_in_range_words(self.get_bits(), self.length(), index, self.length() as i32)
     }
 
+    /// Port of `FixedBitSet.or(DocIdSetIterator)`, which loads the iterator
+    /// through [`DocIdSetIterator::into_bit_set`].
+    fn or(&mut self, iter: &mut dyn DocIdSetIterator) -> Result<()> {
+        check_unpositioned(iter)?;
+        iter.next_doc()?;
+        iter.into_bit_set(NO_MORE_DOCS, self, 0)
+    }
+
     /// Port of `FixedBitSet.nextSetBit(int,int)`.
     fn next_set_bit_in_range(&self, start: i32, end: i32) -> i32 {
         let res = next_set_bit_in_range_words(self.get_bits(), self.length(), start, end);
@@ -495,9 +503,22 @@ impl BitSet for SparseFixedBitSet {
 // BitSetIterator
 // ---------------------------------------------------------------------------
 
+/// The most bits one [`BitSetIterator::doc_id_run_end`] call scans: 16
+/// `DenseConjunctionBulkScorer` windows, so that callers using a prefix of a run
+/// do not scan it all.
+///
+/// Equivalent to the package-private `BitSetIterator.MAX_RUN_END_SCAN`.
+#[doc(hidden)]
+pub const MAX_RUN_END_SCAN: i32 = 1 << 16;
+
 /// A [`DocIdSetIterator`] over the set bits of a [`BitSet`].
 ///
 /// Port of `org.apache.lucene.util.BitSetIterator`.
+///
+/// The bit set should not be modified while iterating, since
+/// [`doc_id_run_end`](DocIdSetIterator::doc_id_run_end) caches the end of the
+/// current run across calls. In case of modifications, call
+/// [`set_doc_id`](Self::set_doc_id) to reset it.
 ///
 /// **Divergence from Lucene 10.5.0.** Java holds a bare reference to the bit
 /// set, which the JVM keeps alive for it. This port holds an [`Arc`], the
@@ -508,6 +529,10 @@ pub struct BitSetIterator {
     length: usize,
     cost: i64,
     doc: i32,
+    /// Every bit of `[run_start, run_end)` is known to be set; both are `-1`
+    /// while no run is known.
+    run_start: i32,
+    run_end: i32,
     overrides: Option<Arc<dyn BitSetIteratorOverrides>>,
 }
 
@@ -553,6 +578,8 @@ impl BitSetIterator {
             length,
             cost,
             doc: -1,
+            run_start: -1,
+            run_end: -1,
             overrides: None,
         })
     }
@@ -606,11 +633,14 @@ impl BitSetIterator {
             .and_then(|any| any.downcast_ref::<BitSetIterator>())
     }
 
-    /// Sets the current doc id this iterator is on.
+    /// Sets the current doc id this iterator is on, and forgets the run of
+    /// set bits it knows.
     ///
     /// Equivalent to `BitSetIterator.setDocId`.
     pub fn set_doc_id(&mut self, doc_id: i32) {
         self.doc = doc_id;
+        self.run_start = -1;
+        self.run_end = -1;
     }
 }
 
@@ -643,18 +673,23 @@ impl DocIdSetIterator for BitSetIterator {
         self.cost
     }
 
+    /// The end of the run, or of a prefix of it, which the contract allows: one
+    /// call scans at most [`MAX_RUN_END_SCAN`] bits.
     fn doc_id_run_end(&mut self) -> Result<i32> {
         debug_assert!(self.doc != NO_MORE_DOCS);
-        let next = self.doc + 1;
-        if next >= self.length as i32 {
-            return Ok(self.length as i32);
+        // Called once per window by `DenseConjunctionBulkScorer`: resume from
+        // the known run end and bound the scan, otherwise a long run is
+        // rescanned on every call, which is quadratic.
+        if self.doc < self.run_start || self.doc >= self.run_end {
+            self.run_start = self.doc;
+            self.run_end = self.doc + 1;
         }
-        let end = self.bits.next_clear_bit(next);
-        Ok(if end == NO_MORE_DOCS {
-            self.length as i32
-        } else {
-            end
-        })
+        let up_to = self.doc + (self.length as i32 - self.doc).min(MAX_RUN_END_SCAN);
+        if self.run_end < up_to {
+            let end = self.bits.next_clear_bit_in_range(self.run_end, up_to);
+            self.run_end = if end == NO_MORE_DOCS { up_to } else { end };
+        }
+        Ok(self.run_end)
     }
 
     /// A `BitSetIterator` is the class Lucene's `instanceof` tests recognise.

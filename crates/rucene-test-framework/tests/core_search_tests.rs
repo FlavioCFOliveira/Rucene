@@ -109,7 +109,6 @@ mod core_search {
     pub mod test_ngram_phrase_query;
     pub mod test_not;
     pub mod test_numeric_comparator;
-    pub mod test_numeric_field_stats;
     pub mod test_patience_byte_vector_query;
     pub mod test_patience_float_vector_query;
     pub mod test_phrase_matcher_contract;
@@ -145,7 +144,7 @@ mod core_search {
     pub mod test_similarity_provider;
     pub mod test_simple_search_equivalence;
     pub mod test_skip_block_range_iterator;
-    pub mod test_skip_block_range_iterator_into_bit_set;
+    pub mod test_skip_block_range_iterator_bit_set_operations;
     pub mod test_sloppy_phrase_query;
     pub mod test_sloppy_phrase_query2;
     pub mod test_sort;
@@ -742,11 +741,6 @@ fn test_range_fields_doc_values_query() {
 }
 
 #[test]
-fn test_numeric_field_stats() {
-    run(test_numeric_field_stats::class_def);
-}
-
-#[test]
 fn test_nearest() {
     run(test_nearest::class_def);
 }
@@ -867,8 +861,8 @@ fn test_segment_reordering() {
 }
 
 #[test]
-fn test_skip_block_range_iterator_into_bit_set() {
-    run(test_skip_block_range_iterator_into_bit_set::class_def);
+fn test_skip_block_range_iterator_bit_set_operations() {
+    run(test_skip_block_range_iterator_bit_set_operations::class_def);
 }
 
 #[test]

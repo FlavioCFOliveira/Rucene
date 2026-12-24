@@ -128,6 +128,10 @@ impl DocIdSetIterator for BoxedIntervalIterator {
     fn cost(&self) -> i64 {
         self.0.cost()
     }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.0.into_array(up_to, docs)
+    }
 }
 
 impl IntervalIterator for BoxedIntervalIterator {

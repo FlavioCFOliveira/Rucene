@@ -583,6 +583,13 @@ impl Scorer for AssertingScorer<'_> {
                 IteratorState::Iterating
             };
         }
+        java_assert!(
+            buffer.size != 0 || core.doc >= up_to,
+            "An empty buffer means that no doc is left before upTo={up_to}, but the iterator is on \
+             doc={}. Implementations that filter the buffer, e.g. on liveDocs, must keep loading \
+             batches until one is non-empty.",
+            core.doc
+        );
         Ok(())
     }
 }

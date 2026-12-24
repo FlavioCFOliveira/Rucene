@@ -12,6 +12,9 @@ use crate::document::range_bulk_scorer::RangeBulkScorer;
 use crate::error::Result;
 use crate::index::doc_values::DocValues;
 use crate::index::doc_values::DocValuesSkipper;
+use crate::index::doc_values::{
+    reader_global_doc_count, reader_global_max_value, reader_global_min_value,
+};
 use crate::index::doc_values::{SortedNumericDocValues, SortedSetDocValues};
 use crate::index::leaf_reader::LeafReader;
 use crate::index::reader_context::LeafReaderContext;
@@ -27,12 +30,12 @@ use crate::search::field_exists_query::FieldExistsQuery;
 use crate::search::index_searcher::IndexSearcher;
 use crate::search::match_all_docs_query::MatchAllDocsQuery;
 use crate::search::match_no_docs_query::MatchNoDocsQuery;
-use crate::search::numeric_field_stats::NumericFieldStats;
 use crate::search::query::Query;
 use crate::search::query_visitor::QueryVisitor;
 use crate::search::score_mode::ScoreMode;
 use crate::search::scorer::Scorer;
 use crate::search::scorer_supplier::ScorerSupplier;
+use crate::search::sort::{Sort, SortField};
 use crate::search::two_phase_iterator::{ScorerIterator, TwoPhaseIterator};
 use crate::search::weight::Weight;
 use crate::util::packed::PackedInts;
@@ -630,9 +633,11 @@ impl DocValuesScorerSource for SortedNumericRangeSource {
             let values = DocValues::get_sorted_numeric(reader, &self.field)?;
             if let Some(singleton) = DocValues::unwrap_singleton_numeric(values)? {
                 if let Some(skipper) = reader.get_doc_values_skipper(&self.field)? {
-                    if let Some(primary_sort_field) =
-                        dense_primary_sort(reader, skipper.as_ref(), &self.field)
-                    {
+                    if let Some(primary_sort_field) = can_use_primary_sort_shortcut(
+                        reader,
+                        &self.field,
+                        skipper.global_doc_count(),
+                    ) {
                         return Ok(Some(Box::new(SortedSkipperScorerSupplier::new(
                             skipper,
                             primary_sort_field.reverse(),
@@ -801,27 +806,36 @@ impl SkipperRangeSource for OrdinalSkipperRange {
     }
 }
 
-/// Returns the leaf's primary sort field when it orders by `field` and the
-/// skipper covers every document.
+/// Returns the primary sort field if it is safe to use the
+/// [`SortedSkipperScorerSupplier`] range shortcuts, or `None` if the shortcut
+/// cannot be applied.
 ///
-/// Equivalent to the private `densePrimarySort(LeafReader, DocValuesSkipper)`
-/// that both doc-values range queries declare: the skipper-driven interval is
-/// only valid when the documents are already ordered by this very field.
-fn dense_primary_sort(
+/// Equivalent to the private static `canUsePrimarySortShortcut` that both
+/// doc-values range queries declare, with the skipper or its document count as
+/// the last argument.
+///
+/// The shortcuts assume that docs without a value do not appear within or
+/// before the matching doc-ID range. This requires that the field is dense:
+/// every doc has a value.
+fn can_use_primary_sort_shortcut(
     reader: &dyn LeafReader,
-    skipper: &dyn DocValuesSkipper,
     field: &str,
-) -> Option<crate::search::SortField> {
-    if skipper.global_doc_count() != reader.max_doc() {
+    doc_count: i32,
+) -> Option<SortField> {
+    let sort_field = Sort::get_primary_sort_field(reader)?;
+    if sort_field.field() != Some(field) {
         return None;
     }
-    let meta_data = reader.get_meta_data();
-    let index_sort = meta_data.sort()?;
-    let first = index_sort.fields().first()?;
-    if first.field() != Some(field) {
+    if doc_count != reader.max_doc() {
         return None;
     }
-    Some(first.clone())
+    if reader.get_meta_data().has_blocks() {
+        // Only the blocks are sorted, by the sort key of their parent. The
+        // values of the documents inside a block say nothing about their
+        // position, so the matching documents are not a contiguous doc-ID range.
+        return None;
+    }
+    Some(sort_field)
 }
 
 impl SortedNumericDocValuesRangeQuery {
@@ -867,17 +881,17 @@ impl Query for SortedNumericDocValuesRangeQuery {
         if self.lower_value > self.upper_value {
             return Ok(Some(Arc::new(MatchNoDocsQuery::new(""))));
         }
-        let reader = Arc::clone(searcher.get_index_reader());
-        if let Some(stats) = NumericFieldStats::get_stats(Arc::clone(&reader), &self.field)? {
-            if self.lower_value > stats.max || self.upper_value < stats.min {
-                return Ok(Some(Arc::new(MatchNoDocsQuery::new(""))));
-            }
-            if self.lower_value <= stats.min
-                && self.upper_value >= stats.max
-                && stats.doc_count == reader.max_doc()
-            {
+        let reader = searcher.get_index_reader();
+        let global_min = reader_global_min_value(Arc::clone(reader), &self.field)?;
+        let global_max = reader_global_max_value(Arc::clone(reader), &self.field)?;
+        if self.lower_value > global_max || self.upper_value < global_min {
+            return Ok(Some(Arc::new(MatchNoDocsQuery::new(""))));
+        }
+        if self.lower_value <= global_min && self.upper_value >= global_max {
+            if reader_global_doc_count(Arc::clone(reader), &self.field)? == reader.max_doc() {
                 return Ok(Some(Arc::new(MatchAllDocsQuery)));
             }
+            return Ok(Some(Arc::new(FieldExistsQuery::new(&self.field))));
         }
         Ok(None)
     }
@@ -1190,7 +1204,7 @@ impl DocValuesScorerSource for SortedSetRangeSource {
             let values = DocValues::get_sorted_set(reader, &self.field)?;
             if let Some(singleton) = DocValues::unwrap_singleton_sorted(values)? {
                 if let Some(primary_sort_field) =
-                    dense_primary_sort(reader, skipper.as_ref(), &self.field)
+                    can_use_primary_sort_shortcut(reader, &self.field, skipper.global_doc_count())
                 {
                     // `unwrap_singleton_sorted` consumed the values, so they
                     // are reopened for the ordinal lookups; Java keeps the

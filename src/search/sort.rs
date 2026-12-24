@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use crate::error::LuceneErrorKind;
 use crate::error::{LuceneError, Result};
+use crate::index::leaf_reader::LeafReader;
 use crate::search::binary_sort_field::BinarySortField;
 use crate::search::comparators::numeric_comparator::NumericDocValuesSource;
 use crate::search::comparators::{
@@ -1648,6 +1649,47 @@ impl Sort {
         } else {
             Ok(Cow::Borrowed(self))
         }
+    }
+
+    /// Returns the primary index sort field for the given reader, or `None` if
+    /// none is configured.
+    ///
+    /// Equivalent to the static `Sort.getPrimarySortField(LeafReader)`. If
+    /// sorting against a field would have no effect then that [`SortField`] is
+    /// skipped over and the next one is returned. This can happen for fields
+    /// with no values in the segment, or fields that have only a single
+    /// distinct value.
+    pub fn get_primary_sort_field(reader: &dyn LeafReader) -> Option<SortField> {
+        let meta_data = reader.get_meta_data();
+        let sort = meta_data.sort()?;
+        for sort_field in sort.fields() {
+            let Some(field) = sort_field.field() else {
+                // Custom field that we don't know anything about, so return it
+                // as primary.
+                return Some(sort_field.clone());
+            };
+            if reader.get_field_infos().field_info(field).is_none() {
+                // The field has no values in this segment, so sorting by it has
+                // no effect.
+                continue;
+            }
+            // If the field has a skip index, check whether all values are
+            // identical, in which case sorting by this field is a no-op for
+            // this segment. Denseness has to be checked too, as missing values
+            // add an implicit second sort group.
+            match reader.get_doc_values_skipper(field) {
+                Ok(Some(skipper))
+                    if skipper.global_doc_count() == reader.max_doc()
+                        && skipper.global_min_value() == skipper.global_max_value() =>
+                {
+                    continue;
+                }
+                // Java also falls back to no skipping when opening the skipper
+                // throws an `IOException`.
+                _ => return Some(sort_field.clone()),
+            }
+        }
+        None
     }
 }
 

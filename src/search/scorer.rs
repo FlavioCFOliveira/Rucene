@@ -280,6 +280,10 @@ impl DocIdSetIterator for ScorerAsIterator {
         self.scorer.iterator().into_bit_set(up_to, bit_set, offset)
     }
 
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.scorer.iterator().into_array(up_to, docs)
+    }
+
     fn doc_id_run_end(&mut self) -> Result<i32> {
         self.scorer.iterator().doc_id_run_end()
     }
@@ -378,6 +382,14 @@ impl DocIdSetIterator for ScorerAsTwoPhaseIterator {
             .approximation()
             .into_bit_set(up_to, bit_set, offset)
     }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.scorer
+            .two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .into_array(up_to, docs)
+    }
 }
 
 impl TwoPhaseIterator for ScorerAsTwoPhaseIterator {
@@ -417,6 +429,18 @@ impl TwoPhaseIterator for ScorerAsTwoPhaseIterator {
             .two_phase_iterator()
             .expect(TWO_PHASE_INVARIANT)
             .into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn apply_mask(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.scorer
+            .two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .apply_mask(up_to, bit_set, offset)
     }
 }
 
