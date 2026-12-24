@@ -36,7 +36,8 @@ pub fn clamp_probability(p: f32) -> f32 {
 /// Equivalent to `LogOddsFusionScorer.logit(float)`.
 pub fn logit(p: f32) -> f32 {
     let clamped = clamp_probability(p);
-    ((clamped as f64) / (1.0 - clamped as f64)).ln() as f32
+    // The division is a float one: only its result widens to double.
+    f64::from(clamped / (1.0 - clamped)).ln() as f32
 }
 
 /// The logistic function, computed in the numerically stable direction.
@@ -331,5 +332,24 @@ impl Scorer for LogOddsFusionScorer {
             }
         }
         Ok(self.fuse(max_logit_sum))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `LogOddsFusionScorer.logit` divides in `float`. The expected bits come
+    /// from Java; a division in `double` is one unit away in each case.
+    #[test]
+    fn logit_divides_floats_as_java_does() {
+        for (i, bits) in [
+            (17u8, 0xc018_14db_u32),
+            (21, 0xc009_24ac),
+            (24, 0xbfff_07f3),
+            (34, 0xbfca_f5d6),
+        ] {
+            assert_eq!(logit(f32::from(i) / 200.0).to_bits(), bits, "{i}/200");
+        }
     }
 }

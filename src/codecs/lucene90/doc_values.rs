@@ -5340,15 +5340,16 @@ impl LazySortedSetDocValues {
             ),
             SortedSetEntry::Multi { ords, terms_dict } => (ords.clone(), terms_dict),
         };
+        let mut ords =
+            LazySortedNumericDocValues::new(data, disi_data, max_doc, &ords_entry, -1, merging)?;
+        if single_block_ordinals(&ords.values) {
+            // The sparse single-block view costs what its `IndexedDISI` was
+            // built with, `ordsEntry.numValues`
+            // (`Lucene90DocValuesProducer.java:2396-2403`).
+            ords.cost = ords_entry.numeric.num_values;
+        }
         Ok(Self {
-            ords: LazySortedNumericDocValues::new(
-                data,
-                disi_data,
-                max_doc,
-                &ords_entry,
-                -1,
-                merging,
-            )?,
+            ords,
             terms: TermsDict::new(data, terms_dict)?,
             value_count: terms_dict.terms_dict_size,
             data: data.clone_input()?,

@@ -7,13 +7,18 @@ use std::sync::{Arc, Mutex};
 use randomizedtesting::jdk::exception::Throwable;
 use randomizedtesting::jdk::reflect::Class;
 use randomizedtesting::junit::Assert;
-use rucene::document::{Document, Field, FieldType, LongPoint, Store, StringField};
+use rucene::document::{Document, Field, FieldType, LongPoint, Store, StringField, TextField};
 use rucene::error::Result;
+use rucene::index::directory_reader;
+use rucene::index::index_writer::IndexWriter;
+use rucene::index::index_writer_config::IndexWriterConfig;
 use rucene::index::{IndexOptions, IndexReader, LeafReaderContext};
 use rucene::search::batch_score_bulk_scorer::BatchScoreBulkScorer;
+use rucene::search::bit_set_doc_id_stream::BitSetDocIdStream;
 use rucene::search::boolean_scorer::BooleanScorer;
 use rucene::search::boolean_scorer_supplier::BooleanScorerSupplier;
 use rucene::search::bulk_scorer::DefaultBulkScorer;
+use rucene::search::conjunction_scorer::ConjunctionScorer;
 use rucene::search::constant_score_bulk_scorer::ConstantScoreBulkScorer;
 use rucene::search::constant_score_query::ConstantScoreQuery;
 use rucene::search::constant_score_scorer::ConstantScoreScorer;
@@ -21,7 +26,10 @@ use rucene::search::constant_score_scorer_supplier::ConstantScoreScorerSupplier;
 use rucene::search::doc_id_set_iterator::DocIdSetIterator;
 use rucene::search::doc_id_stream::DocIdStream;
 use rucene::search::index_searcher::IndexSearcher;
+use rucene::search::lru_query_cache::LRUQueryCache;
 use rucene::search::match_all_docs_query::MatchAllDocsQuery;
+use rucene::search::phrase_query::PhraseQuery;
+use rucene::search::query_cache::{QueryCache, QueryCachingPolicy};
 use rucene::search::query_visitor::QueryVisitor;
 use rucene::search::req_excl_bulk_scorer::ReqExclBulkScorer;
 use rucene::search::scorable::{Scorable, SimpleScorable};
@@ -35,9 +43,10 @@ use rucene::search::two_phase_iterator::{ScorerIterator, TwoPhaseIterator};
 use rucene::search::weight::Weight;
 use rucene::search::CollectorManager;
 use rucene::search::{
-    BooleanQueryBuilder, BoostQuery, BulkScorer, CollectionResult, LeafCollector, Occur, Query,
-    ScoreMode, NO_MORE_DOCS,
+    BooleanQueryBuilder, BoostQuery, BulkScorer, CollectionResult, FilterLeafCollector,
+    LeafCollector, Occur, Query, ScoreMode, NO_MORE_DOCS,
 };
+use rucene::util::bit_set::BitSetIterator;
 use rucene::util::{ArrayUtil, Bits, FixedBitSet};
 use rucene_test_framework::index::random_index_writer::RandomIndexWriter;
 use rucene_test_framework::search::query_utils::QueryUtils;
@@ -99,6 +108,13 @@ pub fn class_def() -> Arc<Class> {
                 "testTopScoresWithMinShouldMatchFallsBackToWand",
                 test_top_scores_with_min_should_match_falls_back_to_wand,
             ),
+            test("testCachedFilterOptionalConjunctionUsesConstantScoreBulkScorerDocIdStream", test_cached_filter_optional_conjunction_uses_constant_score_bulk_scorer_doc_id_stream),
+            test("testCachedFilterTwoPhaseOptionalConjunctionUsesConstantScoreBulkScorer", test_cached_filter_two_phase_optional_conjunction_uses_constant_score_bulk_scorer),
+            test("testFilterLeafCollectorPreservesCollectIntForDocIdStream", test_filter_leaf_collector_preserves_collect_int_for_doc_id_stream),
+            test("testFilterLeafCollectorPreservesCollectIntForRange", test_filter_leaf_collector_preserves_collect_int_for_range),
+            test("testDefaultBulkScorerKeepsNoScoreConjunctionOnPerDocPath", test_default_bulk_scorer_keeps_no_score_conjunction_on_per_doc_path),
+            test("testDefaultBulkScorerSkipsIntoBitSetForSparseNoScoreConjunction", test_default_bulk_scorer_skips_into_bit_set_for_sparse_no_score_conjunction),
+            test("testDefaultBulkScorerSkipsIntoBitSetForNonBitSetConjunction", test_default_bulk_scorer_skips_into_bit_set_for_non_bit_set_conjunction),
         ],
     )
 }
@@ -644,11 +660,8 @@ impl DocIdSetIterator for CountingDocIdSetIterator {
     }
 
     fn advance(&mut self, target: i32) -> Result<i32> {
-        loop {
+        while self.doc < target {
             self.next_doc()?;
-            if self.doc >= target {
-                break;
-            }
         }
         Ok(self.doc)
     }
@@ -659,6 +672,7 @@ impl DocIdSetIterator for CountingDocIdSetIterator {
 
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
         self.into_bit_set_calls.fetch_add(1, Ordering::SeqCst);
+        // `super.intoBitSet(upTo, bitSet, offset)`.
         while self.doc < up_to {
             bit_set.set((self.doc - offset) as usize);
             self.next_doc()?;
@@ -1005,5 +1019,367 @@ fn test_top_scores_with_min_should_match_falls_back_to_wand() -> Result<()> {
     reader.close()?;
     w.close()?;
     dir.close()?;
+    Ok(())
+}
+
+/// Caches one query and no other.
+#[derive(Debug)]
+struct CacheOnly(Arc<dyn Query>);
+
+impl QueryCachingPolicy for CacheOnly {
+    fn on_use(&self, _query: &dyn Query) {}
+
+    fn should_cache(&self, query: &dyn Query) -> Result<bool> {
+        Ok(self.0.query_eq(query))
+    }
+}
+
+fn test_cached_filter_optional_conjunction_uses_constant_score_bulk_scorer_doc_id_stream(
+) -> Result<()> {
+    assert_cached_filter_conjunction(false)
+}
+
+fn test_cached_filter_two_phase_optional_conjunction_uses_constant_score_bulk_scorer() -> Result<()>
+{
+    assert_cached_filter_conjunction(true)
+}
+
+/// The body of the two tests above, whose documents, clauses and assertions
+/// differ only where `two_phase` says.
+fn assert_cached_filter_conjunction(two_phase: bool) -> Result<()> {
+    let max_doc = 500_000;
+    let expected_hit_count = 10_000;
+    let dir = LuceneTestCase::new_directory();
+    let w = IndexWriter::new(dir.as_directory(), IndexWriterConfig::new())?;
+    for doc in 0..max_doc {
+        let mut document = Document::new();
+        document.add(StringField::new("filter", "yes".into(), Store::NO)?);
+        if doc % 50 == 1 {
+            let first = doc % 100 == 1;
+            if two_phase {
+                // Phrase queries expose a TwoPhaseIterator, so the optional disjunction below is
+                // two-phase.
+                let text = if first { "quick brown" } else { "lazy dog" };
+                document.add(TextField::new("optional", text.into(), Store::NO)?);
+            } else {
+                let term = if first { "a" } else { "b" };
+                document.add(StringField::new("optional", term.into(), Store::NO)?);
+            }
+        }
+        w.add_document(&document)?;
+    }
+    w.force_merge(1)?;
+    let reader = directory_reader::open_with_writer(&*w)?;
+    w.close()?;
+
+    let filter_query = tq("filter", "yes");
+    let mut b = BooleanQueryBuilder::new();
+    b.add(Arc::clone(&filter_query), Occur::FILTER)?;
+    if two_phase {
+        b.add(
+            Arc::new(PhraseQuery::with_slop(0, "optional", &["quick", "brown"])?),
+            Occur::SHOULD,
+        )?;
+        b.add(
+            Arc::new(PhraseQuery::with_slop(0, "optional", &["lazy", "dog"])?),
+            Occur::SHOULD,
+        )?;
+    } else {
+        b.add(tq("optional", "a"), Occur::SHOULD)?;
+        b.add(tq("optional", "b"), Occur::SHOULD)?;
+    }
+    b.set_minimum_number_should_match(1);
+    let query: Arc<dyn Query> = Arc::new(b.build());
+
+    let mut searcher = IndexSearcher::new(Arc::clone(&reader) as Arc<dyn IndexReader>)?;
+    let query_cache = Arc::new(LRUQueryCache::with_predicate(
+        16,
+        1 << 25,
+        Arc::new(|_context: &LeafReaderContext| true),
+        1.0,
+    )?);
+    searcher.set_query_cache(Some(Arc::clone(&query_cache) as Arc<dyn QueryCache>));
+    searcher.set_query_caching_policy(Arc::new(CacheOnly(Arc::clone(&filter_query))));
+
+    let leaves = (Arc::clone(&reader) as Arc<dyn IndexReader>).leaves()?;
+    let context = &leaves[0];
+    let filter_weight = searcher.create_weight(
+        searcher.rewrite(filter_query)?,
+        ScoreMode::COMPLETE_NO_SCORES,
+        1.0,
+    )?;
+    filter_weight
+        .scorer_supplier(context)?
+        .expect("filterScorerSupplier")
+        .get(i64::MAX)?
+        .iterator()
+        .next_doc()?;
+    assert_equals(&1, &query_cache.get_cache_size());
+
+    let weight =
+        searcher.create_weight(searcher.rewrite(query)?, ScoreMode::COMPLETE_NO_SCORES, 1.0)?;
+    let mut scorer = weight
+        .scorer_supplier(context)?
+        .expect("scorerSupplier")
+        .get(i64::MAX)?;
+    if two_phase {
+        // The optional phrase disjunction makes the conjunction two-phase.
+        Assert::assert_true(scorer.two_phase_iterator().is_some());
+    } else {
+        assert_instance_of(
+            scorer
+                .as_any()
+                .is_some_and(|scorer| scorer.is::<ConjunctionScorer>()),
+            "org.apache.lucene.search.ConjunctionScorer",
+        );
+        Assert::assert_true(scorer.iterator().cost() >= i64::from((max_doc + 511) / 512));
+        Assert::assert_true(scorer.two_phase_iterator().is_none());
+    }
+
+    let mut bulk_scorer = weight.bulk_scorer(context)?;
+    assert_instance_of(
+        bulk_is::<ConstantScoreBulkScorer>(&bulk_scorer),
+        "org.apache.lucene.search.ConstantScoreBulkScorer",
+    );
+
+    let collected = Mutex::new(Vec::new());
+    let mut stream_count = 0;
+    let mut collector = ClosureLeafCollector {
+        collect: |doc: i32| {
+            if !two_phase {
+                Assert::fail(
+                    "Cached filtered optional conjunction should collect via ConstantScoreBulkScorer",
+                );
+            }
+            collected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(doc);
+        },
+        collect_stream: |stream: &mut dyn DocIdStream| -> CollectionResult<()> {
+            stream_count += 1;
+            let mut collected = collected.lock().unwrap_or_else(|e| e.into_inner());
+            let mut buffer = [0; 32];
+            let mut size = stream.into_array(&mut buffer);
+            while size != 0 {
+                collected.extend_from_slice(&buffer[..size]);
+                size = stream.into_array(&mut buffer);
+            }
+            Ok(())
+        },
+    };
+    assert_equals(
+        &NO_MORE_DOCS,
+        &bulk_scorer
+            .as_mut()
+            .expect("bulkScorer")
+            .score(&mut collector, None, 0, max_doc)
+            .map_err(|e| e.into_lucene_error())?,
+    );
+    if !two_phase {
+        Assert::assert_true(stream_count > 0);
+    }
+    let expected: Vec<i32> = (0..expected_hit_count).map(|i| 1 + i * 50).collect();
+    assert_equals(
+        &expected,
+        &*collected.lock().unwrap_or_else(|e| e.into_inner()),
+    );
+
+    reader.close()?;
+    dir.close()?;
+    Ok(())
+}
+
+/// The wrapped collector of the two `FilterLeafCollector` tests: it must not
+/// receive the batch.
+struct FailingLeafCollector;
+
+impl LeafCollector for FailingLeafCollector {
+    fn set_scorer(&mut self, _scorer: &mut dyn Scorable) -> Result<()> {
+        Ok(())
+    }
+
+    fn collect(&mut self, _doc: i32, _scorer: &mut dyn Scorable) -> CollectionResult<()> {
+        Assert::fail("Wrapped collector should not receive batch docs directly")
+    }
+}
+
+/// The anonymous `FilterLeafCollector` subclass that overrides `setScorer` and
+/// `collect(int)`. Its bulk methods are the ones `FilterLeafCollector` has,
+/// that is, those of `LeafCollector`.
+struct OverridingFilterLeafCollector {
+    _filter: FilterLeafCollector<FailingLeafCollector>,
+    collected: Vec<i32>,
+}
+
+impl OverridingFilterLeafCollector {
+    fn new() -> Self {
+        Self {
+            _filter: FilterLeafCollector::new(FailingLeafCollector),
+            collected: Vec::new(),
+        }
+    }
+}
+
+impl LeafCollector for OverridingFilterLeafCollector {
+    fn set_scorer(&mut self, _scorer: &mut dyn Scorable) -> Result<()> {
+        Ok(())
+    }
+
+    fn collect(&mut self, doc: i32, _scorer: &mut dyn Scorable) -> CollectionResult<()> {
+        self.collected.push(doc);
+        Ok(())
+    }
+}
+
+/// The other half of the contract, on `FilterLeafCollector` itself: a batch
+/// reaches the wrapped collector through `collect(int)`, not through its bulk
+/// methods, because `FilterLeafCollector` does not forward them.
+fn assert_filter_collects_per_doc(
+    expected: &[i32],
+    push: impl FnOnce(&mut dyn LeafCollector, &mut dyn Scorable) -> CollectionResult<()>,
+) -> Result<()> {
+    let collected = Mutex::new(Vec::new());
+    let mut collector = FilterLeafCollector::new(ClosureLeafCollector {
+        collect: |doc: i32| {
+            collected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(doc)
+        },
+        collect_stream: |_stream: &mut dyn DocIdStream| -> CollectionResult<()> {
+            Assert::fail("FilterLeafCollector must call collect(int)")
+        },
+    });
+    push(&mut collector, &mut SimpleScorable::new()).map_err(|e| e.into_lucene_error())?;
+    assert_array_equals(
+        expected,
+        &collected.lock().unwrap_or_else(|e| e.into_inner()),
+    );
+    Ok(())
+}
+
+fn test_filter_leaf_collector_preserves_collect_int_for_doc_id_stream() -> Result<()> {
+    let mut docs = FixedBitSet::new(8);
+    docs.set(1);
+    docs.set(3);
+
+    let mut collector = OverridingFilterLeafCollector::new();
+    collector
+        .collect_stream(
+            &mut BitSetDocIdStream::new(&docs, 0),
+            &mut SimpleScorable::new(),
+        )
+        .map_err(|e| e.into_lucene_error())?;
+    assert_array_equals(&[1, 3], &collector.collected);
+
+    assert_filter_collects_per_doc(&[1, 3], |collector, scorer| {
+        collector.collect_stream(&mut BitSetDocIdStream::new(&docs, 0), scorer)
+    })
+}
+
+fn test_filter_leaf_collector_preserves_collect_int_for_range() -> Result<()> {
+    let mut collector = OverridingFilterLeafCollector::new();
+    collector
+        .collect_range(2, 5, &mut SimpleScorable::new())
+        .map_err(|e| e.into_lucene_error())?;
+    assert_array_equals(&[2, 3, 4], &collector.collected);
+
+    assert_filter_collects_per_doc(&[2, 3, 4], |collector, scorer| {
+        collector.collect_range(2, 5, scorer)
+    })
+}
+
+/// `new ConstantScoreScorer(0f, ScoreMode.COMPLETE_NO_SCORES, iterator)`.
+fn no_score_scorer(iterator: Box<dyn DocIdSetIterator>) -> Box<dyn Scorer> {
+    Box::new(ConstantScoreScorer::from_iterator(
+        0.0,
+        ScoreMode::COMPLETE_NO_SCORES,
+        iterator,
+    ))
+}
+
+/// `new BitDocIdSet(filter).iterator()`.
+fn bit_doc_id_set_iterator(filter: FixedBitSet) -> Result<Box<dyn DocIdSetIterator>> {
+    let cost = filter.approximate_cardinality() as i64;
+    Ok(Box::new(BitSetIterator::new(Arc::new(filter), cost)?))
+}
+
+/// Scores a `DefaultBulkScorer` over the conjunction of the two clauses with a
+/// collector that rejects streams, and checks the collected documents.
+fn assert_default_bulk_scorer_stays_per_doc(
+    lead: Box<dyn DocIdSetIterator>,
+    other: Box<dyn DocIdSetIterator>,
+    expected: &[i32],
+) -> Result<()> {
+    let scorer = ConjunctionScorer::new(
+        vec![no_score_scorer(lead), no_score_scorer(other)],
+        Vec::new(),
+    )?;
+    let collected = Mutex::new(Vec::new());
+    let mut collector = ClosureLeafCollector {
+        collect: |doc: i32| {
+            collected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(doc)
+        },
+        collect_stream: |_stream: &mut dyn DocIdStream| -> CollectionResult<()> {
+            Assert::fail("DefaultBulkScorer should not special-case no-score conjunctions")
+        },
+    };
+    assert_equals(
+        &NO_MORE_DOCS,
+        &DefaultBulkScorer::new(Box::new(scorer))
+            .score(&mut collector, None, 0, 9000)
+            .map_err(|e| e.into_lucene_error())?,
+    );
+    assert_array_equals(
+        expected,
+        &collected.lock().unwrap_or_else(|e| e.into_inner()),
+    );
+    Ok(())
+}
+
+fn test_default_bulk_scorer_keeps_no_score_conjunction_on_per_doc_path() -> Result<()> {
+    let docs: Vec<i32> = (0..20).map(|i| 1 + i * 100).collect();
+    let lead = CountingDocIdSetIterator::new(&docs);
+    let calls = Arc::clone(&lead.into_bit_set_calls);
+    let mut filter = FixedBitSet::new(9000);
+    filter.set_range(0, 9000);
+    assert_default_bulk_scorer_stays_per_doc(
+        Box::new(lead),
+        bit_doc_id_set_iterator(filter)?,
+        &docs,
+    )?;
+    assert_equals(&0, &calls.load(Ordering::SeqCst));
+    Ok(())
+}
+
+fn test_default_bulk_scorer_skips_into_bit_set_for_sparse_no_score_conjunction() -> Result<()> {
+    let lead = CountingDocIdSetIterator::new(&[1, 2, 4097, 8195]);
+    let calls = Arc::clone(&lead.into_bit_set_calls);
+    let mut filter = FixedBitSet::new(9000);
+    filter.set_range(0, 9000);
+    filter.clear(1);
+    filter.clear(4097);
+    assert_default_bulk_scorer_stays_per_doc(
+        Box::new(lead),
+        bit_doc_id_set_iterator(filter)?,
+        &[2, 8195],
+    )?;
+    assert_equals(&0, &calls.load(Ordering::SeqCst));
+    Ok(())
+}
+
+fn test_default_bulk_scorer_skips_into_bit_set_for_non_bit_set_conjunction() -> Result<()> {
+    let docs: Vec<i32> = (0..20).map(|i| 1 + i * 100).collect();
+    let lead = CountingDocIdSetIterator::new(&docs);
+    let other = CountingDocIdSetIterator::new(&docs);
+    let lead_calls = Arc::clone(&lead.into_bit_set_calls);
+    let other_calls = Arc::clone(&other.into_bit_set_calls);
+    assert_default_bulk_scorer_stays_per_doc(Box::new(lead), Box::new(other), &docs)?;
+    assert_equals(&0, &lead_calls.load(Ordering::SeqCst));
+    assert_equals(&0, &other_calls.load(Ordering::SeqCst));
     Ok(())
 }

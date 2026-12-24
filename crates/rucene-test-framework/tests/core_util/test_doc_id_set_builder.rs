@@ -36,6 +36,14 @@ pub fn class_def() -> Arc<Class> {
                 "testCostIsCorrectAfterBitsetUpgrade",
                 test_cost_is_correct_after_bitset_upgrade,
             ),
+            test(
+                "testExpectMoreUpgradesToBitSet",
+                test_expect_more_upgrades_to_bit_set,
+            ),
+            test(
+                "testExpectMoreWithoutEffect",
+                test_expect_more_without_effect,
+            ),
         ],
     )
 }
@@ -435,4 +443,59 @@ impl PointValues for DummyPointValues {
     fn doc_count(&self) -> Result<i32> {
         Ok(self.doc_count)
     }
+}
+
+fn test_expect_more_upgrades_to_bit_set() -> Result<()> {
+    let max_doc = 1 << 14;
+    let mut builder = DocIdSetBuilder::new(max_doc);
+    builder.grow(1).add(7);
+
+    builder.expect_more(i64::from(max_doc >> 7) + 1);
+    builder.grow(1).add(11);
+
+    let result = builder.build()?;
+    Assert::assert_true(is_instance::<BitDocIdSet>(&*result));
+    let mut iterator = result.iterator()?.expect("a non-null iterator");
+    assert_equals(&7, &iterator.next_doc()?);
+    assert_equals(&11, &iterator.next_doc()?);
+    assert_equals(&NO_MORE_DOCS, &iterator.next_doc()?);
+    assert_equals(&2, &iterator.cost());
+    Ok(())
+}
+
+/// Not in Lucene: an expectation that is not positive, or that does not pass
+/// the threshold of `maxDoc >>> 7`, keeps the buffers; one made when the bit
+/// set exists keeps its documents and its count.
+fn test_expect_more_without_effect() -> Result<()> {
+    let max_doc = 1 << 14;
+    // The threshold counts the documents a builder allocated, none here.
+    for expected in [i64::MIN, -1, 0, 1, i64::from(max_doc >> 7)] {
+        let mut builder = DocIdSetBuilder::new(max_doc);
+        builder.expect_more(expected);
+        builder.grow(1).add(7);
+        builder.grow(1).add(11);
+        let result = builder.build()?;
+        Assert::assert_true_msg(
+            &format!("expectMore({expected})"),
+            is_instance::<IntArrayDocIdSet>(&*result),
+        );
+        let mut iterator = result.iterator()?.expect("a non-null iterator");
+        assert_equals(&7, &iterator.next_doc()?);
+        assert_equals(&11, &iterator.next_doc()?);
+        assert_equals(&NO_MORE_DOCS, &iterator.next_doc()?);
+    }
+
+    let mut builder = DocIdSetBuilder::new(max_doc);
+    builder.expect_more(i64::from(max_doc));
+    builder.grow(1).add(7);
+    builder.expect_more(i64::from(max_doc));
+    builder.grow(1).add(11);
+    let result = builder.build()?;
+    Assert::assert_true(is_instance::<BitDocIdSet>(&*result));
+    let mut iterator = result.iterator()?.expect("a non-null iterator");
+    assert_equals(&7, &iterator.next_doc()?);
+    assert_equals(&11, &iterator.next_doc()?);
+    assert_equals(&NO_MORE_DOCS, &iterator.next_doc()?);
+    assert_equals(&2, &iterator.cost());
+    Ok(())
 }

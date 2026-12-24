@@ -80,6 +80,7 @@ mod core_search {
     pub mod test_full_precision_float_vector_similarity_values_source;
     pub mod test_fuzzy_query;
     pub mod test_fuzzy_term_on_short_terms;
+    pub mod test_get_primary_sort_field;
     pub mod test_hnsw_queue_saturation_collector;
     pub mod test_index_or_doc_values_query;
     pub mod test_index_searcher;
@@ -177,6 +178,7 @@ mod core_search {
     pub mod test_top_knn_results;
     pub mod test_total_hit_count_collector;
     pub mod test_total_hits;
+    pub mod test_two_phase_iterator;
     pub mod test_updateable_doc_id_set_iterator;
     pub mod test_usage_tracking_filter_caching_policy;
     pub mod test_vector_scorer;
@@ -1069,4 +1071,14 @@ fn test_explicit_float_vector_similarity_query() {
 #[test]
 fn regressions_10_6_1() {
     run(core_search::regressions_10_6_1::class_def);
+}
+
+#[test]
+fn test_get_primary_sort_field() {
+    run(test_get_primary_sort_field::class_def);
+}
+
+#[test]
+fn test_two_phase_iterator() {
+    run(test_two_phase_iterator::class_def);
 }

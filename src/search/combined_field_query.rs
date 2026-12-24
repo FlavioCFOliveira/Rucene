@@ -732,8 +732,11 @@ impl Weight for CombinedFieldWeight {
                         .collect::<Vec<_>>(),
                     true,
                 )?;
-                let freq_explanation =
-                    Explanation::matched(freq, format!("termFreq={freq}"), Vec::new());
+                let freq_explanation = Explanation::matched(
+                    freq,
+                    format!("termFreq={}", float_to_string(freq)),
+                    Vec::new(),
+                );
                 let score_explanation = doc_scorer.explain(doc, &freq_explanation)?;
                 return Ok(Explanation::matched(
                     score_explanation.value().float_value(),

@@ -179,8 +179,8 @@ impl DocAndFloatFeatureBuffer {
     /// Grows both arrays to store at least `min_size` entries.
     pub fn grow_no_copy(&mut self, min_size: usize) {
         if self.docs.len() < min_size {
-            self.docs = vec![0; min_size];
-            self.features = vec![0.0; min_size];
+            self.docs = vec![0; crate::util::ArrayUtil::oversize(min_size, size_of::<i32>())];
+            self.features = vec![0.0; self.docs.len()];
         }
     }
 
@@ -331,8 +331,8 @@ impl FreqAndNormBuffer {
     /// Grows both arrays to store at least `min_size` entries.
     pub fn grow_no_copy(&mut self, min_size: usize) {
         if self.freqs.len() < min_size {
-            self.freqs = vec![0; min_size];
-            self.norms = vec![0; min_size];
+            self.freqs = vec![0; crate::util::ArrayUtil::oversize(min_size, size_of::<i32>())];
+            self.norms = vec![0; self.freqs.len()];
         }
     }
 

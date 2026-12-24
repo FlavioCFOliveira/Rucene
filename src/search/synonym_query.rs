@@ -686,8 +686,11 @@ impl Weight for SynonymWeight {
         let new_doc = scorer.iterator().advance(doc)?;
         if new_doc == doc {
             if let Some(freq) = scorer.freq()? {
-                let freq_explanation =
-                    Explanation::matched(freq, format!("termFreq={freq}"), Vec::new());
+                let freq_explanation = Explanation::matched(
+                    freq,
+                    format!("termFreq={}", float_to_string(freq)),
+                    Vec::new(),
+                );
                 let mut norms = context
                     .leaf_reader()
                     .get_norm_values(self.state.query.get_field())?;

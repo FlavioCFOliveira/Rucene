@@ -1390,6 +1390,10 @@ impl DocIdSetIterator for SingletonSortedNumericDocValues<'_> {
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
         self.inner.into_bit_set(up_to, bit_set, offset)
     }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.inner.doc_id_run_end()
+    }
 }
 
 impl DocValuesIterator for SingletonSortedNumericDocValues<'_> {
@@ -1509,6 +1513,10 @@ impl DocIdSetIterator for SingletonSortedSetDocValues<'_> {
 
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
         self.inner.into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.inner.doc_id_run_end()
     }
 }
 
@@ -4129,6 +4137,223 @@ mod tests {
         let mut double: Box<Box<dyn NumericDocValues>> = Box::new(boxed);
         double.long_values(1, &[5], 0, &mut values, 2, 7).unwrap();
         assert_eq!(values, [42, 42, 42]);
+    }
+
+    /// rmp #711: `emptySortedNumeric()` is `singleton(emptyNumeric())` and
+    /// `emptySortedSet()` is `singleton(emptySorted())`, so both unwrap to a
+    /// single-valued view, unless they have moved
+    /// (`SingletonSortedNumericDocValues.getNumericDocValues`).
+    #[test]
+    fn empty_multi_valued_views_unwrap_as_singletons() {
+        let mut numeric =
+            DocValues::unwrap_singleton_numeric(Box::new(DocValues::empty_sorted_numeric()))
+                .unwrap()
+                .expect("a singleton");
+        assert_eq!(numeric.next_doc().unwrap(), NO_MORE_DOCS);
+        let mut sorted =
+            DocValues::unwrap_singleton_sorted(Box::new(DocValues::empty_sorted_set()))
+                .unwrap()
+                .expect("a singleton");
+        assert_eq!(sorted.get_value_count().unwrap(), 0);
+        assert_eq!(sorted.next_doc().unwrap(), NO_MORE_DOCS);
+
+        let mut numeric = DocValues::empty_sorted_numeric();
+        numeric.next_doc().unwrap();
+        let error = DocValues::unwrap_singleton_numeric(Box::new(numeric))
+            .err()
+            .expect("the view has moved");
+        assert!(
+            error.to_string().contains(&format!(
+                "iterator has already been used: docID={NO_MORE_DOCS}"
+            )),
+            "{error}"
+        );
+        let mut sorted = DocValues::empty_sorted_set();
+        sorted.next_doc().unwrap();
+        let error = DocValues::unwrap_singleton_sorted(Box::new(sorted))
+            .err()
+            .expect("the view has moved");
+        assert!(
+            error.to_string().contains("iterator has already been used"),
+            "{error}"
+        );
+    }
+
+    /// Numeric values that count the calls to their own `range_into_bit_set`.
+    struct CountingRange {
+        inner: VecNumericDocValues,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl DocIdSetIterator for CountingRange {
+        fn doc_id(&self) -> i32 {
+            self.inner.doc_id()
+        }
+
+        fn next_doc(&mut self) -> Result<i32> {
+            self.inner.next_doc()
+        }
+
+        fn advance(&mut self, target: i32) -> Result<i32> {
+            self.inner.advance(target)
+        }
+
+        fn cost(&self) -> i64 {
+            self.inner.cost()
+        }
+    }
+
+    impl DocValuesIterator for CountingRange {
+        fn advance_exact(&mut self, target: i32) -> Result<bool> {
+            self.inner.advance_exact(target)
+        }
+    }
+
+    impl NumericDocValues for CountingRange {
+        fn long_value(&self) -> Result<i64> {
+            self.inner.long_value()
+        }
+
+        fn range_into_bit_set(
+            &mut self,
+            from_doc: i32,
+            to_doc: i32,
+            min_value: i64,
+            max_value: i64,
+            bit_set: &mut FixedBitSet,
+            offset: i32,
+        ) -> Result<()> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner
+                .range_into_bit_set(from_doc, to_doc, min_value, max_value, bit_set, offset)
+        }
+    }
+
+    /// rmp #755: an override of `rangeIntoBitSet` answers through a box and
+    /// through the multi-valued view.
+    #[test]
+    fn wrappers_forward_range_into_bit_set() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counting = || CountingRange {
+            inner: VecNumericDocValues::new(vec![(0, 5), (1, 7), (3, 6), (4, 9)]),
+            calls: std::sync::Arc::clone(&calls),
+        };
+        let bits_of =
+            |bits: &FixedBitSet| -> Vec<usize> { (0..8).filter(|&bit| bits.get(bit)).collect() };
+
+        let mut boxed: Box<dyn NumericDocValues> = Box::new(counting());
+        let mut bits = FixedBitSet::new(8);
+        // A generic caller sees the box itself as the values.
+        fn load<V: NumericDocValues>(values: &mut V, bits: &mut FixedBitSet) {
+            values.range_into_bit_set(0, 5, 6, 8, bits, 0).unwrap();
+        }
+        load(&mut boxed, &mut bits);
+        assert_eq!(bits_of(&bits), [1, 3]);
+        assert_eq!(calls.swap(0, std::sync::atomic::Ordering::Relaxed), 1);
+
+        let mut singleton = DocValues::singleton_numeric(Box::new(counting())).unwrap();
+        let mut bits = FixedBitSet::new(8);
+        SortedNumericDocValues::range_into_bit_set(&mut singleton, 0, 5, 6, 8, &mut bits, 0)
+            .unwrap();
+        assert_eq!(bits_of(&bits), [1, 3]);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    /// rmp #712: the statics `DocValuesSkipper.globalMinValue`,
+    /// `globalMaxValue` and `globalDocCount` over a reader of two segments.
+    #[test]
+    fn reader_statistics_come_from_the_skippers_of_every_leaf() {
+        use crate::document::{Document, NumericDocValuesField};
+        use crate::index::index_writer::IndexWriter;
+        use crate::index::index_writer_config::IndexWriterConfig;
+        use crate::index::merge_policy::NoMergePolicy;
+        use crate::store::{ByteBuffersDirectory, Directory};
+        use std::sync::Arc;
+
+        let _ = crate::codecs::register_codec("Lucene104", crate::codecs::Lucene104Codec::new());
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let config = IndexWriterConfig::new();
+        config
+            .set_merge_policy(Some(NoMergePolicy::instance()))
+            .unwrap();
+        let writer = IndexWriter::new(Arc::clone(&dir), config).unwrap();
+        for segment in 0..2 {
+            for i in 0..10 {
+                let mut doc = Document::new();
+                doc.add(NumericDocValuesField::indexed_field(
+                    "both",
+                    segment * 100 + i,
+                ));
+                doc.add(NumericDocValuesField::new("none", i));
+                if segment == 0 && i < 7 {
+                    doc.add(NumericDocValuesField::indexed_field("first", i - 3));
+                }
+                writer.add_document(&doc).unwrap();
+            }
+            writer.commit().unwrap();
+        }
+        writer.close().unwrap();
+        let reader = crate::index::directory_reader::open(dir).unwrap() as Arc<dyn IndexReader>;
+        assert_eq!(Arc::clone(&reader).leaves().unwrap().len(), 2);
+        let statistics = |field: &str| {
+            (
+                reader_global_min_value(Arc::clone(&reader), field).unwrap(),
+                reader_global_max_value(Arc::clone(&reader), field).unwrap(),
+                reader_global_doc_count(Arc::clone(&reader), field).unwrap(),
+            )
+        };
+        assert_eq!(statistics("absent"), (i64::MAX, i64::MIN, 0));
+        assert_eq!(statistics("both"), (0, 109, 20));
+        assert_eq!(statistics("first"), (-3, 3, 7));
+        assert_eq!(statistics("none"), (i64::MIN, i64::MAX, 0));
+    }
+
+    /// rmp #712: a leaf that has the field without a skipper hides the
+    /// statistics of the other leaves, but not their document count.
+    #[test]
+    fn a_leaf_without_a_skipper_hides_the_bounds_of_a_reader() {
+        use crate::document::{Document, NumericDocValuesField};
+        use crate::index::index_writer::IndexWriter;
+        use crate::index::index_writer_config::IndexWriterConfig;
+        use crate::store::{ByteBuffersDirectory, Directory};
+        use std::sync::Arc;
+
+        let _ = crate::codecs::register_codec("Lucene104", crate::codecs::Lucene104Codec::new());
+        // One writer refuses a field with and without a skipper, so the two
+        // leaves come from two indexes.
+        let reader_of = |skipper: bool| -> Arc<dyn IndexReader> {
+            let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+            let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
+            for i in 0..5 {
+                let mut doc = Document::new();
+                doc.add(if skipper {
+                    NumericDocValuesField::indexed_field("f", i)
+                } else {
+                    NumericDocValuesField::new("f", i)
+                });
+                writer.add_document(&doc).unwrap();
+            }
+            writer.commit().unwrap();
+            writer.close().unwrap();
+            crate::index::directory_reader::open(dir).unwrap()
+        };
+        let reader: Arc<dyn IndexReader> = Arc::new(
+            crate::index::multi_reader::MultiReader::new_closing(vec![
+                reader_of(true),
+                reader_of(false),
+            ])
+            .unwrap(),
+        );
+        assert_eq!(
+            reader_global_min_value(Arc::clone(&reader), "f").unwrap(),
+            i64::MIN
+        );
+        assert_eq!(
+            reader_global_max_value(Arc::clone(&reader), "f").unwrap(),
+            i64::MAX
+        );
+        assert_eq!(reader_global_doc_count(reader, "f").unwrap(), 5);
     }
 }
 

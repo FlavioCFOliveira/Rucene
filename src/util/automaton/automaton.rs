@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use crate::util::{Accountable, RamUsageEstimator};
+use crate::util::{Accountable, ArrayUtil, RamUsageEstimator};
 
 /// Minimum Unicode code point, equivalent to `Character.MIN_CODE_POINT`.
 pub const MIN_CODE_POINT: i32 = 0;
@@ -162,6 +162,35 @@ pub struct Automaton {
     transitions: Vec<i32>,
     /// True if no state has two transitions leaving with the same label.
     deterministic: bool,
+    /// The lengths of Java's arrays, which [`Accountable::ram_bytes_used`]
+    /// charges; a `Vec` holds the used prefix only and grows by its own rule.
+    java_lengths: JavaLengths,
+}
+
+/// What Java allocates for an [`Automaton`]: `states.length`,
+/// `transitions.length` and the number of `long`s of `isAccept`.
+#[derive(Clone, Copy, Debug)]
+struct JavaLengths {
+    states: usize,
+    transitions: usize,
+    accept_words: usize,
+}
+
+impl JavaLengths {
+    /// The length of an `int[]` after `ArrayUtil.grow(array, min_size)`.
+    fn grow(length: &mut usize, min_size: usize) {
+        if *length < min_size {
+            *length = ArrayUtil::oversize(min_size, 4);
+        }
+    }
+
+    /// `BitSet.set(int)`, which doubles the words or allocates up to `state`.
+    fn set_accept(&mut self, state: usize) {
+        let required = state / 64 + 1;
+        if self.accept_words < required {
+            self.accept_words = required.max(2 * self.accept_words);
+        }
+    }
 }
 
 impl Automaton {
@@ -180,6 +209,11 @@ impl Automaton {
             is_accept: Vec::with_capacity(num_states),
             transitions: Vec::with_capacity(num_transitions * 3),
             deterministic: true,
+            java_lengths: JavaLengths {
+                states: num_states * 2,
+                transitions: num_transitions * 3,
+                accept_words: num_states.div_ceil(64),
+            },
         }
     }
 
@@ -207,6 +241,9 @@ impl Automaton {
             self.get_num_states()
         );
         self.is_accept[state as usize] = accept;
+        if accept {
+            self.java_lengths.set_accept(state as usize);
+        }
     }
 
     /// Sugar to get all transitions for all states.
@@ -382,6 +419,10 @@ impl Automaton {
         // Bulk copy and then fixup the state pointers:
         let state_offset = self.get_num_states();
         let transition_offset = self.transitions.len() as i32;
+        JavaLengths::grow(
+            &mut self.java_lengths.states,
+            self.states.len() + other.states.len(),
+        );
         self.states.extend_from_slice(&other.states);
         for i in (0..other.states.len()).step_by(2) {
             let idx = 2 * state_offset as usize + i;
@@ -391,9 +432,18 @@ impl Automaton {
         }
         self.next_state += other.next_state;
         self.is_accept.extend_from_slice(&other.is_accept);
+        for (state, &accept) in other.is_accept.iter().enumerate() {
+            if accept {
+                self.java_lengths.set_accept(state_offset as usize + state);
+            }
+        }
 
         // Bulk copy and then fixup dest for each transition:
         let start = self.transitions.len();
+        JavaLengths::grow(
+            &mut self.java_lengths.transitions,
+            start + other.transitions.len(),
+        );
         self.transitions.extend_from_slice(&other.transitions);
         for i in (0..other.transitions.len()).step_by(3) {
             self.transitions[start + i] += state_offset;
@@ -551,6 +601,7 @@ impl Automaton {
     ///
     /// Equivalent to the private `org.apache.lucene.util.automaton.Automaton#growStates`.
     fn grow_states(&mut self) {
+        JavaLengths::grow(&mut self.java_lengths.states, self.states.len() + 2);
         self.states.reserve(2);
     }
 
@@ -561,6 +612,10 @@ impl Automaton {
     ///
     /// Equivalent to the private `org.apache.lucene.util.automaton.Automaton#growTransitions`.
     fn grow_transitions(&mut self) {
+        JavaLengths::grow(
+            &mut self.java_lengths.transitions,
+            self.transitions.len() + 3,
+        );
         self.transitions.reserve(3);
     }
 
@@ -751,23 +806,24 @@ impl Accountable for Automaton {
     /// + 1                              // deterministic
     /// ```
     ///
-    /// Java carries the accept states in a `java.util.BitSet` and charges
-    /// `isAccept.size() / 8`, where `BitSet.size()` is the *allocated* word
-    /// count times 64. This port stores them in a `Vec<bool>`, so the term is
-    /// the size a `java.util.BitSet` constructed for the same number of states
-    /// would report: one 64-bit word per 64 states, and never fewer than one
-    /// word, which is what `new BitSet(numStates)` allocates.
+    /// Java charges the *allocated* lengths of its arrays, and
+    /// `isAccept.size()` is the allocated words of the `java.util.BitSet`
+    /// times 64. Both follow Java's growth rules, which `java_lengths` tracks.
     ///
     /// Java's own comment on this method records that the `BitSet` term is not
     /// fully accurate; the value is an estimate on both sides.
     fn ram_bytes_used(&self) -> i64 {
         // TODO: BitSet RAM usage (isAccept.size()/8) isn't fully accurate...
-        let is_accept_words = self.is_accept.len().div_ceil(64).max(1) as i64;
+        let size_of_ints = |length: usize| {
+            RamUsageEstimator::align_object_size(
+                RamUsageEstimator::NUM_BYTES_ARRAY_HEADER + 4 * length as i64,
+            )
+        };
         RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
-            + RamUsageEstimator::size_of_int(&self.states)
-            + RamUsageEstimator::size_of_int(&self.transitions)
+            + size_of_ints(self.java_lengths.states)
+            + size_of_ints(self.java_lengths.transitions)
             + RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
-            + is_accept_words * 8
+            + self.java_lengths.accept_words as i64 * 8
             + RamUsageEstimator::NUM_BYTES_OBJECT_REF
             + 2 * RamUsageEstimator::NUM_BYTES_OBJECT_REF
             + 3 * 4

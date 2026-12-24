@@ -1,11 +1,12 @@
 //! Port of `lucene/core/src/test/org/apache/lucene/search/TestSkipBlockRangeIteratorBitSetOperations.java`.
 //!
-//! Tests the `intoBitSet()` bulk path of `DocValuesRangeIterator` over single-valued
+//! Tests the `intoBitSet()` and `applyMask()` bulk paths of `DocValuesRangeIterator` over single-valued
 //! numeric doc values, including YES, YES_IF_PRESENT, and MAYBE block states.
 //!
 //! `TestSkipBlockRangeIteratorBitSetOperations extends BaseDocValuesSkipperTests`,
 //! whose helpers are `base_doc_values_skipper_tests`.
 
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 
 use randomizedtesting::jdk::reflect::Class;
@@ -14,9 +15,12 @@ use rucene::codecs::lucene104::codec::Lucene104Codec;
 use rucene::document::{Document, NumericDocValuesField, SortedNumericDocValuesField};
 use rucene::error::Result;
 use rucene::index::directory_reader::{self, DirectoryReader};
+use rucene::index::doc_values::DocValues;
 use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
-use rucene::index::{IndexReader, LeafReaderContext};
+use rucene::index::{
+    DocValuesIterator, IndexReader, LeafReaderContext, NumericDocValues, SortedNumericDocValues,
+};
 use rucene::search::constant_score_scorer_supplier::{
     ConstantScoreScorerSupplier, SingleIteratorSupplier,
 };
@@ -153,6 +157,58 @@ pub fn class_def() -> Arc<Class> {
             ftest(
                 "testSortedNumericRangeIntoBitSetSparseVariableCardinality",
                 test_sorted_numeric_range_into_bit_set_sparse_variable_cardinality,
+            ),
+            ftest(
+                "testApplyMaskWithFullCandidateSetMatchesIntoBitSet",
+                test_apply_mask_with_full_candidate_set_matches_into_bit_set,
+            ),
+            ftest(
+                "testApplyMaskNeverSetsBitsOutsideInitialCandidates",
+                test_apply_mask_never_sets_bits_outside_initial_candidates,
+            ),
+            ftest(
+                "testApplyMaskMatchesLinearScanRestrictedToCandidates",
+                test_apply_mask_matches_linear_scan_restricted_to_candidates,
+            ),
+            ftest(
+                "testApplyMaskLeavesYesBlockCandidatesSet",
+                test_apply_mask_leaves_yes_block_candidates_set,
+            ),
+            ftest(
+                "testApplyMaskClearsAbsentCandidatesInYesIfPresentBlock",
+                test_apply_mask_clears_absent_candidates_in_yes_if_present_block,
+            ),
+            ftest(
+                "testApplyMaskConfirmsIndividualCandidatesInMaybeBlock",
+                test_apply_mask_confirms_individual_candidates_in_maybe_block,
+            ),
+            ftest(
+                "testApplyMaskTouchesNoDocValuesWhenNoCandidates",
+                test_apply_mask_touches_no_doc_values_when_no_candidates,
+            ),
+            ftest(
+                "testApplyMaskAdvancesApproximationToUpTo",
+                test_apply_mask_advances_approximation_to_up_to,
+            ),
+            ftest(
+                "testApplyMaskClearsLeadingNoGap",
+                test_apply_mask_clears_leading_no_gap,
+            ),
+            ftest(
+                "testApplyMaskWhenApproximationStartsAtOrPastUpTo",
+                test_apply_mask_when_approximation_starts_at_or_past_up_to,
+            ),
+            ftest(
+                "testApplyMaskMaybeBlockUsesVectorizedPath",
+                test_apply_mask_maybe_block_uses_vectorized_path,
+            ),
+            ftest(
+                "testApplyMaskMatchesPerDocEvaluationOnRealIndex",
+                test_apply_mask_matches_per_doc_evaluation_on_real_index,
+            ),
+            ftest(
+                "testSingletonDelegatesRangeIntoBitSet",
+                test_singleton_delegates_range_into_bit_set,
             ),
         ],
     )
@@ -1101,4 +1157,517 @@ fn do_test_sorted_numeric_range_into_bit_set(dense: bool, fixed_cardinality: boo
     })();
     let closed = dir.close();
     result.and(closed)
+}
+
+const QUERY_MIN: i64 = 10;
+const QUERY_MAX: i64 = 20;
+
+/// `DocValuesRangeIterator.forRange(docValues(queryMin, queryMax),
+/// docValuesSkipper(queryMin, queryMax, true), queryMin, queryMax)`.
+fn fake_range_iterator() -> Result<DocValuesRangeIterator> {
+    Ok(DocValuesRangeIterator::for_range(
+        doc_values(QUERY_MIN, QUERY_MAX)?,
+        Some(doc_values_skipper(QUERY_MIN, QUERY_MAX, true)),
+        QUERY_MIN,
+        QUERY_MAX,
+    ))
+}
+
+/// With every doc a candidate, `applyMask` must confirm exactly the same docs
+/// as `intoBitSet` would set from scratch.
+fn test_apply_mask_with_full_candidate_set_matches_into_bit_set(_f: &mut IntoBitSet) -> Result<()> {
+    let mut into_bit_set_iter = fake_range_iterator()?;
+    into_bit_set_iter.approximation().next_doc()?;
+    let mut expected = FixedBitSet::new(2048);
+    into_bit_set_iter.into_bit_set(2048, &mut expected, 0)?;
+
+    let mut mask_iter = fake_range_iterator()?;
+    mask_iter.approximation().next_doc()?;
+    let mut all_candidates = FixedBitSet::new(2048);
+    all_candidates.set_range(0, 2048);
+    mask_iter.apply_mask(2048, &mut all_candidates, 0)?;
+
+    assert_equals_msg(
+        Some("applyMask with every doc a candidate must match intoBitSet"),
+        &expected,
+        &all_candidates,
+    );
+    Ok(())
+}
+
+/// `applyMask` must only ever clear candidate bits, never set new ones.
+fn test_apply_mask_never_sets_bits_outside_initial_candidates(_f: &mut IntoBitSet) -> Result<()> {
+    let mut iter = fake_range_iterator()?;
+    iter.approximation().next_doc()?;
+
+    let rng = random();
+    let mut candidates = FixedBitSet::new(2048);
+    for d in 0..2048 {
+        if rng.next_int_bound(5) == 0 {
+            candidates.set(d);
+        }
+    }
+    let original_candidates = candidates.clone();
+
+    iter.apply_mask(2048, &mut candidates, 0)?;
+
+    let mut extra = candidates.clone();
+    extra.and_not(&original_candidates);
+    assert_equals_msg(
+        Some("applyMask must never set a bit that wasn't already a candidate"),
+        &0,
+        &extra.cardinality(),
+    );
+    Ok(())
+}
+
+/// Directly tests `applyMask()` against a linear scan restricted to a random
+/// candidate set, across all block types (YES, NO, MAYBE, YES_IF_PRESENT).
+fn test_apply_mask_matches_linear_scan_restricted_to_candidates(_f: &mut IntoBitSet) -> Result<()> {
+    let rng = random();
+    let mut candidates = FixedBitSet::new(2048);
+    for d in 0..2048 {
+        if rng.next_boolean() {
+            candidates.set(d);
+        }
+    }
+
+    let mut ref_values = doc_values(QUERY_MIN, QUERY_MAX)?;
+    let mut expected = FixedBitSet::new(2048);
+    let mut d = ref_values.next_doc()?;
+    while d != NO_MORE_DOCS && d < 2048 {
+        if candidates.get(d as usize)
+            && ref_values.long_value()? >= QUERY_MIN
+            && ref_values.long_value()? <= QUERY_MAX
+        {
+            expected.set(d as usize);
+        }
+        d = ref_values.next_doc()?;
+    }
+
+    let mut iter = fake_range_iterator()?;
+    iter.approximation().next_doc()?;
+    let mut actual = candidates.clone();
+    iter.apply_mask(2048, &mut actual, 0)?;
+
+    assert_equals_msg(
+        Some("applyMask must match linear scan restricted to candidates"),
+        &expected,
+        &actual,
+    );
+    Ok(())
+}
+
+/// A YES block means every doc in it matches, so its candidate bits must remain untouched.
+fn test_apply_mask_leaves_yes_block_candidates_set(_f: &mut IntoBitSet) -> Result<()> {
+    let mut iter = fake_range_iterator()?;
+    iter.approximation().next_doc()?;
+
+    // Docs [0, 128) are dense and within [queryMin, queryMax]: a YES block.
+    let mut candidates = FixedBitSet::new(2048);
+    candidates.set_range(0, 128);
+    iter.apply_mask(128, &mut candidates, 0)?;
+
+    assert_equals_msg(
+        Some("Every candidate in a YES block must remain set"),
+        &128,
+        &candidates.cardinality(),
+    );
+    Ok(())
+}
+
+/// A YES_IF_PRESENT block means every doc that has a value matches; `applyMask`
+/// must clear candidates whose doc has no value while leaving present
+/// candidates set.
+fn test_apply_mask_clears_absent_candidates_in_yes_if_present_block(
+    _f: &mut IntoBitSet,
+) -> Result<()> {
+    let mut iter = fake_range_iterator()?;
+    // Docs [1088, 1152) are sparse (only even docs have a value) but every present value is
+    // within [queryMin, queryMax]: a YES_IF_PRESENT block.
+    assert_equals(&1088, &iter.approximation().advance(1088)?);
+
+    let mut candidates = FixedBitSet::new(2048);
+    candidates.set_range(1088, 1152);
+    iter.apply_mask(1152, &mut candidates, 0)?;
+
+    for d in 1088..1152 {
+        if d % 2 == 0 {
+            Assert::assert_true_msg(
+                &format!("Present doc {d} in a YES_IF_PRESENT block must remain a candidate"),
+                candidates.get(d),
+            );
+        } else {
+            Assert::assert_true_msg(
+                &format!("Absent doc {d} must be cleared"),
+                !candidates.get(d),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A MAYBE block has no block-level shortcut; `applyMask` must confirm each
+/// candidate doc individually against the predicate.
+fn test_apply_mask_confirms_individual_candidates_in_maybe_block(
+    _f: &mut IntoBitSet,
+) -> Result<()> {
+    // Docs [512, 1024) mix in-range and out-of-range values depending on (d/2)%3: a MAYBE block.
+    let mut ref_values = doc_values(QUERY_MIN, QUERY_MAX)?;
+    let mut expected = FixedBitSet::new(2048);
+    for d in 512..1024 {
+        ref_values.advance_exact(d)?;
+        if ref_values.long_value()? >= QUERY_MIN && ref_values.long_value()? <= QUERY_MAX {
+            expected.set(d as usize);
+        }
+    }
+    Assert::assert_true_msg(
+        "Test requires a genuine mix of matches and non-matches",
+        expected.cardinality() > 0 && expected.cardinality() < 512,
+    );
+
+    let mut iter = fake_range_iterator()?;
+    iter.approximation().advance(512)?;
+
+    let mut candidates = FixedBitSet::new(2048);
+    candidates.set_range(512, 1024);
+    iter.apply_mask(1024, &mut candidates, 0)?;
+
+    assert_equals_msg(
+        Some("applyMask must confirm each candidate individually in a MAYBE block"),
+        &expected,
+        &candidates,
+    );
+    Ok(())
+}
+
+/// The anonymous counting `NumericDocValues` of the tests below: `calls` counts
+/// the calls that read or move the values, `range_calls` those to
+/// `rangeIntoBitSet`.
+struct CountingNumericDocValues {
+    delegate: Box<dyn NumericDocValues>,
+    calls: Arc<AtomicI32>,
+    range_calls: Arc<AtomicI32>,
+}
+
+impl DocIdSetIterator for CountingNumericDocValues {
+    fn doc_id(&self) -> i32 {
+        self.delegate.doc_id()
+    }
+
+    fn next_doc(&mut self) -> Result<i32> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.delegate.next_doc()
+    }
+
+    fn advance(&mut self, target: i32) -> Result<i32> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.delegate.advance(target)
+    }
+
+    fn cost(&self) -> i64 {
+        self.delegate.cost()
+    }
+}
+
+impl DocValuesIterator for CountingNumericDocValues {
+    fn advance_exact(&mut self, target: i32) -> Result<bool> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.delegate.advance_exact(target)
+    }
+}
+
+impl NumericDocValues for CountingNumericDocValues {
+    fn long_value(&self) -> Result<i64> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.delegate.long_value()
+    }
+
+    fn range_into_bit_set(
+        &mut self,
+        from_doc: i32,
+        to_doc: i32,
+        min_value: i64,
+        max_value: i64,
+        bit_set: &mut FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.range_calls.fetch_add(1, Ordering::Relaxed);
+        // `super.rangeIntoBitSet(...)`: the default, per-doc implementation.
+        for doc in from_doc..to_doc {
+            if self.advance_exact(doc)? {
+                let v = self.long_value()?;
+                if v >= min_value && v <= max_value {
+                    bit_set.set((doc - offset) as usize);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A [`CountingNumericDocValues`] over the fake values, in a range iterator.
+fn counting_range_iterator() -> Result<(DocValuesRangeIterator, Arc<AtomicI32>, Arc<AtomicI32>)> {
+    let calls = Arc::new(AtomicI32::new(0));
+    let range_calls = Arc::new(AtomicI32::new(0));
+    let counting = CountingNumericDocValues {
+        delegate: doc_values(QUERY_MIN, QUERY_MAX)?,
+        calls: Arc::clone(&calls),
+        range_calls: Arc::clone(&range_calls),
+    };
+    let iter = DocValuesRangeIterator::for_range(
+        Box::new(counting),
+        Some(doc_values_skipper(QUERY_MIN, QUERY_MAX, true)),
+        QUERY_MIN,
+        QUERY_MAX,
+    );
+    Ok((iter, calls, range_calls))
+}
+
+/// When there are no candidates anywhere in the requested range, `applyMask`
+/// must never touch doc values, not even to bulk-scan presence for a
+/// YES_IF_PRESENT block or evaluate the predicate for a MAYBE block.
+fn test_apply_mask_touches_no_doc_values_when_no_candidates(_f: &mut IntoBitSet) -> Result<()> {
+    let (mut iter, calls, _) = counting_range_iterator()?;
+    // approximation() is the block iterator over the skipper, not `counting`, so positioning it
+    // never touches doc values.
+    iter.approximation().next_doc()?;
+    assert_equals(&0, &calls.load(Ordering::Relaxed));
+
+    let mut no_candidates = FixedBitSet::new(2048); // nothing is a candidate anywhere
+    iter.apply_mask(2048, &mut no_candidates, 0)?;
+
+    assert_equals_msg(
+        Some("applyMask must not touch doc values when there are no candidates"),
+        &0,
+        &calls.load(Ordering::Relaxed),
+    );
+    assert_equals(&0, &no_candidates.cardinality());
+    Ok(())
+}
+
+/// `applyMask` must leave the approximation positioned at or beyond upTo,
+/// mirroring `intoBitSet`.
+fn test_apply_mask_advances_approximation_to_up_to(_f: &mut IntoBitSet) -> Result<()> {
+    let mut iter = fake_range_iterator()?;
+    assert_equals(&0, &iter.approximation().next_doc()?);
+
+    let mut candidates = FixedBitSet::new(2048);
+    candidates.set_range(0, 128);
+    iter.apply_mask(128, &mut candidates, 0)?;
+
+    let doc = iter.approximation().doc_id();
+    Assert::assert_true_msg(
+        &format!(
+            "approximation must be positioned at or beyond upTo after applyMask, but was {doc}"
+        ),
+        doc >= 128,
+    );
+    Ok(())
+}
+
+/// Regression test for a leading NO-gap: if the caller has already advanced the
+/// approximation past `offset` into a `[offset, blockStart)` span that doesn't
+/// intersect the query range at all, `applyMask` must still clear any
+/// candidates sitting in that gap rather than leaving them untouched because no
+/// block ever "lands" on them.
+fn test_apply_mask_clears_leading_no_gap(_f: &mut IntoBitSet) -> Result<()> {
+    let mut iter = fake_range_iterator()?;
+
+    // 300 is inside the [256, 512) NO region (values queryMin-1, entirely out of range), so
+    // advancing from there jumps straight past it: exactly what DenseConjunctionBulkScorer's
+    // own advance(windowBase) does for a middle clause.
+    let window_base = 300;
+    let landed_at = iter.approximation().advance(window_base)?;
+    Assert::assert_true_msg(
+        "test requires advancing from within a NO region to jump forward",
+        landed_at > window_base,
+    );
+
+    let mut candidates = FixedBitSet::new((2048 - window_base) as usize);
+    let length = candidates.length();
+    candidates.set_range(0, length); // every doc from windowBase onward is a candidate
+    iter.apply_mask(2048, &mut candidates, window_base)?;
+
+    for d in window_base..landed_at {
+        Assert::assert_true_msg(
+            &format!("doc {d} is in the leading NO gap and must be cleared"),
+            !candidates.get((d - window_base) as usize),
+        );
+    }
+    Ok(())
+}
+
+/// Regression test for the degenerate case where the approximation is already
+/// positioned at or beyond `upTo` when `applyMask` is called, because the whole
+/// requested window falls inside a NO gap. The while loop body never runs, so
+/// `applyMask` must still clear every candidate via the trailing gap check.
+fn test_apply_mask_when_approximation_starts_at_or_past_up_to(_f: &mut IntoBitSet) -> Result<()> {
+    let mut iter = fake_range_iterator()?;
+
+    let window_base = 300;
+    let landed_at = iter.approximation().advance(window_base)?;
+    let up_to = window_base + 50;
+    Assert::assert_true_msg(
+        "test requires the approximation to land beyond a small window",
+        landed_at >= up_to,
+    );
+
+    let mut candidates = FixedBitSet::new((up_to - window_base) as usize);
+    let length = candidates.length();
+    candidates.set_range(0, length);
+    iter.apply_mask(up_to, &mut candidates, window_base)?;
+
+    assert_equals_msg(
+        Some("the whole window is a NO gap; every candidate must be cleared"),
+        &0,
+        &candidates.cardinality(),
+    );
+    Ok(())
+}
+
+/// Regression test ensuring the MAYBE branch of `applyMask` keeps confirming
+/// via the bulk (SIMD-capable) `NumericDocValues#rangeIntoBitSet` path instead
+/// of falling back to a scalar per-doc `matches()` loop.
+fn test_apply_mask_maybe_block_uses_vectorized_path(_f: &mut IntoBitSet) -> Result<()> {
+    let (mut iter, _, range_calls) = counting_range_iterator()?;
+    // Docs [512, 1024) mix in-range and out-of-range values: a MAYBE region.
+    iter.approximation().advance(512)?;
+
+    let mut candidates = FixedBitSet::new(2048);
+    candidates.set_range(512, 1024);
+    iter.apply_mask(1024, &mut candidates, 0)?;
+
+    Assert::assert_true_msg(
+        "MAYBE block confirmation must use the vectorized rangeIntoBitSet path, not a scalar per-doc fallback",
+        range_calls.load(Ordering::Relaxed) > 0,
+    );
+    Ok(())
+}
+
+/// Randomized end-to-end check on a real index: `applyMask` must match per-doc
+/// evaluation restricted to a random candidate set, across random data and
+/// range selectivities.
+fn test_apply_mask_matches_per_doc_evaluation_on_real_index(_f: &mut IntoBitSet) -> Result<()> {
+    let rng = random();
+    for _iter in 0..10 {
+        let num_docs = rng.next_int_range(4096, 4096 * 3);
+        let max_value = i64::from(rng.next_int_range(100, 10000));
+        let range_min = rng.next_long_range(0, max_value / 2);
+        let range_max = range_min + rng.next_long_range(1, max_value / 2);
+
+        let dir = LuceneTestCase::new_directory();
+        let w = IndexWriter::new(dir.as_directory(), lucene104_config()?)?;
+        let mut values = vec![0i64; num_docs as usize];
+        for value in &mut values {
+            *value = rng.next_long_range(0, max_value);
+            let mut doc = Document::new();
+            doc.add(NumericDocValuesField::indexed_field("val", *value));
+            w.add_document(&doc)?;
+        }
+        w.force_merge(1)?;
+        w.close()?;
+
+        let reader = directory_reader::open(dir.as_directory())?;
+        let leaves = leaves_of(&reader)?;
+        let leaf = leaves[0].leaf_reader();
+        let skipper = leaf.get_doc_values_skipper("val")?;
+        Assert::assert_true_msg("Field must have a skip index", skipper.is_some());
+
+        let mut candidates = FixedBitSet::new(num_docs as usize);
+        for d in 0..num_docs as usize {
+            if rng.next_int_bound(3) != 0 {
+                candidates.set(d);
+            }
+        }
+
+        let mut expected = candidates.clone();
+        for (d, value) in values.iter().enumerate() {
+            if expected.get(d) && !(range_min..=range_max).contains(value) {
+                expected.clear(d);
+            }
+        }
+
+        let dv = leaf.get_numeric_doc_values("val")?.unwrap_or_else(npe);
+        let mut range_iter = DocValuesRangeIterator::for_range(dv, skipper, range_min, range_max);
+        range_iter.approximation().next_doc()?;
+        let mut actual = candidates.clone();
+        range_iter.apply_mask(num_docs, &mut actual, 0)?;
+
+        assert_equals_msg(
+            Some(&format!(
+                "applyMask must match per-doc evaluation restricted to candidates (numDocs={num_docs}, range=[{range_min},{range_max}])"
+            )),
+            &expected,
+            &actual,
+        );
+        drop((range_iter, leaf, leaves));
+        reader.close()?;
+        dir.close()?;
+    }
+    Ok(())
+}
+
+/// Port of `TestSkipBlockRangeIteratorBitSetOperations.testSingletonDelegatesRangeIntoBitSet`.
+fn test_singleton_delegates_range_into_bit_set(_f: &mut IntoBitSet) -> Result<()> {
+    let range_calls = Arc::new(AtomicI32::new(0));
+    let spy = CountingNumericDocValues {
+        delegate: Box::new(DocIdValues { doc: -1 }),
+        calls: Arc::new(AtomicI32::new(0)),
+        range_calls: Arc::clone(&range_calls),
+    };
+    let mut singleton = DocValues::singleton_numeric(Box::new(spy))?;
+    let mut bit_set = FixedBitSet::new(DOC_ID_VALUES_MAX_DOC as usize);
+    singleton.range_into_bit_set(0, DOC_ID_VALUES_MAX_DOC, 20, 40, &mut bit_set, 0)?;
+
+    Assert::assert_true_msg(
+        "Expected delegation to NumericDocValues.rangeIntoBitSet",
+        range_calls.load(Ordering::Relaxed) > 0,
+    );
+    Assert::assert_true_msg("Expected some bits set", bit_set.cardinality() > 0);
+    Ok(())
+}
+
+const DOC_ID_VALUES_MAX_DOC: i32 = 100;
+
+/// The dense values of `testSingletonDelegatesRangeIntoBitSet`: each document
+/// holds its own ID.
+struct DocIdValues {
+    doc: i32,
+}
+
+impl DocIdSetIterator for DocIdValues {
+    fn doc_id(&self) -> i32 {
+        self.doc
+    }
+
+    fn next_doc(&mut self) -> Result<i32> {
+        self.advance(self.doc + 1)
+    }
+
+    fn advance(&mut self, target: i32) -> Result<i32> {
+        self.doc = target;
+        Ok(if target < DOC_ID_VALUES_MAX_DOC {
+            target
+        } else {
+            NO_MORE_DOCS
+        })
+    }
+
+    fn cost(&self) -> i64 {
+        i64::from(DOC_ID_VALUES_MAX_DOC)
+    }
+}
+
+impl DocValuesIterator for DocIdValues {
+    fn advance_exact(&mut self, target: i32) -> Result<bool> {
+        self.doc = target;
+        Ok(true)
+    }
+}
+
+impl NumericDocValues for DocIdValues {
+    fn long_value(&self) -> Result<i64> {
+        Ok(i64::from(self.doc))
+    }
 }

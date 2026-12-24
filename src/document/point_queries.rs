@@ -2698,15 +2698,24 @@ mod scorer_supplier_tests {
         }
     }
 
-    /// Point values that count the intersections run over them.
+    /// Point values that count the intersections run over them, and the
+    /// estimates, which start from their own tree.
     struct CountingPointValues {
         inner: Box<dyn PointValues>,
         intersections: Arc<AtomicUsize>,
+        estimates: Arc<AtomicUsize>,
+        fail_estimates: bool,
+        /// The values whose tree the estimates walk, when not `inner`.
+        estimated: Option<Box<dyn PointValues>>,
     }
 
     impl PointValues for CountingPointValues {
         fn point_tree(&self) -> Result<Box<dyn crate::index::point_values::PointTree>> {
-            self.inner.point_tree()
+            self.estimates.fetch_add(1, Ordering::SeqCst);
+            if self.fail_estimates {
+                return Err(std::io::Error::other("no tree").into());
+            }
+            self.estimated.as_ref().unwrap_or(&self.inner).point_tree()
         }
 
         fn intersect(&self, visitor: &mut dyn IntersectVisitor) -> Result<()> {
@@ -2749,6 +2758,10 @@ mod scorer_supplier_tests {
         core: IndexReaderCore,
         inner: Arc<dyn LeafReader>,
         intersections: Arc<AtomicUsize>,
+        estimates: Arc<AtomicUsize>,
+        fail_estimates: bool,
+        /// The leaf whose trees the estimates walk, when not `inner`.
+        estimated: Option<Arc<dyn LeafReader>>,
         /// A field whose `FieldInfo` reports a doc-values generation, as a
         /// doc-values update would leave it.
         updated_field: Option<&'static str>,
@@ -2756,10 +2769,22 @@ mod scorer_supplier_tests {
 
     impl CountingLeafReader {
         fn over(inner: Arc<dyn LeafReader>, updated_field: Option<&'static str>) -> Arc<Self> {
+            Self::with_estimates(inner, updated_field, false, None)
+        }
+
+        fn with_estimates(
+            inner: Arc<dyn LeafReader>,
+            updated_field: Option<&'static str>,
+            fail_estimates: bool,
+            estimated: Option<Arc<dyn LeafReader>>,
+        ) -> Arc<Self> {
             Arc::new(Self {
                 core: IndexReaderCore::new(),
                 inner,
                 intersections: Arc::new(AtomicUsize::new(0)),
+                estimates: Arc::new(AtomicUsize::new(0)),
+                fail_estimates,
+                estimated,
                 updated_field,
             })
         }
@@ -2886,10 +2911,17 @@ mod scorer_supplier_tests {
             self.inner.get_live_docs()
         }
         fn get_point_values(&self, field: &str) -> Result<Option<Box<dyn PointValues>>> {
+            let mut estimated = match &self.estimated {
+                Some(leaf) => leaf.get_point_values(field)?,
+                None => None,
+            };
             Ok(self.inner.get_point_values(field)?.map(|inner| {
                 Box::new(CountingPointValues {
                     inner,
                     intersections: Arc::clone(&self.intersections),
+                    estimates: Arc::clone(&self.estimates),
+                    fail_estimates: self.fail_estimates,
+                    estimated: estimated.take(),
                 }) as Box<dyn PointValues>
             }))
         }
@@ -2912,6 +2944,7 @@ mod scorer_supplier_tests {
         let class = query.java_class_name();
         let leaf = CountingLeafReader::over(leaves[0].leaf_reader(), None);
         let intersections = Arc::clone(&leaf.intersections);
+        let estimates = Arc::clone(&leaf.estimates);
         let context = leaf.context();
         let weight = query
             .create_weight(&searcher, ScoreMode::COMPLETE_NO_SCORES, 1.0)
@@ -2922,9 +2955,15 @@ mod scorer_supplier_tests {
             0,
             "{class}: scorerSupplier"
         );
+        assert_eq!(
+            estimates.load(Ordering::SeqCst),
+            0,
+            "{class}: no estimate before cost()"
+        );
         let cost = supplier.cost();
         assert!(cost > 0, "{class}: cost {cost}");
         assert_eq!(supplier.cost(), cost, "{class}: the estimate is memoised");
+        assert_eq!(estimates.load(Ordering::SeqCst), 1, "{class}: cost()");
         assert_eq!(intersections.load(Ordering::SeqCst), 0, "{class}: cost()");
         let mut scorer = supplier.get(i64::MAX).unwrap();
         assert_eq!(intersections.load(Ordering::SeqCst), 1, "{class}: get");
@@ -2953,6 +2992,121 @@ mod scorer_supplier_tests {
             ),
             (11..=20).collect(),
         );
+    }
+
+    /// `PointRangeQuery` estimates in `cost()`, once, and `get` raises the I/O
+    /// error of an estimate, whether `cost()` or `get` itself ran it.
+    #[test]
+    fn a_point_range_estimates_lazily_and_raises_the_error_in_get() {
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
+        for i in 0..200 {
+            let mut doc = Document::new();
+            doc.add(crate::document::LongPoint::new("n", &[i]).unwrap());
+            writer.add_document(&doc).unwrap();
+        }
+        writer.commit().unwrap();
+        writer.close().unwrap();
+        let reader = directory_reader::open(dir).unwrap() as Arc<dyn IndexReader>;
+        let searcher = IndexSearcher::new(Arc::clone(&reader)).unwrap();
+        let leaf = Arc::clone(&reader).leaves().unwrap()[0].leaf_reader();
+        let query = crate::document::LongPoint::new_range_query("n", &[10], &[20]).unwrap();
+        for (fail, cost_first) in [(false, true), (true, true), (true, false)] {
+            let leaf = CountingLeafReader::with_estimates(Arc::clone(&leaf), None, fail, None);
+            let context = leaf.context();
+            let weight = query
+                .create_weight(&searcher, ScoreMode::COMPLETE_NO_SCORES, 1.0)
+                .unwrap();
+            let mut supplier = weight.scorer_supplier(&context).unwrap().unwrap();
+            assert_eq!(leaf.estimates.load(Ordering::SeqCst), 0);
+            if cost_first {
+                supplier.cost();
+                if !fail {
+                    supplier.cost();
+                }
+                assert_eq!(leaf.estimates.load(Ordering::SeqCst), 1);
+            }
+            match supplier.get(i64::MAX) {
+                Ok(mut scorer) => {
+                    assert!(!fail, "the error of the estimate was lost");
+                    assert_eq!(docs(scorer.iterator()), (10..=20).collect::<Vec<_>>());
+                }
+                Err(error) => {
+                    assert!(fail && error.to_string().contains("no tree"), "{error}");
+                }
+            }
+            assert_eq!(leaf.estimates.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    /// rmp #774: a one-dimensional range gives its estimate to the builder,
+    /// which starts with a bit set when the estimate is above `maxDoc >>> 7`.
+    /// Without an estimate, or with two dimensions, only the documents that
+    /// the tree adds count.
+    ///
+    /// A tree never adds fewer documents than it estimates, so the estimate
+    /// comes from another index here: 3,000 documents, where the walk adds one
+    /// leaf of 512 and the threshold is 781.
+    #[test]
+    fn only_an_estimated_range_of_one_dimension_starts_with_a_bit_set() {
+        let leaf_of = |max_doc: i64, point: &dyn Fn(i64) -> Option<i64>| {
+            let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+            let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
+            for i in 0..max_doc {
+                let mut doc = Document::new();
+                if let Some(value) = point(i) {
+                    doc.add(crate::document::LongPoint::new("one", &[value]).unwrap());
+                    doc.add(crate::document::LongPoint::new("two", &[value, value]).unwrap());
+                }
+                writer.add_document(&doc).unwrap();
+            }
+            writer.commit().unwrap();
+            writer.close().unwrap();
+            let reader = directory_reader::open(dir).unwrap() as Arc<dyn IndexReader>;
+            let leaves = Arc::clone(&reader).leaves().unwrap();
+            assert_eq!(leaves.len(), 1);
+            (reader, leaves[0].leaf_reader())
+        };
+        let (reader, inner) = leaf_of(100_000, &|i| (i % 20 == 0).then_some(i / 20));
+        let (_other, estimated) = leaf_of(3_000, &|_| Some(2_502));
+        let searcher = IndexSearcher::new(reader).unwrap();
+        let one = crate::document::LongPoint::new_range_query("one", &[2_500], &[2_504]).unwrap();
+        let two =
+            crate::document::LongPoint::new_range_query("two", &[2_500, 2_500], &[2_504, 2_504])
+                .unwrap();
+        for (query, estimate, bit_set) in [
+            (&one, true, true),
+            (&one, false, false),
+            (&two, true, false),
+        ] {
+            let leaf = CountingLeafReader::with_estimates(
+                Arc::clone(&inner),
+                None,
+                false,
+                Some(Arc::clone(&estimated)),
+            );
+            let context = leaf.context();
+            let weight = query
+                .create_weight(&searcher, ScoreMode::COMPLETE_NO_SCORES, 1.0)
+                .unwrap();
+            let mut supplier = weight.scorer_supplier(&context).unwrap().unwrap();
+            if estimate {
+                assert!(supplier.cost() > 781, "cost {}", supplier.cost());
+            }
+            let mut scorer = supplier.get(i64::MAX).unwrap();
+            let parts =
+                crate::search::conjunction_disi::ConjunctionParts::of_scorer_iterator(&mut *scorer);
+            assert_eq!(
+                parts.iterators[0].bit_set.is_some(),
+                bit_set,
+                "{}: estimate {estimate}",
+                query.to_query_string("")
+            );
+            assert_eq!(
+                docs(scorer.iterator()),
+                [50_000, 50_020, 50_040, 50_060, 50_080]
+            );
+        }
     }
 
     /// Regression for rmp #666 (round 2): a `SpatialQuery` subclass, here

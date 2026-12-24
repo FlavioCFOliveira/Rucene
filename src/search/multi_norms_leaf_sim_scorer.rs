@@ -365,3 +365,16 @@ mod tests {
         assert_eq!(error.java_simple_name(), "UnsupportedOperationException");
     }
 }
+
+#[cfg(test)]
+mod encode_norm_tests {
+    use super::encode_norm;
+
+    /// `Math.round(0.49999997f)` is `0`, where adding a half and flooring
+    /// gives `1`.
+    #[test]
+    fn a_norm_just_below_a_half_rounds_down() {
+        assert_eq!(encode_norm(0.499_999_97), 0);
+        assert_eq!(encode_norm(0.5), 1);
+    }
+}

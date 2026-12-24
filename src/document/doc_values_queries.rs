@@ -9,19 +9,21 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use crate::document::range_bulk_scorer::RangeBulkScorer;
-use crate::error::Result;
+use crate::error::{LuceneError, Result};
 use crate::index::doc_values::DocValues;
 use crate::index::doc_values::DocValuesSkipper;
 use crate::index::doc_values::{
     reader_global_doc_count, reader_global_max_value, reader_global_min_value,
 };
-use crate::index::doc_values::{SortedNumericDocValues, SortedSetDocValues};
+use crate::index::doc_values::{SortedDocValues, SortedNumericDocValues, SortedSetDocValues};
 use crate::index::leaf_reader::LeafReader;
 use crate::index::reader_context::LeafReaderContext;
 use crate::search::bulk_scorer::BulkScorer;
 use crate::search::collector::LeafCollector;
 use crate::search::constant_score_scorer::ConstantScoreScorer;
-use crate::search::constant_score_scorer_supplier::ConstantScoreScorerSupplier;
+use crate::search::constant_score_scorer_supplier::{
+    ConstantScoreIteratorSupplier, ConstantScoreScorerSupplier,
+};
 use crate::search::constant_score_weight::{ConstantScoreWeight, ConstantScoreWeightImpl};
 use crate::search::doc_id_set_iterator::DocIdSetIterator;
 use crate::search::doc_id_set_iterator::NO_MORE_DOCS;
@@ -497,14 +499,6 @@ trait DocValuesScorerSource: Debug + Send + Sync + 'static {
     /// The field the query reads, which decides cacheability.
     fn field(&self) -> &str;
 
-    /// Returns the iterator over the leaf's matching documents, or `None` when
-    /// nothing in the leaf can match.
-    ///
-    /// # Errors
-    ///
-    /// Propagates any I/O error raised while opening the doc values.
-    fn iterator(&self, reader: &dyn LeafReader) -> Result<Option<ScorerIterator>>;
-
     /// Counts the matching documents without iterating, or returns `-1`.
     ///
     /// Equivalent to the `count(LeafReaderContext)` override, which only
@@ -520,11 +514,6 @@ trait DocValuesScorerSource: Debug + Send + Sync + 'static {
     /// Returns the leaf's scorer supplier, or `None` when nothing in the leaf
     /// can match.
     ///
-    /// The default wraps [`iterator`](Self::iterator) in a
-    /// [`ConstantScoreScorerSupplier`]; the two range queries override it to
-    /// hand out a [`SortedSkipperScorerSupplier`] when the leaf is sorted by
-    /// their field, as their `scorerSupplier` does in Java.
-    ///
     /// # Errors
     ///
     /// Propagates any I/O error raised while opening the doc values.
@@ -533,14 +522,7 @@ trait DocValuesScorerSource: Debug + Send + Sync + 'static {
         reader: &dyn LeafReader,
         score: f32,
         score_mode: ScoreMode,
-    ) -> Result<Option<Box<dyn ScorerSupplier>>> {
-        let max_doc = reader.max_doc();
-        Ok(self.iterator(reader)?.map(|iterator| {
-            Box::new(ConstantScoreScorerSupplier::from_iterator(
-                iterator, score, score_mode, max_doc,
-            )) as Box<dyn ScorerSupplier>
-        }))
-    }
+    ) -> Result<Option<Box<dyn ScorerSupplier>>>;
 }
 
 impl<S: DocValuesScorerSource> ConstantScoreWeightImpl for DocValuesWeightImpl<S> {
@@ -614,12 +596,6 @@ struct SortedNumericRangeSource {
 impl DocValuesScorerSource for SortedNumericRangeSource {
     fn field(&self) -> &str {
         &self.field
-    }
-
-    fn iterator(&self, reader: &dyn LeafReader) -> Result<Option<ScorerIterator>> {
-        let count =
-            doc_count_ignoring_deletes(reader, &self.field, self.lower_value, self.upper_value)?;
-        self.iterator_with_count(reader, count)
     }
 
     fn count(&self, reader: &dyn LeafReader) -> Result<i32> {
@@ -1018,7 +994,12 @@ impl DocValuesScorerSource for SortedNumericSetSource {
         &self.field
     }
 
-    fn iterator(&self, reader: &dyn LeafReader) -> Result<Option<ScorerIterator>> {
+    fn scorer_supplier(
+        &self,
+        reader: &dyn LeafReader,
+        score: f32,
+        score_mode: ScoreMode,
+    ) -> Result<Option<Box<dyn ScorerSupplier>>> {
         let values = DocValues::get_sorted_numeric(reader, &self.field)?;
         // Java tests for a singleton so it can spend one comparison instead of
         // walking the value list; the walk over a single value is the same work,
@@ -1026,19 +1007,22 @@ impl DocValuesScorerSource for SortedNumericSetSource {
         // iterator in two.
         let singleton = values.into_singleton()?.is_some();
         let values = DocValues::get_sorted_numeric(reader, &self.field)?;
-        Ok(Some(ScorerIterator::TwoPhase(Box::new(
-            SortedNumericSetIterator {
+        Ok(Some(Box::new(ConstantScoreScorerSupplier::from_iterator(
+            ScorerIterator::TwoPhase(Box::new(SortedNumericSetIterator {
                 values,
                 numbers: self.numbers.clone(),
                 singleton,
-            },
+            })),
+            score,
+            score_mode,
+            reader.max_doc(),
         ))))
     }
 }
 
 impl Query for SortedNumericDocValuesSetQuery {
     fn to_query_string(&self, _default_field: &str) -> String {
-        format!("{}: {:?}", self.field, self.values)
+        format!("{}: {}", self.field, self.values)
     }
 
     fn visit(&self, visitor: &mut dyn QueryVisitor) {
@@ -1151,75 +1135,146 @@ impl SortedSetRangeSource {
     }
 }
 
-impl DocValuesScorerSource for SortedSetRangeSource {
-    fn field(&self) -> &str {
-        &self.field
+impl SortedSetRangeSource {
+    fn ordinal_range_supplier(
+        &self,
+        values: Box<dyn SortedSetDocValues>,
+        singleton: Option<Box<dyn SortedDocValues>>,
+        skipper: Option<Box<dyn DocValuesSkipper>>,
+        score: f32,
+        score_mode: ScoreMode,
+        max_doc: i32,
+    ) -> Box<dyn ScorerSupplier> {
+        Box::new(ConstantScoreScorerSupplier::new(
+            score,
+            score_mode,
+            max_doc,
+            OrdinalRangeIteratorSupplier {
+                range: self.clone(),
+                cost: values.cost(),
+                values: Some(OrdinalRangeValues {
+                    values,
+                    singleton,
+                    skipper,
+                }),
+                max_doc,
+            },
+        ))
     }
+}
 
-    fn iterator(&self, reader: &dyn LeafReader) -> Result<Option<ScorerIterator>> {
-        let skipper = reader.get_doc_values_skipper(&self.field)?;
-        let mut values = DocValues::get_sorted_set(reader, &self.field)?;
-        let min_ord = self.min_ord(values.as_mut())?;
-        let max_ord = self.max_ord(values.as_mut())?;
+/// The doc values an [`OrdinalRangeIteratorSupplier`] turns into an iterator.
+struct OrdinalRangeValues {
+    values: Box<dyn SortedSetDocValues>,
+    singleton: Option<Box<dyn SortedDocValues>>,
+    skipper: Option<Box<dyn DocValuesSkipper>>,
+}
 
-        // No term matched in this segment.
-        if min_ord > max_ord {
-            return Ok(None);
+/// Looks the ordinals of a [`SortedSetDocValuesRangeQuery`] up on demand.
+///
+/// Equivalent to the anonymous `ConstantScoreScorerSupplier` of
+/// `SortedSetDocValuesRangeQuery…scorerSupplier`
+/// (`SortedSetDocValuesRangeQuery.java:126-168`).
+pub struct OrdinalRangeIteratorSupplier {
+    range: SortedSetRangeSource,
+    cost: i64,
+    /// `None` once the iterator was handed out.
+    values: Option<OrdinalRangeValues>,
+    max_doc: i32,
+}
+
+impl Debug for OrdinalRangeIteratorSupplier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrdinalRangeIteratorSupplier")
+            .field("range", &self.range)
+            .field("cost", &self.cost)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConstantScoreIteratorSupplier for OrdinalRangeIteratorSupplier {
+    fn iterator(&mut self, _lead_cost: i64) -> Result<ScorerIterator> {
+        let OrdinalRangeValues {
+            mut values,
+            singleton,
+            skipper,
+        } = self.values.take().ok_or_else(|| {
+            LuceneError::illegal_state(
+                "ScorerSupplier.get(long) must be called at most once".to_string(),
+            )
+        })?;
+        let min_ord = self.range.min_ord(values.as_mut())?;
+        let max_ord = self.range.max_ord(values.as_mut())?;
+
+        // no terms matched in this segment
+        if min_ord > max_ord
+            || skipper.as_ref().is_some_and(|skipper| {
+                min_ord > skipper.global_max_value() || max_ord < skipper.global_min_value()
+            })
+        {
+            return Ok(ScorerIterator::Simple(Box::new(
+                crate::search::doc_id_set_iterator::empty(),
+            )));
         }
+
+        // all terms matched in this segment
         if let Some(skipper) = skipper.as_ref() {
-            if min_ord > skipper.global_max_value() || max_ord < skipper.global_min_value() {
-                return Ok(None);
-            }
-            // Every term matched in this segment.
-            if skipper.global_doc_count() == reader.max_doc()
+            if skipper.global_doc_count() == self.max_doc
                 && skipper.global_min_value() >= min_ord
                 && skipper.global_max_value() <= max_ord
             {
-                return Ok(Some(ScorerIterator::Simple(Box::new(
+                return Ok(ScorerIterator::Simple(Box::new(
                     crate::search::doc_id_set_iterator::all(skipper.global_doc_count())?,
-                ))));
+                )));
             }
         }
 
         // A single two-phase iterator covers every density: its approximation
         // rides the skipper, so it never over-scans.
-        match DocValues::unwrap_singleton_sorted(values)? {
-            Some(singleton) => Ok(Some(ScorerIterator::TwoPhase(Box::new(
-                DocValuesRangeIterator::for_ordinal_range(singleton, skipper, min_ord, max_ord),
-            )))),
-            None => {
-                // The singleton test consumed the values, so they are reopened
-                // for the multi-valued path; Java keeps the reference it tested.
-                let values = DocValues::get_sorted_set(reader, &self.field)?;
-                Ok(Some(ScorerIterator::TwoPhase(Box::new(
-                    DocValuesRangeIterator::for_sorted_set_ordinal_range(
-                        values, skipper, min_ord, max_ord,
-                    ),
-                ))))
-            }
-        }
+        Ok(ScorerIterator::TwoPhase(match singleton {
+            Some(singleton) => Box::new(DocValuesRangeIterator::for_ordinal_range(
+                singleton, skipper, min_ord, max_ord,
+            )),
+            None => Box::new(DocValuesRangeIterator::for_sorted_set_ordinal_range(
+                values, skipper, min_ord, max_ord,
+            )),
+        }))
+    }
+
+    fn cost(&self) -> i64 {
+        self.cost
+    }
+}
+
+impl DocValuesScorerSource for SortedSetRangeSource {
+    fn field(&self) -> &str {
+        &self.field
     }
 
     /// Equivalent to `SortedSetDocValuesRangeQuery…scorerSupplier`
-    /// (`SortedSetDocValuesRangeQuery.java:116-130`): a single-valued field
+    /// (`SortedSetDocValuesRangeQuery.java:110-169`): a single-valued field
     /// whose leaf is sorted by it first, densely, is served by a
-    /// [`SortedSkipperScorerSupplier`] before any ordinal is looked up.
+    /// [`SortedSkipperScorerSupplier`]; every other leaf by a supplier that
+    /// looks the ordinals up when its iterator is asked for, and that costs
+    /// what the values cost, even where no term of the leaf matches.
     fn scorer_supplier(
         &self,
         reader: &dyn LeafReader,
         score: f32,
         score_mode: ScoreMode,
     ) -> Result<Option<Box<dyn ScorerSupplier>>> {
-        if let Some(skipper) = reader.get_doc_values_skipper(&self.field)? {
-            let values = DocValues::get_sorted_set(reader, &self.field)?;
-            if let Some(singleton) = DocValues::unwrap_singleton_sorted(values)? {
+        let skipper = reader.get_doc_values_skipper(&self.field)?;
+        let singleton =
+            DocValues::unwrap_singleton_sorted(DocValues::get_sorted_set(reader, &self.field)?)?;
+        // `unwrap_singleton_sorted` consumed the values, so they are reopened;
+        // Java keeps the reference it tested.
+        let values = DocValues::get_sorted_set(reader, &self.field)?;
+        let max_doc = reader.max_doc();
+        match (singleton, skipper) {
+            (Some(singleton), Some(skipper)) => {
                 if let Some(primary_sort_field) =
                     can_use_primary_sort_shortcut(reader, &self.field, skipper.global_doc_count())
                 {
-                    // `unwrap_singleton_sorted` consumed the values, so they
-                    // are reopened for the ordinal lookups; Java keeps the
-                    // reference it tested.
-                    let values = DocValues::get_sorted_set(reader, &self.field)?;
                     return Ok(Some(Box::new(SortedSkipperScorerSupplier::new(
                         skipper,
                         primary_sort_field.reverse(),
@@ -1234,14 +1289,19 @@ impl DocValuesScorerSource for SortedSetRangeSource {
                         }),
                     ))));
                 }
+                Ok(Some(self.ordinal_range_supplier(
+                    values,
+                    Some(singleton),
+                    Some(skipper),
+                    score,
+                    score_mode,
+                    max_doc,
+                )))
             }
+            (singleton, skipper) => Ok(Some(
+                self.ordinal_range_supplier(values, singleton, skipper, score, score_mode, max_doc),
+            )),
         }
-        let max_doc = reader.max_doc();
-        Ok(self.iterator(reader)?.map(|iterator| {
-            Box::new(ConstantScoreScorerSupplier::from_iterator(
-                iterator, score, score_mode, max_doc,
-            )) as Box<dyn ScorerSupplier>
-        }))
     }
 
     fn count(&self, reader: &dyn LeafReader) -> Result<i32> {

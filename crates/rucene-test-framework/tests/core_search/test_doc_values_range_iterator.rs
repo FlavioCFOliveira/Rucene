@@ -343,24 +343,36 @@ fn test_doc_id_run_end_consistent_across_yes_block() -> Result<()> {
 fn test_doc_id_run_end_maybe_block() -> Result<()> {
     let mut iter = create_iterator(true)?;
 
-    // MAYBE blocks cannot guarantee all docs match, so docIdRunEnd = doc + 1
+    // MAYBE block, no match: docIDRunEnd returns docID to signal an empty run.
     approx(&mut iter).advance(512)?;
     assert_equals(&Match::Maybe, &approx(&mut iter).get_match());
-    assert_equals(&513, &iter.doc_id_run_end()?);
+    Assert::assert_false(iter.matches()?);
+    assert_equals(&512, &iter.doc_id_run_end()?);
 
-    approx(&mut iter).advance(800)?;
+    // MAYBE block, match: docIDRunEnd returns docID to signal an empty run.
+    approx(&mut iter).advance(514)?;
     assert_equals(&Match::Maybe, &approx(&mut iter).get_match());
-    assert_equals(&801, &iter.doc_id_run_end()?);
+    Assert::assert_true(iter.matches()?);
+    assert_equals(&514, &iter.doc_id_run_end()?);
+
     Ok(())
 }
 
 fn test_doc_id_run_end_yes_if_present_block() -> Result<()> {
     let mut iter = create_iterator(true)?;
 
-    // YES_IF_PRESENT blocks have gaps, so docIdRunEnd = doc + 1
+    // YES_IF_PRESENT block, match: docIDRunEnd returns docID to signal an empty run.
     approx(&mut iter).advance(1088)?;
     assert_equals(&Match::YesIfPresent, &approx(&mut iter).get_match());
+    Assert::assert_true(iter.matches()?);
+    assert_equals(&1088, &iter.doc_id_run_end()?);
+
+    // YES_IF_PRESENT block, no match: docIDRunEnd returns docID to signal an empty run.
+    approx(&mut iter).advance(1089)?;
+    assert_equals(&Match::YesIfPresent, &approx(&mut iter).get_match());
+    Assert::assert_false(iter.matches()?);
     assert_equals(&1089, &iter.doc_id_run_end()?);
+
     Ok(())
 }
 

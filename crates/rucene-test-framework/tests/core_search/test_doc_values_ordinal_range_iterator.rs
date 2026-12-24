@@ -241,8 +241,9 @@ impl DocIdSetIterator for FakeSortedDocValues {
 }
 
 impl DocValuesIterator for FakeSortedDocValues {
-    fn advance_exact(&mut self, _target: i32) -> Result<bool> {
-        unsupported()
+    fn advance_exact(&mut self, target: i32) -> Result<bool> {
+        self.doc = target;
+        Ok(doc_has_value(target))
     }
 }
 
@@ -356,17 +357,31 @@ fn test_sorted_doc_values_doc_id_run_end() -> Result<()> {
     approx(&mut iter).advance(64)?;
     assert_equals(&128, &iter.doc_id_run_end()?);
 
+    // MAYBE block, no match: docIDRunEnd returns docID to signal an empty run.
     approx(&mut iter).advance(512)?;
-    assert_equals(&513, &iter.doc_id_run_end()?);
+    Assert::assert_false(iter.matches()?);
+    assert_equals(&512, &iter.doc_id_run_end()?);
+
+    // MAYBE block, match: docIDRunEnd returns docID to signal an empty run.
+    approx(&mut iter).advance(514)?;
+    Assert::assert_true(iter.matches()?);
+    assert_equals(&514, &iter.doc_id_run_end()?);
 
     // YES block in second repetition (dense up to DENSE_END=1088)
     approx(&mut iter).advance(1024)?;
     assert_equals(&Match::Yes, &approx(&mut iter).get_match());
     assert_equals(&1088, &iter.doc_id_run_end()?);
 
-    // YES_IF_PRESENT block
+    // YES_IF_PRESENT block, match: docIDRunEnd returns docID to signal an empty run.
     approx(&mut iter).advance(1088)?;
     assert_equals(&Match::YesIfPresent, &approx(&mut iter).get_match());
+    Assert::assert_true(iter.matches()?);
+    assert_equals(&1088, &iter.doc_id_run_end()?);
+
+    // YES_IF_PRESENT block, no match: docIDRunEnd returns docID to signal an empty run.
+    approx(&mut iter).advance(1089)?;
+    assert_equals(&Match::YesIfPresent, &approx(&mut iter).get_match());
+    Assert::assert_false(iter.matches()?);
     assert_equals(&1089, &iter.doc_id_run_end()?);
     Ok(())
 }
@@ -462,8 +477,9 @@ impl DocIdSetIterator for FakeSortedSetDocValues {
 }
 
 impl DocValuesIterator for FakeSortedSetDocValues {
-    fn advance_exact(&mut self, _target: i32) -> Result<bool> {
-        unsupported()
+    fn advance_exact(&mut self, target: i32) -> Result<bool> {
+        self.doc.store(target, Ordering::Relaxed);
+        Ok(doc_has_value(target))
     }
 }
 
@@ -660,18 +676,33 @@ fn test_sorted_set_doc_id_run_end() -> Result<()> {
     approx(&mut iter).advance(64)?;
     assert_equals(&128, &iter.doc_id_run_end()?);
 
+    // MAYBE block, match: docIDRunEnd returns docID to signal an empty run.
     approx(&mut iter).advance(512)?;
     assert_equals(&Match::Maybe, &approx(&mut iter).get_match());
-    assert_equals(&513, &iter.doc_id_run_end()?);
+    Assert::assert_true(iter.matches()?);
+    assert_equals(&512, &iter.doc_id_run_end()?);
+
+    // MAYBE block, no match: docIDRunEnd returns docID to signal an empty run.
+    approx(&mut iter).advance(516)?;
+    assert_equals(&Match::Maybe, &approx(&mut iter).get_match());
+    Assert::assert_false(iter.matches()?);
+    assert_equals(&516, &iter.doc_id_run_end()?);
 
     // YES block in second repetition (dense up to DENSE_END=1088)
     approx(&mut iter).advance(1024)?;
     assert_equals(&Match::Yes, &approx(&mut iter).get_match());
     assert_equals(&1088, &iter.doc_id_run_end()?);
 
-    // YES_IF_PRESENT block
+    // YES_IF_PRESENT block, match: docIDRunEnd returns docID to signal an empty run.
     approx(&mut iter).advance(1088)?;
     assert_equals(&Match::YesIfPresent, &approx(&mut iter).get_match());
+    Assert::assert_true(iter.matches()?);
+    assert_equals(&1088, &iter.doc_id_run_end()?);
+
+    // YES_IF_PRESENT block, no match: docIDRunEnd returns docID to signal an empty run.
+    approx(&mut iter).advance(1089)?;
+    assert_equals(&Match::YesIfPresent, &approx(&mut iter).get_match());
+    Assert::assert_false(iter.matches()?);
     assert_equals(&1089, &iter.doc_id_run_end()?);
     Ok(())
 }

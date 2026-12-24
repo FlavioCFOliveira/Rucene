@@ -844,3 +844,119 @@ impl TwoPhaseIterator for DocValuesRangeIterator {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod build_ordinal_set_tests {
+    use super::*;
+    use crate::error::LuceneError;
+    use crate::index::terms::SeekStatus;
+    use crate::index::{ImpactsEnum, PostingsEnum};
+    use crate::util::{AttributeSource, BytesRef};
+
+    /// The ordinals of a terms enumeration, without terms: `buildOrdinalSet`
+    /// only calls `next()` and `ord()`.
+    struct Ordinals {
+        ords: Vec<i64>,
+        upto: usize,
+        term: BytesRef,
+        attributes: AttributeSource,
+    }
+
+    impl std::fmt::Display for Ordinals {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Ordinals")
+        }
+    }
+
+    impl TermsEnum for Ordinals {
+        fn attributes(&mut self) -> &mut AttributeSource {
+            &mut self.attributes
+        }
+
+        fn seek_ceil(&mut self, _text: &BytesRef) -> Result<SeekStatus> {
+            Err(LuceneError::unsupported_operation("seekCeil"))
+        }
+
+        fn seek_ord(&mut self, _ord: i64) -> Result<()> {
+            Err(LuceneError::unsupported_operation("seekOrd"))
+        }
+
+        fn term(&self) -> Result<Option<&BytesRef>> {
+            Ok(Some(&self.term))
+        }
+
+        fn ord(&self) -> Result<i64> {
+            Ok(self.ords[self.upto - 1])
+        }
+
+        fn doc_freq(&mut self) -> Result<i32> {
+            Err(LuceneError::unsupported_operation("docFreq"))
+        }
+
+        fn total_term_freq(&mut self) -> Result<i64> {
+            Err(LuceneError::unsupported_operation("totalTermFreq"))
+        }
+
+        fn postings(
+            &mut self,
+            _reuse: Option<Box<dyn PostingsEnum>>,
+            _flags: i32,
+        ) -> Result<Option<Box<dyn PostingsEnum>>> {
+            Err(LuceneError::unsupported_operation("postings"))
+        }
+
+        fn impacts(&mut self, _flags: i32) -> Result<Box<dyn ImpactsEnum>> {
+            Err(LuceneError::unsupported_operation("impacts"))
+        }
+
+        fn next(&mut self) -> Result<Option<&BytesRef>> {
+            if self.upto == self.ords.len() {
+                return Ok(None);
+            }
+            self.upto += 1;
+            Ok(Some(&self.term))
+        }
+    }
+
+    fn build(ords: &[i64]) -> Option<OrdinalSet> {
+        build_ordinal_set(&mut Ordinals {
+            ords: ords.to_vec(),
+            upto: 0,
+            term: BytesRef::from_char_sequence("t"),
+            attributes: AttributeSource::new(),
+        })
+        .unwrap()
+    }
+
+    /// rmp #760: a contiguous run, whatever its length and with repeated
+    /// ordinals, is a range and holds no set.
+    #[test]
+    fn a_contiguous_run_holds_no_set() {
+        assert!(build(&[]).is_none());
+        for (ords, min, max) in [
+            (&[7][..], 7, 7),
+            (&[3, 4, 5, 6][..], 3, 6),
+            (&[3, 4, 4, 5][..], 3, 5),
+        ] {
+            let set = build(ords).unwrap();
+            assert_eq!((set.min, set.max, set.contiguous), (min, max, true));
+            assert!(matches!(set.ords, OrdinalPredicate::All), "{ords:?}");
+        }
+    }
+
+    /// rmp #760: a set with gaps holds a hash set of its terms, not a bit set
+    /// of the million ordinals of the field.
+    #[test]
+    fn a_set_with_gaps_holds_its_terms_only() {
+        // The repeated ordinal must not hide the gap.
+        let set = build(&[0, 500_000, 500_000, 999_999]).unwrap();
+        assert_eq!((set.min, set.max, set.contiguous), (0, 999_999, false));
+        let OrdinalPredicate::Hash(ords) = &set.ords else {
+            panic!("a hash set");
+        };
+        assert_eq!(ords.size(), 3);
+        for (ord, expected) in [(0, true), (1, false), (500_000, true), (999_999, true)] {
+            assert_eq!(set.ords.test(ord), expected, "{ord}");
+        }
+    }
+}
