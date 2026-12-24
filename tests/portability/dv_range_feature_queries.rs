@@ -237,7 +237,7 @@ fn doc(i: i32, perturbed: bool) -> Document {
         d.add(
             KnnFloatVectorField::new(
                 "vec",
-                &[(i % 10) as f32, (i % 7) as f32 + 1.0],
+                [(i % 10) as f32, (i % 7) as f32 + 1.0],
                 VectorSimilarityFunction::EUCLIDEAN,
             )
             .unwrap(),

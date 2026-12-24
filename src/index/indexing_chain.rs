@@ -6685,7 +6685,7 @@ mod tests {
         for doc in 0..2 {
             let mut document = Document::new();
             document.add(
-                KnnFloatVectorField::with_euclidean("v", &[doc as f32 + 1.0, 2.0, 3.0])
+                KnnFloatVectorField::with_euclidean("v", [doc as f32 + 1.0, 2.0, 3.0])
                     .expect("float vector field"),
             );
             chain
@@ -6740,8 +6740,8 @@ mod tests {
         let (mut chain, _tracking, _info) = bound_chain(1);
         let mut field_infos = builder();
         let mut document = Document::new();
-        document.add(KnnFloatVectorField::with_euclidean("v", &[1.0, 2.0]).expect("first"));
-        document.add(KnnFloatVectorField::with_euclidean("v", &[3.0, 4.0]).expect("second"));
+        document.add(KnnFloatVectorField::with_euclidean("v", [1.0, 2.0]).expect("first"));
+        document.add(KnnFloatVectorField::with_euclidean("v", [3.0, 4.0]).expect("second"));
         let error = chain
             .process_document(0, Some(&document), true, &mut field_infos)
             .expect_err("a repeated vector field must be rejected");
@@ -6765,7 +6765,7 @@ mod tests {
         let mut document = Document::new();
         // 1025 is one past `Lucene99HnswVectorsFormat.getMaxDimensions`.
         document.add(
-            KnnFloatVectorField::with_euclidean("v", &vec![1.0f32; 1025]).expect("wide vector"),
+            KnnFloatVectorField::with_euclidean("v", vec![1.0f32; 1025]).expect("wide vector"),
         );
         let error = chain
             .process_document(0, Some(&document), true, &mut field_infos)
@@ -6789,7 +6789,7 @@ mod tests {
         let mut field_infos = builder();
         let mut document = Document::new();
         document.add(
-            KnnFloatVectorField::with_euclidean("v", &vec![1.0f32; 1024]).expect("wide vector"),
+            KnnFloatVectorField::with_euclidean("v", vec![1.0f32; 1024]).expect("wide vector"),
         );
         chain
             .process_document(0, Some(&document), true, &mut field_infos)
@@ -6834,7 +6834,7 @@ mod tests {
         ))));
         let mut field_infos = builder();
         let mut document = Document::new();
-        document.add(KnnFloatVectorField::with_euclidean("v", &[1.0, 2.0]).expect("vector field"));
+        document.add(KnnFloatVectorField::with_euclidean("v", [1.0, 2.0]).expect("vector field"));
         let error = chain
             .process_document(0, Some(&document), true, &mut field_infos)
             .expect_err("an unbound chain must refuse a vector field");
@@ -6854,7 +6854,7 @@ mod tests {
         let mut field_infos = builder();
         let mut document = Document::new();
         document
-            .add(KnnFloatVectorField::with_euclidean("v", &[1.0, 2.0, 3.0]).expect("vector field"));
+            .add(KnnFloatVectorField::with_euclidean("v", [1.0, 2.0, 3.0]).expect("vector field"));
         chain
             .process_document(0, Some(&document), true, &mut field_infos)
             .expect("index the vector");

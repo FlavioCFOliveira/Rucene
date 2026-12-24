@@ -68,7 +68,18 @@ impl PriorityQueueComparator<Entry> for EntryLessThan {
 /// shared between the conjunction and the counting loop.
 struct SharedBinary(Rc<RefCell<Box<dyn BinaryDocValues>>>);
 
+/// Every call reaches the shared values, as it does on Java's one object.
+/// [`DocIdSetIterator::disi_as_any`] is the exception: a value cannot be lent
+/// out of the shared cell.
 impl DocIdSetIterator for SharedBinary {
+    fn java_to_string(&self) -> String {
+        self.0.borrow().java_to_string()
+    }
+
+    fn wraps_two_phase_iterator(&self) -> bool {
+        self.0.borrow().wraps_two_phase_iterator()
+    }
+
     fn doc_id(&self) -> i32 {
         self.0.borrow().doc_id()
     }
@@ -83,6 +94,23 @@ impl DocIdSetIterator for SharedBinary {
 
     fn cost(&self) -> i64 {
         self.0.borrow().cost()
+    }
+
+    fn into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut rucene::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.0.borrow_mut().into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.0.borrow_mut().into_array(up_to, docs)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.0.borrow_mut().doc_id_run_end()
     }
 }
 

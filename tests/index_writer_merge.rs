@@ -421,14 +421,14 @@ const LUCENE_SQ_DELETIONS: &[(&str, &str)] = &[
 fn vec_doc(i: i32, deletable: bool) -> Document {
     let mut doc = Document::new();
     doc.add(StoredField::new_string("id", format!("doc-{i}")).unwrap());
-    doc.add(KnnFloatVectorField::with_euclidean("f", &[i as f32, 1.0 + i as f32 * 0.5]).unwrap());
-    doc.add(KnnByteVectorField::with_euclidean("b", &[i as u8, (200 - i) as u8]).unwrap());
+    doc.add(KnnFloatVectorField::with_euclidean("f", [i as f32, 1.0 + i as f32 * 0.5]).unwrap());
+    doc.add(KnnByteVectorField::with_euclidean("b", [i as u8, (200 - i) as u8]).unwrap());
     if i % 2 == 0 {
         // Java's `-i` is an `int`, so document 0 stores +0.0, not -0.0.
-        doc.add(KnnFloatVectorField::with_euclidean("s", &[i as f32 * 2.0, (-i) as f32]).unwrap());
+        doc.add(KnnFloatVectorField::with_euclidean("s", [i as f32 * 2.0, (-i) as f32]).unwrap());
     }
     if deletable && (i == 1 || i == 4) {
-        doc.add(KnnFloatVectorField::with_euclidean("del", &[1.0]).unwrap());
+        doc.add(KnnFloatVectorField::with_euclidean("del", [1.0]).unwrap());
     }
     doc
 }
@@ -800,7 +800,7 @@ fn graph_doc(i: i32) -> Document {
     doc.add(
         KnnFloatVectorField::with_euclidean(
             "f",
-            &[
+            [
                 ((i * 7919) % 1009) as f32 / 7.0,
                 ((i * 104729) % 1013) as f32 / 11.0,
             ],
@@ -808,7 +808,7 @@ fn graph_doc(i: i32) -> Document {
         .unwrap(),
     );
     doc.add(
-        KnnByteVectorField::with_euclidean("b", &[((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
+        KnnByteVectorField::with_euclidean("b", [((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
             .unwrap(),
     );
     doc
@@ -836,7 +836,7 @@ fn wide_graph_doc(i: i32) -> Document {
         .collect();
     doc.add(KnnFloatVectorField::with_euclidean("f", &f).unwrap());
     doc.add(
-        KnnByteVectorField::with_euclidean("b", &[((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
+        KnnByteVectorField::with_euclidean("b", [((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
             .unwrap(),
     );
     doc
@@ -1161,14 +1161,14 @@ fn a_merged_field_no_source_holds_fails_the_merge_without_a_panic() {
         let writer = IndexWriter::new(Arc::clone(&dir), config()).unwrap();
         for i in 0..2 {
             let mut doc = Document::new();
-            doc.add(KnnFloatVectorField::with_euclidean("v", &[i as f32, 1.0]).unwrap());
-            doc.add(KnnFloatVectorField::with_euclidean("w", &[1.0, i as f32]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("v", [i as f32, 1.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("w", [1.0, i as f32]).unwrap());
             writer.add_document(&doc).unwrap();
         }
         writer.commit().unwrap();
         for i in 0..2 {
             let mut doc = Document::new();
-            doc.add(KnnFloatVectorField::with_euclidean("w", &[i as f32, 2.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("w", [i as f32, 2.0]).unwrap());
             writer.add_document(&doc).unwrap();
         }
         writer.commit().unwrap();
@@ -1291,14 +1291,14 @@ fn segments_that_do_not_share_their_vector_fields_merge() {
         let writer = IndexWriter::new(Arc::clone(&dir), config).unwrap();
         for i in 0..2 {
             let mut doc = Document::new();
-            doc.add(KnnFloatVectorField::with_euclidean("v1", &[i as f32, 1.0]).unwrap());
-            doc.add(KnnFloatVectorField::with_euclidean("v2", &[1.0, i as f32]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("v1", [i as f32, 1.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("v2", [1.0, i as f32]).unwrap());
             writer.add_document(&doc).unwrap();
         }
         writer.commit().unwrap();
         for i in 0..2 {
             let mut doc = Document::new();
-            doc.add(KnnFloatVectorField::with_euclidean("v1", &[i as f32, 2.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("v1", [i as f32, 2.0]).unwrap());
             writer.add_document(&doc).unwrap();
         }
         writer.commit().unwrap();
@@ -1386,7 +1386,7 @@ fn flush_doc(i: i32) -> Document {
     doc.add(
         KnnFloatVectorField::with_euclidean(
             "f",
-            &[
+            [
                 ((i * 7919) % 1009) as f32 / 7.0,
                 ((i * 104729) % 1013) as f32 / 11.0,
             ],
@@ -1396,7 +1396,7 @@ fn flush_doc(i: i32) -> Document {
     doc.add(
         KnnFloatVectorField::new(
             "c",
-            &[
+            [
                 ((i * 31) % 97) as f32 + 1.0,
                 ((i * 17) % 89) as f32 / 3.0 + 0.5,
                 ((i * 13) % 83) as f32 / 7.0 + 0.25,
@@ -1406,7 +1406,7 @@ fn flush_doc(i: i32) -> Document {
         .unwrap(),
     );
     doc.add(
-        KnnByteVectorField::with_euclidean("b", &[((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
+        KnnByteVectorField::with_euclidean("b", [((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
             .unwrap(),
     );
     doc.add(NumericDocValuesField::new("sort", -i64::from(i)));

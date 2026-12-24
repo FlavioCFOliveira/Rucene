@@ -4497,7 +4497,7 @@ mod tests {
         ));
         d.add(StoredField::new_string("sv", format!("v{doc}")).unwrap());
         d.add(IntPoint::new("p", &[doc]).unwrap());
-        d.add(KnnFloatVectorField::with_euclidean("v", &[doc as f32, 1.0]).unwrap());
+        d.add(KnnFloatVectorField::with_euclidean("v", [doc as f32, 1.0]).unwrap());
         d
     }
 

@@ -1090,7 +1090,7 @@ fn sq_test_search(suite: &KnnSuite) -> Result<()> {
         let w = IndexWriter::new(dir.as_directory(), iwc)?;
         for _ in 0..num_vectors {
             let mut doc = Document::new();
-            knn_field.set_vector_value(&random_vector(dims))?;
+            knn_field.set_vector_value(random_vector(dims))?;
             doc.add(knn_field.clone());
             w.add_document(&doc)?;
         }
@@ -1157,7 +1157,7 @@ fn sq_test_quantized_vectors_write_and_read(suite: &KnnSuite) -> Result<()> {
         )?;
         for i in 0..num_vectors {
             let mut doc = Document::new();
-            knn_field.set_vector_value(&random_vector(dims))?;
+            knn_field.set_vector_value(random_vector(dims))?;
             doc.add(knn_field.clone());
             w.add_document(&doc)?;
             if i % 101 == 0 {
@@ -1354,7 +1354,7 @@ fn test_two_fields_two_formats() -> Result<()> {
         doc.add(LuceneTestCase::new_text_field("id", "1", Store::YES));
         doc.add(KnnFloatVectorField::with_euclidean(
             "field1",
-            &[1.0, 2.0, 3.0],
+            [1.0, 2.0, 3.0],
         )?);
         iwriter.add_document(&doc)?;
 
@@ -1362,7 +1362,7 @@ fn test_two_fields_two_formats() -> Result<()> {
         doc.add(LuceneTestCase::new_text_field("id", "2", Store::YES));
         doc.add(KnnFloatVectorField::with_euclidean(
             "field2",
-            &[4.0, 5.0, 6.0],
+            [4.0, 5.0, 6.0],
         )?);
         iwriter.add_document(&doc)?;
         iwriter.close()?;
@@ -1399,11 +1399,11 @@ fn test_merge_uses_new_format() -> Result<()> {
             doc.add(LuceneTestCase::new_text_field("id", "1", Store::YES));
             doc.add(KnnFloatVectorField::with_euclidean(
                 "field1",
-                &[1.0, 2.0, 3.0],
+                [1.0, 2.0, 3.0],
             )?);
             doc.add(KnnFloatVectorField::with_euclidean(
                 "field2",
-                &[1.0, 2.0, 3.0],
+                [1.0, 2.0, 3.0],
             )?);
             iw.add_document(&doc)?;
             iw.commit()?;
@@ -1453,7 +1453,7 @@ fn test_max_dimensions_per_field_format() -> Result<()> {
     {
         let writer = IndexWriter::new(directory.as_directory(), iwc)?;
         let mut doc1 = Document::new();
-        doc1.add(KnnFloatVectorField::with_euclidean("field1", &[0.0; 33])?);
+        doc1.add(KnnFloatVectorField::with_euclidean("field1", [0.0; 33])?);
         let exc = expect_throws("java.lang.IllegalArgumentException", || {
             writer.add_document(&doc1)
         });
@@ -1466,8 +1466,8 @@ fn test_max_dimensions_per_field_format() -> Result<()> {
         );
 
         let mut doc2 = Document::new();
-        doc2.add(KnnFloatVectorField::with_euclidean("field1", &[0.0; 32])?);
-        doc2.add(KnnFloatVectorField::with_euclidean("field2", &[0.0; 33])?);
+        doc2.add(KnnFloatVectorField::with_euclidean("field1", [0.0; 32])?);
+        doc2.add(KnnFloatVectorField::with_euclidean("field2", [0.0; 33])?);
         writer.add_document(&doc2)?;
         writer.close()?;
     }

@@ -1249,12 +1249,12 @@ mod tests {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
         let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
         let mut doc = Document::new();
-        doc.add(KnnFloatVectorField::with_euclidean("v1", &[0.0, 1.0]).unwrap());
-        doc.add(KnnFloatVectorField::with_euclidean("v2", &[1.0, 0.0]).unwrap());
+        doc.add(KnnFloatVectorField::with_euclidean("v1", [0.0, 1.0]).unwrap());
+        doc.add(KnnFloatVectorField::with_euclidean("v2", [1.0, 0.0]).unwrap());
         writer.add_document(&doc).unwrap();
         writer.commit().unwrap();
         let mut doc = Document::new();
-        doc.add(KnnFloatVectorField::with_euclidean("v1", &[0.0, 2.0]).unwrap());
+        doc.add(KnnFloatVectorField::with_euclidean("v1", [0.0, 2.0]).unwrap());
         writer.add_document(&doc).unwrap();
         writer.commit().unwrap();
         writer.close().unwrap();
@@ -1319,7 +1319,7 @@ mod tests {
             doc.add(StringField::new("id", format!("doc-{i}"), Store::NO).unwrap());
             doc.add(IntPoint::new("rank", &[i * 3]).unwrap());
             doc.add(NumericDocValuesField::new("dv", i64::from(i) * 7));
-            doc.add(KnnFloatVectorField::with_euclidean("v", &[i as f32, 1.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("v", [i as f32, 1.0]).unwrap());
             writer.add_document(&doc).unwrap();
         }
         writer.commit().unwrap();

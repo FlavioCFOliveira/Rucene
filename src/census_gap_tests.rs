@@ -637,8 +637,8 @@ mod oracle {
                 d.add(SortedNumericDocValuesField::new("sn", i));
                 d.add(SortedSetDocValuesField::new("ss", value()));
                 d.add(IntPoint::new("p", &[i as i32]).unwrap());
-                d.add(KnnFloatVectorField::new("fv", &[i as f32, 1.0], EUCLIDEAN).unwrap());
-                d.add(KnnByteVectorField::new("bv", &[i as u8, 1], EUCLIDEAN).unwrap());
+                d.add(KnnFloatVectorField::new("fv", [i as f32, 1.0], EUCLIDEAN).unwrap());
+                d.add(KnnByteVectorField::new("bv", [i as u8, 1], EUCLIDEAN).unwrap());
                 d
             })
             .collect();

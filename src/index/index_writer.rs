@@ -15906,7 +15906,7 @@ mod tests {
         doc.add(
             crate::document::Field::new("body", "some words".to_string(), term_vectors).unwrap(),
         );
-        doc.add(crate::document::KnnFloatVectorField::with_euclidean("v", &[1.0, 2.0]).unwrap());
+        doc.add(crate::document::KnnFloatVectorField::with_euclidean("v", [1.0, 2.0]).unwrap());
         writer.add_document(&doc).unwrap();
         log.assertion_close("_0.fdt");
         assert!(writer.rollback().is_err());

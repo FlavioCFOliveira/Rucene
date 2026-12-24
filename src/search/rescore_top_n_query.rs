@@ -209,7 +209,7 @@ impl Query for RescoreTopNQuery {
             score_docs,
         );
         Ok(Some(DocAndScoreQuery::create_doc_and_score_query(
-            index_searcher,
+            index_searcher.get_index_reader(),
             top_docs,
         )?))
     }

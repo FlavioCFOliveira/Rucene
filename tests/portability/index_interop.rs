@@ -212,13 +212,12 @@ fn doc(i: i32) -> Document {
     d.add(IntPoint::new("p_2d", &[i % 20, i / 20]).unwrap());
     if i % 9 != 0 {
         d.add(
-            KnnFloatVectorField::new("vf", &float_vector(i), VectorSimilarityFunction::EUCLIDEAN)
+            KnnFloatVectorField::new("vf", float_vector(i), VectorSimilarityFunction::EUCLIDEAN)
                 .unwrap(),
         );
     }
     d.add(
-        KnnByteVectorField::new("vb", &byte_vector(i), VectorSimilarityFunction::EUCLIDEAN)
-            .unwrap(),
+        KnnByteVectorField::new("vb", byte_vector(i), VectorSimilarityFunction::EUCLIDEAN).unwrap(),
     );
     d
 }

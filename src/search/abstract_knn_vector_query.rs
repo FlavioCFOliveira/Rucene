@@ -579,7 +579,7 @@ pub fn knn_vector_query_rewrite(
     });
     Ok(Some(
         DocAndScoreQuery::create_doc_and_score_query_with_explainer(
-            searcher,
+            searcher.get_index_reader(),
             top_k,
             Some(explainer),
         )?,

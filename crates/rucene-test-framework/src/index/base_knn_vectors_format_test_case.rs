@@ -969,11 +969,11 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
         let similarity_function = self.knn_state().similarity_function();
         match self.knn_state().vector_encoding() {
             VectorEncoding::BYTE => doc.add(
-                KnnByteVectorField::new("v2", &random_vector8(30), similarity_function)
+                KnnByteVectorField::new("v2", random_vector8(30), similarity_function)
                     .unwrap_or_else(|e| rethrow(e)),
             ),
             VectorEncoding::FLOAT32 => doc.add(
-                KnnFloatVectorField::new("v2", &random_normalized_vector(30), similarity_function)
+                KnnFloatVectorField::new("v2", random_normalized_vector(30), similarity_function)
                     .unwrap_or_else(|e| rethrow(e)),
             ),
         }
@@ -996,7 +996,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
     /// `testFieldConstructor()`.
     fn test_field_constructor(&self) -> Result<()> {
         let v = [0f32; 1];
-        let field = KnnFloatVectorField::with_euclidean("f", &v)?;
+        let field = KnnFloatVectorField::with_euclidean("f", v)?;
         Assert::assert_equals(1i64, i64::from(field.field_type().vector_dimension()));
         Assert::assert_true(
             field.field_type().vector_similarity_function() == VectorSimilarityFunction::EUCLIDEAN,
@@ -1008,17 +1008,17 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
     /// `testFieldConstructorExceptions()` (see the module docs for the
     /// `null` cases).
     fn test_field_constructor_exceptions(&self) -> Result<()> {
-        expect_illegal_argument(|| KnnFloatVectorField::with_euclidean("f", &[]));
+        expect_illegal_argument(|| KnnFloatVectorField::with_euclidean("f", []));
         Ok(())
     }
 
     /// `testFieldSetValue()` (see the module docs for the `null` case).
     fn test_field_set_value(&self) -> Result<()> {
-        let field = KnnFloatVectorField::with_euclidean("f", &[0f32; 1])?;
+        let field = KnnFloatVectorField::with_euclidean("f", [0f32; 1])?;
         let v1 = [0f32; 1];
-        field.set_vector_value(&v1)?;
+        field.set_vector_value(v1)?;
         Assert::assert_true(*field.vector_value() == v1);
-        expect_illegal_argument(|| field.set_vector_value(&[0f32; 2]));
+        expect_illegal_argument(|| field.set_vector_value([0f32; 2]));
         Ok(())
     }
 
@@ -1175,7 +1175,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     let mut doc = Document::new();
                     doc.add(KnnFloatVectorField::with_euclidean(
                         "field",
-                        &[i, i + 1.0, i + 2.0, i + 3.0],
+                        [i, i + 1.0, i + 2.0, i + 3.0],
                     )?);
                     writer.add_document(&doc)?;
                 }
@@ -1185,7 +1185,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     let mut doc = Document::new();
                     doc.add(KnnFloatVectorField::with_euclidean(
                         "otherVector",
-                        &[i, i, i, i],
+                        [i, i, i, i],
                     )?);
                     writer.add_document(&doc)?;
                 }
@@ -1214,7 +1214,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                 let writer = Arc::clone(writer);
                 for i in 0..10u8 {
                     let mut doc = Document::new();
-                    doc.add(KnnByteVectorField::with_euclidean("field", &[i, i, i, i])?);
+                    doc.add(KnnByteVectorField::with_euclidean("field", [i, i, i, i])?);
                     writer.add_document(&doc)?;
                 }
                 writer.commit()?;
@@ -1222,7 +1222,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     let mut doc = Document::new();
                     doc.add(KnnByteVectorField::with_euclidean(
                         "otherVector",
-                        &[i, i, i, i],
+                        [i, i, i, i],
                     )?);
                     writer.add_document(&doc)?;
                 }
@@ -1395,7 +1395,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     }
                     doc.add(KnnFloatVectorField::new(
                         field_name,
-                        &[0f32; 4],
+                        [0f32; 4],
                         VectorSimilarityFunction::DOT_PRODUCT,
                     )?);
                     {
@@ -1652,12 +1652,12 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                 let mut doc = Document::new();
                 doc.add(KnnFloatVectorField::new(
                     "f",
-                    &[0f32; 4],
+                    [0f32; 4],
                     VectorSimilarityFunction::DOT_PRODUCT,
                 )?);
                 doc.add(KnnFloatVectorField::new(
                     "f",
-                    &[0f32; 4],
+                    [0f32; 4],
                     VectorSimilarityFunction::DOT_PRODUCT,
                 )?);
                 let expected = expect_illegal_argument(|| w.add_document(&doc));
@@ -1717,7 +1717,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
             with_writer(new_writer(dir.as_directory())?, |w| {
                 let w = Arc::clone(w);
                 let e = expect_illegal_argument(|| {
-                    KnnFloatVectorField::new("f", &[], VectorSimilarityFunction::EUCLIDEAN)
+                    KnnFloatVectorField::new("f", [], VectorSimilarityFunction::EUCLIDEAN)
                 });
                 Assert::assert_equals_str(None, Some("cannot index an empty vector"), Some(&e));
 
@@ -1802,9 +1802,9 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
     /// `setIntValue`).
     fn test_invalid_knn_vector_field_usage(&self) -> Result<()> {
         let field =
-            KnnFloatVectorField::new("field", &[0f32; 2], VectorSimilarityFunction::EUCLIDEAN)?;
+            KnnFloatVectorField::new("field", [0f32; 2], VectorSimilarityFunction::EUCLIDEAN)?;
 
-        expect_illegal_argument(|| field.set_vector_value(&[0f32; 1]));
+        expect_illegal_argument(|| field.set_vector_value([0f32; 1]));
 
         Assert::assert_true(field.numeric_value().is_none());
         Ok(())
@@ -1819,7 +1819,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                 doc.add(StringField::new("id", "0".to_string(), Store::NO)?);
                 doc.add(KnnFloatVectorField::new(
                     "v",
-                    &[2.0, 3.0, 5.0, 6.0],
+                    [2.0, 3.0, 5.0, 6.0],
                     VectorSimilarityFunction::DOT_PRODUCT,
                 )?);
                 w.add_document(&doc)?;
@@ -1880,7 +1880,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     doc.add(StringField::new("id", "0".to_string(), Store::NO)?);
                     doc.add(KnnFloatVectorField::new(
                         "v0",
-                        &[2.0, 3.0, 5.0, 6.0],
+                        [2.0, 3.0, 5.0, 6.0],
                         VectorSimilarityFunction::DOT_PRODUCT,
                     )?);
                     w.add_document(&doc)?;
@@ -1889,7 +1889,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     let mut doc = Document::new();
                     doc.add(KnnFloatVectorField::new(
                         "v1",
-                        &[2.0, 3.0, 5.0, 6.0],
+                        [2.0, 3.0, 5.0, 6.0],
                         VectorSimilarityFunction::DOT_PRODUCT,
                     )?);
                     w.add_document(&doc)?;
@@ -2233,13 +2233,13 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                 if bytes {
                     doc1.add(KnnByteVectorField::new(
                         "v",
-                        &[2, 3, 5, 6],
+                        [2, 3, 5, 6],
                         VectorSimilarityFunction::DOT_PRODUCT,
                     )?);
                 } else {
                     doc1.add(KnnFloatVectorField::new(
                         "v",
-                        &[2.0, 3.0, 5.0, 6.0],
+                        [2.0, 3.0, 5.0, 6.0],
                         VectorSimilarityFunction::DOT_PRODUCT,
                     )?);
                 }
@@ -2476,7 +2476,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     )?);
                     doc.add(KnnFloatVectorField::new(
                         "field2",
-                        &[1.0, 2.0, 3.0, 4.0],
+                        [1.0, 2.0, 3.0, 4.0],
                         VectorSimilarityFunction::EUCLIDEAN,
                     )?);
                     Ok(doc)
@@ -2487,7 +2487,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                 let mut doc = Document::new();
                 doc.add(KnnFloatVectorField::new(
                     "field3",
-                    &[1.0, 2.0, 3.0, 4.0],
+                    [1.0, 2.0, 3.0, 4.0],
                     VectorSimilarityFunction::DOT_PRODUCT,
                 )?);
                 iw.add_document(&doc)?;
@@ -3002,14 +3002,14 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     let mut doc = Document::new();
                     doc.add(KnnFloatVectorField::new(
                         "v1",
-                        &random_normalized_vector(4),
+                        random_normalized_vector(4),
                         VectorSimilarityFunction::EUCLIDEAN,
                     )?);
                     w.add_document(&doc)?;
 
                     doc.add(KnnFloatVectorField::new(
                         "v2",
-                        &random_normalized_vector(4),
+                        random_normalized_vector(4),
                         VectorSimilarityFunction::EUCLIDEAN,
                     )?);
                     w.add_document(&doc)?;
@@ -3079,7 +3079,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     if random().next_int_bound(4) == 3 {
                         doc.add(KnnFloatVectorField::new(
                             field_name,
-                            &[0f32; 4],
+                            [0f32; 4],
                             VectorSimilarityFunction::EUCLIDEAN,
                         )?);
                     }
@@ -3443,8 +3443,8 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
         {
             let w1 = new_writer(dir1.as_directory())?;
             let mut doc = Document::new();
-            doc.add(KnnFloatVectorField::with_euclidean("float", &[1.0, 2.0])?);
-            doc.add(KnnByteVectorField::with_euclidean("byte", &[42])?);
+            doc.add(KnnFloatVectorField::with_euclidean("float", [1.0, 2.0])?);
+            doc.add(KnnByteVectorField::with_euclidean("byte", [42])?);
             w1.add_document(&doc)?;
 
             dir2 = LuceneTestCase::new_directory();

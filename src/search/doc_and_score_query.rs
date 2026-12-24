@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::error::{LuceneError, Result};
 use crate::index::multi_reader::get_top_level_context;
-use crate::index::{IndexReaderContext, LeafReaderContext};
+use crate::index::{IndexReader, IndexReaderContext, LeafReaderContext};
 use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
 use crate::search::index_searcher::IndexSearcher;
 use crate::search::query::Query;
@@ -132,44 +132,36 @@ impl DocAndScoreQuery {
     /// Equivalent to the static
     /// `DocAndScoreQuery.createDocAndScoreQuery(IndexReader, TopDocs)`.
     ///
-    /// **Divergence from Lucene 10.6.1.** Java takes the `IndexReader` and
-    /// reads `reader.getContext()`, a field the reader builds once and keeps.
-    /// [`IndexReader::get_context`](crate::index::IndexReader::get_context)
-    /// keeps it weakly in this port, so the identity comes from the context the
-    /// searcher holds, which is the same object as
-    /// `searcher.getIndexReader().getContext()` in Java. A second searcher over
-    /// the same reader is accepted, as in Java, while something holds that
-    /// context, such as the first searcher; once nothing does, the reader
-    /// builds a context with a new identity and
-    /// [`create_weight`](Query::create_weight) refuses this query, which Java
-    /// accepts.
+    /// The identity is the [`IndexReaderContext::id`] of `reader.getContext()`,
+    /// which is permanent for the reader: any searcher over the same reader
+    /// accepts the query.
     ///
     /// `top_k` must hold at least one hit, which Java only asserts; an empty
     /// one panics on the first hit, as Java's `ArrayIndexOutOfBoundsException`.
     ///
     /// # Errors
     ///
-    /// Propagates the errors of building the query.
+    /// [`LuceneErrorKind::AlreadyClosed`](crate::error::LuceneErrorKind::AlreadyClosed)
+    /// when `reader` is closed.
     pub fn create_doc_and_score_query(
-        searcher: &IndexSearcher,
+        reader: &Arc<dyn IndexReader>,
         top_k: TopDocs,
     ) -> Result<Arc<dyn Query>> {
-        Self::create_doc_and_score_query_with_explainer(searcher, top_k, None)
+        Self::create_doc_and_score_query_with_explainer(reader, top_k, None)
     }
 
     /// Builds the query that answers a merged kNN result, with a hook that
     /// explains the documents that are not in it.
     ///
     /// Equivalent to the static `DocAndScoreQuery.createDocAndScoreQuery(
-    /// IndexReader, TopDocs, NoMatchExplainer)`; it takes the searcher for the
-    /// reason given on
-    /// [`create_doc_and_score_query`](Self::create_doc_and_score_query).
+    /// IndexReader, TopDocs, NoMatchExplainer)`.
     ///
     /// # Errors
     ///
-    /// Propagates the errors of building the query.
+    /// [`LuceneErrorKind::AlreadyClosed`](crate::error::LuceneErrorKind::AlreadyClosed)
+    /// when `reader` is closed.
     pub fn create_doc_and_score_query_with_explainer(
-        searcher: &IndexSearcher,
+        reader: &Arc<dyn IndexReader>,
         mut top_k: TopDocs,
         no_match_explainer: Option<Arc<dyn NoMatchExplainer>>,
     ) -> Result<Arc<dyn Query>> {
@@ -185,14 +177,15 @@ impl DocAndScoreQuery {
             docs.push(hit.doc);
             scores.push(hit.score);
         }
-        let segment_starts = find_segment_starts(searcher.get_leaf_contexts(), &docs);
+        let context = Arc::clone(reader).get_context()?;
+        let segment_starts = find_segment_starts(&Arc::clone(&context).leaves(), &docs);
         Ok(Arc::new(DocAndScoreQuery::with_explainer(
             docs,
             scores,
             max_score,
             segment_starts,
             top_k.total_hits.value(),
-            searcher.get_top_reader_context().id(),
+            context.id(),
             no_match_explainer,
         )))
     }

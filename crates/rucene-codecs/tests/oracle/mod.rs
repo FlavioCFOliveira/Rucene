@@ -350,13 +350,12 @@ pub fn doc(i: i32) -> Document {
     d.add(IntPoint::new("p_2d", &[i % 20, i / 20]).unwrap());
     if i % 9 != 0 {
         d.add(
-            KnnFloatVectorField::new("vf", &float_vector(i), VectorSimilarityFunction::EUCLIDEAN)
+            KnnFloatVectorField::new("vf", float_vector(i), VectorSimilarityFunction::EUCLIDEAN)
                 .unwrap(),
         );
     }
     d.add(
-        KnnByteVectorField::new("vb", &byte_vector(i), VectorSimilarityFunction::EUCLIDEAN)
-            .unwrap(),
+        KnnByteVectorField::new("vb", byte_vector(i), VectorSimilarityFunction::EUCLIDEAN).unwrap(),
     );
     d
 }
@@ -803,7 +802,7 @@ pub fn edge_doc(i: i32) -> Document {
         d.add(
             KnnFloatVectorField::new(
                 "e_vf_euc",
-                &euclidean_vector(i),
+                euclidean_vector(i),
                 VectorSimilarityFunction::EUCLIDEAN,
             )
             .unwrap(),
@@ -812,7 +811,7 @@ pub fn edge_doc(i: i32) -> Document {
     d.add(
         KnnFloatVectorField::new(
             "e_vf_dot",
-            &UNIT[(i % 6) as usize],
+            UNIT[(i % 6) as usize],
             VectorSimilarityFunction::DOT_PRODUCT,
         )
         .unwrap(),
@@ -820,7 +819,7 @@ pub fn edge_doc(i: i32) -> Document {
     d.add(
         KnnFloatVectorField::new(
             "e_vf_cos",
-            &UNIT[((i + 1) % 6) as usize],
+            UNIT[((i + 1) % 6) as usize],
             VectorSimilarityFunction::COSINE,
         )
         .unwrap(),
@@ -828,7 +827,7 @@ pub fn edge_doc(i: i32) -> Document {
     d.add(
         KnnFloatVectorField::new(
             "e_vf_mip",
-            &UNIT[((i + 2) % 6) as usize],
+            UNIT[((i + 2) % 6) as usize],
             VectorSimilarityFunction::MAXIMUM_INNER_PRODUCT,
         )
         .unwrap(),
@@ -843,7 +842,7 @@ pub fn edge_doc(i: i32) -> Document {
             VectorSimilarityFunction::MAXIMUM_INNER_PRODUCT,
         ),
     ] {
-        d.add(KnnByteVectorField::new(name, &edge_byte_vector(i, salt), sim).unwrap());
+        d.add(KnnByteVectorField::new(name, edge_byte_vector(i, salt), sim).unwrap());
     }
     d
 }

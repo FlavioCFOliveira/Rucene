@@ -4,7 +4,7 @@
 #![deny(unsafe_code)]
 
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::error::Result;
 use crate::index::{FieldInfo, LeafReaderContext, QueryTimeout};
@@ -35,12 +35,18 @@ const DEFAULT_SATURATION_THRESHOLD: f64 = 0.995;
 /// Graph Traversal in Approximate k-Nearest Neighbor
 /// Search"](https://cs.uwaterloo.ca/~jimmylin/publications/Teofili_Lin_ECIR2025.pdf)
 /// (Teofili and Lin), ECIR '25.
+///
+/// As in Java, [`rewrite`](Query::rewrite) replaces the wrapped query when it
+/// is a seeded one, and equality, hash and `toString` see the replacement. A
+/// clone is another handle onto the same query.
 #[derive(Debug, Clone)]
 pub struct PatienceKnnVectorQuery {
     base: AbstractKnnVectorQuery,
     patience: i32,
     saturation_threshold: f64,
-    delegate: Arc<dyn AbstractKnnVectorQueryImpl>,
+    /// The `private AbstractKnnVectorQuery delegate` field, the only one that
+    /// is not `final`: `rewrite` assigns it.
+    delegate: Arc<RwLock<Arc<dyn AbstractKnnVectorQueryImpl>>>,
 }
 
 impl PatienceKnnVectorQuery {
@@ -70,7 +76,7 @@ impl PatienceKnnVectorQuery {
             )?,
             patience,
             saturation_threshold,
-            delegate: knn_query,
+            delegate: Arc::new(RwLock::new(knn_query)),
         })
     }
 
@@ -141,9 +147,10 @@ impl PatienceKnnVectorQuery {
         Self::new(knn_query, saturation_threshold, patience)
     }
 
-    /// Returns the wrapped kNN query.
-    pub fn delegate(&self) -> &Arc<dyn AbstractKnnVectorQueryImpl> {
-        &self.delegate
+    /// Returns the wrapped kNN query, which [`rewrite`](Query::rewrite) may
+    /// have replaced.
+    pub fn delegate(&self) -> Arc<dyn AbstractKnnVectorQueryImpl> {
+        Arc::clone(&self.delegate.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Returns the patience parameter.
@@ -159,22 +166,22 @@ impl PatienceKnnVectorQuery {
     /// Returns the kNN vector field the search runs on.
     ///
     /// Equivalent to `PatienceKnnVectorQuery.getField()`, which delegates.
-    pub fn get_field(&self) -> &str {
-        self.delegate.knn_base().get_field()
+    pub fn get_field(&self) -> String {
+        self.delegate().knn_base().get_field().to_string()
     }
 
     /// Returns the maximum number of results the search returns.
     ///
     /// Equivalent to `PatienceKnnVectorQuery.getK()`, which delegates.
     pub fn get_k(&self) -> i32 {
-        self.delegate.knn_base().get_k()
+        self.delegate().knn_base().get_k()
     }
 
     /// Returns the filter executed before the vector search.
     ///
     /// Equivalent to `PatienceKnnVectorQuery.getFilter()`, which delegates.
-    pub fn get_filter(&self) -> Option<&Arc<dyn Query>> {
-        self.delegate.knn_base().get_filter()
+    pub fn get_filter(&self) -> Option<Arc<dyn Query>> {
+        self.delegate().knn_base().get_filter().cloned()
     }
 }
 
@@ -200,8 +207,12 @@ impl AbstractKnnVectorQueryImpl for PatienceKnnVectorQuery {
         visited_limit: i32,
         knn_collector_manager: &dyn KnnCollectorManager,
     ) -> Result<TopDocs> {
-        self.delegate
-            .approximate_search(context, accept_docs, visited_limit, knn_collector_manager)
+        self.delegate().approximate_search(
+            context,
+            accept_docs,
+            visited_limit,
+            knn_collector_manager,
+        )
     }
 
     fn create_vector_scorer(
@@ -209,7 +220,7 @@ impl AbstractKnnVectorQueryImpl for PatienceKnnVectorQuery {
         context: &LeafReaderContext,
         field_info: &FieldInfo,
     ) -> Result<Option<Box<dyn VectorScorer>>> {
-        self.delegate.create_vector_scorer(context, field_info)
+        self.delegate().create_vector_scorer(context, field_info)
     }
 
     fn get_knn_collector_manager(
@@ -218,7 +229,7 @@ impl AbstractKnnVectorQueryImpl for PatienceKnnVectorQuery {
         searcher: &IndexSearcher,
     ) -> Arc<dyn KnnCollectorManager> {
         Arc::new(PatienceCollectorManager {
-            knn_collector_manager: self.delegate.get_knn_collector_manager(k, searcher),
+            knn_collector_manager: self.delegate().get_knn_collector_manager(k, searcher),
             saturation_threshold: self.saturation_threshold,
             patience: self.patience,
         })
@@ -230,12 +241,12 @@ impl AbstractKnnVectorQueryImpl for PatienceKnnVectorQuery {
         accept_iterator: Box<dyn DocIdSetIterator>,
         query_timeout: Option<&Arc<dyn QueryTimeout>>,
     ) -> Result<TopDocs> {
-        self.delegate
+        self.delegate()
             .exact_search(context, accept_iterator, query_timeout)
     }
 
     fn merge_leaf_results(&self, per_leaf_results: &[TopDocs]) -> Result<TopDocs> {
-        self.delegate.merge_leaf_results(per_leaf_results)
+        self.delegate().merge_leaf_results(per_leaf_results)
     }
 }
 
@@ -245,12 +256,12 @@ impl Query for PatienceKnnVectorQuery {
             "PatienceKnnVectorQuery{{saturationThreshold={}, patience={}, delegate={}}}",
             self.saturation_threshold,
             self.patience,
-            crate::search::query_to_string(&*self.delegate as &dyn Query)
+            crate::search::query_to_string(&*self.delegate() as &dyn Query)
         )
     }
 
     fn visit(&self, visitor: &mut dyn QueryVisitor) {
-        self.delegate.visit(visitor);
+        self.delegate().visit(visitor);
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -258,39 +269,26 @@ impl Query for PatienceKnnVectorQuery {
     }
 
     fn rewrite(&self, index_searcher: &IndexSearcher) -> Result<Option<Arc<dyn Query>>> {
-        // **Divergence from Lucene 10.5.0.** Java assigns the re-seeded query
-        // back into its own `delegate` field before calling `super.rewrite`,
-        // mutating the query in place. `Query::rewrite` only has `&self` in
-        // this port — and a query that mutates itself during a search is a
-        // hazard rather than a contract — so the rewrite runs against a copy
-        // that carries the new delegate. The query the rewrite produces is
-        // identical; only the mutation of the receiver, which Java's public API
-        // exposes solely through `toString`/`equals`, does not happen.
-        let query: Arc<dyn AbstractKnnVectorQueryImpl> = match self
-            .delegate
-            .as_any()
-            .downcast_ref::<SeededKnnVectorQuery>(
-        ) {
-            None => self.clone_knn_query(),
-            Some(seeded) => {
-                // This is required because SeededKnnVectorQuery now has its own
-                // rewriting logic, to create the seed weight.
-                let base = self.delegate.knn_base().clone();
-                let reseeded = SeededKnnVectorQuery::new(
-                    Arc::clone(seeded.delegate()),
-                    Arc::clone(seeded.seed()),
-                    Some(seeded.create_seed_weight(index_searcher)?),
-                    base.get_field(),
-                    base.get_k(),
-                    base.get_filter().cloned(),
-                    base.get_search_strategy().cloned(),
-                )?;
-                let mut rewritten = self.clone();
-                rewritten.delegate = Arc::new(reseeded);
-                Arc::new(rewritten)
-            }
-        };
-        knn_vector_query_rewrite(query, index_searcher)
+        let delegate = self.delegate();
+        if let Some(seeded) = delegate.as_any().downcast_ref::<SeededKnnVectorQuery>() {
+            // This is required because SeededKnnVectorQuery now has its own
+            // rewriting logic, to create the seed weight.
+            let base = delegate.knn_base();
+            let reseeded = SeededKnnVectorQuery::new(
+                Arc::clone(seeded.delegate()),
+                Arc::clone(seeded.seed()),
+                Some(seeded.create_seed_weight(index_searcher)?),
+                base.get_field(),
+                base.get_k(),
+                base.get_filter().cloned(),
+                base.get_search_strategy().cloned(),
+            )?;
+            *self
+                .delegate
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) = Arc::new(reseeded);
+        }
+        knn_vector_query_rewrite(self.clone_knn_query(), index_searcher)
     }
 
     fn query_eq(&self, other: &dyn Query) -> bool {
@@ -299,7 +297,7 @@ impl Query for PatienceKnnVectorQuery {
                 self.base.base_eq(&other.base)
                     && self.saturation_threshold == other.saturation_threshold
                     && self.patience == other.patience
-                    && self.delegate.query_eq(&*other.delegate as &dyn Query)
+                    && self.delegate().query_eq(&*other.delegate() as &dyn Query)
             }
             None => false,
         }
@@ -317,7 +315,7 @@ impl Query for PatienceKnnVectorQuery {
             self.base.base_hash(),
             crate::util::java_collections::java_double_hash_code(self.saturation_threshold),
             self.patience,
-            self.delegate.query_hash(),
+            self.delegate().query_hash(),
         ])
     }
 }

@@ -2453,6 +2453,16 @@ fn borrowed_string(fields_data: &AtomicRefCell<FieldData>) -> Option<AtomicRef<'
     .ok()
 }
 
+/// The `binaryValue` field of a `StringField` or a `KeywordField`: the
+/// `BytesRef` the field holds, or else the bytes of the `String` it holds.
+fn indexed_bytes<'a>(
+    fields_data: &'a AtomicRefCell<FieldData>,
+    binary_value: &'a AtomicRefCell<Option<BytesRef>>,
+) -> Option<AtomicRef<'a, BytesRef>> {
+    borrowed_bytes(fields_data)
+        .or_else(|| AtomicRef::filter_map(binary_value.borrow(), Option::as_ref).ok())
+}
+
 /// The bytes a field's value cell holds, borrowed, or `None` when the value
 /// is not a `BytesRef`.
 fn borrowed_bytes(fields_data: &AtomicRefCell<FieldData>) -> Option<AtomicRef<'_, BytesRef>> {
@@ -2525,6 +2535,8 @@ pub struct StringField {
     /// `StringField` references (`StringField.java:35-50`).
     field_type: Arc<FieldType>,
     fields_data: AtomicRefCell<FieldData>,
+    /// The UTF-8 bytes of a `String` value. A `BytesRef` value is held once, by
+    /// `fields_data`: Java's two fields reference one object.
     binary_value: AtomicRefCell<Option<BytesRef>>,
 }
 
@@ -2578,8 +2590,8 @@ impl StringField {
         Ok(Self {
             name,
             field_type,
-            fields_data: AtomicRefCell::new(FieldData::Bytes(value.clone())),
-            binary_value: AtomicRefCell::new(Some(value)),
+            fields_data: AtomicRefCell::new(FieldData::Bytes(value)),
+            binary_value: AtomicRefCell::new(None),
         })
     }
 
@@ -2627,25 +2639,21 @@ impl IndexableField for StringField {
         _analyzer: Option<&dyn Analyzer>,
         _reuse: &mut Option<Box<dyn TokenStream>>,
     ) -> Result<Box<dyn TokenStream>> {
-        let value = self
-            .binary_value
-            .borrow()
-            .clone()
-            .unwrap_or_else(|| BytesRef::new(Vec::new()));
+        let value = indexed_bytes(&self.fields_data, &self.binary_value)
+            .map_or_else(|| BytesRef::new(Vec::new()), |value| value.clone());
         Ok(Box::new(
             crate::analysis::BinaryTokenStream::new(value).unwrap(),
         ))
     }
 
     fn binary_value(&self) -> Option<BytesRef> {
-        self.binary_value.borrow().clone()
+        indexed_bytes(&self.fields_data, &self.binary_value).map(|value| value.clone())
     }
 
     /// `binaryValue()` returns the field's own `binaryValue` object
     /// (`StringField.java:95-97`): lent here, not copied.
     fn binary_value_ref(&self) -> Option<crate::index::BinaryValueRef<'_>> {
-        AtomicRef::filter_map(self.binary_value.borrow(), Option::as_ref)
-            .ok()
+        indexed_bytes(&self.fields_data, &self.binary_value)
             .map(crate::index::BinaryValueRef::Borrowed)
     }
 
@@ -3333,6 +3341,8 @@ pub struct KeywordField {
     /// `KeywordField` references (`KeywordField.java:52-65`).
     field_type: Arc<FieldType>,
     fields_data: AtomicRefCell<FieldData>,
+    /// The UTF-8 bytes of a `String` value. A `BytesRef` value is held once, by
+    /// `fields_data`: Java's two fields reference one object.
     binary_value: AtomicRefCell<Option<BytesRef>>,
 }
 
@@ -3352,8 +3362,8 @@ impl KeywordField {
         Ok(Self {
             name,
             field_type,
-            fields_data: AtomicRefCell::new(FieldData::Bytes(value.clone())),
-            binary_value: AtomicRefCell::new(Some(value)),
+            fields_data: AtomicRefCell::new(FieldData::Bytes(value)),
+            binary_value: AtomicRefCell::new(None),
         })
     }
 
@@ -3415,12 +3425,9 @@ impl KeywordField {
     ///
     /// `IllegalArgumentException` when the field does not hold bytes.
     pub fn set_bytes_value(&self, value: BytesRef) -> Result<()> {
-        let value = set_bytes_fields_data(&self.fields_data, Some(value))?;
-        // `binaryValue = value; storedValue.setBinaryValue(value)`: the stored
-        // value mirrors `fieldsData` (see `stored_value`), so it already
-        // follows.
-        *self.binary_value.borrow_mut() = Some(value);
-        Ok(())
+        // `binaryValue = value; storedValue.setBinaryValue(value)`: both read
+        // `fieldsData` (see `indexed_bytes` and `stored_value`).
+        set_bytes_fields_data(&self.fields_data, value)
     }
 
     /// Query stub: exact match on a binary value.
@@ -3528,25 +3535,21 @@ impl IndexableField for KeywordField {
         _analyzer: Option<&dyn Analyzer>,
         _reuse: &mut Option<Box<dyn TokenStream>>,
     ) -> Result<Box<dyn TokenStream>> {
-        let value = self
-            .binary_value
-            .borrow()
-            .clone()
-            .unwrap_or_else(|| BytesRef::new(Vec::new()));
+        let value = indexed_bytes(&self.fields_data, &self.binary_value)
+            .map_or_else(|| BytesRef::new(Vec::new()), |value| value.clone());
         Ok(Box::new(
             crate::analysis::BinaryTokenStream::new(value).unwrap(),
         ))
     }
 
     fn binary_value(&self) -> Option<BytesRef> {
-        self.binary_value.borrow().clone()
+        indexed_bytes(&self.fields_data, &self.binary_value).map(|value| value.clone())
     }
 
     /// `binaryValue()` returns the field's own `binaryValue` object
     /// (`KeywordField.java:107-109`): lent here, not copied.
     fn binary_value_ref(&self) -> Option<crate::index::BinaryValueRef<'_>> {
-        AtomicRef::filter_map(self.binary_value.borrow(), Option::as_ref)
-            .ok()
+        indexed_bytes(&self.fields_data, &self.binary_value)
             .map(crate::index::BinaryValueRef::Borrowed)
     }
 
@@ -7737,6 +7740,94 @@ fn check_knn_vector_against_type(
     Ok(())
 }
 
+/// A vector handed to a [`KnnFloatVectorField`] or a [`KnnByteVectorField`].
+///
+/// Java's fields keep the array they are given, without copying it. A `Vec`
+/// (or an array) is moved into the field and an `Arc<[T]>` is shared with the
+/// caller, both without copying the components, so one vector can be added to
+/// many documents; a borrowed slice, which a field cannot keep, is copied.
+#[derive(Debug, Clone)]
+pub enum VectorValue<'a, T> {
+    /// A slice the caller keeps; a field copies it.
+    Borrowed(&'a [T]),
+    /// A vector given away.
+    Owned(Vec<T>),
+    /// A vector shared with the caller.
+    Shared(Arc<[T]>),
+}
+
+impl<T: Copy> VectorValue<'_, T> {
+    /// The value in a form a field can keep.
+    fn into_kept(self) -> VectorValue<'static, T> {
+        match self {
+            Self::Borrowed(value) => VectorValue::Owned(value.to_vec()),
+            Self::Owned(value) => VectorValue::Owned(value),
+            Self::Shared(value) => VectorValue::Shared(value),
+        }
+    }
+}
+
+impl<T: Copy> VectorValue<'static, T> {
+    /// Replaces a kept value, reusing its buffer for a borrowed one.
+    fn replace(&mut self, value: VectorValue<'_, T>) {
+        match (self, value) {
+            (Self::Owned(kept), VectorValue::Borrowed(value)) => {
+                kept.clear();
+                kept.extend_from_slice(value);
+            }
+            (kept, value) => *kept = value.into_kept(),
+        }
+    }
+}
+
+impl<T> std::ops::Deref for VectorValue<'_, T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        match self {
+            Self::Borrowed(value) => value,
+            Self::Owned(value) => value,
+            Self::Shared(value) => value,
+        }
+    }
+}
+
+impl<'a, T> From<&'a [T]> for VectorValue<'a, T> {
+    fn from(value: &'a [T]) -> Self {
+        Self::Borrowed(value)
+    }
+}
+
+impl<'a, T, const N: usize> From<&'a [T; N]> for VectorValue<'a, T> {
+    fn from(value: &'a [T; N]) -> Self {
+        Self::Borrowed(value)
+    }
+}
+
+impl<'a, T> From<&'a Vec<T>> for VectorValue<'a, T> {
+    fn from(value: &'a Vec<T>) -> Self {
+        Self::Borrowed(value)
+    }
+}
+
+impl<T, const N: usize> From<[T; N]> for VectorValue<'_, T> {
+    fn from(value: [T; N]) -> Self {
+        Self::Owned(Vec::from(value))
+    }
+}
+
+impl<T> From<Vec<T>> for VectorValue<'_, T> {
+    fn from(value: Vec<T>) -> Self {
+        Self::Owned(value)
+    }
+}
+
+impl<T> From<Arc<[T]>> for VectorValue<'_, T> {
+    fn from(value: Arc<[T]>) -> Self {
+        Self::Shared(value)
+    }
+}
+
 /// A field that indexes a `f32` vector for nearest-neighbour search.
 ///
 /// Equivalent to `org.apache.lucene.document.KnnFloatVectorField`.
@@ -7749,7 +7840,8 @@ fn check_knn_vector_against_type(
 pub struct KnnFloatVectorField {
     name: FieldName,
     field_type: FieldType,
-    vector: AtomicRefCell<Vec<f32>>,
+    /// The array the caller gave, as Java's `fieldsData`.
+    vector: AtomicRefCell<VectorValue<'static, f32>>,
 }
 
 impl KnnFloatVectorField {
@@ -7760,18 +7852,19 @@ impl KnnFloatVectorField {
     /// Returns [`LuceneErrorKind::IllegalArgument`] for an empty vector, for a zero
     /// vector under [`VectorSimilarityFunction::COSINE`], and for a vector with
     /// a non-finite component.
-    pub fn new(
+    pub fn new<'a>(
         name: impl Into<FieldName>,
-        vector: &[f32],
+        vector: impl Into<VectorValue<'a, f32>>,
         similarity: VectorSimilarityFunction,
     ) -> Result<Self> {
         let name: FieldName = name.into();
-        let field_type = Self::create_type(vector, similarity)?;
-        crate::util::vector_util::check_finite(vector)?;
+        let vector = vector.into();
+        let field_type = Self::create_type(&vector, similarity)?;
+        crate::util::vector_util::check_finite(&vector)?;
         Ok(Self {
             name,
             field_type,
-            vector: AtomicRefCell::new(vector.to_vec()),
+            vector: AtomicRefCell::new(vector.into_kept()),
         })
     }
 
@@ -7781,7 +7874,10 @@ impl KnnFloatVectorField {
     /// # Errors
     ///
     /// As [`KnnFloatVectorField::new`].
-    pub fn with_euclidean(name: impl Into<FieldName>, vector: &[f32]) -> Result<Self> {
+    pub fn with_euclidean<'a>(
+        name: impl Into<FieldName>,
+        vector: impl Into<VectorValue<'a, f32>>,
+    ) -> Result<Self> {
         Self::new(name, vector, VectorSimilarityFunction::EUCLIDEAN)
     }
 
@@ -7855,24 +7951,25 @@ impl KnnFloatVectorField {
     /// type's dimension count, when the vector is zero under
     /// [`VectorSimilarityFunction::COSINE`], and when a component is
     /// non-finite.
-    pub fn with_field_type(
+    pub fn with_field_type<'a>(
         name: impl Into<FieldName>,
-        vector: &[f32],
+        vector: impl Into<VectorValue<'a, f32>>,
         field_type: FieldType,
     ) -> Result<Self> {
         let name: FieldName = name.into();
+        let vector = vector.into();
         check_knn_vector_against_type(
             &name,
             &field_type,
             VectorEncoding::FLOAT32,
             vector.len(),
-            crate::util::vector_util::is_zero_vector_f32(vector),
+            crate::util::vector_util::is_zero_vector_f32(&vector),
         )?;
-        crate::util::vector_util::check_finite(vector)?;
+        crate::util::vector_util::check_finite(&vector)?;
         Ok(Self {
             name,
             field_type,
-            vector: AtomicRefCell::new(vector.to_vec()),
+            vector: AtomicRefCell::new(vector.into_kept()),
         })
     }
 
@@ -7882,7 +7979,7 @@ impl KnnFloatVectorField {
     /// field's own vector, which [`set_vector_value`](Self::set_vector_value)
     /// replaces through any reference to the field.
     pub fn vector_value(&self) -> AtomicRef<'_, [f32]> {
-        AtomicRef::map(self.vector.borrow(), Vec::as_slice)
+        AtomicRef::map(self.vector.borrow(), |vector| &**vector)
     }
 
     /// Replaces this field's vector value.
@@ -7895,7 +7992,8 @@ impl KnnFloatVectorField {
     /// the field's dimension count, when the value is zero under
     /// [`VectorSimilarityFunction::COSINE`], and when a component is
     /// non-finite.
-    pub fn set_vector_value(&self, value: &[f32]) -> Result<()> {
+    pub fn set_vector_value<'a>(&self, value: impl Into<VectorValue<'a, f32>>) -> Result<()> {
+        let value = value.into();
         if value.len() as i32 != self.field_type.vector_dimension() {
             return Err(LuceneError::illegal_argument(format!(
                 "value length {} must match field dimension {}",
@@ -7904,16 +8002,14 @@ impl KnnFloatVectorField {
             )));
         }
         if self.field_type.vector_similarity_function() == VectorSimilarityFunction::COSINE
-            && crate::util::vector_util::is_zero_vector_f32(value)
+            && crate::util::vector_util::is_zero_vector_f32(&value)
         {
             return Err(LuceneError::illegal_argument(
                 "zero vector not allowed with cosine similarity function".to_string(),
             ));
         }
-        crate::util::vector_util::check_finite(value)?;
-        let mut vector = self.vector.borrow_mut();
-        vector.clear();
-        vector.extend_from_slice(value);
+        crate::util::vector_util::check_finite(&value)?;
+        self.vector.borrow_mut().replace(value);
         Ok(())
     }
 }
@@ -7989,7 +8085,8 @@ impl IndexableField for KnnFloatVectorField {
 pub struct KnnByteVectorField {
     name: FieldName,
     field_type: FieldType,
-    vector: AtomicRefCell<Vec<u8>>,
+    /// The array the caller gave, as Java's `fieldsData`.
+    vector: AtomicRefCell<VectorValue<'static, u8>>,
 }
 
 impl KnnByteVectorField {
@@ -7999,17 +8096,18 @@ impl KnnByteVectorField {
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`] for an empty vector and for a
     /// zero vector under [`VectorSimilarityFunction::COSINE`].
-    pub fn new(
+    pub fn new<'a>(
         name: impl Into<FieldName>,
-        vector: &[u8],
+        vector: impl Into<VectorValue<'a, u8>>,
         similarity: VectorSimilarityFunction,
     ) -> Result<Self> {
         let name: FieldName = name.into();
-        let field_type = Self::create_type(vector, similarity)?;
+        let vector = vector.into();
+        let field_type = Self::create_type(&vector, similarity)?;
         Ok(Self {
             name,
             field_type,
-            vector: AtomicRefCell::new(vector.to_vec()),
+            vector: AtomicRefCell::new(vector.into_kept()),
         })
     }
 
@@ -8019,7 +8117,10 @@ impl KnnByteVectorField {
     /// # Errors
     ///
     /// As [`KnnByteVectorField::new`].
-    pub fn with_euclidean(name: impl Into<FieldName>, vector: &[u8]) -> Result<Self> {
+    pub fn with_euclidean<'a>(
+        name: impl Into<FieldName>,
+        vector: impl Into<VectorValue<'a, u8>>,
+    ) -> Result<Self> {
         Self::new(name, vector, VectorSimilarityFunction::EUCLIDEAN)
     }
 
@@ -8088,23 +8189,24 @@ impl KnnByteVectorField {
     /// [`VectorEncoding::BYTE`], when the vector's length does not match the
     /// type's dimension count, and when the vector is zero under
     /// [`VectorSimilarityFunction::COSINE`].
-    pub fn with_field_type(
+    pub fn with_field_type<'a>(
         name: impl Into<FieldName>,
-        vector: &[u8],
+        vector: impl Into<VectorValue<'a, u8>>,
         field_type: FieldType,
     ) -> Result<Self> {
         let name: FieldName = name.into();
+        let vector = vector.into();
         check_knn_vector_against_type(
             &name,
             &field_type,
             VectorEncoding::BYTE,
             vector.len(),
-            crate::util::vector_util::is_zero_vector_bytes(vector),
+            crate::util::vector_util::is_zero_vector_bytes(&vector),
         )?;
         Ok(Self {
             name,
             field_type,
-            vector: AtomicRefCell::new(vector.to_vec()),
+            vector: AtomicRefCell::new(vector.into_kept()),
         })
     }
 
@@ -8114,7 +8216,7 @@ impl KnnByteVectorField {
     /// field's own vector, which [`set_vector_value`](Self::set_vector_value)
     /// replaces through any reference to the field.
     pub fn vector_value(&self) -> AtomicRef<'_, [u8]> {
-        AtomicRef::map(self.vector.borrow(), Vec::as_slice)
+        AtomicRef::map(self.vector.borrow(), |vector| &**vector)
     }
 
     /// Replaces this field's vector value.
@@ -8126,7 +8228,8 @@ impl KnnByteVectorField {
     /// Returns [`LuceneErrorKind::IllegalArgument`] when the length does not match
     /// the field's dimension count and when the value is zero under
     /// [`VectorSimilarityFunction::COSINE`].
-    pub fn set_vector_value(&self, value: &[u8]) -> Result<()> {
+    pub fn set_vector_value<'a>(&self, value: impl Into<VectorValue<'a, u8>>) -> Result<()> {
+        let value = value.into();
         if value.len() as i32 != self.field_type.vector_dimension() {
             return Err(LuceneError::illegal_argument(format!(
                 "value length {} must match field dimension {}",
@@ -8135,15 +8238,13 @@ impl KnnByteVectorField {
             )));
         }
         if self.field_type.vector_similarity_function() == VectorSimilarityFunction::COSINE
-            && crate::util::vector_util::is_zero_vector_bytes(value)
+            && crate::util::vector_util::is_zero_vector_bytes(&value)
         {
             return Err(LuceneError::illegal_argument(
                 "zero vector not allowed with cosine similarity function".to_string(),
             ));
         }
-        let mut vector = self.vector.borrow_mut();
-        vector.clear();
-        vector.extend_from_slice(value);
+        self.vector.borrow_mut().replace(value);
         Ok(())
     }
 }
@@ -8572,10 +8673,7 @@ impl std::fmt::Display for KnnFloatVectorField {
             f,
             &self.field_type,
             &self.name,
-            &crate::index::index_reader::java_object_to_string(
-                "[F",
-                self.vector.borrow().as_slice(),
-            ),
+            &crate::index::index_reader::java_object_to_string("[F", &self.vector.borrow()[..]),
         )
     }
 }
@@ -8588,10 +8686,7 @@ impl std::fmt::Display for KnnByteVectorField {
             f,
             &self.field_type,
             &self.name,
-            &crate::index::index_reader::java_object_to_string(
-                "[B",
-                self.vector.borrow().as_slice(),
-            ),
+            &crate::index::index_reader::java_object_to_string("[B", &self.vector.borrow()[..]),
         )
     }
 }
@@ -8801,10 +8896,7 @@ fn set_string_fields_data<R>(
 
 /// `Field.setBytesValue(BytesRef)` (`Field.java:335-346`) on a field's value
 /// cell, as [`set_string_fields_data`] is for strings.
-fn set_bytes_fields_data(
-    fields_data: &AtomicRefCell<FieldData>,
-    value: Option<BytesRef>,
-) -> Result<BytesRef> {
+fn set_bytes_fields_data(fields_data: &AtomicRefCell<FieldData>, value: BytesRef) -> Result<()> {
     let mut data = fields_data.borrow_mut();
     if !matches!(*data, FieldData::Bytes(_)) {
         return Err(cannot_change_value_type(
@@ -8812,13 +8904,8 @@ fn set_bytes_fields_data(
             "BytesRef",
         ));
     }
-    let Some(value) = value else {
-        return Err(LuceneError::illegal_argument(
-            "value must not be null".to_string(),
-        ));
-    };
-    *data = FieldData::Bytes(value.clone());
-    Ok(value)
+    *data = FieldData::Bytes(value);
+    Ok(())
 }
 
 /// The value setters every subclass of `org.apache.lucene.document.Field`
@@ -9169,11 +9256,9 @@ impl FieldValueSetters for StringField {
     /// `StringField.setBytesValue(BytesRef)`: `super.setBytesValue(value);
     /// binaryValue = value; storedValue.setBinaryValue(value)`.
     fn set_bytes_value(&self, value: BytesRef) -> Result<()> {
-        let value = set_bytes_fields_data(&self.fields_data, Some(value))?;
-        // `storedValue.setBinaryValue(value)`: the stored value mirrors
-        // `fieldsData` (see `mirrored_stored_value`), so it already follows.
-        *self.binary_value.borrow_mut() = Some(value);
-        Ok(())
+        // Both read `fieldsData` (see `indexed_bytes` and
+        // `mirrored_stored_value`).
+        set_bytes_fields_data(&self.fields_data, value)
     }
 }
 

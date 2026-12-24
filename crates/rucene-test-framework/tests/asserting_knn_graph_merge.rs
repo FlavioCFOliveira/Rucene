@@ -388,7 +388,7 @@ fn rucene(case: &str) -> Merged {
             d.add(
                 KnnFloatVectorField::with_euclidean(
                     "f",
-                    &[
+                    [
                         ((doc * 7919) % 1009) as f32 / 7.0,
                         ((doc * 104729) % 1013) as f32 / 11.0,
                     ],

@@ -12,7 +12,7 @@ use crate::search::combined_field_query::FieldAndWeight;
 use crate::search::doc_id_set_iterator::DocIdSetIterator;
 use crate::search::sim_scorer_source::{SharedSimScorer, SharedSimScorerRef};
 use crate::search::similarities::{Explanation, SimScorer};
-use crate::util::{FixedBitSet, SmallFloat};
+use crate::util::SmallFloat;
 
 /// The cache of decoded norms.
 ///
@@ -103,7 +103,6 @@ impl MultiNormsLeafSimScorer {
                     weight_arr: weight_list,
                     acc_buf: Vec::new(),
                     current: 0,
-                    doc_id: -1,
                 })
             }
         } else {
@@ -226,7 +225,6 @@ struct MultiFieldNormValues {
     weight_arr: Vec<f32>,
     acc_buf: Vec<f32>,
     current: i64,
-    doc_id: i32,
 }
 
 impl std::fmt::Debug for MultiFieldNormValues {
@@ -272,8 +270,10 @@ impl DocIdSetIterator for MultiFieldNormValues {
             "org.apache.lucene.search.MultiNormsLeafSimScorer$MultiFieldNormValues",
         )
     }
+
+    /// Always `-1`: Java sets its `docID` field once and never moves it.
     fn doc_id(&self) -> i32 {
-        self.doc_id
+        -1
     }
 
     fn next_doc(&mut self) -> Result<i32> {
@@ -288,21 +288,14 @@ impl DocIdSetIterator for MultiFieldNormValues {
         ))
     }
 
+    /// # Panics
+    ///
+    /// Always, with Java's `UnsupportedOperationException`.
     fn cost(&self) -> i64 {
-        // Java throws `UnsupportedOperationException`; `cost` cannot report an
-        // error, and nothing asks a norms view for its cost.
-        0
-    }
-
-    fn into_bit_set(
-        &mut self,
-        _up_to: i32,
-        _bit_set: &mut FixedBitSet,
-        _offset: i32,
-    ) -> Result<()> {
-        Err(crate::error::LuceneError::unsupported_operation(
-            String::new(),
-        ))
+        crate::store::java_nio_file::throw_unchecked(
+            "java.lang.UnsupportedOperationException",
+            None,
+        )
     }
 }
 
@@ -318,7 +311,6 @@ impl DocValuesIterator for MultiFieldNormValues {
             }
         }
         self.current = encode_norm(norm_value);
-        self.doc_id = target;
         Ok(found)
     }
 }

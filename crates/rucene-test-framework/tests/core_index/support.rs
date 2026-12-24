@@ -169,7 +169,7 @@ pub fn add_mutated_docs(riw: &rucene_test_framework::index::RandomIndexWriter) -
     doc.add(point_number);
     let dv_number = NumericDocValuesField::new("long", 0);
     doc.add(dv_number);
-    let vector = KnnFloatVectorField::with_euclidean("vector", &[0f32; 16])?;
+    let vector = KnnFloatVectorField::with_euclidean("vector", [0f32; 16])?;
     doc.add(vector);
 
     for i in 0..100 {
@@ -188,7 +188,7 @@ pub fn add_mutated_docs(riw: &rucene_test_framework::index::RandomIndexWriter) -
         // `Arrays.fill(vector.vectorValue(), i % 4)`: the array the field
         // holds, changed through the field.
         field_mut_as::<KnnFloatVectorField>(&mut doc, "vector")
-            .set_vector_value(&[(i % 4) as f32; 16])?;
+            .set_vector_value([(i % 4) as f32; 16])?;
         riw.add_document(&doc)?;
     }
     Ok(())
