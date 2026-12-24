@@ -477,8 +477,11 @@ impl TermOrdValComparator {
         if dense || self.top_value.is_some() {
             true
         } else if self.reverse == self.sort_missing_last {
-            // Missing values are always competitive, so we can never skip.
-            false
+            // Missing values sort first, so they are competitive until the
+            // queue is full of them. Without a tie breaker they stop being
+            // competitive at that point, which makes skipping worth enabling;
+            // `update_competitive_iterator` decides when it starts.
+            self.single_sort
         } else {
             true
         }
@@ -509,6 +512,13 @@ impl TermOrdValComparator {
                         leaf.top_ord + 1
                     }
                 } else if self.sort_missing_last || leaf.dense {
+                    0
+                } else if self.bottom_value.is_none() && self.single_sort {
+                    // The worst entry of the queue is itself a missing value
+                    // and nothing breaks ties, so another missing value cannot
+                    // enter the queue. The test is on the bottom value and not
+                    // on `bottom_ord == missing_ord`, which also holds for a
+                    // real value that sorts before ordinal 0 of this segment.
                     0
                 } else {
                     // Missing values are still competitive.
@@ -937,6 +947,14 @@ impl SlotComparator for TermOrdValComparator {
 
     fn disable_skipping(&mut self) {
         self.can_skip_documents = false;
+    }
+
+    /// Equivalent to `TermOrdValLeafComparator.disableSkipping()`: drops the
+    /// competitive iterator, so that this segment is scanned without skipping.
+    /// The collector terminates early on its own, because the search sort is a
+    /// prefix of this segment's index sort.
+    fn disable_leaf_skipping(&mut self, leaf: &mut TermOrdValLeafState) {
+        leaf.competitive_state = None;
     }
 
     fn set_bottom(&mut self, leaf: &mut TermOrdValLeafState, bottom: i32) -> Result<()> {

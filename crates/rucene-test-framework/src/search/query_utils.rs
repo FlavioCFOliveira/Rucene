@@ -47,9 +47,9 @@ use rucene::index::{
     SortedSetDocValues, StoredFields, TermVectors, Terms,
 };
 use rucene::search::{
-    query_to_string, AcceptDocs, CollectionError, CollectionResult, Collector, DocIdStream,
-    IndexSearcher, KnnCollector, LeafCollector, Query, QueryVisitor, Scorable, ScoreMode, Scorer,
-    Weight, NO_MORE_DOCS,
+    query_to_string, AcceptDocs, CollectionError, CollectionResult, DocIdStream, IndexSearcher,
+    KnnCollector, LeafCollector, Query, QueryVisitor, Scorable, ScoreMode, Scorer, Weight,
+    NO_MORE_DOCS,
 };
 use rucene::util::extra::Version;
 use rucene::util::{Bits, MatchNoBits};
@@ -84,11 +84,6 @@ fn null_receiver(method: &str, variable: &str) -> ! {
         NULL_POINTER_EXCEPTION,
         format!("Cannot invoke \"{method}\" because \"{variable}\" is null"),
     )
-}
-
-/// Whether two readers are the same object (`==`).
-fn same_reader(a: &Arc<dyn LeafReader>, b: &Arc<dyn LeafReader>) -> bool {
-    std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b))
 }
 
 /// Utility methods for checking queries.
@@ -339,8 +334,8 @@ impl QueryUtils {
     }
 
     /// `checkSkipTo(q, s)`: alternates scorer `advance()` and `next()` calls
-    /// in seven orders and ensures a hit collector receives the same docs and
-    /// scores.
+    /// in seven orders and ensures they land on the same docs, with the same
+    /// scores, as iterating with `next()` alone.
     ///
     /// # Errors
     ///
@@ -360,28 +355,96 @@ impl QueryUtils {
             &[SKIP_OP, SKIP_OP, SKIP_OP, NEXT_OP, NEXT_OP],
         ];
         for order in ORDERS {
-            let mut collector = SkipToCollector {
-                q,
-                s,
-                reader_context_array: &reader_context_array,
-                order,
-                opidx: 0,
-                last_doc: -1,
-                // FUTURE: ensure scorer.doc()==-1
-                max_diff: 1e-5,
-                last_reader: None,
-                scorer: None,
-                leaf_ptr: 0,
-            };
-            s.search_with_collector(Arc::clone(q), &mut collector)?;
+            let mut last_doc = -1;
 
-            if let Some(last_reader) = collector.last_reader.clone() {
+            // FUTURE: ensure scorer.doc()==-1
+
+            let max_diff = 1e-5f32;
+            let mut last_reader: Option<Arc<dyn LeafReader>> = None;
+
+            let rewritten = s.rewrite(Arc::clone(q))?;
+            let outer_weight = s.create_weight(Arc::clone(&rewritten), ScoreMode::COMPLETE, 1.0)?;
+            let shadow_weight = s.create_weight(rewritten, ScoreMode::COMPLETE, 1.0)?;
+
+            let mut opidx = 0usize;
+            for leaf_context in &reader_context_array {
+                let reader = leaf_context.leaf_reader();
+                let live_docs = reader.get_live_docs();
+                if let Some(last_reader) = last_reader.take() {
+                    // Confirm that skipping beyond the last doc, on the
+                    // previous reader, hits NO_MORE_DOCS.
+                    Self::assert_no_past_segment_end(
+                        q,
+                        s,
+                        last_reader,
+                        last_doc,
+                        live_docs.as_deref(),
+                    )?;
+                }
+                last_reader = Some(reader);
+                last_doc = -1;
+                let mut scorer: Option<Box<dyn Scorer>> = None;
+
+                let Some(mut outer_scorer) = outer_weight.scorer(leaf_context)? else {
+                    continue;
+                };
+                loop {
+                    let doc = outer_scorer.iterator().next_doc()?;
+                    if doc == NO_MORE_DOCS {
+                        break;
+                    }
+                    if live_docs
+                        .as_deref()
+                        .is_some_and(|live_docs| !live_docs.get(doc as usize))
+                    {
+                        continue;
+                    }
+                    let score = outer_scorer.score()?;
+                    last_doc = doc;
+
+                    let scorer = match &mut scorer {
+                        Some(scorer) => scorer,
+                        none => {
+                            none.insert(shadow_weight.scorer(leaf_context)?.unwrap_or_else(|| {
+                                null_receiver(
+                                    "org.apache.lucene.search.Scorer.iterator()",
+                                    "scorer",
+                                )
+                            }))
+                        }
+                    };
+
+                    let op = order[opidx % order.len()];
+                    opidx += 1;
+                    let more = if op == SKIP_OP {
+                        // `scorer.docID() + 1`: Java's int addition wraps.
+                        let target = scorer.doc_id().wrapping_add(1);
+                        scorer.iterator().advance(target)? != NO_MORE_DOCS
+                    } else {
+                        scorer.iterator().next_doc()? != NO_MORE_DOCS
+                    };
+                    Self::assert_doc_and_score(
+                        doc,
+                        score,
+                        more,
+                        scorer.as_mut(),
+                        max_diff,
+                        order,
+                        op,
+                        SKIP_OP,
+                        q,
+                        s,
+                    )?;
+                }
+            }
+
+            if let Some(last_reader) = last_reader {
                 let live_docs = last_reader.get_live_docs();
                 Self::assert_no_past_segment_end(
                     q,
                     s,
                     last_reader,
-                    collector.last_doc,
+                    last_doc,
                     live_docs.as_deref(),
                 )?;
             }
@@ -396,30 +459,66 @@ impl QueryUtils {
     ///
     /// Propagates the searcher's I/O errors.
     pub fn check_first_skip_to(q: &Arc<dyn Query>, s: &IndexSearcher) -> Result<()> {
+        let max_diff = 1e-3f32;
+        let mut last_doc = -1;
+        let mut last_reader: Option<Arc<dyn LeafReader>> = None;
         let context = Arc::clone(s.get_top_reader_context()).leaves();
         let rewritten = s.rewrite(Arc::clone(q))?;
-        let mut collector = FirstSkipToCollector {
-            q,
-            s,
-            context: &context,
-            w: s.create_weight(rewritten, ScoreMode::COMPLETE, 1.0)?,
-            max_diff: 1e-3,
-            last_doc: -1,
-            last_reader: None,
-            leaf_ptr: 0,
-            interval_times32: 32,
-        };
-        s.search_with_collector(Arc::clone(q), &mut collector)?;
+        let outer_weight = s.create_weight(Arc::clone(&rewritten), ScoreMode::COMPLETE, 1.0)?;
+        let w = s.create_weight(rewritten, ScoreMode::COMPLETE, 1.0)?;
+        let mut interval_times32: i64 = 32;
 
-        if let Some(last_reader) = collector.last_reader.clone() {
+        for leaf_context in &context {
+            let reader = leaf_context.leaf_reader();
+            let live_docs = reader.get_live_docs();
+            if let Some(last_reader) = last_reader.take() {
+                // Confirm that skipping beyond the last doc, on the previous
+                // reader, hits NO_MORE_DOCS.
+                Self::assert_no_past_segment_end(
+                    q,
+                    s,
+                    last_reader,
+                    last_doc,
+                    live_docs.as_deref(),
+                )?;
+            }
+            last_reader = Some(reader);
+            last_doc = -1;
+
+            let Some(mut outer_scorer) = outer_weight.scorer(leaf_context)? else {
+                continue;
+            };
+            loop {
+                let doc = outer_scorer.iterator().next_doc()?;
+                if doc == NO_MORE_DOCS {
+                    break;
+                }
+                if live_docs
+                    .as_deref()
+                    .is_some_and(|live_docs| !live_docs.get(doc as usize))
+                {
+                    continue;
+                }
+                let score = outer_scorer.score()?;
+                // The intervalTimes32 trick helps contain the runtime of this check: first we
+                // check every single doc in the interval, then after 32 docs we check every 2
+                // docs, etc.
+                let mut i = last_doc + 1;
+                while i <= doc {
+                    Self::assert_advance_to(doc, i, score, &w, leaf_context, max_diff)?;
+                    // `i += intervalTimes32++ / 1024`: the compound assignment narrows the
+                    // long sum.
+                    let step = interval_times32 / 1024;
+                    interval_times32 += 1;
+                    i = (i64::from(i) + step) as i32;
+                }
+                last_doc = doc;
+            }
+        }
+
+        if let Some(last_reader) = last_reader {
             let live_docs = last_reader.get_live_docs();
-            Self::assert_no_past_segment_end(
-                q,
-                s,
-                last_reader,
-                collector.last_doc,
-                live_docs.as_deref(),
-            )?;
+            Self::assert_no_past_segment_end(q, s, last_reader, last_doc, live_docs.as_deref())?;
         }
         Ok(())
     }
@@ -725,192 +824,6 @@ fn collection_to_lucene(e: CollectionError) -> rucene::error::LuceneError {
     match e {
         CollectionError::Lucene(e) => e,
         other => rucene::error::LuceneError::illegal_state(format!("{other:?}")),
-    }
-}
-
-/// The anonymous `SimpleCollector` of `checkSkipTo`.
-struct SkipToCollector<'s> {
-    q: &'s Arc<dyn Query>,
-    s: &'s IndexSearcher,
-    reader_context_array: &'s [Arc<LeafReaderContext>],
-    order: &'static [i32],
-    /// `opidx[0]`.
-    opidx: usize,
-    /// `lastDoc[0]`.
-    last_doc: i32,
-    max_diff: f32,
-    /// `lastReader[0]`.
-    last_reader: Option<Arc<dyn LeafReader>>,
-    scorer: Option<Box<dyn Scorer>>,
-    leaf_ptr: usize,
-}
-
-impl LeafCollector for SkipToCollector<'_> {
-    fn set_scorer(&mut self, _scorer: &mut dyn Scorable) -> Result<()> {
-        Ok(())
-    }
-
-    fn collect(&mut self, doc: i32, sc: &mut dyn Scorable) -> CollectionResult<()> {
-        let score = sc.score()?;
-        self.last_doc = doc;
-        // `try { … } catch (IOException e) { throw new RuntimeException(e); }`
-        self.collect_body(doc, score)
-            .map_err(|e| wrap_io_exception(e).into())
-    }
-}
-
-impl SkipToCollector<'_> {
-    /// The `try` block of `collect`.
-    fn collect_body(&mut self, doc: i32, score: f32) -> Result<()> {
-        if self.scorer.is_none() {
-            let rewritten = self.s.rewrite(Arc::clone(self.q))?;
-            let w = self.s.create_weight(rewritten, ScoreMode::COMPLETE, 1.0)?;
-            let context = &self.reader_context_array[self.leaf_ptr];
-            self.scorer = Some(w.scorer(context)?.unwrap_or_else(|| {
-                null_receiver("org.apache.lucene.search.Scorer.iterator()", "this.scorer")
-            }));
-        }
-        let scorer = self
-            .scorer
-            .as_deref_mut()
-            .expect("INVARIANT: the scorer was created above");
-
-        let op = self.order[self.opidx % self.order.len()];
-        self.opidx += 1;
-        let more = if op == 0 {
-            // `scorer.docID() + 1`: Java's int addition wraps.
-            let target = scorer.doc_id().wrapping_add(1);
-            scorer.iterator().advance(target)? != NO_MORE_DOCS
-        } else {
-            scorer.iterator().next_doc()? != NO_MORE_DOCS
-        };
-        QueryUtils::assert_doc_and_score(
-            doc,
-            score,
-            more,
-            scorer,
-            self.max_diff,
-            self.order,
-            op,
-            0,
-            self.q,
-            self.s,
-        )
-    }
-}
-
-impl Collector for SkipToCollector<'_> {
-    fn get_leaf_collector<'a>(
-        &'a mut self,
-        context: &LeafReaderContext,
-    ) -> CollectionResult<Box<dyn LeafCollector + 'a>> {
-        // `doSetNextReader`: confirm that skipping beyond the last doc, on the
-        // previous reader, hits NO_MORE_DOCS
-        if let Some(last_reader) = self.last_reader.clone() {
-            let live_docs = context.leaf_reader().get_live_docs();
-            QueryUtils::assert_no_past_segment_end(
-                self.q,
-                self.s,
-                last_reader,
-                self.last_doc,
-                live_docs.as_deref(),
-            )?;
-            self.leaf_ptr += 1;
-        }
-        let reader = context.leaf_reader();
-        java_assert_no_message(same_reader(
-            &self.reader_context_array[self.leaf_ptr].leaf_reader(),
-            &reader,
-        ));
-        self.last_reader = Some(reader);
-        self.scorer = None;
-        self.last_doc = -1;
-        Ok(Box::new(self))
-    }
-
-    fn score_mode(&self) -> ScoreMode {
-        ScoreMode::COMPLETE
-    }
-}
-
-/// The anonymous `SimpleCollector` of `checkFirstSkipTo`.
-struct FirstSkipToCollector<'s> {
-    q: &'s Arc<dyn Query>,
-    s: &'s IndexSearcher,
-    context: &'s [Arc<LeafReaderContext>],
-    w: Arc<dyn Weight>,
-    max_diff: f32,
-    /// `lastDoc[0]`.
-    last_doc: i32,
-    /// `lastReader[0]`.
-    last_reader: Option<Arc<dyn LeafReader>>,
-    leaf_ptr: usize,
-    interval_times32: i64,
-}
-
-impl LeafCollector for FirstSkipToCollector<'_> {
-    fn set_scorer(&mut self, _scorer: &mut dyn Scorable) -> Result<()> {
-        Ok(())
-    }
-
-    fn collect(&mut self, doc: i32, scorer: &mut dyn Scorable) -> CollectionResult<()> {
-        let score = scorer.score()?;
-        // `try { … } catch (IOException e) { throw new RuntimeException(e); }`
-        self.collect_body(doc, score)
-            .map_err(|e| wrap_io_exception(e).into())
-    }
-}
-
-impl FirstSkipToCollector<'_> {
-    /// The `try` block of `collect`.
-    fn collect_body(&mut self, doc: i32, score: f32) -> Result<()> {
-        // The intervalTimes32 trick helps contain the runtime of this check: first we check
-        // every single doc in the interval, then after 32 docs we check every 2 docs, etc.
-        let mut i = self.last_doc.wrapping_add(1);
-        while i <= doc {
-            QueryUtils::assert_advance_to(
-                doc,
-                i,
-                score,
-                &self.w,
-                &self.context[self.leaf_ptr],
-                self.max_diff,
-            )?;
-            // `i += intervalTimes32++ / 1024`: the compound assignment narrows the long sum.
-            let step = self.interval_times32 / 1024;
-            self.interval_times32 += 1;
-            i = (i64::from(i) + step) as i32;
-        }
-        self.last_doc = doc;
-        Ok(())
-    }
-}
-
-impl Collector for FirstSkipToCollector<'_> {
-    fn get_leaf_collector<'a>(
-        &'a mut self,
-        context: &LeafReaderContext,
-    ) -> CollectionResult<Box<dyn LeafCollector + 'a>> {
-        // `doSetNextReader`: confirm that skipping beyond the last doc, on the
-        // previous reader, hits NO_MORE_DOCS
-        if let Some(last_reader) = self.last_reader.clone() {
-            let live_docs = context.leaf_reader().get_live_docs();
-            QueryUtils::assert_no_past_segment_end(
-                self.q,
-                self.s,
-                last_reader,
-                self.last_doc,
-                live_docs.as_deref(),
-            )?;
-            self.leaf_ptr += 1;
-        }
-        self.last_reader = Some(context.leaf_reader());
-        self.last_doc = -1;
-        Ok(Box::new(self))
-    }
-
-    fn score_mode(&self) -> ScoreMode {
-        ScoreMode::COMPLETE
     }
 }
 

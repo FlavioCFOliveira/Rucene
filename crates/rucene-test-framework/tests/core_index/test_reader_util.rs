@@ -12,7 +12,6 @@ use rucene::index::index_writer_config::IndexWriterConfig;
 use rucene::index::merge_policy::NoMergePolicy;
 use rucene::index::multi_reader::reader_util;
 use rucene::index::IndexReader;
-use rucene::search::score_doc::ScoreDoc;
 use rucene::util::IOUtils;
 use rucene_test_framework::util::LuceneTestCase;
 
@@ -80,11 +79,6 @@ fn with_index(
     result.and(closed)
 }
 
-/// `new ScoreDoc(doc, 1f)` for each of `docs`.
-fn hits(docs: &[i32]) -> Vec<ScoreDoc> {
-    docs.iter().map(|&d| ScoreDoc::new(d, 1.0)).collect()
-}
-
 /// Port of `TestReaderUtil.testPartitionByLeafEmptyDocIds`.
 fn test_partition_by_leaf_empty_doc_ids() -> Result<()> {
     with_index(
@@ -96,7 +90,7 @@ fn test_partition_by_leaf_empty_doc_ids() -> Result<()> {
         },
         |reader| {
             let leaves = Arc::clone(reader).leaves()?;
-            let result = reader_util::partition_by_leaf(&[], &leaves);
+            let result = reader_util::partition_by_leaf(&[], &leaves).doc_ids_by_leaf;
             assert_equals(&leaves.len(), &result.len());
             for leaf in &result {
                 assert_equals(&0, &leaf.len());
@@ -120,8 +114,8 @@ fn test_partition_by_leaf_single_segment() -> Result<()> {
             let leaves = Arc::clone(reader).leaves()?;
             assert_equals(&1, &leaves.len());
 
-            let hits = hits(&[0, 3, 5, 9]);
-            let result = reader_util::partition_by_leaf(&hits, &leaves);
+            let hits = &[0, 3, 5, 9];
+            let result = reader_util::partition_by_leaf(hits, &leaves).doc_ids_by_leaf;
 
             assert_equals(&1, &result.len());
             assert_array_equals(&[0, 3, 5, 9], &result[0]);
@@ -152,8 +146,8 @@ fn test_partition_by_leaf_multiple_segments() -> Result<()> {
             assert_equals(&2, &leaves.len());
 
             // Hits in both segments
-            let hits = hits(&[2, 9, 10, 18]);
-            let result = reader_util::partition_by_leaf(&hits, &leaves);
+            let hits = &[2, 9, 10, 18];
+            let result = reader_util::partition_by_leaf(hits, &leaves).doc_ids_by_leaf;
 
             assert_equals(&2, &result.len());
             // First segment: docs 0-9
@@ -184,8 +178,8 @@ fn test_partition_by_leaf_skips_segments_with_no_hits() -> Result<()> {
             assert_equals(&3, &leaves.len());
 
             // Hits only in first and third segment (skip middle)
-            let hits = hits(&[3, 25]);
-            let result = reader_util::partition_by_leaf(&hits, &leaves);
+            let hits = &[3, 25];
+            let result = reader_util::partition_by_leaf(hits, &leaves).doc_ids_by_leaf;
 
             assert_equals(&3, &result.len());
             assert_array_equals(&[3], &result[0]);
@@ -229,9 +223,8 @@ fn test_partition_by_leaf_randomized() -> Result<()> {
                     hit_set.add(random().next_int_bound(total_docs));
                 }
                 let doc_ids: Vec<i32> = hit_set.iter().copied().collect();
-                let hits = hits(&doc_ids);
 
-                let result = reader_util::partition_by_leaf(&hits, &leaves);
+                let result = reader_util::partition_by_leaf(&doc_ids, &leaves).doc_ids_by_leaf;
 
                 // Verify: result length matches leaves
                 assert_equals(&(num_segments as usize), &result.len());

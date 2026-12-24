@@ -19,6 +19,7 @@ use crate::store::{
     BufferedChecksumIndexInput, Directory, IOContext, IndexInput, IndexOutput, Lock,
     RateLimitedIndexOutput,
 };
+use crate::util::concurrent::NamedThreadFactory;
 use crate::util::{wait_interruptibly, InfoStream, SameThreadExecutorService};
 
 /// Where a scheduler gets its merges and how it runs them.
@@ -2303,8 +2304,9 @@ impl MergeScheduler for ConcurrentMergeScheduler {
 ///
 /// Equivalent to the `java.util.concurrent.ThreadPoolExecutor` that
 /// `ConcurrentMergeScheduler.CachedExecutor` constructs
-/// (`ConcurrentMergeScheduler.java:960-963`):
-/// `new ThreadPoolExecutor(0, 1024, 1L, TimeUnit.MINUTES, new SynchronousQueue<>())`
+/// (`ConcurrentMergeScheduler.java:960-968`):
+/// `new ThreadPoolExecutor(0, 1024, 1L, TimeUnit.MINUTES, new SynchronousQueue<>(),
+/// new NamedThreadFactory("CachedExecutor"))`
 /// with the default `AbortPolicy`. With no core threads and a
 /// `SynchronousQueue`, `execute` hands the command to a thread waiting for
 /// work (the most recent one, as the non-fair queue does), otherwise starts a
@@ -2323,6 +2325,8 @@ struct CachedThreadPool {
     state: Arc<Mutex<PoolState>>,
     maximum_pool_size: usize,
     keep_alive: Duration,
+    /// Names the threads the pool starts, Java's `threadFactory`.
+    thread_factory: NamedThreadFactory,
 }
 
 /// The pool's bookkeeping, guarded as Java's `mainLock` and `ctl` guard it.
@@ -2347,8 +2351,12 @@ struct PoolState {
 
 impl CachedThreadPool {
     /// Equivalent to `new ThreadPoolExecutor(0, maximumPoolSize, keepAlive,
-    /// …, new SynchronousQueue<>())`.
-    fn new(maximum_pool_size: usize, keep_alive: Duration) -> Self {
+    /// …, new SynchronousQueue<>(), threadFactory)`.
+    fn new(
+        maximum_pool_size: usize,
+        keep_alive: Duration,
+        thread_factory: NamedThreadFactory,
+    ) -> Self {
         Self {
             state: Arc::new(Mutex::new(PoolState {
                 idle: Vec::new(),
@@ -2362,6 +2370,7 @@ impl CachedThreadPool {
             })),
             maximum_pool_size,
             keep_alive,
+            thread_factory,
         }
     }
 
@@ -2408,6 +2417,9 @@ impl CachedThreadPool {
         #[cfg(test)]
         let fail_spawn = std::mem::take(&mut state.fail_spawn);
         drop(state);
+        // Java's factory names the thread before it is started, so a start
+        // that fails still consumes a number.
+        let name = self.thread_factory.next_thread_name();
         // The first command rides in a slot so that a thread that cannot be
         // started hands it back, as Java's caller still holds it.
         let first = Arc::new(Mutex::new(Some(command)));
@@ -2429,10 +2441,12 @@ impl CachedThreadPool {
             Err(std::io::Error::other("injected thread start failure"))
         } else {
             std::thread::Builder::new()
+                .name(name)
                 .spawn(crate::util::concurrent::with_thread_start_context(worker))
         };
         #[cfg(not(test))]
         let started = std::thread::Builder::new()
+            .name(name)
             .spawn(crate::util::concurrent::with_thread_start_context(worker));
         if let Err(error) = started {
             // `addWorkerFailed`, then `reject(command)`.
@@ -2586,11 +2600,16 @@ struct CachedExecutor {
 }
 
 impl CachedExecutor {
-    /// Equivalent to `CachedExecutor()` (`ConcurrentMergeScheduler.java:960-963`).
+    /// Equivalent to `CachedExecutor()` (`ConcurrentMergeScheduler.java:960-968`):
+    /// the pool's threads are named `CachedExecutor-<pool>-thread-<n>`.
     fn new(scheduler: std::sync::Weak<CmsShared>) -> Self {
         Self {
             active_count: Arc::new(std::sync::atomic::AtomicI32::new(0)),
-            executor: CachedThreadPool::new(1024, Duration::from_secs(60)),
+            executor: CachedThreadPool::new(
+                1024,
+                Duration::from_secs(60),
+                NamedThreadFactory::new("CachedExecutor"),
+            ),
             scheduler,
         }
     }
@@ -3945,7 +3964,11 @@ mod intra_merge_executor_tests {
     /// rejects.
     #[test]
     fn the_cached_pool_reuses_expires_caps_and_rejects_as_java_does() {
-        let pool = CachedThreadPool::new(1, Duration::from_millis(300));
+        let pool = CachedThreadPool::new(
+            1,
+            Duration::from_millis(300),
+            NamedThreadFactory::new("test"),
+        );
         let (tx, rx) = mpsc::channel();
         let first = tx.clone();
         pool.execute(Box::new(move || {
@@ -4024,7 +4047,7 @@ mod intra_merge_executor_tests {
     #[test]
     fn shutdown_ends_an_idle_thread_before_its_keep_alive() {
         let keep_alive = Duration::from_secs(60);
-        let pool = CachedThreadPool::new(4, keep_alive);
+        let pool = CachedThreadPool::new(4, keep_alive, NamedThreadFactory::new("test"));
         pool.execute(Box::new(|| {})).unwrap();
         let started = std::time::Instant::now();
         while pool
@@ -4054,7 +4077,8 @@ mod intra_merge_executor_tests {
     /// (`ThreadPoolExecutor.addWorker`, `reject`).
     #[test]
     fn a_thread_that_cannot_start_rejects_and_returns_the_command() {
-        let pool = CachedThreadPool::new(4, Duration::from_secs(60));
+        let pool =
+            CachedThreadPool::new(4, Duration::from_secs(60), NamedThreadFactory::new("test"));
         pool.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4077,7 +4101,11 @@ mod intra_merge_executor_tests {
     /// `compareAndDecrementWorkerCount`), before it returns.
     #[test]
     fn an_expiring_thread_leaves_the_count_when_it_decides_to_exit() {
-        let pool = CachedThreadPool::new(4, Duration::from_millis(50));
+        let pool = CachedThreadPool::new(
+            4,
+            Duration::from_millis(50),
+            NamedThreadFactory::new("test"),
+        );
         let pause = Arc::new(std::sync::Barrier::new(2));
         pool.state
             .lock()

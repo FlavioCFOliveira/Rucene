@@ -294,6 +294,10 @@ impl BulkScorer for BlockMaxConjunctionBulkScorer {
         min: i32,
         max: i32,
     ) -> CollectionResult<i32> {
+        // No document of the segment is at or beyond `max_doc`: without this
+        // bound, a caller passing NO_MORE_DOCS makes the scorer step through
+        // windows that cannot match.
+        let max = max.min(self.max_doc);
         collector.set_scorer(&mut self.scorable)?;
 
         let mut window_min = self.scorers[0].doc_id().max(min);

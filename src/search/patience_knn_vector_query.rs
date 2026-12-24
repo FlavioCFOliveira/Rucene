@@ -340,13 +340,17 @@ impl KnnCollectorManager for PatienceCollectorManager {
         visit_limit: i32,
         search_strategy: Option<&KnnSearchStrategy>,
         ctx: &LeafReaderContext,
-    ) -> Result<Box<dyn KnnCollector>> {
-        Ok(Box::new(HnswQueueSaturationCollector::new(
+    ) -> Result<Option<Box<dyn KnnCollector>>> {
+        let collector =
             self.knn_collector_manager
-                .new_collector(visit_limit, search_strategy, ctx)?,
-            self.saturation_threshold,
-            self.patience,
-        )))
+                .new_collector(visit_limit, search_strategy, ctx)?;
+        Ok(collector.map(|collector| {
+            Box::new(HnswQueueSaturationCollector::new(
+                collector,
+                self.saturation_threshold,
+                self.patience,
+            )) as Box<dyn KnnCollector>
+        }))
     }
 
     fn new_optimistic_collector(

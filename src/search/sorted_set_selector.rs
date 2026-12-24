@@ -6,7 +6,7 @@
 use crate::error::{LuceneError, Result};
 use crate::index::{DocValues, DocValuesIterator, SortedDocValues, SortedSetDocValues};
 use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
-use crate::util::{BytesRef, FixedBitSet};
+use crate::util::BytesRef;
 
 /// The type of selection to perform.
 ///
@@ -196,9 +196,9 @@ impl DocIdSetIterator for SelectedValue {
         self.inner.cost()
     }
 
-    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
-        self.inner.into_bit_set(up_to, bit_set, offset)
-    }
+    // `into_bit_set` is deliberately not delegated: the default loop over
+    // `next_doc` keeps the position and the selected ordinal together
+    // (GITHUB#17107).
 
     fn doc_id_run_end(&mut self) -> Result<i32> {
         self.inner.doc_id_run_end()

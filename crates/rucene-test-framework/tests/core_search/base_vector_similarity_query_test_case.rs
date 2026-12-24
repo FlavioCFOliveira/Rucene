@@ -17,7 +17,7 @@ use rucene::codecs::lucene99::hnsw_vectors_format::{
     Lucene99HnswVectorsFormat, DEFAULT_BEAM_WIDTH, DEFAULT_MAX_CONN, DEFAULT_NUM_MERGE_WORKER,
 };
 use rucene::document::{Document, IntField, Store};
-use rucene::error::Result;
+use rucene::error::{LuceneError, Result};
 use rucene::index::directory_reader::{self, DirectoryReader};
 use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
@@ -455,6 +455,7 @@ fn test_search_strategy_reaches_collector<C: VectorSimilarityCase>(
         Some(query.similarity_base().get_search_strategy()),
         &leaves[0],
     )?;
+    let collector = collector.ok_or_else(LuceneError::null_pointer)?;
 
     // **Divergence from Lucene 10.5.0.** Java: `assertSame(strategy,
     // collector.getSearchStrategy())`. Rucene: the strategy is a value the

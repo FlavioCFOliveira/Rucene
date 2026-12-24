@@ -465,6 +465,12 @@ pub trait SlotComparator: Debug + Send + Sync + 'static {
     fn set_hits_threshold_reached(&mut self, _leaf: &mut Self::Leaf) -> Result<()> {
         Ok(())
     }
+
+    /// Equivalent to `LeafFieldComparator.disableSkipping()`, a no-op by
+    /// default: turns skipping off for the segment of `leaf` only, where
+    /// [`disable_skipping`](Self::disable_skipping) turns it off for every
+    /// leaf created afterwards.
+    fn disable_leaf_skipping(&mut self, _leaf: &mut Self::Leaf) {}
 }
 
 /// Borrows a comparator's shared state for one call. A panic during the
@@ -648,6 +654,10 @@ impl<C: SlotComparator> LeafFieldComparator for SharedLeafComparator<C> {
 
     fn set_hits_threshold_reached(&mut self) -> Result<()> {
         lock_slots(&self.shared).set_hits_threshold_reached(&mut self.leaf)
+    }
+
+    fn disable_skipping(&mut self) {
+        lock_slots(&self.shared).disable_leaf_skipping(&mut self.leaf);
     }
 }
 

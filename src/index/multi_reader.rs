@@ -133,7 +133,6 @@ impl ReaderSlice {
 /// functions rather than a class, following Rust idiom.
 pub mod reader_util {
     use super::{LeafReaderContext, ReaderSlice};
-    use crate::search::ScoreDoc;
     use std::sync::Arc;
 
     /// Returns the index of the sub-reader that owns the global document ID
@@ -228,13 +227,12 @@ pub mod reader_util {
     }
 
     /// Java's `Arrays.binarySearch(int[] a, int fromIndex, int toIndex, int key)`,
-    /// transcribed so that [`partition_by_leaf`] splits a run of equal doc IDs
-    /// exactly where Lucene splits it.
+    /// transcribed so that a run of equal elements answers the member Java
+    /// answers.
     ///
     /// Returns `Ok(index)` of *a* matching element, or `Err(insertion_point)`
     /// when there is none. Rust's own `slice::binary_search` may pick a
-    /// different member of a run of equal elements, which would move a
-    /// duplicated doc ID from one leaf to the next.
+    /// different member of a run of equal elements.
     pub(crate) fn binary_search_range(
         a: &[i32],
         from_index: usize,
@@ -257,52 +255,78 @@ pub mod reader_util {
         Err(low as usize)
     }
 
-    /// Partitions the global document IDs of `hits` by leaf: entry `i` of the
-    /// result holds, in ascending order, the global doc IDs of `hits` that
-    /// belong to `leaves[i]`, and is empty when none do.
+    /// The global document IDs of a list of hits, split by leaf, with the
+    /// position each had in the list.
     ///
-    /// `hits` is typically a `TopDocs`' score-doc array. The doc IDs are
-    /// extracted, sorted, and then split at each leaf's end
-    /// (`doc_base + max_doc`).
+    /// Equivalent to the record `ReaderUtil.PartitionedHits`. Entry `i` of one
+    /// field corresponds to entry `i` of the other, for every leaf.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct PartitionedHits {
+        /// For each leaf, the global doc IDs that fall in it, in ascending
+        /// order; empty when there are none.
+        ///
+        /// Equivalent to `PartitionedHits.docIdsByLeaf()`.
+        pub doc_ids_by_leaf: Vec<Vec<i32>>,
+        /// For each leaf, the position in the input of each entry of
+        /// [`doc_ids_by_leaf`](Self::doc_ids_by_leaf).
+        ///
+        /// Equivalent to `PartitionedHits.ordinalsByLeaf()`.
+        pub ordinals_by_leaf: Vec<Vec<i32>>,
+    }
+
+    /// Partitions global doc IDs by leaf, and records the position each had in
+    /// the input, so that a caller can put per-leaf results back in input
+    /// order.
     ///
-    /// Equivalent to `ReaderUtil.partitionByLeaf(ScoreDoc[], List<LeafReaderContext>)`.
+    /// The doc IDs may come in any order, for example ranking order; within a
+    /// leaf they are returned in ascending order, and stay global. The input
+    /// is not modified.
+    ///
+    /// Equivalent to `ReaderUtil.partitionByLeaf(int[], List<LeafReaderContext>)`.
     pub fn partition_by_leaf(
-        hits: &[ScoreDoc],
+        global_doc_ids: &[i32],
         leaves: &[Arc<LeafReaderContext>],
-    ) -> Vec<Vec<i32>> {
+    ) -> PartitionedHits {
         let num_leaves = leaves.len();
-        let mut result: Vec<Vec<i32>> = vec![Vec::new(); num_leaves];
-        if hits.is_empty() {
+        // Java fills the leaves without hits with EMPTY_INT_ARRAY; here every
+        // leaf starts out empty.
+        let mut result = PartitionedHits {
+            doc_ids_by_leaf: vec![Vec::new(); num_leaves],
+            ordinals_by_leaf: vec![Vec::new(); num_leaves],
+        };
+        if global_doc_ids.is_empty() {
             return result;
         }
-        let mut sorted_doc_ids: Vec<i32> = hits.iter().map(|hit| hit.doc).collect();
-        sorted_doc_ids.sort_unstable();
 
+        // Pack each doc ID, in the high 32 bits, with its ordinal, in the low
+        // 32. Neither is negative, so the order of the packed values is the
+        // order of the doc IDs, and each ordinal travels with its doc ID.
+        let mut packed: Vec<i64> = global_doc_ids
+            .iter()
+            .enumerate()
+            .map(|(ordinal, &doc_id)| (i64::from(doc_id) << 32) | (ordinal as i64 & 0xFFFF_FFFF))
+            .collect();
+        packed.sort_unstable();
+
+        // Split at each leaf's end with a binary search.
         let mut from = 0usize;
-        let mut leaf_idx = 0usize;
-        while leaf_idx < num_leaves && from < sorted_doc_ids.len() {
-            let leaf = &leaves[leaf_idx];
-            let leaf_end = leaf.doc_base() + leaf.leaf_reader().max_doc();
-            if sorted_doc_ids[from] >= leaf_end {
-                // Java assigns EMPTY_INT_ARRAY here; the entry is already empty.
-                leaf_idx += 1;
+        for (leaf_idx, leaf) in leaves.iter().enumerate() {
+            if from >= packed.len() {
+                break;
+            }
+            let leaf_end_packed = i64::from(leaf.doc_base() + leaf.leaf_reader().max_doc()) << 32;
+            if packed[from] >= leaf_end_packed {
                 continue;
             }
-            let to =
-                match binary_search_range(&sorted_doc_ids, from, sorted_doc_ids.len(), leaf_end) {
-                    Ok(index) => index,
-                    Err(insertion) => insertion,
-                };
-            debug_assert!(
-                to > from,
-                "a leaf that owns the first doc must own at least one"
-            );
-            result[leaf_idx] = sorted_doc_ids[from..to].to_vec();
-            from = to;
-            leaf_idx += 1;
+            // The packed values are distinct, so this is the index Java's
+            // `Arrays.binarySearch` finds, or its insertion point.
+            let count = packed[from..].partition_point(|&hit| hit < leaf_end_packed);
+            debug_assert!(count > 0);
+            let hits = &packed[from..from + count];
+            result.doc_ids_by_leaf[leaf_idx] = hits.iter().map(|&hit| (hit >> 32) as i32).collect();
+            result.ordinals_by_leaf[leaf_idx] = hits.iter().map(|&hit| hit as i32).collect();
+            from += count;
         }
-        // Java fills the tail with EMPTY_INT_ARRAY; those entries are already
-        // empty.
         result
     }
 
@@ -329,6 +353,7 @@ pub mod reader_util {
 // `ReaderUtil.*` static-method call sites.
 pub use reader_util::{
     get_top_level_context, index_of, partition_by_leaf, sub_index, sub_index_from_leaves,
+    PartitionedHits,
 };
 
 // ---------------------------------------------------------------------------

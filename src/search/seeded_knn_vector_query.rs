@@ -382,7 +382,7 @@ impl KnnCollectorManager for SeededCollectorManager<'_> {
         visit_limit: i32,
         search_strategy: Option<&KnnSearchStrategy>,
         ctx: &LeafReaderContext,
-    ) -> Result<Box<dyn KnnCollector>> {
+    ) -> Result<Option<Box<dyn KnnCollector>>> {
         let mut seed_collector =
             TopScoreDocCollectorManager::new(self.k, None, i32::MAX)?.new_collector()?;
         let leaf_reader = ctx.leaf_reader();

@@ -82,7 +82,13 @@ impl SimpleCollectorImpl for NoOpCollector {
 /// Equivalent to the fields Java splits between `CachingCollector`
 /// (`cached`), `NoScoreCachingCollector` (`contexts`, `docs`,
 /// `maxDocsToCache`) and `ScoreCachingCollector` (`scores`).
-struct CachingState {
+///
+/// Java's `cached` is `volatile`, because
+/// [`CachingCollectorManager`](crate::search::CachingCollectorManager) reads it
+/// from another thread than the one that collected. It needs no counterpart
+/// here: the collector of a slice owns its state until the search hands it to
+/// `reduce`, and that hand-over synchronises.
+pub(crate) struct CachingState {
     cached: bool,
     cache_scores: bool,
     max_docs_to_cache: i32,
@@ -109,6 +115,72 @@ impl CachingState {
         self.max_docs_to_cache = -1;
         self.ords = None;
         self.docs = None;
+    }
+
+    /// Whether the cache holds everything that was collected.
+    pub(crate) fn is_cached(&self) -> bool {
+        self.cached
+    }
+
+    /// The body of [`CachingCollector::replay`], whose contract it has.
+    pub(crate) fn replay(
+        &self,
+        other: &mut dyn Collector,
+        leaves: &[Arc<LeafReaderContext>],
+    ) -> CollectionResult<()> {
+        if !self.is_cached() {
+            return Err(LuceneError::illegal_state(
+                "cannot replay: cache was cleared because too much RAM was required".to_string(),
+            )
+            .into());
+        }
+        let ords = self
+            .ords
+            .as_ref()
+            .expect("INVARIANT: a cached CachingCollector has not been invalidated");
+        let docs = self
+            .docs
+            .as_ref()
+            .expect("INVARIANT: a cached CachingCollector has not been invalidated");
+        debug_assert_eq!(docs.len(), ords.len());
+
+        for i in 0..ords.len() {
+            let ord = ords[i];
+            // `contexts.get(...)`: `IndexOutOfBoundsException`.
+            let context = leaves.get(ord as usize).ok_or_else(|| {
+                LuceneError::unchecked(
+                    "java.lang.IndexOutOfBoundsException",
+                    format!("Index {ord} out of bounds for length {}", leaves.len()),
+                )
+            })?;
+            let mut collector = other.get_leaf_collector(context)?;
+            match self.scores.as_ref() {
+                Some(scores) => {
+                    // Equivalent to `ScoreCachingCollector.collect(LeafCollector,
+                    // int)`, which — unlike the no-score variant — does not call
+                    // `finish()`.
+                    let cached_docs = &docs[i];
+                    let cached_scores = &scores[i];
+                    debug_assert_eq!(cached_docs.len(), cached_scores.len());
+                    let mut scorer = CachedScorable::default();
+                    collector.set_scorer(&mut scorer)?;
+                    for j in 0..cached_docs.len() {
+                        scorer.score = cached_scores[j];
+                        collector.collect(cached_docs[j], &mut scorer)?;
+                    }
+                }
+                None => {
+                    // Equivalent to
+                    // `NoScoreCachingCollector.collect(LeafCollector, int)`.
+                    let mut scorer = NoScorable;
+                    for doc in &docs[i] {
+                        collector.collect(*doc, &mut scorer)?;
+                    }
+                    collector.finish()?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -177,6 +249,12 @@ impl CachingCollector<SimpleCollector<NoOpCollector>> {
 }
 
 impl<C: Collector> CachingCollector<C> {
+    /// Splits this collector into the one it wraps, Java's `in` field, and its
+    /// cache.
+    pub(crate) fn into_parts(self) -> (C, CachingState) {
+        (self.inner, self.state)
+    }
+
     /// Creates a caching collector that wraps `other` and caches documents, and
     /// optionally scores, up to the given RAM threshold.
     ///
@@ -245,61 +323,7 @@ impl<C: Collector> CachingCollector<C> {
         other: &mut dyn Collector,
         leaves: &[Arc<LeafReaderContext>],
     ) -> CollectionResult<()> {
-        if !self.is_cached() {
-            return Err(LuceneError::illegal_state(
-                "cannot replay: cache was cleared because too much RAM was required".to_string(),
-            )
-            .into());
-        }
-        let ords = self
-            .state
-            .ords
-            .as_ref()
-            .expect("INVARIANT: a cached CachingCollector has not been invalidated");
-        let docs = self
-            .state
-            .docs
-            .as_ref()
-            .expect("INVARIANT: a cached CachingCollector has not been invalidated");
-        debug_assert_eq!(docs.len(), ords.len());
-
-        for i in 0..ords.len() {
-            let ord = ords[i];
-            // `contexts.get(...)`: `IndexOutOfBoundsException`.
-            let context = leaves.get(ord as usize).ok_or_else(|| {
-                LuceneError::unchecked(
-                    "java.lang.IndexOutOfBoundsException",
-                    format!("Index {ord} out of bounds for length {}", leaves.len()),
-                )
-            })?;
-            let mut collector = other.get_leaf_collector(context)?;
-            match self.state.scores.as_ref() {
-                Some(scores) => {
-                    // Equivalent to `ScoreCachingCollector.collect(LeafCollector,
-                    // int)`, which — unlike the no-score variant — does not call
-                    // `finish()`.
-                    let cached_docs = &docs[i];
-                    let cached_scores = &scores[i];
-                    debug_assert_eq!(cached_docs.len(), cached_scores.len());
-                    let mut scorer = CachedScorable::default();
-                    collector.set_scorer(&mut scorer)?;
-                    for j in 0..cached_docs.len() {
-                        scorer.score = cached_scores[j];
-                        collector.collect(cached_docs[j], &mut scorer)?;
-                    }
-                }
-                None => {
-                    // Equivalent to
-                    // `NoScoreCachingCollector.collect(LeafCollector, int)`.
-                    let mut scorer = NoScorable;
-                    for doc in &docs[i] {
-                        collector.collect(*doc, &mut scorer)?;
-                    }
-                    collector.finish()?;
-                }
-            }
-        }
-        Ok(())
+        self.state.replay(other, leaves)
     }
 }
 

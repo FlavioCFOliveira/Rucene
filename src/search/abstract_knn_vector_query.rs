@@ -21,7 +21,7 @@ use crate::error::{LuceneError, Result};
 use crate::index::{DocAndFloatFeatureBuffer, FieldInfo, LeafReaderContext, QueryTimeout};
 use crate::search::boolean_clause::Occur;
 use crate::search::boolean_query::Builder as BooleanQueryBuilder;
-use crate::search::doc_and_score_query::DocAndScoreQuery;
+use crate::search::doc_and_score_query::{DocAndScoreQuery, NoMatchExplainer};
 use crate::search::doc_id_set_iterator::{
     empty, from_iterator_supplier, from_live_docs, AcceptDocs, DocIdSetIterator, NO_MORE_DOCS,
 };
@@ -37,11 +37,13 @@ use crate::search::query::Query;
 use crate::search::score_doc::ScoreDoc;
 use crate::search::score_mode::ScoreMode;
 use crate::search::scorer::into_scorer_iterator;
+use crate::search::similarities::Explanation;
 use crate::search::time_limiting_knn_collector_manager::TimeLimitingKnnCollectorManager;
 use crate::search::top_docs_collector::empty_top_docs;
 use crate::search::total_hits::{TotalHits, TotalHitsRelation};
 use crate::search::vector_scorer::VectorScorer;
 use crate::search::weight::Weight;
+use crate::util::java_fmt::float_to_string;
 
 /// Controls the degree of additional result exploration done during the
 /// pro-rata search of segments.
@@ -387,7 +389,7 @@ impl KnnCollectorManager for OptimisticKnnCollectorManager {
         visited_limit: i32,
         search_strategy: Option<&KnnSearchStrategy>,
         context: &LeafReaderContext,
-    ) -> Result<Box<dyn KnnCollector>> {
+    ) -> Result<Option<Box<dyn KnnCollector>>> {
         // The delegate supports optimistic collection; `context.parent` can be
         // absent if this is a memory index.
         if self.delegate.is_optimistic() {
@@ -404,7 +406,7 @@ impl KnnCollectorManager for OptimisticKnnCollectorManager {
                     context,
                     per_leaf_top_k,
                 )? {
-                    return Ok(collector);
+                    return Ok(Some(collector));
                 }
             }
         }
@@ -563,11 +565,105 @@ pub fn knn_vector_query_rewrite(
     }
 
     if top_k.score_docs.is_empty() {
-        return Ok(Some(Arc::new(MatchNoDocsQuery::instance())));
+        return Ok(Some(Arc::new(MatchNoDocsQuery::new(
+            "No documents matched the nearest-neighbor search",
+        ))));
     }
-    Ok(Some(DocAndScoreQuery::create_doc_and_score_query(
-        searcher, top_k,
-    )?))
+    // `top_k` is in descending order of score, so its lowest score is the last
+    // one.
+    let min_top_k_score = top_k.score_docs[top_k.score_docs.len() - 1].score;
+    let explainer = Arc::new(NotCollectedExplainer {
+        query,
+        filter_weight,
+        min_top_k_score,
+    });
+    Ok(Some(
+        DocAndScoreQuery::create_doc_and_score_query_with_explainer(
+            searcher,
+            top_k,
+            Some(explainer),
+        )?,
+    ))
+}
+
+/// Explains why a document was not collected, by computing its score again.
+///
+/// Equivalent to the lambda `AbstractKnnVectorQuery.noMatchExplainer(TopDocs,
+/// Weight)` returns; its fields are what that lambda captures.
+#[derive(Debug)]
+struct NotCollectedExplainer {
+    query: Arc<dyn AbstractKnnVectorQueryImpl>,
+    filter_weight: Option<Arc<dyn Weight>>,
+    /// The lowest score of the hits the search collected.
+    min_top_k_score: f32,
+}
+
+impl NoMatchExplainer for NotCollectedExplainer {
+    /// Equivalent to the private
+    /// `AbstractKnnVectorQuery.explainNotCollected(LeafReaderContext, int, int,
+    /// Weight, float)`: `None` when the leaf has no vectors.
+    fn explain(
+        &self,
+        context: &LeafReaderContext,
+        doc: i32,
+        top_n: i32,
+    ) -> Result<Option<Explanation>> {
+        let no_match = |reason: String| {
+            Ok(Some(Explanation::no_match(
+                format!("Not in top {top_n} doc(s): {reason}"),
+                Vec::new(),
+            )))
+        };
+        let field = self.query.knn_base().get_field();
+        let infos = context.leaf_reader().get_field_infos();
+        let Some(field_info) = infos.field_info(field) else {
+            return Ok(None);
+        };
+        if field_info.vector_dimension == 0 {
+            return Ok(None);
+        }
+        let Some(mut vector_scorer) = self.query.create_vector_scorer(context, field_info)? else {
+            return Ok(None);
+        };
+        if vector_scorer.iterator().advance(doc)? != doc {
+            return no_match(format!("no vector value in field \"{field}\""));
+        }
+        if let Some(filter_weight) = &self.filter_weight {
+            if !doc_passes_filter(filter_weight.as_ref(), context, doc)? {
+                return no_match("excluded by filter".to_string());
+            }
+        }
+        let score = vector_scorer.score()?;
+        let printed_score = float_to_string(score);
+        let printed_min = float_to_string(self.min_top_k_score);
+        if score < self.min_top_k_score {
+            return no_match(format!(
+                "score {printed_score} < minimum top-K score {printed_min}"
+            ));
+        }
+        // The score meets the cutoff but the document was not collected: a
+        // tie-break, a recall miss, or rescoring.
+        no_match(format!(
+            "score {printed_score} >= minimum top-K score {printed_min} \
+             (tie-break or approximate-search miss)"
+        ))
+    }
+}
+
+/// Equivalent to the private static
+/// `AbstractKnnVectorQuery.docPassesFilter(Weight, LeafReaderContext, int)`.
+fn doc_passes_filter(
+    filter_weight: &dyn Weight,
+    context: &LeafReaderContext,
+    doc: i32,
+) -> Result<bool> {
+    let Some(mut scorer) = filter_weight.scorer(context)? else {
+        return Ok(false);
+    };
+    if let Some(two_phase) = scorer.two_phase_iterator() {
+        return Ok(two_phase.approximation().advance(doc)? == doc && two_phase.matches()?);
+    }
+    Ok(scorer.iterator().advance(doc)? == doc)
 }
 
 /// One per-leaf search task.
@@ -764,7 +860,7 @@ impl KnnCollectorManager for ReentrantKnnCollectorManager {
         visit_limit: i32,
         search_strategy: Option<&KnnSearchStrategy>,
         ctx: &LeafReaderContext,
-    ) -> Result<Box<dyn KnnCollector>> {
+    ) -> Result<Option<Box<dyn KnnCollector>>> {
         let delegate_collector =
             self.knn_collector_manager
                 .new_collector(visit_limit, search_strategy, ctx)?;

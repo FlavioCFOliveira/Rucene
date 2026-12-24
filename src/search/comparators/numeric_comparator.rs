@@ -115,6 +115,16 @@ impl NumericLeafState {
         }
     }
 
+    /// Drops the competitive iterator, so that this segment is scanned without
+    /// skipping: the collector found that the search sort is a prefix of this
+    /// segment's index sort, and terminates early on its own.
+    ///
+    /// Equivalent to `NumericLeafComparator.disableSkipping()`, which sets
+    /// `competitiveDISIBuilder` to `null`.
+    pub(crate) fn disable_skipping(&mut self) {
+        self.competitive = None;
+    }
+
     fn competitive_common_mut(&mut self) -> Option<&mut CompetitiveCommon> {
         self.competitive.as_mut().map(|builder| &mut builder.common)
     }

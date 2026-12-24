@@ -22,6 +22,47 @@ use crate::util::{Bits, FixedBitSet, MathUtil};
 /// constant.
 pub const INNER_WINDOW_SIZE: i32 = 1 << 12;
 
+/// A wrapper around a [`FixedBitSet`] that supports setting an offset.
+///
+/// Equivalent to the private `MaxScoreBulkScorer.OffsetBits`.
+#[derive(Debug)]
+struct OffsetBits {
+    bits: FixedBitSet,
+    max_doc: i32,
+    offset: i32,
+}
+
+impl OffsetBits {
+    fn new(bits: FixedBitSet, max_doc: i32) -> Self {
+        Self {
+            bits,
+            max_doc,
+            offset: 0,
+        }
+    }
+
+    fn set_offset(&mut self, offset: i32) {
+        debug_assert!(offset < self.max_doc);
+        self.offset = offset;
+    }
+}
+
+impl Bits for OffsetBits {
+    #[inline]
+    fn get(&self, index: usize) -> bool {
+        debug_assert!(
+            self.offset as usize <= index
+                && index - (self.offset as usize) < self.bits.length()
+                && index < self.max_doc as usize
+        );
+        self.bits.get(index - self.offset as usize)
+    }
+
+    fn length(&self) -> usize {
+        self.max_doc as usize
+    }
+}
+
 /// A [`BulkScorer`] implementing the MAXSCORE algorithm over impact-based score
 /// upper bounds.
 ///
@@ -61,7 +102,11 @@ pub struct MaxScoreBulkScorer {
 
     window_matches: FixedBitSet,
     window_scores: Vec<f64>,
-    filter_matches: Option<FixedBitSet>,
+    /// The filter's matches in the current inner window, when the bit set path
+    /// is used.
+    ///
+    /// Equivalent to the private `filterMatchesBits` field.
+    filter_matches_bits: Option<OffsetBits>,
 
     doc_and_score_buffer: DocAndFloatFeatureBuffer,
     doc_and_score_acc_buffer: DocAndScoreAccBuffer,
@@ -142,12 +187,10 @@ impl MaxScoreBulkScorer {
         let scratch = vec![0usize; num_scorers];
         let essential_queue = DisiPriorityQueue::of_max_size(num_scorers);
         let max_score_sums = vec![0.0f64; num_scorers];
-        let mut doc_and_score_acc_buffer = DocAndScoreAccBuffer::new();
-        doc_and_score_acc_buffer.grow_no_copy(INNER_WINDOW_SIZE as usize);
 
-        let mut filter_matches = None;
+        let mut filter_matches_bits = None;
         if let Some(filter) = filter.as_ref() {
-            if !filter.has_two_phase() && max_doc >= INNER_WINDOW_SIZE {
+            if max_doc >= INNER_WINDOW_SIZE {
                 let mut min_scorer_cost = wrappers[0].cost;
                 for w in wrappers.iter().skip(1) {
                     min_scorer_cost = min_scorer_cost.min(w.cost);
@@ -160,7 +203,10 @@ impl MaxScoreBulkScorer {
                 //    favor bulk bit-set gating over per-candidate filter
                 //    advance()
                 if min_scorer_cost >= filter.cost || (num_scorers > 4 && cost >= filter.cost) {
-                    filter_matches = Some(FixedBitSet::new(INNER_WINDOW_SIZE as usize));
+                    filter_matches_bits = Some(OffsetBits::new(
+                        FixedBitSet::new(INNER_WINDOW_SIZE as usize),
+                        max_doc,
+                    ));
                 }
             }
         }
@@ -180,9 +226,10 @@ impl MaxScoreBulkScorer {
             filter,
             window_matches: FixedBitSet::new(INNER_WINDOW_SIZE as usize),
             window_scores: vec![0.0; INNER_WINDOW_SIZE as usize],
-            filter_matches,
+            filter_matches_bits,
             doc_and_score_buffer: DocAndFloatFeatureBuffer::new(),
-            doc_and_score_acc_buffer,
+            // Not grown here: a window grows it when it is flushed.
+            doc_and_score_acc_buffer: DocAndScoreAccBuffer::new(),
             num_outer_windows: 0,
             num_candidates: 0,
             min_window_size: 1,
@@ -267,7 +314,7 @@ impl MaxScoreBulkScorer {
             MathUtil::unsigned_min(max, inner_window_min.wrapping_add(INNER_WINDOW_SIZE));
 
         self.doc_and_score_acc_buffer.size = 0;
-        if self.filter_matches.is_none() {
+        if self.filter_matches_bits.is_none() {
             self.fill_score_buffer_via_leap_frog(top, accept_docs, inner_window_max)?;
         } else {
             self.fill_score_buffer_via_bit_set(top, accept_docs, inner_window_max)?;
@@ -286,11 +333,15 @@ impl MaxScoreBulkScorer {
         inner_window_max: i32,
     ) -> Result<()> {
         let inner_window_min = self.wrappers[top].doc;
+        // Moved out for the length of the window, so that the clauses can read
+        // it as their accept docs while `self` is borrowed mutably; an error
+        // below ends the search, and with it this scorer.
+        let mut filter_matches_bits = self
+            .filter_matches_bits
+            .take()
+            .expect("INVARIANT: this path only runs with a filter bit set");
         {
-            let filter_matches = self
-                .filter_matches
-                .as_mut()
-                .expect("INVARIANT: this path only runs with a filter bit set");
+            let filter_matches = &mut filter_matches_bits.bits;
             filter_matches.clear_all();
             let filter = self
                 .filter
@@ -301,29 +352,37 @@ impl MaxScoreBulkScorer {
                     filter.doc = filter.approximation().advance(inner_window_min)?;
                 }
                 if filter.doc < inner_window_max {
-                    filter.approximation().into_bit_set(
-                        inner_window_max,
-                        filter_matches,
-                        inner_window_min,
-                    )?;
-                    filter.doc = filter.approximation_doc_id();
+                    match filter.two_phase_view() {
+                        Some(two_phase) => two_phase.into_bit_set(
+                            inner_window_max,
+                            filter_matches,
+                            inner_window_min,
+                        )?,
+                        None => filter.approximation().into_bit_set(
+                            inner_window_max,
+                            filter_matches,
+                            inner_window_min,
+                        )?,
+                    }
+                    filter.doc = filter.approximation().doc_id();
                 }
             }
             if let Some(accept_docs) = accept_docs {
                 accept_docs.apply_mask(filter_matches, inner_window_min as usize)?;
             }
         }
+        filter_matches_bits.set_offset(inner_window_min);
 
         let inner_window_size = inner_window_max - inner_window_min;
         // Collect matches of essential clauses into a bitset, checking the
-        // filter via a bitset lookup.
+        // filter via a bitset lookup before the scores are computed.
         self.collect_essential_scores_into_window(
             top,
             inner_window_max,
             inner_window_min,
-            None,
-            true,
+            Some(&filter_matches_bits),
         )?;
+        self.filter_matches_bits = Some(filter_matches_bits);
         self.flush_window_to_doc_and_score_acc_buffer(inner_window_min, inner_window_size);
         Ok(())
     }
@@ -408,19 +467,21 @@ impl MaxScoreBulkScorer {
     }
 
     /// Collects matches of the essential clauses into `window_matches` and
-    /// `window_scores`.
+    /// `window_scores`. The caller fills `doc_and_score_acc_buffer` from the
+    /// window afterwards.
+    ///
+    /// `accept_docs` is passed to [`Scorer::next_docs_and_scores`], so that
+    /// the documents it rejects are not scored.
     ///
     /// Equivalent to the private
     /// `MaxScoreBulkScorer.collectEssentialScoresIntoWindow(DisiWrapper, int,
-    /// int, Bits, FixedBitSet)`; `gate_on_filter_matches` stands for Java's
-    /// non-`null` `filterMatches` argument.
+    /// int, Bits)`.
     fn collect_essential_scores_into_window(
         &mut self,
         mut top: usize,
         inner_window_max: i32,
         inner_window_min: i32,
         accept_docs: Option<&dyn Bits>,
-        gate_on_filter_matches: bool,
     ) -> Result<()> {
         loop {
             loop {
@@ -439,36 +500,21 @@ impl MaxScoreBulkScorer {
                 if self.doc_and_score_buffer.size == 0 {
                     break;
                 }
-                // PERF: the filter test is decided once per batch, not per
-                // doc, and the batch is read through zipped slices.
+                // PERF: the batch is read through zipped slices.
                 let Self {
                     doc_and_score_buffer,
                     window_matches,
                     window_scores,
-                    filter_matches,
                     ..
                 } = self;
                 let size = doc_and_score_buffer.size;
                 let batch = doc_and_score_buffer.docs[..size]
                     .iter()
                     .zip(&doc_and_score_buffer.features[..size]);
-                if gate_on_filter_matches {
-                    let filter_matches = filter_matches
-                        .as_ref()
-                        .expect("INVARIANT: gating implies a filter bit set");
-                    for (&doc, &score) in batch {
-                        let i = (doc - inner_window_min) as usize;
-                        if filter_matches.get(i) {
-                            window_matches.set(i);
-                            window_scores[i] += f64::from(score);
-                        }
-                    }
-                } else {
-                    for (&doc, &score) in batch {
-                        let i = (doc - inner_window_min) as usize;
-                        window_matches.set(i);
-                        window_scores[i] += f64::from(score);
-                    }
+                for (&doc, &score) in batch {
+                    let i = (doc - inner_window_min) as usize;
+                    window_matches.set(i);
+                    window_scores[i] += f64::from(score);
                 }
             }
 
@@ -494,6 +540,8 @@ impl MaxScoreBulkScorer {
         inner_window_min: i32,
         inner_window_size: i32,
     ) {
+        self.doc_and_score_acc_buffer
+            .grow_no_copy(inner_window_size as usize);
         self.doc_and_score_acc_buffer.size = 0;
         let Self {
             window_matches,
@@ -588,7 +636,6 @@ impl MaxScoreBulkScorer {
             inner_window_max,
             inner_window_min,
             accept_docs,
-            false,
         )?;
         self.flush_window_to_doc_and_score_acc_buffer(inner_window_min, inner_window_size);
 
@@ -865,6 +912,24 @@ impl BulkScorer for MaxScoreBulkScorer {
         // priority queue on every match.
         let mut outer_window_min = min;
         'outer: while outer_window_min < max {
+            if let Some(filter) = self.filter.as_mut() {
+                // The filter is a required clause, so nothing matches before
+                // its next document. Advancing it first avoids computing score
+                // bounds, which decodes impacts, over a range that the filter
+                // cannot match. This matters most when the filter is much
+                // sparser than the clauses, for example when it correlates
+                // with the index sort.
+                if filter.doc < outer_window_min {
+                    filter.doc = filter.approximation().advance(outer_window_min)?;
+                }
+                if filter.doc > outer_window_min {
+                    outer_window_min = filter.doc;
+                    if outer_window_min >= max {
+                        break;
+                    }
+                }
+            }
+
             let mut outer_window_max = self.compute_outer_window_max(outer_window_min)?;
             outer_window_max = outer_window_max.min(max);
 

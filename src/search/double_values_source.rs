@@ -1087,6 +1087,10 @@ impl SlotComparator for DoubleValuesComparator {
         self.inner.disable_skipping();
     }
 
+    fn disable_leaf_skipping(&mut self, leaf: &mut DoubleValuesLeaf) {
+        self.inner.disable_leaf_skipping(&mut leaf.leaf);
+    }
+
     /// `getLeafComparator(context)`: a new holder, and a
     /// `DoubleLeafComparator(context)` whose `getNumericDocValues` returns
     /// `asNumericDocValues(holder, Double::doubleToLongBits)`.

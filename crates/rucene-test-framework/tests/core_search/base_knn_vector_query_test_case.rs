@@ -1370,11 +1370,9 @@ fn test_time_limiting_knn_collector_manager<C: KnnVectorCase>() -> Result<()> {
             // A collector manager with no timeout
             let no_timeout_manager =
                 TimeLimitingKnnCollectorManager::new(Arc::clone(&delegate), None);
-            let mut no_timeout_collector = no_timeout_manager.new_collector(
-                i32::MAX,
-                None,
-                &searcher.get_leaf_contexts()[0],
-            )?;
+            let mut no_timeout_collector = no_timeout_manager
+                .new_collector(i32::MAX, None, &searcher.get_leaf_contexts()[0])?
+                .ok_or_else(LuceneError::null_pointer)?;
 
             // Check that a normal collector is created without timeout
             Assert::assert_false(
@@ -1398,8 +1396,9 @@ fn test_time_limiting_knn_collector_manager<C: KnnVectorCase>() -> Result<()> {
                 delegate,
                 Some(Arc::new(ConstantTimeout(true))),
             );
-            let mut timeout_collector =
-                timeout_manager.new_collector(i32::MAX, None, &searcher.get_leaf_contexts()[0])?;
+            let mut timeout_collector = timeout_manager
+                .new_collector(i32::MAX, None, &searcher.get_leaf_contexts()[0])?
+                .ok_or_else(LuceneError::null_pointer)?;
 
             // Check that a time limiting collector is created, which returns partial results
             Assert::assert_false(

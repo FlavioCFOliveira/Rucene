@@ -936,19 +936,26 @@ impl Scorer for WANDScorer {
         Some(&mut self.core)
     }
 
+    /// Returns the nearest block boundary of the clauses, so that a scorer
+    /// around this one can size its own blocks on it.
+    ///
+    /// Equivalent to `WANDScorer.advanceShallow(int)`.
     fn advance_shallow(&mut self, target: i32) -> Result<i32> {
-        // Propagate to improve score bounds
-        for position in 0..self.core.wrappers.len() {
-            let scorer = self.core.wrappers[position].scorer();
-            if Scorer::doc_id(scorer) < target {
-                scorer.advance_shallow(target)?;
+        // Propagate to the clauses. A clause past the target bounds the block
+        // to the document before its own.
+        let mut new_up_to = NO_MORE_DOCS;
+        for wrapper in &mut self.core.wrappers {
+            let scorer = wrapper.scorer();
+            let doc = Scorer::doc_id(scorer);
+            // `<=` and not `<`: a clause that is already at the target still
+            // contributes its block boundary.
+            if doc <= target {
+                new_up_to = new_up_to.min(scorer.advance_shallow(target)?);
+            } else if doc != NO_MORE_DOCS {
+                new_up_to = new_up_to.min(doc - 1);
             }
         }
-        if target <= self.core.up_to {
-            return Ok(self.core.up_to);
-        }
-        // TODO(lucene): implement
-        Ok(NO_MORE_DOCS)
+        Ok(new_up_to)
     }
 
     fn get_max_score(&mut self, up_to: i32) -> Result<f32> {

@@ -18,7 +18,7 @@
 //!   `SeededKnnFloatVectorQuery`/`SeededKnnByteVectorQuery` classes),
 //!   `PatienceKnnVectorQuery.fromFloatQuery`/`fromByteQuery`/`fromSeededQuery`
 //!   (default and explicit saturation threshold and patience),
-//!   `FloatVectorSimilarityQuery`/`ByteVectorSimilarityQuery` (result
+//!   `FloatVectorSimilarityQueryAdaptive`/`ByteVectorSimilarityQueryAdaptive` (result
 //!   similarity with the default decay, decay 0 and decay 1, with and without a
 //!   filter; Lucene 10.5.0 replaced the traversal similarity by a decay),
 //!   `RescoreTopNQuery.createFullPrecisionRescorerQuery` over a kNN query and
@@ -56,10 +56,10 @@ use rucene::index::index_writer_config::{IndexWriterConfig, OpenMode};
 use rucene::index::merge_scheduler::SerialMergeScheduler;
 use rucene::index::{IndexReader, StoredFields, Term, VectorSimilarityFunction};
 use rucene::search::{
-    AbstractKnnVectorQueryImpl, BooleanQueryBuilder, ByteVectorSimilarityQuery,
-    FloatVectorSimilarityQuery, IndexSearcher, KnnByteVectorQuery, KnnFloatVectorQuery, Occur,
-    PatienceKnnVectorQuery, Query, RescoreTopNQuery, SeededKnnVectorQuery, TermQuery, TotalHits,
-    TotalHitsRelation,
+    AbstractKnnVectorQueryImpl, BooleanQueryBuilder, ByteVectorSimilarityQueryAdaptive,
+    FloatVectorSimilarityQueryAdaptive, IndexSearcher, KnnByteVectorQuery, KnnFloatVectorQuery,
+    Occur, PatienceKnnVectorQuery, Query, RescoreTopNQuery, SeededKnnVectorQuery, TermQuery,
+    TotalHits, TotalHitsRelation,
 };
 use rucene::store::{Directory, FSDirectory};
 use rucene::util::BytesRef;
@@ -284,25 +284,33 @@ fn queries() -> Vec<(&'static str, Arc<dyn Query>)> {
         ),
         (
             "fsim A result=0.5",
-            arc(FloatVectorSimilarityQuery::new("fvec", ta.clone(), 0.5).unwrap()),
+            arc(FloatVectorSimilarityQueryAdaptive::new("fvec", ta.clone(), 0.5).unwrap()),
         ),
         (
             "fsim A result=0.002 decay=0",
-            arc(
-                FloatVectorSimilarityQuery::with_decay("fvec", ta.clone(), 0.002, 0.0, None)
-                    .unwrap(),
-            ),
+            arc(FloatVectorSimilarityQueryAdaptive::with_decay(
+                "fvec",
+                ta.clone(),
+                0.002,
+                0.0,
+                None,
+            )
+            .unwrap()),
         ),
         (
             "fsim A result=0.002 decay=1",
-            arc(
-                FloatVectorSimilarityQuery::with_decay("fvec", ta.clone(), 0.002, 1.0, None)
-                    .unwrap(),
-            ),
+            arc(FloatVectorSimilarityQueryAdaptive::with_decay(
+                "fvec",
+                ta.clone(),
+                0.002,
+                1.0,
+                None,
+            )
+            .unwrap()),
         ),
         (
             "fsim A result=0.002 filter=g:g3",
-            arc(FloatVectorSimilarityQuery::with_filter(
+            arc(FloatVectorSimilarityQueryAdaptive::with_filter(
                 "fvec",
                 ta.clone(),
                 0.002,
@@ -312,28 +320,32 @@ fn queries() -> Vec<(&'static str, Arc<dyn Query>)> {
         ),
         (
             "fsim C result=0.01",
-            arc(FloatVectorSimilarityQuery::new("fvec", tc, 0.01).unwrap()),
+            arc(FloatVectorSimilarityQueryAdaptive::new("fvec", tc, 0.01).unwrap()),
         ),
         (
             "fsim B result=0.002",
-            arc(FloatVectorSimilarityQuery::new("fvec", tb, 0.002).unwrap()),
+            arc(FloatVectorSimilarityQueryAdaptive::new("fvec", tb, 0.002).unwrap()),
         ),
         (
             "bsim A result=0.55",
-            arc(ByteVectorSimilarityQuery::new("bvec", ba.clone(), 0.55).unwrap()),
+            arc(ByteVectorSimilarityQueryAdaptive::new("bvec", ba.clone(), 0.55).unwrap()),
         ),
         (
             "bsim A result=0.55 decay=1",
             arc(
-                ByteVectorSimilarityQuery::with_decay("bvec", ba.clone(), 0.55, 1.0, None).unwrap(),
+                ByteVectorSimilarityQueryAdaptive::with_decay("bvec", ba.clone(), 0.55, 1.0, None)
+                    .unwrap(),
             ),
         ),
         (
             "bsim B result=0.55 filter=tag:t3",
-            arc(
-                ByteVectorSimilarityQuery::with_filter("bvec", bb, 0.55, Some(tq("tag", "t3")))
-                    .unwrap(),
-            ),
+            arc(ByteVectorSimilarityQueryAdaptive::with_filter(
+                "bvec",
+                bb,
+                0.55,
+                Some(tq("tag", "t3")),
+            )
+            .unwrap()),
         ),
         (
             "rescore knn-float k=20 X n=5",
