@@ -112,7 +112,8 @@ impl FloatVectorSimilarityQuery {
     /// Equivalent to `FloatVectorSimilarityQuery.equals(Object)`, minus the
     /// class check each kind performs itself.
     fn outer_eq(&self, other: &Self) -> bool {
-        self.base.base_eq(&other.base) && self.target == other.target
+        self.base.base_eq(&other.base)
+            && crate::util::java_collections::java_arrays_equals_floats(&self.target, &other.target)
     }
 
     /// Equivalent to `FloatVectorSimilarityQuery.hashCode()`:

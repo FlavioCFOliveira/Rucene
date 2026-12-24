@@ -28,6 +28,9 @@ const DEFAULT_BATCH_SIZE: i32 = 2048;
 /// Equivalent to `HnswConcurrentMergeBuilder.REPAIR_BATCH_SIZE`.
 const REPAIR_BATCH_SIZE: usize = 64;
 
+/// The message of the exception `workers[0]` throws on an empty array.
+const NO_WORKER_MESSAGE: &str = "Index 0 out of bounds for length 0";
+
 /// A task handed to the [`TaskExecutor`], a `Callable<Void>` in Java.
 type WorkerTask = Box<dyn FnOnce() -> Result<()> + Send + 'static>;
 
@@ -110,8 +113,12 @@ impl HnswConcurrentMergeBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if `m` or `beam_width` is not positive, which Java's
-    /// worker constructors reject, or if copying the scorer supplier fails.
+    /// Returns Java's `NegativeArraySizeException` for a negative `num_worker`,
+    /// an error if `m` or `beam_width` is not positive, which Java's worker
+    /// constructors reject, or if copying the scorer supplier fails. As in
+    /// Java, `0` workers are accepted here and
+    /// [`build`](HnswBuilder::build) fails with
+    /// `ArrayIndexOutOfBoundsException`.
     pub fn new(
         task_executor: Arc<TaskExecutor>,
         num_worker: i32,
@@ -155,8 +162,18 @@ impl HnswConcurrentMergeBuilder {
         initialized_nodes: Option<FixedBitSet>,
         pruned_graph: Option<PrunedGraph>,
     ) -> Result<Self> {
-        check_params(m, beam_width)?;
-        let num_worker = num_worker.max(1);
+        if num_worker < 0 {
+            // `new ConcurrentMergeWorker[numWorker]`.
+            return Err(LuceneError::unchecked(
+                "java.lang.NegativeArraySizeException",
+                num_worker.to_string(),
+            ));
+        }
+        if num_worker > 0 {
+            // Each worker's constructor checks them; without a worker nothing
+            // does.
+            check_params(m, beam_width)?;
+        }
         let worker_suppliers = (0..num_worker)
             .map(|_| scorer_supplier.copy())
             .collect::<Result<Vec<_>>>()?;
@@ -200,7 +217,19 @@ impl HnswConcurrentMergeBuilder {
     /// and the workers here live only for the `build` that runs them, so there
     /// is no worker left to mark; `frozen` on this builder is the state that
     /// refuses further work.
-    fn finish(&mut self) {}
+    ///
+    /// # Errors
+    ///
+    /// Java's `ArrayIndexOutOfBoundsException` when there is no worker.
+    fn finish(&mut self) -> Result<()> {
+        if self.num_worker == 0 {
+            return Err(LuceneError::unchecked(
+                "java.lang.ArrayIndexOutOfBoundsException",
+                NO_WORKER_MESSAGE,
+            ));
+        }
+        Ok(())
+    }
 
     /// Everything a task needs to build the graph builder of one worker on the
     /// thread that runs it.
@@ -463,7 +492,19 @@ impl HnswBuilder for HnswConcurrentMergeBuilder {
         ))
     }
 
+    /// Equivalent to `HnswConcurrentMergeBuilder.getGraph()`, which returns
+    /// `workers[0].getGraph()`.
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ArrayIndexOutOfBoundsException` when there is no worker.
     fn get_graph(&self) -> &OnHeapHnswGraph {
+        if self.num_worker == 0 {
+            crate::store::java_nio_file::throw_unchecked(
+                "java.lang.ArrayIndexOutOfBoundsException",
+                Some(NO_WORKER_MESSAGE),
+            );
+        }
         &self.hnsw
     }
 
@@ -476,9 +517,10 @@ impl HnswBuilder for HnswConcurrentMergeBuilder {
 
     /// Equivalent to `HnswConcurrentMergeBuilder.setAbortCheck`, which forwards
     /// the check to every worker: each worker is handed it when its task builds
-    /// it, and a second check is refused here as Java's workers refuse it.
+    /// it, and a second check is refused here as Java's workers refuse it —
+    /// when there is a worker to refuse it.
     fn set_abort_check(&mut self, abort_check: AbortCheck) -> Result<()> {
-        if self.abort_check.is_some() {
+        if self.num_worker > 0 && self.abort_check.is_some() {
             return Err(abort_check_already_set());
         }
         self.abort_check = Some(abort_check);
@@ -488,7 +530,7 @@ impl HnswBuilder for HnswConcurrentMergeBuilder {
     fn get_completed_graph(&mut self) -> Result<&OnHeapHnswGraph> {
         if !self.frozen {
             // Should already have been done in build(), but just in case.
-            self.finish();
+            self.finish()?;
             self.frozen = true;
         }
         Ok(&self.hnsw)

@@ -901,8 +901,14 @@ impl Scorer for SynonymScorer {
         DocIdSetIterator::doc_id(self)
     }
 
+    /// `SynonymScorer.iterator()`: the impacts-aware iterator, or the plain
+    /// disjunction when impacts are not used.
     fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
-        self
+        if self.use_impacts {
+            &mut self.impacts_disi
+        } else {
+            self.impacts_disi.inner()
+        }
     }
 
     fn advance_shallow(&mut self, target: i32) -> Result<i32> {

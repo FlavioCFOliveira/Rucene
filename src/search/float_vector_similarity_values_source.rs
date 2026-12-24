@@ -92,7 +92,11 @@ impl DoubleValuesSource for FloatVectorSimilarityValuesSource {
             .downcast_ref::<FloatVectorSimilarityValuesSource>()
         {
             Some(other) => {
-                self.field_name == other.field_name && self.query_vector == other.query_vector
+                self.field_name == other.field_name
+                    && crate::util::java_collections::java_arrays_equals_floats(
+                        &self.query_vector,
+                        &other.query_vector,
+                    )
             }
             None => false,
         }

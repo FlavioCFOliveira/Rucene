@@ -675,12 +675,11 @@ impl HnswGraphBuilder {
             start_ns
         };
         for node in min_ord..max_ord {
-            if let Some(initialized) = skip {
-                if initialized.get(node as usize) {
-                    continue;
-                }
+            // The worker's `addGraphNode` override returns early for such a
+            // node; the progress report below still counts it.
+            if !skip.is_some_and(|initialized| initialized.get(node as usize)) {
+                self.add_graph_node(node)?;
             }
-            self.add_graph_node(node)?;
             if node % 10000 == 0 && self.info_stream.is_enabled(HNSW_COMPONENT) {
                 self.print_graph_build_status(node, progress_start_ns);
             }

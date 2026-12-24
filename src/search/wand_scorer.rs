@@ -842,6 +842,12 @@ impl WANDScorer {
 }
 
 impl DocIdSetIterator for WANDScorer {
+    /// Java's `iterator()` is the view `TwoPhaseIterator.asDocIdSetIterator`
+    /// returns.
+    fn wraps_two_phase_iterator(&self) -> bool {
+        true
+    }
+
     fn doc_id(&self) -> i32 {
         self.core.doc
     }

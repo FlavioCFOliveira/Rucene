@@ -388,7 +388,7 @@ impl HnswGraphMerger for IncrementalHnswGraphMerger {
             id,
         };
 
-        let delete_pct = ((graph_size - candidate_vector_count) * 100) / graph_size;
+        let delete_pct = (graph_size - candidate_vector_count).wrapping_mul(100) / graph_size;
 
         let beats_largest = match &self.largest_graph_reader {
             None => true,

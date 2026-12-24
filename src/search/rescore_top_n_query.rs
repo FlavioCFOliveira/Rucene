@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::error::{LuceneError, Result};
 use crate::index::VectorSimilarityFunction;
 use crate::search::doc_and_score_query::DocAndScoreQuery;
-use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
+use crate::search::doc_id_set_iterator::NO_MORE_DOCS;
 use crate::search::double_values::DoubleValues;
 use crate::search::double_values_source::DoubleValuesSource;
 use crate::search::full_precision_float_vector_similarity_values_source::FullPrecisionFloatVectorSimilarityValuesSource;
@@ -179,11 +179,13 @@ impl Query for RescoreTopNQuery {
                 None
             };
             let mut rescores = Arc::clone(&rewritten_value_source).get_values(leaf, scores)?;
-            let mut iterator = SharedScorerIterator {
-                scorer: Rc::clone(&shared),
-            };
-            while iterator.next_doc()? != NO_MORE_DOCS {
-                let doc_id = iterator.doc_id();
+            // `innerScorer.iterator()`, borrowed per call because `rescores`
+            // reads the same scorer.
+            loop {
+                let doc_id = shared.borrow_mut().iterator().next_doc()?;
+                if doc_id == NO_MORE_DOCS {
+                    break;
+                }
                 let score = if rescores.advance_exact(doc_id)? {
                     rescores.double_value()? as f32
                 } else {
@@ -260,28 +262,5 @@ impl DoubleValues for SharedScorerValues {
 
     fn advance_exact(&mut self, _doc: i32) -> Result<bool> {
         Ok(true)
-    }
-}
-
-/// Iterates a shared [`Scorer`]; see [`SharedScorerValues`].
-struct SharedScorerIterator {
-    scorer: Rc<RefCell<Box<dyn Scorer>>>,
-}
-
-impl DocIdSetIterator for SharedScorerIterator {
-    fn doc_id(&self) -> i32 {
-        self.scorer.borrow().doc_id()
-    }
-
-    fn next_doc(&mut self) -> Result<i32> {
-        self.scorer.borrow_mut().iterator().next_doc()
-    }
-
-    fn advance(&mut self, target: i32) -> Result<i32> {
-        self.scorer.borrow_mut().iterator().advance(target)
-    }
-
-    fn cost(&self) -> i64 {
-        self.scorer.borrow_mut().iterator().cost()
     }
 }

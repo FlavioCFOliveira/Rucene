@@ -302,6 +302,12 @@ impl BlockMaxConjunctionScorer {
 }
 
 impl DocIdSetIterator for BlockMaxConjunctionScorer {
+    /// Java's `iterator()` is the view `TwoPhaseIterator.asDocIdSetIterator`
+    /// returns when a clause has a two-phase view.
+    fn wraps_two_phase_iterator(&self) -> bool {
+        self.approximation.has_two_phase()
+    }
+
     fn doc_id(&self) -> i32 {
         self.approximation.doc_id()
     }

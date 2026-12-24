@@ -112,6 +112,24 @@ impl DocIdSetIterator for ReqExclTwoPhase {
     fn cost(&self) -> i64 {
         self.req_cost
     }
+
+    fn into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.req_approximation()
+            .into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.req_approximation().into_array(up_to, docs)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.req_approximation().doc_id_run_end()
+    }
 }
 
 impl TwoPhaseIterator for ReqExclTwoPhase {
@@ -286,6 +304,12 @@ impl ReqExclScorer {
 }
 
 impl DocIdSetIterator for ReqExclScorer {
+    /// Java's `iterator()` is the view `TwoPhaseIterator.asDocIdSetIterator`
+    /// returns.
+    fn wraps_two_phase_iterator(&self) -> bool {
+        true
+    }
+
     fn doc_id(&self) -> i32 {
         self.inner.doc_id()
     }

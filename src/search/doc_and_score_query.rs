@@ -132,14 +132,17 @@ impl DocAndScoreQuery {
     /// Equivalent to the static
     /// `DocAndScoreQuery.createDocAndScoreQuery(IndexReader, TopDocs)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java takes the `IndexReader` and
-    /// reads `reader.getContext()`, which is a field the reader builds once.
+    /// **Divergence from Lucene 10.6.1.** Java takes the `IndexReader` and
+    /// reads `reader.getContext()`, a field the reader builds once and keeps.
     /// [`IndexReader::get_context`](crate::index::IndexReader::get_context)
-    /// builds a *fresh* context — and therefore a fresh identity — on every
-    /// call in this port, so the identity has to come from the one context the
-    /// searcher caches. `searcher.getIndexReader().getContext()` and
-    /// `searcher.getTopReaderContext()` are the same object in Java, so the
-    /// leaves and the identity are the same values either way.
+    /// keeps it weakly in this port, so the identity comes from the context the
+    /// searcher holds, which is the same object as
+    /// `searcher.getIndexReader().getContext()` in Java. A second searcher over
+    /// the same reader is accepted, as in Java, while something holds that
+    /// context, such as the first searcher; once nothing does, the reader
+    /// builds a context with a new identity and
+    /// [`create_weight`](Query::create_weight) refuses this query, which Java
+    /// accepts.
     ///
     /// `top_k` must hold at least one hit, which Java only asserts; an empty
     /// one panics on the first hit, as Java's `ArrayIndexOutOfBoundsException`.
@@ -266,7 +269,10 @@ impl Query for DocAndScoreQuery {
             Some(other) => {
                 self.context_identity == other.context_identity
                     && self.docs == other.docs
-                    && self.scores == other.scores
+                    && crate::util::java_collections::java_arrays_equals_floats(
+                        &self.scores,
+                        &other.scores,
+                    )
             }
             None => false,
         }

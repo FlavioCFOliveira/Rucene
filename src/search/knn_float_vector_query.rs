@@ -198,14 +198,24 @@ impl AbstractKnnVectorQueryImpl for KnnFloatVectorQuery {
 }
 
 impl Query for KnnFloatVectorQuery {
+    /// # Panics
+    ///
+    /// With Java's `ArrayIndexOutOfBoundsException` when the target is empty:
+    /// `toString` prints `target[0]`.
     fn to_query_string(&self, _field: &str) -> String {
+        let Some(&first) = self.target.first() else {
+            crate::store::java_nio_file::throw_unchecked(
+                "java.lang.ArrayIndexOutOfBoundsException",
+                Some("Index 0 out of bounds for length 0"),
+            )
+        };
         let mut buffer = String::from("KnnFloatVectorQuery:");
         buffer.push_str(&format!(
             "{}[{},...]",
             self.base.get_field(),
             // `target[0]`, rendered by `Float.toString`
             // (`KnnFloatVectorQuery.java` `toString`).
-            crate::util::java_fmt::float_to_string(self.target.first().copied().unwrap_or(0.0))
+            crate::util::java_fmt::float_to_string(first)
         ));
         buffer.push_str(&format!("[{}]", self.base.get_k()));
         if let Some(filter) = self.base.get_filter() {
@@ -231,7 +241,13 @@ impl Query for KnnFloatVectorQuery {
 
     fn query_eq(&self, other: &dyn Query) -> bool {
         match other.as_any().downcast_ref::<KnnFloatVectorQuery>() {
-            Some(other) => self.base.base_eq(&other.base) && self.target == other.target,
+            Some(other) => {
+                self.base.base_eq(&other.base)
+                    && crate::util::java_collections::java_arrays_equals_floats(
+                        &self.target,
+                        &other.target,
+                    )
+            }
             None => false,
         }
     }

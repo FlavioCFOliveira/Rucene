@@ -234,6 +234,7 @@ impl Scorable for ScorerAsScorable<'_> {
 pub struct ScorerAsIterator {
     scorer: Box<dyn Scorer>,
     cost: i64,
+    wraps_two_phase_iterator: bool,
 }
 
 impl std::fmt::Debug for ScorerAsIterator {
@@ -249,12 +250,35 @@ impl ScorerAsIterator {
     ///
     /// Equivalent to `scorer.iterator()`.
     pub fn new(mut scorer: Box<dyn Scorer>) -> Self {
-        let cost = scorer.iterator().cost();
-        Self { scorer, cost }
+        let iterator = scorer.iterator();
+        let cost = iterator.cost();
+        let wraps_two_phase_iterator = iterator.wraps_two_phase_iterator();
+        Self {
+            scorer,
+            cost,
+            wraps_two_phase_iterator,
+        }
     }
 }
 
 impl DocIdSetIterator for ScorerAsIterator {
+    /// The scorer's own iterator's `toString()`, when the scorer can lend that
+    /// iterator immutably ([`Scorer::iterator_ref`]).
+    fn java_to_string(&self) -> String {
+        match self.scorer.iterator_ref() {
+            Some(iterator) => iterator.java_to_string(),
+            None => {
+                crate::index::index_reader::java_object_to_string_stand_in(std::any::type_name::<
+                    Self,
+                >())
+            }
+        }
+    }
+
+    fn wraps_two_phase_iterator(&self) -> bool {
+        self.wraps_two_phase_iterator
+    }
+
     fn doc_id(&self) -> i32 {
         self.scorer.doc_id()
     }
@@ -291,6 +315,10 @@ impl DocIdSetIterator for ScorerAsIterator {
     /// `scorer.iterator() instanceof X`: the scorer's own iterator answers.
     fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
         self.scorer.iterator_ref().and_then(|it| it.disi_as_any())
+    }
+
+    fn disi_as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        self.scorer.iterator().disi_as_any_mut()
     }
 }
 
@@ -389,6 +417,14 @@ impl DocIdSetIterator for ScorerAsTwoPhaseIterator {
             .expect(TWO_PHASE_INVARIANT)
             .approximation()
             .into_array(up_to, docs)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.scorer
+            .two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .doc_id_run_end()
     }
 }
 
@@ -567,6 +603,10 @@ impl Scorer for FilterScorer {
 
     fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
         self.inner.iterator()
+    }
+
+    fn iterator_ref(&self) -> Option<&dyn DocIdSetIterator> {
+        self.inner.iterator_ref()
     }
 
     fn two_phase_iterator(&mut self) -> Option<&mut dyn TwoPhaseIterator> {

@@ -101,6 +101,12 @@ impl PhraseScorer {
 }
 
 impl DocIdSetIterator for PhraseScorer {
+    /// Java's `iterator()` is the view `TwoPhaseIterator.asDocIdSetIterator`
+    /// returns.
+    fn wraps_two_phase_iterator(&self) -> bool {
+        true
+    }
+
     fn doc_id(&self) -> i32 {
         self.matcher.approximation_ref().doc_id()
     }

@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use crate::error::Result;
-use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
+use crate::search::doc_id_set_iterator::{
+    default_into_array, default_into_bit_set, DocIdSetIterator, NO_MORE_DOCS,
+};
 use crate::search::scorable::{ChildScorable, Scorable};
 use crate::search::score_mode::ScoreMode;
 use crate::search::scorer::Scorer;
@@ -219,6 +221,40 @@ impl DocIdSetIterator for ReqOptCore {
 
     fn cost(&self) -> i64 {
         self.req_cost
+    }
+
+    /// Java's approximation is the required clause's own iterator outside
+    /// `TOP_SCORES`, and an anonymous `DocIdSetIterator` that keeps the
+    /// defaults under it.
+    fn into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        if self.top_scores {
+            default_into_bit_set(self, up_to, bit_set, offset)
+        } else {
+            self.req_approximation()
+                .into_bit_set(up_to, bit_set, offset)
+        }
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        if self.top_scores {
+            default_into_array(self, up_to, docs)
+        } else {
+            self.req_approximation().into_array(up_to, docs)
+        }
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        if self.top_scores {
+            // The default of `DocIdSetIterator.docIDRunEnd()`.
+            Ok(self.req_scorer.doc_id() + 1)
+        } else {
+            self.req_approximation().doc_id_run_end()
+        }
     }
 }
 
@@ -434,6 +470,12 @@ impl ReqOptSumScorer {
 }
 
 impl DocIdSetIterator for ReqOptSumScorer {
+    /// Java's `iterator()` is the view `TwoPhaseIterator.asDocIdSetIterator`
+    /// returns when a clause has a two-phase view.
+    fn wraps_two_phase_iterator(&self) -> bool {
+        self.core.has_two_phase
+    }
+
     fn doc_id(&self) -> i32 {
         self.core.doc_id()
     }

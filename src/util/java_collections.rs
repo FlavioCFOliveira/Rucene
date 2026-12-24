@@ -3174,6 +3174,26 @@ pub fn java_arrays_hash_code_floats(values: &[f32]) -> i32 {
     })
 }
 
+/// `Arrays.equals(float[], float[])` over non-`null` arrays: the same length
+/// and every pair of elements equal as `Float.equals` compares them, that is,
+/// by `Float.floatToIntBits`. Unlike `==`, it holds for two `NaN`s, whatever
+/// their payloads, and fails for `0.0` against `-0.0`.
+pub fn java_arrays_equals_floats(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(&a, &b)| java_float_hash_code(a) == java_float_hash_code(b))
+}
+
+/// `Arrays.equals(double[], double[])` over non-`null` arrays, by
+/// `Double.doubleToLongBits`; see [`java_arrays_equals_floats`].
+pub fn java_arrays_equals_doubles(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(&a, &b)| (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits())
+}
+
 /// `Arrays.hashCode(double[])` over a non-`null` array.
 pub fn java_arrays_hash_code_doubles(values: &[f64]) -> i32 {
     values.iter().fold(1i32, |h, &e| {

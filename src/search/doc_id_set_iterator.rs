@@ -247,6 +247,15 @@ impl EmptyDocIdSetIterator {
 }
 
 impl DocIdSetIterator for EmptyDocIdSetIterator {
+    /// `DocIdSetIterator.empty()` is a `RangeDocIdSetIterator(0, 0)` in Java.
+    fn java_to_string(&self) -> String {
+        self.range.java_to_string()
+    }
+
+    fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
     fn doc_id(&self) -> i32 {
         self.range.doc_id()
     }
@@ -261,6 +270,15 @@ impl DocIdSetIterator for EmptyDocIdSetIterator {
 
     fn cost(&self) -> i64 {
         self.range.cost()
+    }
+
+    fn into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.range.into_bit_set(up_to, bit_set, offset)
     }
 
     fn doc_id_run_end(&mut self) -> Result<i32> {

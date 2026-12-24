@@ -93,6 +93,12 @@ impl ConjunctionScorer {
 }
 
 impl DocIdSetIterator for ConjunctionScorer {
+    /// Java's `iterator()` is the view `TwoPhaseIterator.asDocIdSetIterator`
+    /// returns when a clause has a two-phase view.
+    fn wraps_two_phase_iterator(&self) -> bool {
+        self.disi.has_two_phase()
+    }
+
     fn doc_id(&self) -> i32 {
         self.disi.doc_id()
     }
@@ -169,8 +175,14 @@ impl Scorer for ConjunctionScorer {
         DocIdSetIterator::doc_id(self)
     }
 
+    /// `ConjunctionScorer.iterator()`: the conjunction iterator itself
+    /// (`disi`), which is a two-phase view only when a clause has one.
     fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
-        self
+        if self.disi.has_two_phase() {
+            self
+        } else {
+            &mut self.disi
+        }
     }
 
     fn two_phase_iterator(&mut self) -> Option<&mut dyn TwoPhaseIterator> {

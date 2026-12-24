@@ -193,6 +193,8 @@ impl DoubleValuesSource for LateInteractionFloatValuesSource {
     }
 
     fn source_eq(&self, other: &dyn DoubleValuesSource) -> bool {
+        use crate::util::java_collections::java_arrays_equals_floats;
+
         match other
             .as_any()
             .downcast_ref::<LateInteractionFloatValuesSource>()
@@ -203,7 +205,13 @@ impl DoubleValuesSource for LateInteractionFloatValuesSource {
                     && self
                         .score_function
                         .similarity_eq(other.score_function.as_ref())
-                    && self.query_vector == other.query_vector
+                    // `Arrays.deepEquals(queryVector, other.queryVector)`.
+                    && self.query_vector.len() == other.query_vector.len()
+                    && self
+                        .query_vector
+                        .iter()
+                        .zip(&other.query_vector)
+                        .all(|(a, b)| java_arrays_equals_floats(a, b))
             }
             None => false,
         }

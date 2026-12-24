@@ -198,6 +198,12 @@ impl LogOddsFusionScorer {
 }
 
 impl DocIdSetIterator for LogOddsFusionScorer {
+    /// Java's `iterator()` is the view `TwoPhaseIterator.asDocIdSetIterator`
+    /// returns when a clause has a two-phase view.
+    fn wraps_two_phase_iterator(&self) -> bool {
+        self.base.has_two_phase()
+    }
+
     fn doc_id(&self) -> i32 {
         self.base.doc_id()
     }
@@ -272,8 +278,14 @@ impl Scorer for LogOddsFusionScorer {
         self.base.doc_id()
     }
 
+    /// `DisjunctionScorer.iterator()`: the approximation itself when no clause
+    /// has a two-phase view, the view that confirms its matches otherwise.
     fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
-        self
+        if self.base.has_two_phase() {
+            self
+        } else {
+            DisjunctionScorer::approximation(&mut self.base)
+        }
     }
 
     fn two_phase_iterator(&mut self) -> Option<&mut dyn TwoPhaseIterator> {

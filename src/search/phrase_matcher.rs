@@ -144,6 +144,10 @@ impl SharedPostings {
 }
 
 impl DocIdSetIterator for SharedPostings {
+    fn java_to_string(&self) -> String {
+        with_enum!(&*self.inner.borrow(), e => e.java_to_string())
+    }
+
     #[inline]
     fn doc_id(&self) -> i32 {
         with_enum!(&*self.inner.borrow(), e => e.doc_id())
@@ -165,6 +169,14 @@ impl DocIdSetIterator for SharedPostings {
 
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
         with_enum!(&mut *self.inner.borrow_mut(), e => e.into_bit_set(up_to, bit_set, offset))
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        with_enum!(&mut *self.inner.borrow_mut(), e => e.into_array(up_to, docs))
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        with_enum!(&mut *self.inner.borrow_mut(), e => e.doc_id_run_end())
     }
 }
 
@@ -598,6 +610,14 @@ impl IteratorWithImpacts<Box<dyn DocIdSetIterator>> {
 }
 
 impl<I: DocIdSetIterator> DocIdSetIterator for IteratorWithImpacts<I> {
+    fn java_to_string(&self) -> String {
+        self.iterator.java_to_string()
+    }
+
+    fn wraps_two_phase_iterator(&self) -> bool {
+        self.iterator.wraps_two_phase_iterator()
+    }
+
     fn doc_id(&self) -> i32 {
         self.iterator.doc_id()
     }
@@ -616,6 +636,14 @@ impl<I: DocIdSetIterator> DocIdSetIterator for IteratorWithImpacts<I> {
 
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
         self.iterator.into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.iterator.into_array(up_to, docs)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.iterator.doc_id_run_end()
     }
 }
 

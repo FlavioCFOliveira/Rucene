@@ -42,6 +42,10 @@ impl std::fmt::Debug for BoxedImpactsEnum {
 }
 
 impl DocIdSetIterator for BoxedImpactsEnum {
+    fn java_to_string(&self) -> String {
+        self.0.java_to_string()
+    }
+
     fn doc_id(&self) -> i32 {
         self.0.doc_id()
     }
@@ -69,6 +73,10 @@ impl DocIdSetIterator for BoxedImpactsEnum {
 
     fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
         self.0.into_array(up_to, docs)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.0.doc_id_run_end()
     }
 }
 

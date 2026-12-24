@@ -6,6 +6,7 @@
 
 use crate::error::Result;
 use crate::index::VectorSimilarityFunction;
+use crate::internal::vectorization::default_vector_util_support::{java_math_max, java_math_min};
 
 /// Intervals that minimise mean squared error for a unit-variance Gaussian, one
 /// row per bit width from one to eight.
@@ -96,8 +97,37 @@ fn java_math_round_f32(x: f32) -> f32 {
     }
 }
 
+/// `Math.max(double, double)` as specified by the JLS: it propagates `NaN`,
+/// which [`f64::max`] drops, and prefers `0.0` over `-0.0`.
+#[inline]
+fn java_math_max_f64(a: f64, b: f64) -> f64 {
+    if a == 0.0 && b == 0.0 && a.is_sign_negative() {
+        b
+    } else if a.is_nan() || a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// `Math.min(double, double)` as specified by the JLS; see
+/// [`java_math_max_f64`]. It prefers `-0.0` over `0.0`.
+#[inline]
+fn java_math_min_f64(a: f64, b: f64) -> f64 {
+    if a == 0.0 && b == 0.0 && b.is_sign_negative() {
+        b
+    } else if a.is_nan() || a <= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// Equivalent to the private `OptimizedScalarQuantizer.clamp(double, double,
+/// double)`, `Math.min(Math.max(x, a), b)`.
+#[inline]
 fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
-    v.max(lo).min(hi)
+    java_math_min_f64(java_math_max_f64(v, lo), hi)
 }
 
 /// The statistics of a vector centred on a centroid, from which every bit
@@ -281,8 +311,8 @@ impl OptimizedScalarQuantizer {
             }
             // Everything downstream works on the residual against the centroid.
             vector[i] -= centroid[i];
-            min = min.min(vector[i]);
-            max = max.max(vector[i]);
+            min = java_math_min(min, vector[i]);
+            max = java_math_max(max, vector[i]);
             norm2 += vector[i] * vector[i];
             let delta = f64::from(vector[i]) - vec_mean;
             vec_mean += delta / (i as f64 + 1.0);
