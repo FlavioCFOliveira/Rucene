@@ -4169,6 +4169,150 @@ mod intra_merge_executor_tests {
         pause.wait();
     }
 
+    /// Runs two tasks at once through the `CachedExecutor` of a new scheduler
+    /// and answers the names of their threads, in submission order.
+    fn names_of_two_concurrent_tasks() -> [String; 2] {
+        let cms = ConcurrentMergeScheduler::new();
+        cms.set_max_merges_and_threads(8, 8).unwrap();
+        cms.initialize(
+            Arc::new(crate::util::NoOutputInfoStream),
+            &(Arc::new(crate::store::ByteBuffersDirectory::default()) as Arc<dyn Directory>),
+        )
+        .unwrap();
+        let executor = cms
+            .get_intra_merge_executor(&one_merge(BIG))
+            .unwrap()
+            .unwrap();
+        // Neither task ends before both run, so each has a thread of its own.
+        let both = Arc::new(std::sync::Barrier::new(3));
+        let (tx, rx) = mpsc::channel();
+        let names = [(); 2].map(|()| {
+            let (tx, both) = (tx.clone(), Arc::clone(&both));
+            executor
+                .execute(Box::new(move || {
+                    tx.send(std::thread::current().name().map(str::to_owned))
+                        .unwrap();
+                    both.wait();
+                }))
+                .unwrap();
+            rx.recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .expect("a pool thread is named")
+        });
+        both.wait();
+        MergeScheduler::close(&cms).unwrap();
+        names
+    }
+
+    /// The pool number of `CachedExecutor-<pool>-thread-<thread>`.
+    fn pool_number(name: &str, thread: u32) -> u32 {
+        name.strip_prefix("CachedExecutor-")
+            .and_then(|rest| rest.strip_suffix(&format!("-thread-{thread}")))
+            .and_then(|pool| pool.parse().ok())
+            .unwrap_or_else(|| panic!("{name} is not CachedExecutor-<pool>-thread-{thread}"))
+    }
+
+    /// `new NamedThreadFactory("CachedExecutor")`
+    /// (`ConcurrentMergeScheduler.java:960-968` of 10.6.1): the threads of one
+    /// executor share its pool number and are counted from 1; another
+    /// scheduler's executor has a pool number of its own. Lucene 10.5.0 left
+    /// the JDK's `pool-N-thread-M`, and the port left them unnamed.
+    #[test]
+    fn intra_merge_threads_are_named_after_their_executor() {
+        let [first, second] = names_of_two_concurrent_tasks();
+        let pool = pool_number(&first, 1);
+        assert_eq!(pool, pool_number(&second, 2));
+        let [other, _] = names_of_two_concurrent_tasks();
+        assert_ne!(pool, pool_number(&other, 1));
+    }
+
+    /// Asserts that `pool` refuses a command with the text of
+    /// `ThreadPoolExecutor.AbortPolicy` ending in `state`.
+    fn assert_rejects(pool: &CachedThreadPool, state: &str) {
+        let Err(rejected) = pool.execute(Box::new(|| {})) else {
+            panic!("the pool accepted a command in state {state}");
+        };
+        let expected = format!(
+            "Task org.apache.lucene.index.ConcurrentMergeScheduler$CachedExecutor$$Lambda/0x{{hash}}\
+             @{{hash}} rejected from java.util.concurrent.ThreadPoolExecutor@{{hash}}{state}"
+        );
+        assert!(
+            crate::store::matches_java_text(&rejected.message, &expected),
+            "{} does not match {expected}",
+            rejected.message
+        );
+    }
+
+    /// `ThreadPoolExecutor.reject` under `AbortPolicy`: `"Task " + r +
+    /// " rejected from " + executor`, with the executor's `toString()` in its
+    /// three run states.
+    #[test]
+    fn a_rejection_prints_the_state_of_the_pool() {
+        let pool =
+            CachedThreadPool::new(1, Duration::from_secs(60), NamedThreadFactory::new("test"));
+        assert!(accepts(&PoolAsExecutor(&pool)));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while pool.state.lock().unwrap().idle.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "the thread is idle");
+            std::thread::yield_now();
+        }
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let running = Arc::clone(&gate);
+        pool.execute(Box::new(move || {
+            running.wait();
+        }))
+        .unwrap();
+        assert_rejects(
+            &pool,
+            "[Running, pool size = 1, active threads = 1, queued tasks = 0, completed tasks = 1]",
+        );
+        pool.shutdown();
+        assert_rejects(
+            &pool,
+            "[Shutting down, pool size = 1, active threads = 1, queued tasks = 0, \
+             completed tasks = 1]",
+        );
+        gate.wait();
+        while pool.pool_size() != 0 {
+            assert!(std::time::Instant::now() < deadline, "the thread ends");
+            std::thread::yield_now();
+        }
+        assert_rejects(
+            &pool,
+            "[Terminated, pool size = 0, active threads = 0, queued tasks = 0, \
+             completed tasks = 2]",
+        );
+    }
+
+    /// `ConcurrentMergeScheduler.wrapForMerge` throws an `AssertionError` off
+    /// a merge thread, naming the thread as `Thread.toString()` does.
+    #[test]
+    fn wrap_for_merge_off_a_merge_thread_is_an_assertion_error() {
+        let cms = ConcurrentMergeScheduler::new();
+        let error = std::thread::Builder::new()
+            .name("not-a-merge-thread".to_string())
+            .spawn(move || {
+                let dir: Arc<dyn Directory> =
+                    Arc::new(crate::store::ByteBuffersDirectory::default());
+                cms.wrap_for_merge(&one_merge(0), dir)
+                    .map(|_| ())
+                    .unwrap_err()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let LuceneErrorKind::AssertionError(message) = error.kind() else {
+            panic!("{error:?} is not an AssertionError");
+        };
+        let id = message
+            .strip_prefix(
+                "wrapForMerge should be called from MergeThread. Current thread: Thread[#",
+            )
+            .and_then(|rest| rest.strip_suffix(",not-a-merge-thread,5,main]"))
+            .unwrap_or_else(|| panic!("unexpected message {message}"));
+        assert!(id.parse::<u64>().is_ok(), "{id} is a thread id");
+    }
+
     /// Lets a `CachedThreadPool` be driven through [`accepts`].
     struct PoolAsExecutor<'a>(&'a CachedThreadPool);
 

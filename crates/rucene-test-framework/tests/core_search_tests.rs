@@ -17,9 +17,11 @@ mod core_search {
     pub mod support;
 
     pub mod base_doc_values_skipper_tests;
+    pub mod base_explicit_vector_similarity_query_test_case;
     pub mod base_knn_vector_query_test_case;
     pub mod base_vector_similarity_query_test_case;
     pub mod read_ahead_match_all_docs_query;
+    pub mod regressions_10_6_1;
     pub mod similarities;
     pub mod test_accept_docs;
     pub mod test_approximation_search_equivalence;
@@ -31,6 +33,7 @@ mod core_search {
     pub mod test_bit_set_doc_id_stream;
     pub mod test_blended_term_query;
     pub mod test_block_max_conjunction;
+    pub mod test_block_max_conjunction_bulk_scorer;
     pub mod test_boolean2;
     pub mod test_boolean_min_should_match;
     pub mod test_boolean_or;
@@ -42,6 +45,7 @@ mod core_search {
     pub mod test_boost_query;
     pub mod test_byte_vector_similarity_query;
     pub mod test_caching_collector;
+    pub mod test_caching_collector_manager;
     pub mod test_collector_manager;
     pub mod test_combined_field_query;
     pub mod test_conjunction_disi;
@@ -67,6 +71,8 @@ mod core_search {
     pub mod test_double_values_source_rescorer;
     pub mod test_early_termination;
     pub mod test_elevation_comparator;
+    pub mod test_explicit_byte_vector_similarity_query;
+    pub mod test_explicit_float_vector_similarity_query;
     pub mod test_field_cache_rewrite_method;
     pub mod test_field_exists_query;
     pub mod test_filter_weight;
@@ -1018,4 +1024,39 @@ fn test_wildcard_random() {
 #[test]
 fn test_xy_point_distance_sort() {
     run(test_xy_point_distance_sort::class_def);
+}
+
+#[test]
+fn test_block_max_conjunction_bulk_scorer() {
+    run(core_search::test_block_max_conjunction_bulk_scorer::class_def);
+}
+
+#[test]
+fn test_block_max_conjunction_bulk_scorer_port() {
+    run(core_search::test_block_max_conjunction_bulk_scorer::port_class_def);
+}
+
+#[test]
+fn test_caching_collector_manager() {
+    run(core_search::test_caching_collector_manager::class_def);
+}
+
+#[test]
+fn test_caching_collector_manager_port() {
+    run(core_search::test_caching_collector_manager::port_class_def);
+}
+
+#[test]
+fn test_explicit_byte_vector_similarity_query() {
+    run(core_search::test_explicit_byte_vector_similarity_query::class_def);
+}
+
+#[test]
+fn test_explicit_float_vector_similarity_query() {
+    run(core_search::test_explicit_float_vector_similarity_query::class_def);
+}
+
+#[test]
+fn regressions_10_6_1() {
+    run(core_search::regressions_10_6_1::class_def);
 }

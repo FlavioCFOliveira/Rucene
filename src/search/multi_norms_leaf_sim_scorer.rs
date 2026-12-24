@@ -341,3 +341,27 @@ impl NumericDocValues for MultiFieldNormValues {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::DocValues;
+
+    /// `MultiNormsLeafSimScorer.MultiFieldNormValues` never moves its `docID`
+    /// field from `-1` and throws `UnsupportedOperationException` from `cost`.
+    #[test]
+    fn norm_values_have_no_position_and_no_cost() {
+        let mut norms = MultiFieldNormValues {
+            norms_arr: vec![Box::new(DocValues::empty_numeric())],
+            weight_arr: vec![1.0],
+            acc_buf: Vec::new(),
+            current: 0,
+        };
+        assert_eq!(norms.doc_id(), -1);
+        assert!(!norms.advance_exact(3).unwrap());
+        assert_eq!(norms.doc_id(), -1);
+        let cost = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| norms.cost()));
+        let error = crate::util::concurrent::panic_to_error(cost.unwrap_err().as_ref());
+        assert_eq!(error.java_simple_name(), "UnsupportedOperationException");
+    }
+}

@@ -31,6 +31,10 @@ pub fn class_def() -> Arc<Class> {
                 "testScoreWhenWindowStartsAtOrAfterRangeEnd",
                 test_score_when_window_starts_at_or_after_range_end,
             ),
+            test(
+                "testEmptyScoringWindowInsideRange",
+                test_empty_scoring_window_inside_range,
+            ),
             test("testCost", test_cost),
             test(
                 "testCompetitiveIteratorRaisesMin",
@@ -49,6 +53,17 @@ pub fn class_def() -> Arc<Class> {
                 test_accept_docs_no_docs_live_in_window,
             ),
         ],
+    )
+}
+
+/// The case of this port that Java's class does not cover.
+pub fn port_class_def() -> Arc<Class> {
+    class(
+        "org.apache.lucene.document.TestRangeFilteredBulkScorerPort",
+        vec![test(
+            "testCompetitiveIteratorAtWindowEnd",
+            test_competitive_iterator_at_window_end,
+        )],
     )
 }
 
@@ -92,6 +107,16 @@ fn test_score_when_window_starts_at_or_after_range_end() -> Result<()> {
     let next = score(&mut bs, &mut collector, None, 55, 200)?;
     Assert::assert_true(collector.ranges.is_empty());
     assert_equals(&NO_MORE_DOCS, &next);
+    Ok(())
+}
+
+/// Port of `testEmptyScoringWindowInsideRange`.
+fn test_empty_scoring_window_inside_range() -> Result<()> {
+    let mut bs = new_bulk_scorer(20, 80)?;
+    let mut collector = RangeRecordingCollector::default();
+    let next = score(&mut bs, &mut collector, None, 40, 40)?;
+    Assert::assert_true(collector.ranges.is_empty());
+    assert_equals(&40, &next);
     Ok(())
 }
 
@@ -205,4 +230,24 @@ fn assert_collected_ranges(expected: &[[i32; 2]], actual: &[[i32; 2]]) {
     for i in 0..expected.len() {
         assert_array_equals(&expected[i], &actual[i]);
     }
+}
+
+/// A competitive iterator positioned at the end of the window leaves an empty
+/// window: nothing is collected, the end of the window is returned, and the
+/// next window is collected from there. No Java test covers this case; the
+/// behaviour is that of `RangeBulkScorer.score` (`if (max <= min) return min`).
+fn test_competitive_iterator_at_window_end() -> Result<()> {
+    let mut bs = new_bulk_scorer(10, 60)?;
+    let mut collector = RangeRecordingCollector::default();
+    let mut competitive = RangeDocIdSetIterator::range(40, 100)?;
+    assert_equals(&40, &competitive.next_doc()?);
+    collector.set_competitive_iterator(Box::new(competitive));
+    let next = score(&mut bs, &mut collector, None, 0, 40)?;
+    Assert::assert_true(collector.ranges.is_empty());
+    assert_equals(&40, &next);
+
+    let next = score(&mut bs, &mut collector, None, next, 100)?;
+    assert_collected_ranges(&[[40, 60]], &collector.ranges);
+    assert_equals(&NO_MORE_DOCS, &next);
+    Ok(())
 }

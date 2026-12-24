@@ -254,7 +254,7 @@ impl Query for PatienceKnnVectorQuery {
     fn to_query_string(&self, _field: &str) -> String {
         format!(
             "PatienceKnnVectorQuery{{saturationThreshold={}, patience={}, delegate={}}}",
-            self.saturation_threshold,
+            crate::util::java_fmt::double_to_string(self.saturation_threshold),
             self.patience,
             crate::search::query_to_string(&*self.delegate() as &dyn Query)
         )
@@ -378,5 +378,86 @@ impl KnnCollectorManager for PatienceCollectorManager {
 
     fn is_optimistic(&self) -> bool {
         self.knn_collector_manager.is_optimistic()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::Document;
+    use crate::index::index_writer::IndexWriter;
+    use crate::index::index_writer_config::IndexWriterConfig;
+    use crate::index::{directory_reader, IndexReader};
+    use crate::search::knn::TopKnnCollector;
+    use crate::store::{ByteBuffersDirectory, Directory};
+
+    /// An optimistic manager that answers `null`, or a collector, from both
+    /// methods.
+    #[derive(Debug)]
+    struct Delegate {
+        null: bool,
+    }
+
+    impl Delegate {
+        fn collector(&self) -> Result<Option<Box<dyn KnnCollector>>> {
+            Ok((!self.null).then(|| {
+                Box::new(TopKnnCollector::new(1, i64::from(i32::MAX))) as Box<dyn KnnCollector>
+            }))
+        }
+    }
+
+    impl KnnCollectorManager for Delegate {
+        fn new_collector(
+            &self,
+            _visit_limit: i32,
+            _search_strategy: Option<&KnnSearchStrategy>,
+            _ctx: &LeafReaderContext,
+        ) -> Result<Option<Box<dyn KnnCollector>>> {
+            self.collector()
+        }
+
+        fn new_optimistic_collector(
+            &self,
+            _visit_limit: i32,
+            _search_strategy: Option<&KnnSearchStrategy>,
+            _ctx: &LeafReaderContext,
+            _k: i32,
+        ) -> Result<Option<Box<dyn KnnCollector>>> {
+            self.collector()
+        }
+
+        fn is_optimistic(&self) -> bool {
+            true
+        }
+    }
+
+    /// `PatienceCollectorManager` of 10.6.1 answers `null` when its delegate
+    /// does, from `newCollector` as from `newOptimisticCollector`
+    /// (`PatienceKnnVectorQuery.java`); it wraps every other collector.
+    #[test]
+    fn a_null_collector_of_the_delegate_is_passed_through() {
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
+        writer.add_document(&Document::new()).unwrap();
+        writer.close().unwrap();
+        let reader = directory_reader::open(dir).unwrap();
+        let leaves = (Arc::clone(&reader) as Arc<dyn IndexReader>)
+            .leaves()
+            .unwrap();
+        for null in [true, false] {
+            let manager = PatienceCollectorManager {
+                knn_collector_manager: Arc::new(Delegate { null }),
+                saturation_threshold: 0.995,
+                patience: 7,
+            };
+            let plain = manager.new_collector(i32::MAX, None, &leaves[0]).unwrap();
+            assert_eq!(plain.is_none(), null);
+            let optimistic = manager
+                .new_optimistic_collector(i32::MAX, None, &leaves[0], 1)
+                .unwrap();
+            assert_eq!(optimistic.is_none(), null);
+        }
+        drop(leaves);
+        reader.close().unwrap();
     }
 }

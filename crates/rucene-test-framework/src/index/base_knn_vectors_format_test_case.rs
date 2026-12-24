@@ -29,8 +29,8 @@
 //!
 //! **Divergences** (declared, each confined to the member named):
 //! * `testFieldConstructor`, `testFieldSetValue`: `assertSame(v,
-//!   field.vectorValue())` — the port's field holds its own copy, so the
-//!   test compares the values.
+//!   field.vectorValue())` compares addresses. The field keeps the vector it
+//!   is given, owned or shared, so the test runs with a `Vec` and an `Arc`.
 //! * `testFieldConstructorExceptions`, `testFieldSetValue`,
 //!   `testInvalidKnnVectorFieldUsage`: the `null` name, vector and
 //!   similarity, `setVectorValue(null)` and `setIntValue(14)` cannot be
@@ -565,12 +565,12 @@ pub fn add_random_vector_field(
     match encoding {
         VectorEncoding::BYTE => doc.add(KnnByteVectorField::new(
             field_name.to_string(),
-            &random_vector8(dimension),
+            random_vector8(dimension),
             similarity_function,
         )?),
         VectorEncoding::FLOAT32 => doc.add(KnnFloatVectorField::new(
             field_name.to_string(),
-            &random_normalized_vector(dimension),
+            random_normalized_vector(dimension),
             similarity_function,
         )?),
     }
@@ -995,13 +995,18 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
 
     /// `testFieldConstructor()`.
     fn test_field_constructor(&self) -> Result<()> {
-        let v = [0f32; 1];
+        let v = vec![0f32; 1];
+        let address = v.as_ptr();
         let field = KnnFloatVectorField::with_euclidean("f", v)?;
         Assert::assert_equals(1i64, i64::from(field.field_type().vector_dimension()));
         Assert::assert_true(
             field.field_type().vector_similarity_function() == VectorSimilarityFunction::EUCLIDEAN,
         );
-        Assert::assert_true(*field.vector_value() == v);
+        Assert::assert_true(std::ptr::eq(address, field.vector_value().as_ptr()));
+
+        let v: Arc<[f32]> = Arc::from([0f32; 1]);
+        let field = KnnFloatVectorField::with_euclidean("f", Arc::clone(&v))?;
+        Assert::assert_true(std::ptr::eq(v.as_ptr(), field.vector_value().as_ptr()));
         Ok(())
     }
 
@@ -1015,9 +1020,13 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
     /// `testFieldSetValue()` (see the module docs for the `null` case).
     fn test_field_set_value(&self) -> Result<()> {
         let field = KnnFloatVectorField::with_euclidean("f", [0f32; 1])?;
-        let v1 = [0f32; 1];
+        let v1 = vec![0f32; 1];
+        let address = v1.as_ptr();
         field.set_vector_value(v1)?;
-        Assert::assert_true(*field.vector_value() == v1);
+        Assert::assert_true(std::ptr::eq(address, field.vector_value().as_ptr()));
+        let v1: Arc<[f32]> = Arc::from([0f32; 1]);
+        field.set_vector_value(Arc::clone(&v1))?;
+        Assert::assert_true(std::ptr::eq(v1.as_ptr(), field.vector_value().as_ptr()));
         expect_illegal_argument(|| field.set_vector_value([0f32; 2]));
         Ok(())
     }

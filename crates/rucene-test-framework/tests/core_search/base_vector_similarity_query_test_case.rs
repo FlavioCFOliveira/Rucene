@@ -1028,7 +1028,7 @@ fn test_approximate<C: VectorSimilarityCase>(f: &mut VectorSimilarityFixture<C>)
 
 /// `QueryTimeout` lambda `() -> value`.
 #[derive(Debug)]
-struct ConstantTimeout(bool);
+pub struct ConstantTimeout(pub bool);
 
 impl QueryTimeout for ConstantTimeout {
     fn should_exit(&self) -> bool {
@@ -1203,12 +1203,13 @@ pub fn get_index_store<C: VectorSimilarityCase>(
 
 /// `CountingQueryTimeout implements QueryTimeout`.
 #[derive(Debug)]
-struct CountingQueryTimeout {
+pub struct CountingQueryTimeout {
     remaining: AtomicI32,
 }
 
 impl CountingQueryTimeout {
-    fn new(count: i32) -> Self {
+    /// `new CountingQueryTimeout(count)`.
+    pub fn new(count: i32) -> Self {
         CountingQueryTimeout {
             remaining: AtomicI32::new(count),
         }
@@ -1233,12 +1234,13 @@ impl QueryTimeout for CountingQueryTimeout {
 /// workaround to count partial results of `delegate` because
 /// `TimeLimitingBulkScorer` immediately discards results after timeout.
 #[derive(Debug, Clone)]
-struct CountingQuery {
+pub struct CountingQuery {
     delegate: Arc<dyn Query>,
 }
 
 impl CountingQuery {
-    fn new(delegate: Arc<dyn Query>) -> Self {
+    /// `new CountingQuery(delegate)`.
+    pub fn new(delegate: Arc<dyn Query>) -> Self {
         CountingQuery { delegate }
     }
 }

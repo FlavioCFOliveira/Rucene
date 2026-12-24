@@ -223,6 +223,11 @@ fn test_range_filtered_bulk_scorer() {
 }
 
 #[test]
+fn test_range_filtered_bulk_scorer_port() {
+    run(test_range_filtered_bulk_scorer::port_class_def);
+}
+
+#[test]
 fn test_many_knn_docs() {
     run(test_many_knn_docs::class_def);
 }

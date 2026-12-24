@@ -116,3 +116,18 @@ impl ValueSource for ConstKnnFloatValueSource {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ConstKnnFloatValueSource.equals` compares the vectors with
+    /// `Arrays.equals(float[], float[])`, for which `0.0` and `-0.0` differ
+    /// (`NaN` is refused by the constructor).
+    #[test]
+    fn equality_tells_the_sign_of_zero() {
+        let source = |v: f32| ConstKnnFloatValueSource::new(vec![v, 1.0]).unwrap();
+        assert!(source(0.0).value_source_eq(&source(0.0)));
+        assert!(!source(0.0).value_source_eq(&source(-0.0)));
+    }
+}

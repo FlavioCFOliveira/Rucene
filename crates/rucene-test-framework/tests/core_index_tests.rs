@@ -1294,6 +1294,11 @@ mod test_reader_util;
 fn test_reader_util() {
     run(test_reader_util::class_def);
 }
+
+#[test]
+fn test_reader_util_port() {
+    run(test_reader_util::port_class_def);
+}
 #[path = "core_index/test_reader_wrapper_dv_type_check.rs"]
 mod test_reader_wrapper_dv_type_check;
 #[test]

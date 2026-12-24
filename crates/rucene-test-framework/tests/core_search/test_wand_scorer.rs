@@ -80,6 +80,7 @@ pub fn class_def() -> Arc<Class> {
             test("testRandomWithZeroScores", test_random_with_zero_scores),
             test("testRandomWithInfiniteMaxScore", test_random_with_infinite_max_score),
             test("testRandomWithMaxScoreOverflow", test_random_with_max_score_overflow),
+            test("testRandomNestedWAND", test_random_nested_wand),
         ],
     )
 }
@@ -658,6 +659,34 @@ fn do_test_random_special_max_score(max_score: f32) -> Result<()> {
             }
             Ok(query)
         })
+    })
+}
+
+/// Test advanceShallow when WAND is nested inside a conjunction with
+/// BlockScoreQueryWrapper.
+///
+/// Port of `TestWANDScorer.testRandomNestedWAND`.
+fn test_random_nested_wand() -> Result<()> {
+    random_index(|searcher, _num_docs| {
+        for _iter in 0..10 {
+            let start = random().next_int_bound(10);
+            let num_clauses = random().next_int_bound(1 << random().next_int_bound(5));
+            let mut builder = BooleanQueryBuilder::new();
+            for i in 0..num_clauses {
+                builder.add(maybe_wrap(tq(&(start + i).to_string())), Occur::SHOULD)?;
+            }
+            let wand_query = wand(builder.build(), random().next_boolean());
+
+            let block_length = TestUtil::next_int(&*random(), 2, 16);
+            let wrapped_wand: Arc<dyn Query> =
+                Arc::new(BlockScoreQueryWrapper::new(wand_query, block_length));
+
+            let filter_term = random().next_int_bound(30);
+            let nested_query = must_with(wrapped_wand, &filter_term.to_string(), Occur::MUST)?;
+
+            CheckHits::check_top_scores(&*random(), &nested_query, searcher)?;
+        }
+        Ok(())
     })
 }
 

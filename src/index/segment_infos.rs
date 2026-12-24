@@ -1626,6 +1626,48 @@ mod tests {
             .unwrap();
     }
 
+    /// `SegmentInfos.message(String)` prints `"SIS [" +
+    /// Thread.currentThread().getName() + "]: " + message` to the stream
+    /// `setInfoStream` was given; reading a commit prints two messages.
+    #[test]
+    fn reading_a_commit_prints_sis_lines() {
+        use crate::util::print_stream::ByteArrayPrintStream;
+
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        SegmentInfos::new(crate::util::Version::LATEST.major as i32)
+            .unwrap()
+            .commit(&*dir)
+            .unwrap();
+        let stream = Arc::new(ByteArrayPrintStream::new());
+        // The stream is static, so only the lines of this thread are read.
+        std::thread::Builder::new()
+            .name("sis-reader".to_string())
+            .spawn({
+                let (dir, stream) = (Arc::clone(&dir), Arc::clone(&stream));
+                move || {
+                    SegmentInfos::set_info_stream(Some(stream));
+                    let read = SegmentInfos::read_latest_commit(dir);
+                    SegmentInfos::set_info_stream(None);
+                    read.unwrap();
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let text = stream.to_string_utf8();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("SIS [sis-reader]"))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "SIS [sis-reader]: directory listing gen=1",
+                "SIS [sis-reader]: success on segments_1",
+            ]
+        );
+    }
+
     /// `FindSegmentsFile.run()` (`SegmentInfos.java:787-858`) retries
     /// `doBody` on the newer commit when it hits an `IOException` (here the
     /// `NoSuchFileException` of a segment file a writer deleted) and a newer
