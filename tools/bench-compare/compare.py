@@ -199,7 +199,7 @@ def main():
                                    f"{rm:.2f}", f"{rm / lm:.2f}", "0")))
     if nl > 1 or len(rpaths) > 1:
         print(f"Medians over {nl} Lucene and {len(rpaths)} Rucene runs.")
-    print("L = Lucene 10.5.0, R = Rucene; R/L rec/s > 1 and R/L elapsed < 1 mean Rucene is faster.")
+    print("L = Lucene 10.6.1, R = Rucene; R/L rec/s > 1 and R/L elapsed < 1 mean Rucene is faster.")
     if tsv:
         with open(tsv, "w", encoding="utf-8") as f:
             f.write("report\toperation\tround\trunCnt\trecsPerRun\tL_rec_s\tR_rec_s"
