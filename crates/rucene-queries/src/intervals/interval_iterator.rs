@@ -32,6 +32,7 @@ use std::rc::Rc;
 
 use rucene::error::Result;
 use rucene::search::doc_id_set_iterator::DocIdSetIterator;
+use rucene::util::FixedBitSet;
 
 /// When returned from [`IntervalIterator::next_interval`], indicates that
 /// there are no more matching intervals on the current document.
@@ -132,6 +133,14 @@ impl DocIdSetIterator for BoxedIntervalIterator {
     fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
         self.0.into_array(up_to, docs)
     }
+
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.0.into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.0.doc_id_run_end()
+    }
 }
 
 impl IntervalIterator for BoxedIntervalIterator {
@@ -208,6 +217,18 @@ impl DocIdSetIterator for SharedIntervalIterator {
 
     fn cost(&self) -> i64 {
         self.0.borrow().cost()
+    }
+
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.0.borrow_mut().into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.0.borrow_mut().into_array(up_to, docs)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.0.borrow_mut().doc_id_run_end()
     }
 }
 

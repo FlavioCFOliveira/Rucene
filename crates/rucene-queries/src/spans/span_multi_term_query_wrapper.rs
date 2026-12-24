@@ -19,7 +19,9 @@
 //! `org.apache.lucene.queries.spans`.
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use rucene::error::{LuceneError, Result};
@@ -485,45 +487,46 @@ impl RewriteMethod for TopTermsSpanBooleanQueryRewrite {
 /// Equivalent to the final static nested class
 /// `org.apache.lucene.queries.spans.SpanMultiTermQueryWrapper.FrequentTermsSpanBooleanQueryRewrite.ScoreTerm`.
 ///
-/// `TermStates::doc_freq` and `TermStates::total_term_freq` return a `Result`
-/// where Java throws, and a comparison cannot return one, so both statistics
-/// are read when the term is collected and kept beside the states.
+/// The statistics are not read here: an order reads the ones it compares, each
+/// time it compares them, as in Java.
 #[derive(Debug, Clone)]
 pub struct ScoreTerm {
     /// The public final `term` field.
     pub term: Term,
-    /// The public final `termState` field.
-    pub term_state: Arc<TermStates>,
-    doc_freq: i32,
-    total_term_freq: i64,
+    /// The public final `termState` field, `None` for Java's `null`.
+    pub term_state: Option<Arc<TermStates>>,
 }
 
 impl ScoreTerm {
     /// Equivalent to `ScoreTerm(Term, TermStates)`.
-    ///
-    /// # Errors
-    ///
-    /// The `IllegalStateException` of states built without statistics.
-    pub fn new(term: Term, term_state: Arc<TermStates>) -> Result<Self> {
-        let doc_freq = term_state.doc_freq()?;
-        let total_term_freq = term_state.total_term_freq()?;
-        Ok(Self {
-            term,
-            term_state,
-            doc_freq,
-            total_term_freq,
-        })
+    pub fn new(term: Term, term_state: Option<Arc<TermStates>>) -> Self {
+        Self { term, term_state }
     }
 
     /// `termState.docFreq()`: the document frequency over all segments.
-    pub fn doc_freq(&self) -> i32 {
-        self.doc_freq
+    ///
+    /// # Errors
+    ///
+    /// The `NullPointerException` of a `null` state, and the
+    /// `IllegalStateException` of a state built without statistics.
+    pub fn doc_freq(&self) -> Result<i32> {
+        self.states()?.doc_freq()
     }
 
     /// `termState.totalTermFreq()`: the total term frequency over all
     /// segments.
-    pub fn total_term_freq(&self) -> i64 {
-        self.total_term_freq
+    ///
+    /// # Errors
+    ///
+    /// As [`doc_freq`](Self::doc_freq).
+    pub fn total_term_freq(&self) -> Result<i64> {
+        self.states()?.total_term_freq()
+    }
+
+    fn states(&self) -> Result<&TermStates> {
+        self.term_state
+            .as_deref()
+            .ok_or_else(LuceneError::null_pointer)
     }
 }
 
@@ -536,7 +539,12 @@ impl ScoreTerm {
 /// same object: the same [`Arc`].
 pub trait ScoreTermOrder: Send + Sync + std::fmt::Debug {
     /// Equivalent to `Comparator.compare(ScoreTerm, ScoreTerm)`.
-    fn compare(&self, a: &ScoreTerm, b: &ScoreTerm) -> Ordering;
+    ///
+    /// # Errors
+    ///
+    /// What Java's comparator throws, such as the errors of
+    /// [`ScoreTerm::doc_freq`]; the rewrite fails with it.
+    fn compare(&self, a: &ScoreTerm, b: &ScoreTerm) -> Result<Ordering>;
 
     /// Equivalent to `Comparator.hashCode()`, an identity hash code in Java:
     /// see [`java_identity_hash_code_stand_in`].
@@ -550,8 +558,8 @@ pub trait ScoreTermOrder: Send + Sync + std::fmt::Debug {
 struct DfOrder;
 
 impl ScoreTermOrder for DfOrder {
-    fn compare(&self, a: &ScoreTerm, b: &ScoreTerm) -> Ordering {
-        a.doc_freq.cmp(&b.doc_freq)
+    fn compare(&self, a: &ScoreTerm, b: &ScoreTerm) -> Result<Ordering> {
+        Ok(a.doc_freq()?.cmp(&b.doc_freq()?))
     }
 
     fn hash_code(&self) -> i32 {
@@ -566,10 +574,13 @@ impl ScoreTermOrder for DfOrder {
 struct DfThenTtfOrder;
 
 impl ScoreTermOrder for DfThenTtfOrder {
-    fn compare(&self, a: &ScoreTerm, b: &ScoreTerm) -> Ordering {
-        a.doc_freq
-            .cmp(&b.doc_freq)
-            .then_with(|| a.total_term_freq.cmp(&b.total_term_freq))
+    fn compare(&self, a: &ScoreTerm, b: &ScoreTerm) -> Result<Ordering> {
+        let res = a.doc_freq()?.cmp(&b.doc_freq()?);
+        if res.is_ne() {
+            return Ok(res);
+        }
+        // only read on a tie, as `thenComparingLong` does
+        Ok(a.total_term_freq()?.cmp(&b.total_term_freq()?))
     }
 
     fn hash_code(&self) -> i32 {
@@ -585,11 +596,28 @@ static DF_THEN_TTF_ORDER: LazyLock<Arc<dyn ScoreTermOrder>> =
 
 /// `lessThan(a, b)` of the anonymous `PriorityQueue<ScoreTerm>` of
 /// `FrequentTermsSpanBooleanQueryRewrite`: `order.compare(a, b) < 0`.
-struct ScoreTermLessThan(Arc<dyn ScoreTermOrder>);
+///
+/// An exception of the comparison leaves Java's queue operation at once.
+/// `less_than` cannot return an error, so the first one is kept in `error`,
+/// which [`FrequentTermsBuilder`] reads after each queue operation; until then
+/// the order is not called again, and `false` ends the operation's loops.
+struct ScoreTermLessThan {
+    order: Arc<dyn ScoreTermOrder>,
+    error: Rc<RefCell<Option<LuceneError>>>,
+}
 
 impl PriorityQueueComparator<ScoreTerm> for ScoreTermLessThan {
     fn less_than(&self, a: &ScoreTerm, b: &ScoreTerm) -> bool {
-        self.0.compare(a, b).is_lt()
+        if self.error.borrow().is_some() {
+            return false;
+        }
+        match self.order.compare(a, b) {
+            Ok(res) => res.is_lt(),
+            Err(e) => {
+                *self.error.borrow_mut() = Some(e);
+                false
+            }
+        }
     }
 }
 
@@ -601,6 +629,18 @@ impl PriorityQueueComparator<ScoreTerm> for ScoreTermLessThan {
 /// anonymous delegate.
 struct FrequentTermsBuilder {
     queue: PriorityQueue<ScoreTerm, ScoreTermLessThan>,
+    /// The first error of a comparison: see [`ScoreTermLessThan`].
+    error: Rc<RefCell<Option<LuceneError>>>,
+}
+
+impl FrequentTermsBuilder {
+    /// Returns the error the last queue operation raised, if any.
+    fn check_comparison(&self) -> Result<()> {
+        match self.error.borrow_mut().take() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
 }
 
 impl TopLevelBuilder for FrequentTermsBuilder {
@@ -611,19 +651,18 @@ impl TopLevelBuilder for FrequentTermsBuilder {
         _boost: f32,
         states: Option<Arc<TermStates>>,
     ) -> Result<()> {
-        // `null` states fail in the order's `st.termState.docFreq()`.
-        let states = states.ok_or_else(LuceneError::null_pointer)?;
         self.queue
-            .insert_with_overflow(ScoreTerm::new(term, states)?);
-        Ok(())
+            .insert_with_overflow(ScoreTerm::new(term, states));
+        self.check_comparison()
     }
 
     fn build(mut self: Box<Self>) -> Result<Arc<dyn Query>> {
         let mut result: Vec<Arc<dyn SpanQuery>> = Vec::with_capacity(self.queue.size());
         while let Some(st) = self.queue.pop() {
+            self.check_comparison()?;
             result.push(Arc::new(SpanTermQuery::with_term_states(
                 st.term,
-                Some(st.term_state),
+                st.term_state,
             )));
         }
         Ok(Arc::new(SpanOrQuery::new(result)?))
@@ -659,8 +698,14 @@ impl TermCollectingRewrite for FrequentTermsSpanDelegate {
                 self.max_size
             ))
         })?;
+        let error = Rc::new(RefCell::new(None));
+        let less_than = ScoreTermLessThan {
+            order: Arc::clone(&self.order),
+            error: Rc::clone(&error),
+        };
         Ok(Box::new(FrequentTermsBuilder {
-            queue: PriorityQueue::new(max_size, ScoreTermLessThan(Arc::clone(&self.order)))?,
+            queue: PriorityQueue::new(max_size, less_than)?,
+            error,
         }))
     }
 }

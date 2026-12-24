@@ -155,28 +155,6 @@ impl MultiFieldQueryParser {
         Ok(q)
     }
 
-    /// Creates a multifield query.
-    ///
-    /// Equivalent to the protected `getMultiFieldQuery(List<Query>)`.
-    ///
-    /// # Errors
-    ///
-    /// The `TooManyClauses` of the boolean query builder.
-    pub fn get_multi_field_query(
-        &mut self,
-        queries: Vec<Option<Arc<dyn Query>>>,
-    ) -> Result<Option<Arc<dyn Query>>> {
-        if queries.is_empty() {
-            return Ok(None); // all clause words were filtered away by the analyzer.
-        }
-        let mut query = self.new_boolean_query();
-        for sub in queries {
-            // `query.add(sub, SHOULD)` on a `null` sub-query.
-            query.add(crate::javacc::nn_owned(sub)?, Occur::SHOULD)?;
-        }
-        Ok(Some(Arc::new(query.build())))
-    }
-
     /// Parses a query which searches on the fields specified.
     ///
     /// If x fields are specified, this effectively constructs:
@@ -284,10 +262,13 @@ fn is_not_empty(q: &Arc<dyn Query>) -> bool {
     }
 }
 
-/// The protected member of Java's `MultiFieldQueryParser` that
-/// [`get_field_query`] calls on `this`, provided for every type that embeds a
-/// [`MultiFieldQueryParser`], so that a type standing for a Java subclass can
-/// override it.
+/// The protected members of Java's `MultiFieldQueryParser`, provided for every
+/// type that embeds a [`MultiFieldQueryParser`], so that a type standing for a
+/// Java subclass can override them.
+///
+/// The methods `MultiFieldQueryParser` overrides are the free functions of
+/// this module (`super.getFieldQuery(...)` of such a type), which call every
+/// overridable method on `this`.
 pub trait MultiFieldQueryParserOps: QueryParserOps {
     /// The state of the parser.
     fn multi_field_query_parser(&self) -> &MultiFieldQueryParser;
@@ -295,13 +276,35 @@ pub trait MultiFieldQueryParserOps: QueryParserOps {
     /// The state of the parser, for writing.
     fn multi_field_query_parser_mut(&mut self) -> &mut MultiFieldQueryParser;
 
+    /// Creates a multifield query.
+    ///
+    /// Equivalent to the protected `getMultiFieldQuery(List<Query>)`.
+    ///
+    /// # Errors
+    ///
+    /// The `TooManyClauses` of the boolean query builder.
+    fn get_multi_field_query(
+        &mut self,
+        queries: Vec<Option<Arc<dyn Query>>>,
+    ) -> Result<Option<Arc<dyn Query>>> {
+        if queries.is_empty() {
+            return Ok(None); // all clause words were filtered away by the analyzer.
+        }
+        let mut query = self.new_boolean_query();
+        for sub in queries {
+            // `query.add(sub, SHOULD)` on a `null` sub-query.
+            query.add(crate::javacc::nn_owned(sub)?, Occur::SHOULD)?;
+        }
+        Ok(Some(Arc::new(query.build())))
+    }
+
     /// Combines the per-position field-disjunction groups [`get_field_query`]
     /// builds when a single call is analyzed into more than one term (e.g.
     /// because the query text reached the method as one grammar-level token:
     /// an escaped separator with no real whitespace, decompounding, CJK
     /// segmentation, synonym expansion, ...).
     ///
-    /// Unlike [`MultiFieldQueryParser::get_multi_field_query`], which combines
+    /// Unlike [`get_multi_field_query`](Self::get_multi_field_query), which combines
     /// field alternatives for a single term and always uses
     /// [`Occur::SHOULD`], this honors the default operator, since every term
     /// position must be satisfied under `AND_OPERATOR`, matching this class's
@@ -421,11 +424,184 @@ pub fn get_field_query<P: MultiFieldQueryParserOps + ?Sized>(
         return if max_terms > 1 {
             this.get_multi_term_position_query(clauses)
         } else {
-            this.multi_field_query_parser_mut()
-                .get_multi_field_query(clauses.into_iter().map(Some).collect())
+            this.get_multi_field_query(clauses.into_iter().map(Some).collect())
         };
     };
     base::get_field_query(this, Some(field), query_text, quoted)
+}
+
+/// `MultiFieldQueryParser.getFieldQuery(String, String, int)`: the body of
+/// [`QueryParserBaseOps::get_field_query_with_slop`] for the multi-field parser.
+///
+/// # Errors
+///
+/// As [`QueryParserBaseOps::get_field_query_with_slop`].
+pub fn get_field_query_with_slop<P: MultiFieldQueryParserOps + ?Sized>(
+    this: &mut P,
+    field: Option<&str>,
+    query_text: &str,
+    slop: i32,
+) -> Result<Option<Arc<dyn Query>>> {
+    let Some(field) = field else {
+        let mut clauses: Vec<Arc<dyn Query>> = Vec::new();
+        for i in 0..this.multi_field_query_parser().fields.len() {
+            let f = this.multi_field_query_parser().fields[i].clone();
+            let q = base::get_field_query(this, Some(&f), query_text, true)?;
+            if let Some(mut q) = q {
+                // If the user passes a map of boosts
+                if let Some(boost) = this.multi_field_query_parser().boost_of(&f) {
+                    // Get the boost from the map and apply them
+                    q = Arc::new(BoostQuery::new(q, boost)?);
+                }
+                q = MultiFieldQueryParser::apply_slop(q, slop)?;
+                clauses.push(q);
+            }
+        }
+        if clauses.is_empty() {
+            // happens for stopwords
+            return Ok(None);
+        }
+        return this.get_multi_field_query(clauses.into_iter().map(Some).collect());
+    };
+    let q = base::get_field_query(this, Some(field), query_text, true)?;
+    // `applySlop(q, slop)` on a `null` query: `null instanceof X` is
+    // false, so `null` comes back.
+    Ok(match q {
+        Some(q) => Some(MultiFieldQueryParser::apply_slop(q, slop)?),
+        None => None,
+    })
+}
+
+/// `MultiFieldQueryParser.getFuzzyQuery(String, String, float)`: the body of
+/// [`QueryParserBaseOps::get_fuzzy_query`] for the multi-field parser.
+///
+/// # Errors
+///
+/// As [`QueryParserBaseOps::get_fuzzy_query`].
+pub fn get_fuzzy_query<P: MultiFieldQueryParserOps + ?Sized>(
+    this: &mut P,
+    field: Option<&str>,
+    term_str: &str,
+    min_similarity: f32,
+) -> Result<Option<Arc<dyn Query>>> {
+    let Some(field) = field else {
+        let mut clauses = Vec::new();
+        for i in 0..this.multi_field_query_parser().fields.len() {
+            let f = this.multi_field_query_parser().fields[i].clone();
+            clauses.push(this.get_fuzzy_query(Some(&f), term_str, min_similarity)?);
+        }
+        return this.get_multi_field_query(clauses);
+    };
+    let q = base::get_fuzzy_query(this, Some(field), term_str, min_similarity)?;
+    this.multi_field_query_parser().apply_boost(q, field)
+}
+
+/// `MultiFieldQueryParser.getPrefixQuery(String, String)`: the body of
+/// [`QueryParserBaseOps::get_prefix_query`] for the multi-field parser.
+///
+/// # Errors
+///
+/// As [`QueryParserBaseOps::get_prefix_query`].
+pub fn get_prefix_query<P: MultiFieldQueryParserOps + ?Sized>(
+    this: &mut P,
+    field: Option<&str>,
+    term_str: &str,
+) -> Result<Option<Arc<dyn Query>>> {
+    let Some(field) = field else {
+        let mut clauses = Vec::new();
+        for i in 0..this.multi_field_query_parser().fields.len() {
+            let f = this.multi_field_query_parser().fields[i].clone();
+            clauses.push(this.get_prefix_query(Some(&f), term_str)?);
+        }
+        return this.get_multi_field_query(clauses);
+    };
+    let q = base::get_prefix_query(this, Some(field), term_str)?;
+    this.multi_field_query_parser().apply_boost(q, field)
+}
+
+/// `MultiFieldQueryParser.getWildcardQuery(String, String)`: the body of
+/// [`QueryParserBaseOps::get_wildcard_query`] for the multi-field parser.
+///
+/// # Errors
+///
+/// As [`QueryParserBaseOps::get_wildcard_query`].
+pub fn get_wildcard_query<P: MultiFieldQueryParserOps + ?Sized>(
+    this: &mut P,
+    field: Option<&str>,
+    term_str: &str,
+) -> Result<Option<Arc<dyn Query>>> {
+    let Some(field) = field else {
+        let mut clauses = Vec::new();
+        for i in 0..this.multi_field_query_parser().fields.len() {
+            let f = this.multi_field_query_parser().fields[i].clone();
+            clauses.push(this.get_wildcard_query(Some(&f), term_str)?);
+        }
+        return this.get_multi_field_query(clauses);
+    };
+    let q = base::get_wildcard_query(this, Some(field), term_str)?;
+    this.multi_field_query_parser().apply_boost(q, field)
+}
+
+/// `MultiFieldQueryParser.getRangeQuery(String, String, String, boolean, boolean)`: the body of
+/// [`QueryParserBaseOps::get_range_query`] for the multi-field parser.
+///
+/// # Errors
+///
+/// As [`QueryParserBaseOps::get_range_query`].
+pub fn get_range_query<P: MultiFieldQueryParserOps + ?Sized>(
+    this: &mut P,
+    field: Option<&str>,
+    part1: Option<&str>,
+    part2: Option<&str>,
+    start_inclusive: bool,
+    end_inclusive: bool,
+) -> Result<Option<Arc<dyn Query>>> {
+    let Some(field) = field else {
+        let mut clauses = Vec::new();
+        for i in 0..this.multi_field_query_parser().fields.len() {
+            let f = this.multi_field_query_parser().fields[i].clone();
+            clauses.push(this.get_range_query(
+                Some(&f),
+                part1,
+                part2,
+                start_inclusive,
+                end_inclusive,
+            )?);
+        }
+        return this.get_multi_field_query(clauses);
+    };
+    let q = base::get_range_query(
+        this,
+        Some(field),
+        part1,
+        part2,
+        start_inclusive,
+        end_inclusive,
+    )?;
+    this.multi_field_query_parser().apply_boost(q, field)
+}
+
+/// `MultiFieldQueryParser.getRegexpQuery(String, String)`: the body of
+/// [`QueryParserBaseOps::get_regexp_query`] for the multi-field parser.
+///
+/// # Errors
+///
+/// As [`QueryParserBaseOps::get_regexp_query`].
+pub fn get_regexp_query<P: MultiFieldQueryParserOps + ?Sized>(
+    this: &mut P,
+    field: Option<&str>,
+    term_str: &str,
+) -> Result<Option<Arc<dyn Query>>> {
+    let Some(field) = field else {
+        let mut clauses = Vec::new();
+        for i in 0..this.multi_field_query_parser().fields.len() {
+            let f = this.multi_field_query_parser().fields[i].clone();
+            clauses.push(this.get_regexp_query(Some(&f), term_str)?);
+        }
+        return this.get_multi_field_query(clauses);
+    };
+    let q = base::get_regexp_query(this, Some(field), term_str)?;
+    this.multi_field_query_parser().apply_boost(q, field)
 }
 
 impl QueryParserConstants for MultiFieldQueryParser {}
@@ -473,34 +649,7 @@ impl QueryParserBaseOps for MultiFieldQueryParser {
         query_text: &str,
         slop: i32,
     ) -> Result<Option<Arc<dyn Query>>> {
-        let Some(field) = field else {
-            let mut clauses: Vec<Arc<dyn Query>> = Vec::new();
-            for i in 0..self.fields.len() {
-                let f = self.fields[i].clone();
-                let q = base::get_field_query(self, Some(&f), query_text, true)?;
-                if let Some(mut q) = q {
-                    // If the user passes a map of boosts
-                    if let Some(boost) = self.boost_of(&f) {
-                        // Get the boost from the map and apply them
-                        q = Arc::new(BoostQuery::new(q, boost)?);
-                    }
-                    q = Self::apply_slop(q, slop)?;
-                    clauses.push(q);
-                }
-            }
-            if clauses.is_empty() {
-                // happens for stopwords
-                return Ok(None);
-            }
-            return self.get_multi_field_query(clauses.into_iter().map(Some).collect());
-        };
-        let q = base::get_field_query(self, Some(field), query_text, true)?;
-        // `applySlop(q, slop)` on a `null` query: `null instanceof X` is
-        // false, so `null` comes back.
-        Ok(match q {
-            Some(q) => Some(Self::apply_slop(q, slop)?),
-            None => None,
-        })
+        get_field_query_with_slop(self, field, query_text, slop)
     }
 
     fn get_field_query(
@@ -518,16 +667,7 @@ impl QueryParserBaseOps for MultiFieldQueryParser {
         term_str: &str,
         min_similarity: f32,
     ) -> Result<Option<Arc<dyn Query>>> {
-        let Some(field) = field else {
-            let mut clauses = Vec::new();
-            for i in 0..self.fields.len() {
-                let f = self.fields[i].clone();
-                clauses.push(self.get_fuzzy_query(Some(&f), term_str, min_similarity)?);
-            }
-            return self.get_multi_field_query(clauses);
-        };
-        let q = base::get_fuzzy_query(self, Some(field), term_str, min_similarity)?;
-        self.apply_boost(q, field)
+        get_fuzzy_query(self, field, term_str, min_similarity)
     }
 
     fn get_prefix_query(
@@ -535,16 +675,7 @@ impl QueryParserBaseOps for MultiFieldQueryParser {
         field: Option<&str>,
         term_str: &str,
     ) -> Result<Option<Arc<dyn Query>>> {
-        let Some(field) = field else {
-            let mut clauses = Vec::new();
-            for i in 0..self.fields.len() {
-                let f = self.fields[i].clone();
-                clauses.push(self.get_prefix_query(Some(&f), term_str)?);
-            }
-            return self.get_multi_field_query(clauses);
-        };
-        let q = base::get_prefix_query(self, Some(field), term_str)?;
-        self.apply_boost(q, field)
+        get_prefix_query(self, field, term_str)
     }
 
     fn get_wildcard_query(
@@ -552,16 +683,7 @@ impl QueryParserBaseOps for MultiFieldQueryParser {
         field: Option<&str>,
         term_str: &str,
     ) -> Result<Option<Arc<dyn Query>>> {
-        let Some(field) = field else {
-            let mut clauses = Vec::new();
-            for i in 0..self.fields.len() {
-                let f = self.fields[i].clone();
-                clauses.push(self.get_wildcard_query(Some(&f), term_str)?);
-            }
-            return self.get_multi_field_query(clauses);
-        };
-        let q = base::get_wildcard_query(self, Some(field), term_str)?;
-        self.apply_boost(q, field)
+        get_wildcard_query(self, field, term_str)
     }
 
     fn get_range_query(
@@ -572,29 +694,7 @@ impl QueryParserBaseOps for MultiFieldQueryParser {
         start_inclusive: bool,
         end_inclusive: bool,
     ) -> Result<Option<Arc<dyn Query>>> {
-        let Some(field) = field else {
-            let mut clauses = Vec::new();
-            for i in 0..self.fields.len() {
-                let f = self.fields[i].clone();
-                clauses.push(self.get_range_query(
-                    Some(&f),
-                    part1,
-                    part2,
-                    start_inclusive,
-                    end_inclusive,
-                )?);
-            }
-            return self.get_multi_field_query(clauses);
-        };
-        let q = base::get_range_query(
-            self,
-            Some(field),
-            part1,
-            part2,
-            start_inclusive,
-            end_inclusive,
-        )?;
-        self.apply_boost(q, field)
+        get_range_query(self, field, part1, part2, start_inclusive, end_inclusive)
     }
 
     fn get_regexp_query(
@@ -602,15 +702,6 @@ impl QueryParserBaseOps for MultiFieldQueryParser {
         field: Option<&str>,
         term_str: &str,
     ) -> Result<Option<Arc<dyn Query>>> {
-        let Some(field) = field else {
-            let mut clauses = Vec::new();
-            for i in 0..self.fields.len() {
-                let f = self.fields[i].clone();
-                clauses.push(self.get_regexp_query(Some(&f), term_str)?);
-            }
-            return self.get_multi_field_query(clauses);
-        };
-        let q = base::get_regexp_query(self, Some(field), term_str)?;
-        self.apply_boost(q, field)
+        get_regexp_query(self, field, term_str)
     }
 }

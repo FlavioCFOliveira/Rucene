@@ -51,6 +51,7 @@ use rucene::search::two_phase_iterator::TwoPhaseIterator;
 use rucene::search::weight::{DefaultScorerSupplier, Weight};
 use rucene::util::java_collections::java_float_hash_code;
 use rucene::util::java_fmt;
+use rucene::util::FixedBitSet;
 
 use crate::function::value_source::{
     java_float_compare, objects_equals_double, objects_equals_query, objects_hash, same_object,
@@ -374,6 +375,21 @@ impl DocIdSetIterator for SharedScorerIterator {
     fn cost(&self) -> i64 {
         self.scorer.borrow_mut().iterator().cost()
     }
+
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.scorer
+            .borrow_mut()
+            .iterator()
+            .into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.scorer.borrow_mut().iterator().into_array(up_to, docs)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.scorer.borrow_mut().iterator().doc_id_run_end()
+    }
 }
 
 /// The approximation of `in.twoPhaseIterator()` of a [`SharedScorer`].
@@ -407,6 +423,18 @@ impl DocIdSetIterator for SharedScorerApproximation {
     fn cost(&self) -> i64 {
         self.with(|a| a.cost())
     }
+
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.with(|a| a.into_bit_set(up_to, bit_set, offset))
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.with(|a| a.into_array(up_to, docs))
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.with(|a| a.doc_id_run_end())
+    }
 }
 
 /// `in.twoPhaseIterator()` of a [`SharedScorer`].
@@ -438,6 +466,30 @@ impl TwoPhaseIterator for SharedScorerTwoPhase {
             .two_phase_iterator()
             .expect("INVARIANT: the wrapped scorer was observed to have a two-phase view")
             .match_cost()
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.scorer
+            .borrow_mut()
+            .two_phase_iterator()
+            .expect("INVARIANT: the wrapped scorer was observed to have a two-phase view")
+            .doc_id_run_end()
+    }
+
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.scorer
+            .borrow_mut()
+            .two_phase_iterator()
+            .expect("INVARIANT: the wrapped scorer was observed to have a two-phase view")
+            .into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn apply_mask(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.scorer
+            .borrow_mut()
+            .two_phase_iterator()
+            .expect("INVARIANT: the wrapped scorer was observed to have a two-phase view")
+            .apply_mask(up_to, bit_set, offset)
     }
 }
 

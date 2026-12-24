@@ -389,6 +389,10 @@ impl DocIdSetIterator for SharedSpans {
     fn doc_id_run_end(&mut self) -> Result<i32> {
         self.inner.borrow_mut().doc_id_run_end()
     }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.inner.borrow_mut().into_array(up_to, docs)
+    }
 }
 
 impl Spans for SharedSpans {
@@ -503,6 +507,33 @@ impl DocIdSetIterator for SharedSpansApproximation {
             .approximation_ref()
             .cost()
     }
+
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.inner
+            .borrow_mut()
+            .as_two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.inner
+            .borrow_mut()
+            .as_two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .into_array(up_to, docs)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.inner
+            .borrow_mut()
+            .as_two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .doc_id_run_end()
+    }
 }
 
 /// The two-phase view of a [`SharedSpans`].
@@ -573,5 +604,21 @@ impl TwoPhaseIterator for SharedSpansTwoPhase {
             .as_two_phase_iterator()
             .expect(TWO_PHASE_INVARIANT)
             .doc_id_run_end()
+    }
+
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.inner
+            .borrow_mut()
+            .as_two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn apply_mask(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.inner
+            .borrow_mut()
+            .as_two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .apply_mask(up_to, bit_set, offset)
     }
 }
