@@ -244,10 +244,83 @@ fn conjunctions_of_filters_match_document_by_document() {
 // ---------------------------------------------------------------------------
 
 /// The five doc-values queries of GITHUB#16294 score through a
-/// `ConstantScoreScorerSupplier`, and find what an evaluation of each document
-/// or the points of the same values find.
+/// `ConstantScoreScorerSupplier`.
 #[test]
 fn doc_values_queries_use_the_constant_score_supplier() {
+    let mut others = Vec::new();
+    for_each_doc_values_query(|case, searcher, query, _| {
+        let context = Arc::clone(searcher.get_index_reader())
+            .leaves()
+            .unwrap()
+            .remove(0);
+        for mode in SCORE_MODES {
+            let weight = searcher
+                .create_weight(searcher.rewrite(Arc::clone(query)).unwrap(), mode, 2.0)
+                .unwrap();
+            let mut supplier = weight.scorer_supplier(&context).unwrap().unwrap();
+            if !supplier
+                .as_any_mut()
+                .is_some_and(|any| any.is::<ConstantScoreScorerSupplier<SingleIteratorSupplier>>())
+            {
+                others.push(format!("{case}, {mode:?}"));
+            }
+        }
+    });
+    assert!(others.is_empty(), "other suppliers: {others:#?}");
+}
+
+/// Hits, scores, `count` and `explain` of the same queries, against an
+/// evaluation of each document or the points of the same values. The expected
+/// values do not depend on the supplier: the test also passes with the
+/// `DefaultScorerSupplier` that the spatial queries had in Lucene 10.5.0.
+#[test]
+fn doc_values_queries_find_the_same_documents_in_every_score_mode() {
+    for_each_doc_values_query(|case, searcher, query, expected| {
+        for mode in SCORE_MODES {
+            let hits = bulk_hits(searcher, query, mode);
+            assert!(hits.docs == expected, "{case}: {mode:?}");
+            let scores = if mode.needs_scores() {
+                expected.len()
+            } else {
+                0
+            };
+            assert_eq!(hits.scores, vec![2.0; scores], "{case}: {mode:?}");
+        }
+        assert_eq!(
+            searcher.count(Arc::clone(query)).unwrap() as usize,
+            expected.len(),
+            "{case}"
+        );
+        let text = query.to_query_string("");
+        let leaves = Arc::clone(searcher.get_index_reader()).leaves().unwrap();
+        let live_docs = leaves[0].leaf_reader().get_live_docs();
+        for doc in 0..200 {
+            let explanation = searcher.explain(Arc::clone(query), doc).unwrap();
+            let expected = if expected.contains(&doc) {
+                format!("1.0 = {text}\n")
+            } else if live_docs
+                .as_ref()
+                .is_some_and(|bits| !bits.get(doc as usize))
+            {
+                format!("0.0 = Document {doc} is deleted\n")
+            } else {
+                format!("0.0 = {text} doesn't match id {doc}\n")
+            };
+            assert_eq!(explanation.to_string(), expected, "{case}: document {doc}");
+        }
+    });
+}
+
+const SCORE_MODES: [ScoreMode; 3] = [
+    ScoreMode::COMPLETE,
+    ScoreMode::COMPLETE_NO_SCORES,
+    ScoreMode::TOP_SCORES,
+];
+
+/// Calls `check` with a name, the searcher, the query and its documents, for
+/// each of the five doc-values queries of #761 over a random index, with and
+/// without deletions.
+fn for_each_doc_values_query(mut check: impl FnMut(&str, &IndexSearcher, &Arc<dyn Query>, &[i32])) {
     let random = JdkRandom::new(0x761);
     let max_doc = 3000;
     let mut ranges = Vec::new();
@@ -332,7 +405,6 @@ fn doc_values_queries_use_the_constant_score_supplier() {
                 points(XYPointField::new_distance_query(Some("xy"), 400.0, 500.0, 250.0).unwrap()),
             ),
         ];
-        let context = Arc::clone(&reader).leaves().unwrap().remove(0);
         for (name, query, expected) in cases {
             let case = format!("{name}, deletions {with_deletions}");
             assert!(
@@ -340,41 +412,7 @@ fn doc_values_queries_use_the_constant_score_supplier() {
                 "{case}: {} matches",
                 expected.len()
             );
-            for mode in [
-                ScoreMode::COMPLETE,
-                ScoreMode::COMPLETE_NO_SCORES,
-                ScoreMode::TOP_SCORES,
-            ] {
-                let weight = searcher
-                    .create_weight(searcher.rewrite(Arc::clone(&query)).unwrap(), mode, 2.0)
-                    .unwrap();
-                let mut supplier = weight.scorer_supplier(&context).unwrap().unwrap();
-                assert!(
-                    supplier.as_any_mut().is_some_and(
-                        |any| any.is::<ConstantScoreScorerSupplier<SingleIteratorSupplier>>()
-                    ),
-                    "{case}: the supplier in {mode:?}"
-                );
-                let hits = bulk_hits(&searcher, &query, mode);
-                assert!(hits.docs == expected, "{case}: {mode:?}");
-                assert!(hits.scores.iter().all(|&score| score == 2.0), "{case}");
-            }
-            assert_eq!(
-                searcher.count(Arc::clone(&query)).unwrap() as usize,
-                expected.len(),
-                "{case}"
-            );
-            for doc in 0..200 {
-                let explanation = searcher.explain(Arc::clone(&query), doc).unwrap();
-                assert_eq!(
-                    explanation.is_match(),
-                    expected.contains(&doc),
-                    "{case}: document {doc}"
-                );
-                if explanation.is_match() {
-                    assert_eq!(explanation.value().to_string(), "1.0", "{case}");
-                }
-            }
+            check(&case, &searcher, &query, &expected);
         }
     }
 }

@@ -4233,31 +4233,45 @@ mod tests {
     /// rmp #755: an override of `rangeIntoBitSet` answers through a box and
     /// through the multi-valued view.
     #[test]
-    fn wrappers_forward_range_into_bit_set() {
-        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counting = || CountingRange {
-            inner: VecNumericDocValues::new(vec![(0, 5), (1, 7), (3, 6), (4, 9)]),
-            calls: std::sync::Arc::clone(&calls),
-        };
-        let bits_of =
-            |bits: &FixedBitSet| -> Vec<usize> { (0..8).filter(|&bit| bits.get(bit)).collect() };
-
-        let mut boxed: Box<dyn NumericDocValues> = Box::new(counting());
-        let mut bits = FixedBitSet::new(8);
+    fn a_box_forwards_range_into_bit_set() {
         // A generic caller sees the box itself as the values.
         fn load<V: NumericDocValues>(values: &mut V, bits: &mut FixedBitSet) {
             values.range_into_bit_set(0, 5, 6, 8, bits, 0).unwrap();
         }
+        let (values, calls) = counting_range();
+        let mut boxed: Box<dyn NumericDocValues> = Box::new(values);
+        let mut bits = FixedBitSet::new(8);
         load(&mut boxed, &mut bits);
         assert_eq!(bits_of(&bits), [1, 3]);
-        assert_eq!(calls.swap(0, std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
 
-        let mut singleton = DocValues::singleton_numeric(Box::new(counting())).unwrap();
+    /// rmp #755: see [`a_box_forwards_range_into_bit_set`].
+    #[test]
+    fn a_singleton_forwards_range_into_bit_set() {
+        let (values, calls) = counting_range();
+        let mut singleton = DocValues::singleton_numeric(Box::new(values)).unwrap();
         let mut bits = FixedBitSet::new(8);
         SortedNumericDocValues::range_into_bit_set(&mut singleton, 0, 5, 6, 8, &mut bits, 0)
             .unwrap();
         assert_eq!(bits_of(&bits), [1, 3]);
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    fn counting_range() -> (
+        CountingRange,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let values = CountingRange {
+            inner: VecNumericDocValues::new(vec![(0, 5), (1, 7), (3, 6), (4, 9)]),
+            calls: std::sync::Arc::clone(&calls),
+        };
+        (values, calls)
+    }
+
+    fn bits_of(bits: &FixedBitSet) -> Vec<usize> {
+        (0..8).filter(|&bit| bits.get(bit)).collect()
     }
 
     /// rmp #712: the statics `DocValuesSkipper.globalMinValue`,
