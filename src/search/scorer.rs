@@ -53,6 +53,33 @@ pub trait Scorer: Scorable {
         None
     }
 
+    /// This scorer by value as [`Any`](std::any::Any), for a caller that
+    /// [`as_any`](Self::as_any) told the concrete type and that keeps the
+    /// scorer by that type, as
+    /// [`PostingsEnum::into_any`](crate::index::PostingsEnum::into_any) does
+    /// for a postings enum. A type that answers here answers with itself.
+    #[doc(hidden)]
+    fn into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
+
+    /// `approximation.advance(target)`, where `approximation` is the two-phase
+    /// approximation when this scorer has one and its iterator otherwise, as
+    /// `DisiWrapper.approximation` is (`DisiWrapper.java:67-78`).
+    ///
+    /// **This has no counterpart in Lucene.** Java keeps the approximation in
+    /// a field and makes one interface call; here the view is derived from the
+    /// scorer on each call. As a method of the trait the derivation is
+    /// compiled once per scorer, with direct calls. None should override it
+    /// with another result.
+    #[doc(hidden)]
+    fn advance_approximation(&mut self, target: i32) -> Result<i32> {
+        if let Some(two_phase) = self.two_phase_iterator() {
+            return two_phase.advance_approximation(target);
+        }
+        self.iterator().advance(target)
+    }
+
     /// Returns this scorer viewed as an [`IndriScorer`](crate::search::IndriScorer), or `None` when it is
     /// not one.
     ///

@@ -777,12 +777,85 @@ impl DirectReader {
     ///
     /// Returns the I/O error raised when `index` addresses bytes the block does
     /// not hold.
+    #[inline]
     pub fn get_checked(&self, index: i64) -> Result<i64> {
         self.get_inner(index)
     }
 
-    #[inline]
+    /// Writes the values of `[start, start + values.len())` to `values`, read
+    /// in order, up to the first that cannot be read.
+    ///
+    /// PERF: as [`get_checked`](Self::get_checked) once per value, with the
+    /// segment's liveness, its bytes and the width resolved once per batch.
+    /// Java builds one `LongValues` class per width for the same purpose
+    /// (`DirectReader.java:189-463`).
+    ///
+    /// # Errors
+    ///
+    /// As [`get_checked`](Self::get_checked), for the first such value.
+    pub(crate) fn fill_checked(&self, start: i64, values: &mut [i64]) -> Result<()> {
+        macro_rules! fill {
+            ($($width:literal)*) => {
+                match self.bits_per_value {
+                    $($width => self.fill_width::<$width>(start, values),)*
+                    // `check_bits_per_value` admits no other width.
+                    _ => unreachable!(),
+                }
+            };
+        }
+        fill!(1 2 4 8 12 16 20 24 28 32 40 48 56 64)
+    }
+
+    /// [`fill_checked`](Self::fill_checked) for values of `WIDTH` bits.
+    fn fill_width<const WIDTH: i32>(&self, start: i64, values: &mut [i64]) -> Result<()> {
+        let mut read = 0;
+        if let Some(segment) = self.segment.as_ref().filter(|s| s.is_alive()) {
+            let mut bytes = SegmentBytes(segment.bytes());
+            for (i, value) in values.iter_mut().enumerate() {
+                let index = start.wrapping_add(i as i64);
+                let Ok(decoded) = Self::decode(&mut bytes, WIDTH, self.offset, index) else {
+                    // A read past the end: the input below reports it.
+                    break;
+                };
+                *value = decoded;
+                read = i + 1;
+            }
+        }
+        for (i, value) in values.iter_mut().enumerate().skip(read) {
+            *value = self.get_from_input(start.wrapping_add(i as i64))?;
+        }
+        Ok(())
+    }
+
+    /// The value at `index` when it can be read with one eight-byte load from
+    /// the segment.
+    ///
+    /// PERF: the value starts at bit `index * bits_per_value`, whose offset in
+    /// its byte is at most 7 for the widths below 8, 4 for the widths of an
+    /// odd number of half-bytes and 0 for the others, so that eight bytes
+    /// always hold it: the same bits [`decode`](Self::decode) extracts with a
+    /// read per width. `None` defers to it: a value whose eight bytes pass the
+    /// end of the segment, or an index no document has.
+    #[inline(always)]
+    fn read_word(&self, index: i64) -> Option<i64> {
+        let segment = self.segment.as_ref().filter(|s| s.is_alive())?;
+        let bits_per_value = self.bits_per_value as u32;
+        let bit = u64::from(u32::try_from(index).ok()?) * u64::from(bits_per_value);
+        let word = segment.get_i64_le(self.offset.checked_add((bit >> 3) as i64)?)? as u64;
+        Some(((word >> (bit & 7)) & (u64::MAX >> (64 - bits_per_value))) as i64)
+    }
+
+    #[inline(always)]
     fn get_inner(&self, index: i64) -> Result<i64> {
+        match self.read_word(index) {
+            Some(value) => Ok(value),
+            None => self.get_by_width(index),
+        }
+    }
+
+    /// [`get_inner`](Self::get_inner) with the read Java makes for the width.
+    #[inline(never)]
+    fn get_by_width(&self, index: i64) -> Result<i64> {
         if let Some(segment) = self.segment.as_ref().filter(|s| s.is_alive()) {
             let mut bytes = SegmentReads(segment);
             if let Ok(value) = Self::decode(&mut bytes, self.bits_per_value, self.offset, index) {
@@ -1446,6 +1519,42 @@ impl PositionalRead for SegmentReads<'_> {
         self.0
             .get_i64_le(pos)
             .ok_or_else(crate::store::index_out_of_bounds_no_message)
+    }
+}
+
+/// The reads of [`DirectReader::fill_checked`]: those of [`SegmentReads`] over
+/// the segment's bytes, borrowed once per batch.
+struct SegmentBytes<'a>(&'a [u8]);
+
+impl SegmentBytes<'_> {
+    #[inline]
+    fn window<const N: usize>(&self, pos: i64) -> Result<[u8; N]> {
+        usize::try_from(pos)
+            .ok()
+            .and_then(|pos| self.0.get(pos..)?.first_chunk().copied())
+            .ok_or_else(crate::store::index_out_of_bounds_no_message)
+    }
+}
+
+impl PositionalRead for SegmentBytes<'_> {
+    #[inline]
+    fn read_byte_at(&mut self, pos: i64) -> Result<u8> {
+        self.window(pos).map(u8::from_le_bytes)
+    }
+
+    #[inline]
+    fn read_short_at(&mut self, pos: i64) -> Result<i16> {
+        self.window(pos).map(i16::from_le_bytes)
+    }
+
+    #[inline]
+    fn read_int_at(&mut self, pos: i64) -> Result<i32> {
+        self.window(pos).map(i32::from_le_bytes)
+    }
+
+    #[inline]
+    fn read_long_at(&mut self, pos: i64) -> Result<i64> {
+        self.window(pos).map(i64::from_le_bytes)
     }
 }
 
@@ -2409,6 +2518,21 @@ mod tests {
                     answer(&plain, index),
                     "bpv {bpv} index {index}"
                 );
+            }
+            // #786: a run read in one call is the values read one by one, up to
+            // the first that fails.
+            for start in [-1, 0, 3, count - 64, count + 180, 8 * length + 8] {
+                for reader in [&mapped, &plain] {
+                    let expected: std::result::Result<Vec<i64>, String> =
+                        (start..start + 67).map(|i| answer(&plain, i)).collect();
+                    let mut run = vec![0i64; 67];
+                    let filled = reader.fill_checked(start, &mut run);
+                    assert_eq!(
+                        filled.map(|()| run).map_err(|e| e.to_string()),
+                        expected,
+                        "bpv {bpv} run from {start}"
+                    );
+                }
             }
             assert!(answer(&mapped, 8 * length + 8).is_err());
             data.close().unwrap();

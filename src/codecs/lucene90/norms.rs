@@ -57,7 +57,9 @@ use crate::codecs::norms::{NormsConsumer, NormsFormat, NormsProducer};
 use crate::codecs::state::{SegmentReadState, SegmentWriteState};
 use crate::codecs::stub::FieldInfo;
 use crate::error::{LuceneError, LuceneErrorKind, Result};
-use crate::index::doc_values::{DocValues, DocValuesIterator, NumericDocValues};
+use crate::index::doc_values::{
+    default_long_values, DocValues, DocValuesIterator, NumericDocValues,
+};
 use crate::index::index_file_names::{segment_file_name, NORMS_EXTENSION, NORMS_META_EXTENSION};
 use crate::internal::hppc::IntObjectHashMap;
 use crate::search::{DocIdSetIterator, NO_MORE_DOCS};
@@ -1264,6 +1266,19 @@ fn norm_in_bytes(bytes: &[u8], index: i32, bytes_per_norm: i8) -> Option<i64> {
     })
 }
 
+/// Reads the norm of each of `docs` into `values` until `norm` has none, and
+/// returns how many were read.
+#[inline]
+fn read_norms(docs: &[i32], values: &mut [i64], norm: impl Fn(i32) -> Option<i64>) -> usize {
+    for (i, (&doc, value)) in docs.iter().zip(values).enumerate() {
+        match norm(doc) {
+            Some(read) => *value = read,
+            None => return i,
+        }
+    }
+    docs.len()
+}
+
 /// Dense iterator over norms where every document has the same singleton value.
 ///
 /// Equivalent to the `DenseNormsIterator` with `bytesPerNorm == 0` of
@@ -1436,11 +1451,86 @@ impl DocValuesIterator for DenseNormsIterator {
 }
 
 impl NumericDocValues for DenseNormsIterator {
+    /// `NumericDocValues.longValues` over the bytes of the norms: every
+    /// document has one, so that each value is read at its document's position
+    /// and the iterator is left on the last document.
+    ///
+    /// PERF: Java's JIT inlines `advanceExact` and `longValue` in this loop
+    /// (`NumericDocValues.java:100-108`); here the liveness and the bytes of
+    /// the segment are read once per batch. Any document the bytes cannot
+    /// serve goes to the default loop, from that document on.
+    fn long_values(
+        &mut self,
+        size: i32,
+        docs: &[i32],
+        docs_offset: i32,
+        values: &mut [i64],
+        values_offset: i32,
+        default_value: i64,
+    ) -> Result<()> {
+        let mut read = 0i32;
+        if let Some(segment) = self.values.as_ref().filter(|s| s.is_alive()) {
+            let batch = |offset: i32, length: usize| {
+                let start = usize::try_from(offset).ok()?;
+                let end = start.checked_add(usize::try_from(size).ok()?)?;
+                (end <= length).then_some(start..end)
+            };
+            if let (Some(docs_range), Some(values_range)) = (
+                batch(docs_offset, docs.len()),
+                batch(values_offset, values.len()),
+            ) {
+                let docs = &docs[docs_range];
+                let values = &mut values[values_range];
+                let bytes = segment.bytes();
+                let served = match self.bytes_per_norm {
+                    1 => read_norms(docs, values, |doc| norm_in_bytes(bytes, doc, 1)),
+                    n => read_norms(docs, values, |doc| norm_in_bytes(bytes, doc, n)),
+                };
+                if let Some(&last) = docs[..served].last() {
+                    self.doc = last;
+                }
+                read = served as i32;
+            }
+        }
+        if read == size {
+            return Ok(());
+        }
+        default_long_values(
+            self,
+            size.wrapping_sub(read),
+            docs,
+            docs_offset.wrapping_add(read),
+            values,
+            values_offset.wrapping_add(read),
+            default_value,
+        )
+    }
+
     /// Reads the norm of `doc`, wherever the iterator stands; the slice
     /// rejects a position it does not hold, as in Java.
-    #[inline]
+    #[inline(always)]
     fn long_value(&self) -> Result<i64> {
-        // PERF (rmp #691, F22-5-3): see `values`.
+        // PERF (rmp #691, F22-5-3): see `values`. One byte per norm, the
+        // common width, is read inline.
+        if self.bytes_per_norm == 1 {
+            let norm = self
+                .values
+                .as_ref()
+                .filter(|s| s.is_alive())
+                .and_then(|values| values.get_u8(i64::from(self.doc)));
+            if let Some(norm) = norm {
+                return Ok(i64::from(norm as i8));
+            }
+        }
+        self.long_value_by_width()
+    }
+}
+
+impl DenseNormsIterator {
+    /// [`long_value`](NumericDocValues::long_value) for the other widths and
+    /// for a slice that is not mapped.
+    #[inline(never)]
+    fn long_value_by_width(&self) -> Result<i64> {
         if let Some(values) = self.values.as_ref().filter(|s| s.is_alive()) {
             if let Some(value) = norm_in_bytes(values.bytes(), self.doc, self.bytes_per_norm) {
                 return Ok(value);
@@ -2972,6 +3062,90 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    /// #786: the bulk read of dense norms over the mapped bytes gives, for
+    /// every byte width, the values and the final document of the default loop,
+    /// and its errors when a document or an array index is out of bounds.
+    #[test]
+    fn mapped_dense_norms_bulk_read_is_the_default_loop() {
+        use crate::store::mmap::MMapDirectory;
+
+        let max_doc = 1000;
+        let widths = [127i64, 30_000, 2_000_000_000, 9_000_000_000_000_000_000];
+        let fields = ["byte", "short", "int", "long"];
+        let fis = field_infos((0..4).map(|n| norm_field(fields[n], n as i32)).collect());
+        let values_map = (0..4)
+            .map(|n| {
+                let docs = (0..max_doc)
+                    .map(|d| (d, ((i64::from(d) * 31) % 255 - 127) * (widths[n] / 127)))
+                    .collect::<Vec<_>>();
+                (n as i32, docs)
+            })
+            .collect();
+        let source = VecNormsProducer::new(values_map);
+        let info = test_segment_info("_0", max_doc);
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir: Arc<dyn Directory> =
+            Arc::new(MMapDirectory::open(temp.path().canonicalize().unwrap()).unwrap());
+        let mut consumer = Lucene90NormsFormat::new()
+            .norms_consumer(&write_state(&dir, &info, &fis))
+            .unwrap();
+        for n in 0..4 {
+            consumer
+                .add_norms_field(fis.field_info_by_number(n).unwrap(), &source)
+                .unwrap();
+        }
+        consumer.close().unwrap();
+        let producer = Lucene90NormsProducer::new(&read_state(&dir, &info, &fis)).unwrap();
+
+        let docs: Vec<i32> = (0..max_doc).filter(|d| d % 3 == 1).collect();
+        let past_the_end = [5, 900, max_doc + 10_000_000];
+        for n in 0..4 {
+            let field = fis.field_info_by_number(n).unwrap();
+            // (size, docs, docs_offset, values length, values_offset)
+            for (size, docs, docs_offset, length, values_offset) in [
+                (docs.len() as i32, &docs[..], 0, docs.len(), 0),
+                (17, &docs[..], 5, 40, 3),
+                (0, &docs[..], 0, 0, 0),
+                (-4, &docs[..], 0, 0, 0),
+                (3, &past_the_end[..], 0, 3, 0),
+                (10, &docs[..], docs.len() as i32 - 4, 10, 0),
+                (10, &docs[..], 0, 6, 0),
+                (2, &docs[..], -1, 6, 0),
+            ] {
+                let mut bulk = producer.get_norms(field).unwrap().unwrap();
+                assert!(matches!(
+                    bulk.disi_as_any_mut()
+                        .and_then(|any| any.downcast_mut::<DenseNormsIterator>()),
+                    Some(DenseNormsIterator {
+                        values: Some(_),
+                        ..
+                    })
+                ));
+                let mut single = producer.get_norms(field).unwrap().unwrap();
+                let (mut actual, mut expected) = (vec![7i64; length], vec![7i64; length]);
+                let actual_result =
+                    bulk.long_values(size, docs, docs_offset, &mut actual, values_offset, 1);
+                let expected_result = default_long_values(
+                    &mut *single,
+                    size,
+                    docs,
+                    docs_offset,
+                    &mut expected,
+                    values_offset,
+                    1,
+                );
+                let case = format!("{} size {size} from {docs_offset}", fields[n as usize]);
+                assert_eq!(
+                    actual_result.map_err(|e| e.to_string()),
+                    expected_result.map_err(|e| e.to_string()),
+                    "{case}"
+                );
+                assert_eq!(actual, expected, "{case}");
+                assert_eq!(bulk.doc_id(), single.doc_id(), "{case}");
             }
         }
     }

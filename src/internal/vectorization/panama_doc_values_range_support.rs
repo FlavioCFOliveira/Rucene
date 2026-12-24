@@ -2,7 +2,9 @@
 
 #![deny(unsafe_code)]
 
-use super::doc_values_range_support::sorted_numeric_scalar_range_into_bit_set;
+use super::doc_values_range_support::{
+    batched_range_into_bit_set, sorted_numeric_scalar_range_into_bit_set,
+};
 use crate::internal::vectorization::{DocValuesRangeSupport, PanamaVectorConstants};
 use crate::util::{FixedBitSet, LongValues};
 
@@ -15,7 +17,9 @@ use crate::util::{FixedBitSet, LongValues};
 /// against both bounds at once, and ORs the lane mask into the bit set with
 /// [`FixedBitSet::or_mask`]; a scalar loop then covers the documents past
 /// `fromDoc + LONG_SPECIES.loopBound(toDoc - fromDoc)`. This port runs the
-/// same loop over a lane array of that length.
+/// same loop over a lane array of that length for the values of a multi-valued
+/// field, and over the documents of one bit set word at a time
+/// (`batched_range_into_bit_set`) for those of a single-valued one.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PanamaDocValuesRangeSupport;
 
@@ -37,15 +41,8 @@ impl DocValuesRangeSupport for PanamaDocValuesRangeSupport {
         bit_set: &mut FixedBitSet,
         offset: i32,
     ) {
-        Self::range(
-            PanamaVectorConstants::long_lanes() as i32,
-            values,
-            from_doc,
-            to_doc,
-            min_value,
-            max_value,
-            bit_set,
-            offset,
+        batched_range_into_bit_set(
+            values, from_doc, to_doc, min_value, max_value, bit_set, offset,
         );
     }
 
@@ -75,48 +72,6 @@ impl DocValuesRangeSupport for PanamaDocValuesRangeSupport {
 }
 
 impl PanamaDocValuesRangeSupport {
-    /// `rangeIntoBitSet` over vectors of `vector_len` lanes.
-    #[allow(clippy::too_many_arguments)]
-    fn range(
-        vector_len: i32,
-        values: &dyn LongValues,
-        from_doc: i32,
-        to_doc: i32,
-        min_value: i64,
-        max_value: i64,
-        bit_set: &mut FixedBitSet,
-        offset: i32,
-    ) {
-        // VectorSpecies.loopBound(length) is `length & -lanes`.
-        let loop_bound = from_doc + ((to_doc - from_doc) & -vector_len);
-
-        // SIMD loop: load vector_len values into scratch, compare all at once.
-        let mut d = from_doc;
-        while d < loop_bound {
-            let mut mask_bits = 0u64;
-            for i in 0..vector_len {
-                let v = values.get(i64::from(d + i));
-                if v >= min_value && v <= max_value {
-                    mask_bits |= 1u64 << i;
-                }
-            }
-            if mask_bits != 0 {
-                bit_set.or_mask((d - offset) as usize, mask_bits, vector_len as usize);
-            }
-            d += vector_len;
-        }
-
-        // Scalar tail for remaining docs.
-        let mut d = loop_bound;
-        while d < to_doc {
-            let v = values.get(i64::from(d));
-            if v >= min_value && v <= max_value {
-                bit_set.set((d - offset) as usize);
-            }
-            d += 1;
-        }
-    }
-
     /// `sortedNumericRangeIntoBitSet` over vectors of `vector_len` lanes.
     #[allow(clippy::too_many_arguments)]
     fn sorted_numeric_range(
@@ -257,33 +212,63 @@ mod tests {
                             expected == actual,
                             "{lanes} lanes, cardinality {cardinality}, {from}..{to}, {min}..={max}"
                         );
-
-                        let (mut expected, mut actual) = (bits(), bits());
-                        default.range_into_bit_set(
-                            &values,
-                            from,
-                            to,
-                            min,
-                            max,
-                            &mut expected,
-                            offset,
-                        );
-                        PanamaDocValuesRangeSupport::range(
-                            lanes,
-                            &values,
-                            from,
-                            to,
-                            min,
-                            max,
-                            &mut actual,
-                            offset,
-                        );
-                        assert!(
-                            expected == actual,
-                            "{lanes} lanes, {from}..{to}, {min}..={max}"
-                        );
                     }
                 }
+            }
+        }
+    }
+
+    /// #786: whatever the number of documents, the batches of
+    /// `range_into_bit_set` set the bits of the documents whose value is in
+    /// the range, at any offset from a word boundary, and keep the others.
+    #[test]
+    fn range_batches_set_one_bit_per_document_in_range() {
+        let docs = 300;
+        let values = Values((0..docs).map(|i| (i * i * 31 + i * 7) % 61 - 30).collect());
+        for (from, to, offset) in [
+            (0, 300, 0),
+            (3, 300, 2),
+            (13, 14, 13),
+            (5, 5, 0),
+            (7, 5, 0),
+            (1, 65, 1),
+            (1, 66, 0),
+            (63, 128, 0),
+            (100, 299, 37),
+        ] {
+            for (min, max) in [(-3, 4), (100, 200), (i64::MIN, i64::MAX), (7, 6), (30, 30)] {
+                let mut expected = FixedBitSet::new(docs as usize);
+                expected.set(299);
+                let mut actual = expected.clone();
+                let mut default = expected.clone();
+                for doc in from..to {
+                    if (min..=max).contains(&values.0[doc as usize]) {
+                        expected.set((doc - offset) as usize);
+                    }
+                }
+                PanamaDocValuesRangeSupport.range_into_bit_set(
+                    &values,
+                    from,
+                    to,
+                    min,
+                    max,
+                    &mut actual,
+                    offset,
+                );
+                DefaultDocValuesRangeSupport.range_into_bit_set(
+                    &values,
+                    from,
+                    to,
+                    min,
+                    max,
+                    &mut default,
+                    offset,
+                );
+                assert!(expected == actual, "{from}..{to} - {offset}, {min}..={max}");
+                assert!(
+                    expected == default,
+                    "{from}..{to} - {offset}, {min}..={max}"
+                );
             }
         }
     }

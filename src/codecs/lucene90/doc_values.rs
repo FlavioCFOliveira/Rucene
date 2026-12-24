@@ -39,6 +39,7 @@ use crate::error::{LuceneError, LuceneErrorKind, Result};
 use crate::index::doc_values::DocValuesIterator;
 use crate::index::doc_values::{binary_values_one_by_one, ordinal_range_one_by_one};
 use crate::index::index_file_names::segment_file_name;
+use crate::internal::vectorization::doc_values_range_support::range_mask;
 use crate::search::{DocIdSetIterator, SortedSetSelector, SortedSetSelectorType, NO_MORE_DOCS};
 use crate::store::SharedIndexInput;
 use crate::store::{
@@ -2747,25 +2748,33 @@ impl Lucene90DocValuesProducer {
     /// the call answer 0, and the failure is returned when the support
     /// returns. The bit set is in an unspecified state after an error in both
     /// implementations, and a caller receiving the error does not use it.
-    fn with_fallible_values<F: Fn(i64) -> Result<i64>>(
-        values: F,
+    fn with_fallible_values<V: ValueReads + ?Sized>(
+        values: &V,
         evaluate: impl FnOnce(&dyn crate::util::LongValues),
     ) -> Result<()> {
-        struct Fallible<F> {
-            values: F,
+        struct Fallible<'a, V: ?Sized> {
+            values: &'a V,
             error: std::cell::RefCell<Option<LuceneError>>,
         }
-        impl<F: Fn(i64) -> Result<i64>> crate::util::LongValues for Fallible<F> {
+        impl<V: ValueReads + ?Sized> crate::util::LongValues for Fallible<'_, V> {
             fn get(&self, index: i64) -> i64 {
                 if self.error.borrow().is_some() {
                     return 0;
                 }
-                match (self.values)(index) {
+                match self.values.read(index) {
                     Ok(value) => value,
                     Err(error) => {
                         *self.error.borrow_mut() = Some(error);
                         0
                     }
+                }
+            }
+
+            fn fill(&self, start: i64, values: &mut [i64]) {
+                if self.error.borrow().is_some() {
+                    values.fill(0);
+                } else if let Err(error) = self.values.read_run(start, values) {
+                    *self.error.borrow_mut() = Some(error);
                 }
             }
         }
@@ -2788,8 +2797,8 @@ impl Lucene90DocValuesProducer {
     /// vectorization provider (`DOC_VALUES_RANGE_SUPPORT`). The values are read
     /// through [`with_fallible_values`](Self::with_fallible_values).
     #[allow(clippy::too_many_arguments)]
-    fn range_into_bit_set(
-        values: impl Fn(i64) -> Result<i64>,
+    fn range_into_bit_set<V: ValueReads + ?Sized>(
+        values: &V,
         from_doc: i32,
         to_doc: i32,
         min_value: i64,
@@ -3164,6 +3173,7 @@ impl DocsCursor {
         })
     }
 
+    #[inline]
     fn doc_id(&self) -> i32 {
         match self {
             Self::Empty { doc } | Self::Dense { doc, .. } => *doc,
@@ -3185,6 +3195,7 @@ impl DocsCursor {
         }
     }
 
+    #[inline]
     fn advance(&mut self, target: i32) -> Result<i32> {
         match self {
             Self::Empty { doc } => {
@@ -3284,6 +3295,7 @@ impl DocsCursor {
     /// (`Lucene90DocValuesProducer.java:789-793`). An out-of-range ordinal
     /// still cannot read out of bounds: it reaches `DirectReader::get_checked`,
     /// which reports the read past the end rather than serving it.
+    #[inline]
     fn index(&self) -> i64 {
         match self {
             Self::Empty { .. } => -1,
@@ -3328,6 +3340,73 @@ enum NumericValueSource {
         bits_per_value: i32,
         block_shift: i32,
     },
+}
+
+/// The values a `rangeIntoBitSet` evaluates: Java's `LongValues`, whose reads
+/// are fallible here
+/// ([`with_fallible_values`](Lucene90DocValuesProducer::with_fallible_values)).
+trait ValueReads {
+    /// The value at `index`.
+    fn read(&self, index: i64) -> Result<i64>;
+
+    /// Writes the values of `[start, start + values.len())` to `values`, read
+    /// in order; fails as the first [`read`](Self::read) of them that does.
+    fn read_run(&self, start: i64, values: &mut [i64]) -> Result<()> {
+        for (index, value) in (start..).zip(values) {
+            *value = self.read(index)?;
+        }
+        Ok(())
+    }
+}
+
+impl<F: Fn(i64) -> Result<i64>> ValueReads for F {
+    fn read(&self, index: i64) -> Result<i64> {
+        self(index)
+    }
+}
+
+impl ValueReads for DirectReaderValues {
+    fn read(&self, index: i64) -> Result<i64> {
+        self.get_checked(index)
+    }
+
+    fn read_run(&self, start: i64, values: &mut [i64]) -> Result<()> {
+        match self {
+            Self::Direct(reader) => reader.fill_checked(start, values),
+            Self::Zeroes | Self::Merge(_) => {
+                for (index, value) in (start..).zip(values) {
+                    *value = self.get_checked(index)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl ValueReads for NumericValueSource {
+    fn read(&self, index: i64) -> Result<i64> {
+        self.value(index)
+    }
+
+    /// The packed values are decoded as a run, and the GCD and the delta are
+    /// applied to it afterwards, as `longValues` applies them
+    /// (`applyGcdDelta`).
+    fn read_run(&self, start: i64, values: &mut [i64]) -> Result<()> {
+        if let Self::Packed {
+            reader, min, gcd, ..
+        } = self
+        {
+            reader.read_run(start, values)?;
+            for value in values {
+                *value = gcd.wrapping_mul(*value).wrapping_add(*min);
+            }
+            return Ok(());
+        }
+        for (index, value) in (start..).zip(values) {
+            *value = self.value(index)?;
+        }
+        Ok(())
+    }
 }
 
 /// The answer of [`NumericValueSource::encoded_range`].
@@ -3444,7 +3523,26 @@ impl NumericValueSource {
         )
     }
 
+    /// PERF: the common layout is read inline; the others, whose error paths
+    /// need a large frame, are out of line in [`value_slow`](Self::value_slow).
+    #[inline(always)]
     fn value(&self, index: i64) -> Result<i64> {
+        if let Self::Packed {
+            reader: DirectReaderValues::Direct(reader),
+            min,
+            gcd,
+            ..
+        } = self
+        {
+            return Ok(gcd
+                .wrapping_mul(reader.get_checked(index)?)
+                .wrapping_add(*min));
+        }
+        self.value_slow(index)
+    }
+
+    #[inline(never)]
+    fn value_slow(&self, index: i64) -> Result<i64> {
         match self {
             Self::Constant(value) => Ok(*value),
             Self::Varying(reader) => reader.borrow_mut().get_long_value(index),
@@ -3515,6 +3613,7 @@ enum DirectReaderValues {
 }
 
 impl DirectReaderValues {
+    #[inline]
     fn get_checked(&self, index: i64) -> Result<i64> {
         match self {
             Self::Zeroes => Ok(0),
@@ -3680,7 +3779,7 @@ fn sorted_to_string(docs: &DocsCursor, values: &NumericValueSource) -> String {
     })
 }
 /// A `NUMERIC` field, read one value at a time.
-struct LazyNumericDocValues {
+pub(crate) struct LazyNumericDocValues {
     docs: DocsCursor,
     values: NumericValueSource,
     cost: i64,
@@ -3715,6 +3814,55 @@ impl LazyNumericDocValues {
             cost: entry.num_values,
             bulk_bytes: Vec::new(),
         })
+    }
+
+    /// Sets the bit `doc - offset` of every document of
+    /// `[self.doc_id(), up_to)` whose value is in `[min_value, max_value]`,
+    /// and leaves the iterator on the first document at or above `up_to`.
+    ///
+    /// Equivalent to `TwoPhaseIterator.intoBitSet`
+    /// (`TwoPhaseIterator.java:128-137`) over this iterator with the check
+    /// `DocValuesRangeIterator.forRange` installs, `v >= min && v <= max`: the
+    /// same documents, values and order.
+    ///
+    /// PERF: the JIT inlines `nextDoc`, `matches` and `longValue` in that
+    /// loop. Here they are direct calls, and in a dense field, where the next
+    /// document is the next value, the values are read in runs.
+    pub(crate) fn confirm_range_into_bit_set(
+        &mut self,
+        up_to: i32,
+        min_value: i64,
+        max_value: i64,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        if let DocsCursor::Dense { max_doc, doc } = &mut self.docs {
+            let end = up_to.min(*max_doc);
+            let mut run = [0i64; 64];
+            while *doc < end {
+                let count = (end - *doc).min(64);
+                let run = &mut run[..count as usize];
+                self.values.read_run(i64::from(*doc), run)?;
+                let mask = range_mask(run, min_value, max_value);
+                if mask != 0 {
+                    bit_set.or_mask((*doc - offset) as usize, mask, count as usize);
+                }
+                *doc += count;
+            }
+            if *doc >= *max_doc {
+                *doc = NO_MORE_DOCS;
+            }
+            return Ok(());
+        }
+        let mut doc = self.docs.doc_id();
+        while doc < up_to {
+            let value = self.long_value()?;
+            if value >= min_value && value <= max_value {
+                bit_set.set((doc - offset) as usize);
+            }
+            doc = self.docs.next_doc()?;
+        }
+        Ok(())
     }
 
     /// Reads one value per document, which is what the bulk path falls back to.
@@ -3753,6 +3901,7 @@ impl DocIdSetIterator for LazyNumericDocValues {
         numeric_to_string(&self.docs, &self.values)
     }
 
+    #[inline]
     fn doc_id(&self) -> i32 {
         self.docs.doc_id()
     }
@@ -3761,6 +3910,7 @@ impl DocIdSetIterator for LazyNumericDocValues {
         self.docs.next_doc()
     }
 
+    #[inline]
     fn advance(&mut self, target: i32) -> Result<i32> {
         self.docs.advance(target)
     }
@@ -3780,6 +3930,17 @@ impl DocIdSetIterator for LazyNumericDocValues {
 
     fn doc_id_run_end(&mut self) -> Result<i32> {
         self.docs.doc_id_run_end()
+    }
+
+    /// The concrete-type hook
+    /// [`DocValuesRangeIterator`](crate::search::DocValuesRangeIterator) reads.
+    fn disi_as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
+    /// See [`disi_as_any_mut`](Self::disi_as_any_mut).
+    fn disi_into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        Some(self)
     }
 }
 
@@ -3923,23 +4084,11 @@ impl NumericDocValues for LazyNumericDocValues {
                 EncodedRange::Empty => Ok(()),
                 EncodedRange::Raw { reader, lo, hi } => {
                     Lucene90DocValuesProducer::range_into_bit_set(
-                        |index| reader.get_checked(index),
-                        from_doc,
-                        to_doc,
-                        lo,
-                        hi,
-                        bit_set,
-                        offset,
+                        reader, from_doc, to_doc, lo, hi, bit_set, offset,
                     )
                 }
                 EncodedRange::Decoded => Lucene90DocValuesProducer::range_into_bit_set(
-                    |index| values.value(index),
-                    from_doc,
-                    to_doc,
-                    min_value,
-                    max_value,
-                    bit_set,
-                    offset,
+                    values, from_doc, to_doc, min_value, max_value, bit_set, offset,
                 ),
             };
         }
@@ -3955,6 +4104,7 @@ impl NumericDocValues for LazyNumericDocValues {
         Ok(())
     }
 
+    #[inline]
     fn long_value(&self) -> Result<i64> {
         // No positioning check, for the reason given on `DocsCursor::index`:
         // Lucene reads at whatever the cursor holds, and a constant field
@@ -4865,13 +5015,7 @@ impl SortedDocValues for LazySortedDocValues {
             if self.ords.docs.is_dense() {
                 let values = &self.ords.values;
                 return Lucene90DocValuesProducer::range_into_bit_set(
-                    |index| values.value(index),
-                    from_doc,
-                    to_doc,
-                    min_ord,
-                    max_ord,
-                    bit_set,
-                    offset,
+                    values, from_doc, to_doc, min_ord, max_ord, bit_set, offset,
                 );
             }
             if matches!(self.ords.docs, DocsCursor::Sparse { .. }) {
@@ -5038,7 +5182,7 @@ impl LazySortedNumericDocValues {
         if cardinality > 1 {
             #[cfg(test)]
             RANGE_SUPPORT_CALLS.with_borrow_mut(|calls| calls.push(("sorted-numeric", lo, hi)));
-            return Lucene90DocValuesProducer::with_fallible_values(values, |values| {
+            return Lucene90DocValuesProducer::with_fallible_values(&values, |values| {
                 DOC_VALUES_RANGE_SUPPORT.sorted_numeric_range_into_bit_set(
                     values,
                     from_doc,
@@ -7525,6 +7669,138 @@ mod tests {
                 set_bits(&bits, count as usize),
                 gcd_matches(count, 2, range.0, range.1)
             );
+        }
+    }
+
+    /// #786: without a skip index, the range iterator over the codec's numeric
+    /// values, held by their concrete type, confirms the documents the walk of
+    /// `TwoPhaseIterator.intoBitSet` over the same values confirms, and stops on
+    /// the same document, for every layout of the values: dense and sparse,
+    /// constant, table, packed, GCD and delta, and blocks of varying widths.
+    #[test]
+    fn a_range_without_skipper_confirms_the_documents_of_the_default_walk() {
+        use crate::search::max_score_bulk_scorer::LeapFrogFilter;
+        use crate::search::{DocValuesRangeIterator, TwoPhaseIterator};
+
+        /// The values without the concrete-type hook.
+        struct Hidden(Box<dyn NumericDocValues>);
+        impl DocIdSetIterator for Hidden {
+            fn doc_id(&self) -> i32 {
+                self.0.doc_id()
+            }
+            fn next_doc(&mut self) -> Result<i32> {
+                self.0.next_doc()
+            }
+            fn advance(&mut self, target: i32) -> Result<i32> {
+                self.0.advance(target)
+            }
+            fn cost(&self) -> i64 {
+                self.0.cost()
+            }
+        }
+        impl DocValuesIterator for Hidden {
+            fn advance_exact(&mut self, target: i32) -> Result<bool> {
+                self.0.advance_exact(target)
+            }
+        }
+        impl NumericDocValues for Hidden {
+            fn long_value(&self) -> Result<i64> {
+                self.0.long_value()
+            }
+        }
+
+        type Value = fn(i64) -> i64;
+        let layouts: [(&str, Value); 6] = [
+            ("constant", |_| 42),
+            ("table", |i| [3, 1_000_003, 77_777][i as usize % 3]),
+            ("packed", |i| i * 7919 % 1000),
+            ("gcd", |i| (i * 7919 % 1000) * 10 - 500),
+            ("full range", |i| {
+                i.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as i64)
+            }),
+            // Blocks of 16384 values: small, then wide ones.
+            ("blocks", |i| {
+                if i < 16_384 {
+                    i % 4
+                } else {
+                    i * 1_000_003 % 100_000_007
+                }
+            }),
+        ];
+        let field = FieldInfo::new("num", 0);
+        for (name, value) in layouts {
+            let max_doc = if name == "blocks" { 40_000 } else { 700 };
+            for step in [1, 3] {
+                let docs: Vec<i32> = (0..max_doc).step_by(step).collect();
+                let values: Vec<i64> = docs.iter().map(|&d| value(i64::from(d))).collect();
+                let producer = write_and_read(max_doc, &field, |consumer| {
+                    let values =
+                        TestDocValuesProducer::with_numeric(0, docs.clone(), values.clone());
+                    consumer.add_numeric_field(&field, &values).unwrap();
+                });
+                for (min, max) in [(0, 500), (i64::MIN, i64::MAX), (42, 42), (9, 3)] {
+                    let case = format!("{name} step {step} [{min}, {max}]");
+                    let typed = producer.get_numeric(&field).unwrap().unwrap();
+                    let hidden = Hidden(producer.get_numeric(&field).unwrap().unwrap());
+                    let mut typed = DocValuesRangeIterator::for_range(typed, None, min, max);
+                    let mut hidden =
+                        DocValuesRangeIterator::for_range(Box::new(hidden), None, min, max);
+                    assert_eq!(typed.approximation_ref().doc_id(), -1);
+                    let mut from = 0;
+                    // Windows of several sizes, each entered by an advance.
+                    for up_to in [1, 60, 64, 257, 600, max_doc, max_doc + 300] {
+                        for it in [&mut typed, &mut hidden] {
+                            if it.approximation_ref().doc_id() < from {
+                                it.advance_approximation(from).unwrap();
+                            }
+                        }
+                        let doc = typed.approximation_ref().doc_id();
+                        assert_eq!(doc, hidden.approximation_ref().doc_id(), "{case}");
+                        if doc < up_to {
+                            assert_eq!(typed.matches().unwrap(), hidden.matches().unwrap());
+                        }
+                        let length = (max_doc + 300) as usize;
+                        let mut actual = crate::util::FixedBitSet::new(length);
+                        let mut expected = crate::util::FixedBitSet::new(length);
+                        typed.into_bit_set(up_to, &mut actual, from).unwrap();
+                        hidden.into_bit_set(up_to, &mut expected, from).unwrap();
+                        assert!(actual == expected, "{case} [{from}, {up_to})");
+                        let oracle = docs
+                            .iter()
+                            .zip(&values)
+                            .filter(|(d, v)| (from..up_to).contains(*d) && (min..=max).contains(*v))
+                            .count();
+                        assert_eq!(actual.cardinality(), oracle, "{case} [{from}, {up_to})");
+                        assert_eq!(
+                            typed.approximation_ref().doc_id(),
+                            hidden.approximation_ref().doc_id(),
+                            "{case} [{from}, {up_to})"
+                        );
+                        from = up_to + 7;
+                    }
+
+                    // The view the leap-frog loop of `MaxScoreBulkScorer`
+                    // confirms with, document by document.
+                    let typed = producer.get_numeric(&field).unwrap().unwrap();
+                    let plain = Hidden(producer.get_numeric(&field).unwrap().unwrap());
+                    let mut typed = DocValuesRangeIterator::for_range(typed, None, min, max);
+                    let mut plain =
+                        DocValuesRangeIterator::for_range(Box::new(plain), None, min, max);
+                    assert!(plain.numeric_range_filter().is_none());
+                    let mut view = typed.numeric_range_filter().expect("the codec's values");
+                    let mut target = 0;
+                    loop {
+                        let doc = plain.advance_approximation(target).unwrap();
+                        assert_eq!(view.advance(target).unwrap(), doc, "{case} {target}");
+                        if doc == crate::search::NO_MORE_DOCS {
+                            break;
+                        }
+                        let expected = plain.matches().unwrap();
+                        assert_eq!(view.matches().unwrap(), expected, "{case} {doc}");
+                        target = doc + 1 + doc % 3;
+                    }
+                }
+            }
         }
     }
 

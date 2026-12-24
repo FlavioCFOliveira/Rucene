@@ -171,6 +171,7 @@ impl DisiPriorityQueue {
     /// Rebalances this heap and returns the position of the top entry.
     ///
     /// Equivalent to `DisiPriorityQueue.updateTop()`.
+    #[inline]
     pub fn update_top(&mut self, wrappers: &[DisiWrapper]) -> Option<usize> {
         match self {
             Self::Two(q) => q.update_top(wrappers),
@@ -334,6 +335,7 @@ impl DisiPriorityQueue2 {
     /// Rebalances and returns the top entry.
     ///
     /// Equivalent to `DisiPriorityQueue2.updateTop()`.
+    #[inline]
     pub fn update_top(&mut self, wrappers: &[DisiWrapper]) -> Option<usize> {
         if self.heap.len() == 2 && wrappers[self.heap[1]].doc < wrappers[self.heap[0]].doc {
             self.heap.swap(0, 1);

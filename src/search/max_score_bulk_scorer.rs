@@ -14,7 +14,9 @@ use crate::search::doc_id_set_iterator::NO_MORE_DOCS;
 use crate::search::scorable::SimpleScorable;
 use crate::search::scorer::Scorer;
 use crate::search::scorer_util::{DocAndScoreAccBuffer, ScorerUtil};
+use crate::search::term_scorer::TermScorer;
 use crate::util::{Bits, FixedBitSet, MathUtil};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The size of the inner windows matches are collected into.
 ///
@@ -61,6 +63,181 @@ impl Bits for OffsetBits {
     fn length(&self) -> usize {
         self.max_doc as usize
     }
+
+    /// The default loop over the words of the window.
+    ///
+    /// PERF: the bits of eight documents are gathered first, and the eight are
+    /// copied, without a branch per document, only when one of them is set. A
+    /// sparse filter then stores next to nothing, as with the branch of Java's
+    /// loop, and a dense one costs no misprediction.
+    fn retain_set(&self, docs: &mut [i32], features: &mut [f32]) -> usize {
+        const LANES: usize = 8;
+        let words: &[AtomicU64; WINDOW_WORDS] = window_words(&self.bits);
+        // `get`, as 0 or 1; the documents are in the window by contract.
+        let bit = |doc: i32| {
+            let index = (doc - self.offset) as usize;
+            debug_assert!(index < INNER_WINDOW_SIZE as usize);
+            let word = words[(index >> 6) % WINDOW_WORDS].load(Ordering::Relaxed);
+            (word >> (index & 63)) as usize & 1
+        };
+        let features = &mut features[..docs.len()];
+        let mut new_size = 0;
+        let chunked = docs.len() - docs.len() % LANES;
+        for start in (0..chunked).step_by(LANES) {
+            let chunk: [i32; LANES] = *docs[start..]
+                .first_chunk()
+                .expect("INVARIANT: a whole chunk is left");
+            let set = chunk
+                .iter()
+                .rev()
+                .fold(0, |set, &doc| (set << 1) | bit(doc));
+            if set == 0 {
+                continue;
+            }
+            let values: [f32; LANES] = *features[start..]
+                .first_chunk()
+                .expect("INVARIANT: a whole chunk is left");
+            for (lane, (doc, value)) in chunk.into_iter().zip(values).enumerate() {
+                docs[new_size] = doc;
+                features[new_size] = value;
+                new_size += (set >> lane) & 1;
+            }
+        }
+        for i in chunked..docs.len() {
+            let doc = docs[i];
+            docs[new_size] = doc;
+            features[new_size] = features[i];
+            new_size += bit(doc);
+        }
+        new_size
+    }
+}
+
+/// The number of words of a bit set of [`INNER_WINDOW_SIZE`] bits.
+const WINDOW_WORDS: usize = INNER_WINDOW_SIZE as usize / 64;
+
+/// The words of a window's bit set, as an array.
+#[inline]
+fn window_words(bits: &FixedBitSet) -> &[AtomicU64; WINDOW_WORDS] {
+    bits.get_bits()
+        .first_chunk()
+        .expect("INVARIANT: a window's bit set has INNER_WINDOW_SIZE bits")
+}
+
+/// The two views of the filter that the leap-frog loop calls per document.
+///
+/// Equivalent to `filter.approximation` and `filter.twoPhaseView` of
+/// `MaxScoreBulkScorer.fillScoreBufferViaLeapFrog`.
+pub(crate) trait LeapFrogFilter {
+    /// `filter.approximation.advance(target)`.
+    fn advance(&mut self, target: i32) -> Result<i32>;
+
+    /// `filter.twoPhaseView == null || filter.twoPhaseView.matches()`.
+    fn matches(&mut self) -> Result<bool>;
+}
+
+impl LeapFrogFilter for DisiWrapper {
+    #[inline(always)]
+    fn advance(&mut self, target: i32) -> Result<i32> {
+        self.approximation_advance(target)
+    }
+
+    #[inline(always)]
+    fn matches(&mut self) -> Result<bool> {
+        DisiWrapper::matches(self)
+    }
+}
+
+/// A term used as a filter, which has no two-phase view.
+impl LeapFrogFilter for TermScorer {
+    #[inline(always)]
+    fn advance(&mut self, target: i32) -> Result<i32> {
+        self.advance_static(target)
+    }
+
+    #[inline(always)]
+    fn matches(&mut self) -> Result<bool> {
+        Ok(true)
+    }
+}
+
+/// What `MaxScoreBulkScorer.fillScoreBufferViaLeapFrog(DisiWrapper, Bits, int)`
+/// reads and writes, besides the filter.
+struct LeapFrogWindow<'a> {
+    wrappers: &'a mut [DisiWrapper],
+    essential_queue: &'a mut DisiPriorityQueue,
+    buffer: &'a mut DocAndScoreAccBuffer,
+    /// `filter.doc`.
+    filter_doc: &'a mut i32,
+    top: usize,
+    accept_docs: Option<&'a dyn Bits>,
+    inner_window_max: i32,
+}
+
+impl LeapFrogWindow<'_> {
+    /// The loop of the private
+    /// `MaxScoreBulkScorer.fillScoreBufferViaLeapFrog(DisiWrapper, Bits, int)`.
+    ///
+    /// PERF: compiled once per kind of filter, so that its advance and its
+    /// confirmation are direct calls, which the JIT inlines in Java.
+    fn leap_frog<F: LeapFrogFilter>(self, filter: &mut F) -> Result<()> {
+        let Self {
+            wrappers,
+            essential_queue,
+            buffer,
+            filter_doc,
+            mut top,
+            accept_docs,
+            inner_window_max,
+        } = self;
+        let mut update_top = |wrappers: &[DisiWrapper]| {
+            essential_queue
+                .update_top(wrappers)
+                .expect("INVARIANT: the essential queue is non-empty")
+        };
+        while wrappers[top].doc < inner_window_max {
+            let doc = wrappers[top].doc;
+            debug_assert!(*filter_doc <= doc); // invariant
+            if *filter_doc < doc {
+                *filter_doc = filter.advance(doc)?;
+            }
+
+            if *filter_doc != doc {
+                loop {
+                    let clause = &mut wrappers[top];
+                    clause.doc = clause.iterator_advance(*filter_doc)?;
+                    top = update_top(wrappers);
+                    if wrappers[top].doc >= *filter_doc {
+                        break;
+                    }
+                }
+            } else {
+                let matched =
+                    accept_docs.is_none_or(|bits| bits.get(doc as usize)) && filter.matches()?;
+                let mut score = 0.0f64;
+                loop {
+                    let clause = &mut wrappers[top];
+                    if matched {
+                        score += f64::from(clause.score()?);
+                    }
+                    clause.doc = clause.iterator_next_doc()?;
+                    top = update_top(wrappers);
+                    if wrappers[top].doc != doc {
+                        break;
+                    }
+                }
+
+                if matched {
+                    let size = buffer.size;
+                    buffer.grow(size + 1);
+                    buffer.docs[size] = doc;
+                    buffer.scores[size] = score;
+                    buffer.size += 1;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A [`BulkScorer`] implementing the MAXSCORE algorithm over impact-based score
@@ -82,6 +259,9 @@ pub struct MaxScoreBulkScorer {
     /// Positions of the clauses, sorted by increasing max score.
     all_scorers: Vec<usize>,
     scratch: Vec<usize>,
+    /// `maxWindowScore / max(1, cost)` of each clause, by position in
+    /// `wrappers`: the order `partitionScorers` sorts by.
+    sort_keys: Vec<f64>,
     /// The last clauses of `all_scorers` that are "essential", that is,
     /// required for a match to have a competitive score.
     essential_queue: DisiPriorityQueue,
@@ -216,6 +396,7 @@ impl MaxScoreBulkScorer {
             wrappers,
             all_scorers,
             scratch,
+            sort_keys: Vec::with_capacity(num_scorers),
             essential_queue,
             first_essential_scorer: 0,
             first_required_scorer: 0,
@@ -294,7 +475,7 @@ impl MaxScoreBulkScorer {
             .doc;
         while self.wrappers[top].doc < filter_doc {
             // Must use the iterator as `top` might be a two-phase iterator
-            let next = self.wrappers[top].iterator().advance(filter_doc)?;
+            let next = self.wrappers[top].iterator_advance(filter_doc)?;
             self.wrappers[top].doc = next;
             top = self
                 .essential_queue
@@ -391,79 +572,42 @@ impl MaxScoreBulkScorer {
     /// `MaxScoreBulkScorer.fillScoreBufferViaLeapFrog(DisiWrapper, Bits, int)`.
     fn fill_score_buffer_via_leap_frog(
         &mut self,
-        mut top: usize,
+        top: usize,
         accept_docs: Option<&dyn Bits>,
         inner_window_max: i32,
     ) -> Result<()> {
-        while self.wrappers[top].doc < inner_window_max {
-            let filter_doc = self
-                .filter
-                .as_ref()
-                .expect("INVARIANT: this path only runs with a filter")
-                .doc;
-            debug_assert!(filter_doc <= self.wrappers[top].doc); // invariant
-            let filter_doc = if filter_doc < self.wrappers[top].doc {
-                let target = self.wrappers[top].doc;
-                let filter = self
-                    .filter
-                    .as_mut()
-                    .expect("INVARIANT: this path only runs with a filter");
-                filter.doc = filter.approximation().advance(target)?;
-                filter.doc
-            } else {
-                filter_doc
-            };
-
-            if filter_doc != self.wrappers[top].doc {
-                loop {
-                    let next = self.wrappers[top].iterator().advance(filter_doc)?;
-                    self.wrappers[top].doc = next;
-                    top = self
-                        .essential_queue
-                        .update_top(&self.wrappers)
-                        .expect("INVARIANT: the essential queue is non-empty");
-                    if self.wrappers[top].doc >= filter_doc {
-                        break;
-                    }
-                }
-            } else {
-                let doc = self.wrappers[top].doc;
-                let accepted = accept_docs.is_none_or(|bits| bits.get(doc as usize));
-                let confirmed = if accepted {
-                    self.filter
-                        .as_mut()
-                        .expect("INVARIANT: this path only runs with a filter")
-                        .matches()?
-                } else {
-                    false
-                };
-                let matched = accepted && confirmed;
-                let mut score = 0.0f64;
-                loop {
-                    if matched {
-                        score += f64::from(self.wrappers[top].scorer().score()?);
-                    }
-                    let next = self.wrappers[top].iterator().next_doc()?;
-                    self.wrappers[top].doc = next;
-                    top = self
-                        .essential_queue
-                        .update_top(&self.wrappers)
-                        .expect("INVARIANT: the essential queue is non-empty");
-                    if self.wrappers[top].doc != doc {
-                        break;
-                    }
-                }
-
-                if matched {
-                    let size = self.doc_and_score_acc_buffer.size;
-                    self.doc_and_score_acc_buffer.grow(size + 1);
-                    self.doc_and_score_acc_buffer.docs[size] = doc;
-                    self.doc_and_score_acc_buffer.scores[size] = score;
-                    self.doc_and_score_acc_buffer.size += 1;
-                }
-            }
-        }
-        Ok(())
+        let Self {
+            wrappers,
+            essential_queue,
+            filter,
+            doc_and_score_acc_buffer: buffer,
+            ..
+        } = self;
+        let filter = filter
+            .as_mut()
+            .expect("INVARIANT: this path only runs with a filter");
+        let mut filter_doc = filter.doc;
+        let window = LeapFrogWindow {
+            wrappers,
+            essential_queue,
+            buffer,
+            filter_doc: &mut filter_doc,
+            top,
+            accept_docs,
+            inner_window_max,
+        };
+        let result = if let Some(term) = filter.term_scorer_mut() {
+            window.leap_frog(term)
+        } else if let Some(mut range) = filter
+            .two_phase_view()
+            .and_then(|two_phase| two_phase.numeric_range_filter())
+        {
+            window.leap_frog(&mut range)
+        } else {
+            window.leap_frog(filter)
+        };
+        filter.doc = filter_doc;
+        result
     }
 
     /// Collects matches of the essential clauses into `window_matches` and
@@ -500,21 +644,31 @@ impl MaxScoreBulkScorer {
                 if self.doc_and_score_buffer.size == 0 {
                     break;
                 }
-                // PERF: the batch is read through zipped slices.
+                // PERF: the batch is read through zipped slices, and the
+                // window's words and scores are borrowed once per batch.
                 let Self {
                     doc_and_score_buffer,
                     window_matches,
                     window_scores,
                     ..
                 } = self;
+                let words = window_words(window_matches);
+                let window_scores: &mut [f64; INNER_WINDOW_SIZE as usize] = window_scores
+                    .first_chunk_mut()
+                    .expect("INVARIANT: the window has INNER_WINDOW_SIZE scores");
                 let size = doc_and_score_buffer.size;
                 let batch = doc_and_score_buffer.docs[..size]
                     .iter()
                     .zip(&doc_and_score_buffer.features[..size]);
                 for (&doc, &score) in batch {
                     let i = (doc - inner_window_min) as usize;
-                    window_matches.set(i);
                     window_scores[i] += f64::from(score);
+                    // `windowMatches.set(i)`: this scorer is the only writer.
+                    let word = &words[i >> 6];
+                    word.store(
+                        word.load(Ordering::Relaxed) | 1u64 << (i & 63),
+                        Ordering::Relaxed,
+                    );
                 }
             }
 
@@ -549,23 +703,32 @@ impl MaxScoreBulkScorer {
             doc_and_score_acc_buffer,
             ..
         } = self;
-        window_matches
-            .for_each(
-                0,
-                inner_window_size as usize,
-                0,
-                &mut |index: i32| -> std::result::Result<(), std::convert::Infallible> {
-                    let i = index as usize;
-                    let size = doc_and_score_acc_buffer.size;
-                    doc_and_score_acc_buffer.docs[size] = inner_window_min + index;
-                    doc_and_score_acc_buffer.scores[size] = window_scores[i];
-                    doc_and_score_acc_buffer.size += 1;
-                    window_scores[i] = 0.0;
-                    Ok(())
-                },
-            )
-            .unwrap_or_else(|never| match never {});
-        window_matches.clear_range(0, inner_window_size as usize);
+        // PERF: `windowMatches.forEach(0, innerWindowSize, 0, ...)` and
+        // `windowMatches.clear(0, innerWindowSize)` in one pass over the words
+        // of the window, which hold no bit past it: the hits of a word go to a
+        // slice of its cardinality.
+        let num_words = (inner_window_size as usize).div_ceil(64);
+        let words = window_words(window_matches)[..num_words].iter();
+        let mut size = 0;
+        for (w, (word, scores)) in words.zip(window_scores.as_chunks_mut::<64>().0).enumerate() {
+            let mut bits = word.load(Ordering::Relaxed);
+            if bits == 0 {
+                continue;
+            }
+            word.store(0, Ordering::Relaxed);
+            let base = inner_window_min + (w << 6) as i32;
+            let end = size + bits.count_ones() as usize;
+            let hit_docs = &mut doc_and_score_acc_buffer.docs[size..end];
+            let hit_scores = &mut doc_and_score_acc_buffer.scores[size..end];
+            for (doc, score) in hit_docs.iter_mut().zip(hit_scores) {
+                let ntz = bits.trailing_zeros();
+                *doc = base + ntz as i32;
+                *score = std::mem::take(&mut scores[ntz as usize & 63]);
+                bits &= bits - 1;
+            }
+            size = end;
+        }
+        doc_and_score_acc_buffer.size = size;
     }
 
     /// Equivalent to the private
@@ -756,11 +919,11 @@ impl MaxScoreBulkScorer {
                 if i >= self.first_required_scorer {
                     // `ScorerUtil.applyRequiredClause(docAndScoreAccBuffer,
                     // w.iterator, w.scorable)` (`MaxScoreBulkScorer.java:422`).
-                    ScorerUtil::apply_required_clause(doc_and_score_acc_buffer, wrapper)?;
+                    wrapper.apply_required_clause(doc_and_score_acc_buffer)?;
                 } else {
                     // `ScorerUtil.applyOptionalClause(...)`
                     // (`MaxScoreBulkScorer.java:424`).
-                    ScorerUtil::apply_optional_clause(doc_and_score_acc_buffer, wrapper)?;
+                    wrapper.apply_optional_clause(doc_and_score_acc_buffer)?;
                 }
             }
             self.wrappers[position].doc = self.wrappers[position].iterator().doc_id();
@@ -772,9 +935,13 @@ impl MaxScoreBulkScorer {
                 doc_and_score_acc_buffer,
                 ..
             } = self;
-            for i in 0..doc_and_score_acc_buffer.size {
-                scorable.set_score(doc_and_score_acc_buffer.scores[i] as f32);
-                collector.collect(doc_and_score_acc_buffer.docs[i], scorable)?;
+            let size = doc_and_score_acc_buffer.size;
+            let hits = doc_and_score_acc_buffer.docs[..size]
+                .iter()
+                .zip(&doc_and_score_acc_buffer.scores[..size]);
+            for (&doc, &score) in hits {
+                scorable.set_score(score as f32);
+                collector.collect(doc, scorable)?;
             }
         }
         Ok(())
@@ -796,13 +963,16 @@ impl MaxScoreBulkScorer {
         let len = self.all_scorers.len();
         self.scratch[..len].copy_from_slice(&self.all_scorers[..len]);
         let wrappers = &self.wrappers;
-        self.scratch[..len].sort_by(|a, b| {
-            let ratio_a =
-                f64::from(wrappers[*a].max_window_score) / (wrappers[*a].cost.max(1) as f64);
-            let ratio_b =
-                f64::from(wrappers[*b].max_window_score) / (wrappers[*b].cost.max(1) as f64);
-            ratio_a.total_cmp(&ratio_b)
-        });
+        // PERF: the sort keys, computed once per clause instead of twice per
+        // comparison as Java's comparator does.
+        self.sort_keys.clear();
+        self.sort_keys.extend(
+            wrappers
+                .iter()
+                .map(|w| f64::from(w.max_window_score) / w.cost.max(1) as f64),
+        );
+        let sort_keys = &self.sort_keys;
+        self.scratch[..len].sort_by(|&a, &b| sort_keys[a].total_cmp(&sort_keys[b]));
 
         let mut max_score_sum = 0.0f64;
         self.first_essential_scorer = 0;
@@ -993,5 +1163,296 @@ impl BulkScorer for MaxScoreBulkScorer {
 
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #786: `retain_set` over the window's words keeps the entries
+    /// `Bits::get` accepts, in order, wherever the window starts.
+    #[test]
+    fn offset_bits_retain_the_documents_whose_bit_is_set() {
+        for offset in [0, 64, 5_000] {
+            let mut bits = FixedBitSet::new(INNER_WINDOW_SIZE as usize);
+            for i in (0..INNER_WINDOW_SIZE as usize).filter(|i| i % 7 == 0 || i % 64 == 63) {
+                bits.set(i);
+            }
+            let mut window = OffsetBits::new(bits, 10_000);
+            window.set_offset(offset);
+            let docs: Vec<i32> = (0..INNER_WINDOW_SIZE)
+                .filter(|i| i % 3 != 1)
+                .map(|i| offset + i)
+                .collect();
+            let expected: Vec<(i32, f32)> = docs
+                .iter()
+                .filter(|&&doc| window.get(doc as usize))
+                .map(|&doc| (doc, doc as f32 * 0.5))
+                .collect();
+            let mut actual_docs = docs.clone();
+            let mut features: Vec<f32> = docs.iter().map(|&doc| doc as f32 * 0.5).collect();
+            let size = window.retain_set(&mut actual_docs, &mut features);
+            let actual: Vec<(i32, f32)> =
+                actual_docs.into_iter().zip(features).take(size).collect();
+            assert_eq!(actual, expected, "offset {offset}");
+        }
+    }
+
+    /// #786: a disjunction filtered by a numeric range whose confirmation runs
+    /// in the leap-frog loop returns the documents in range, with the scores
+    /// they have without the filter. The fields cover every state of a skip
+    /// block: partial, absent, full, and full with missing values; one has no
+    /// skipper. A third of the documents is deleted in the second pass.
+    #[test]
+    fn a_leap_frog_with_a_numeric_range_returns_the_documents_in_range() {
+        use crate::document::{
+            Document, SortedNumericDocValuesField, Store, StringField, TextField,
+        };
+        use crate::index::index_writer::IndexWriter;
+        use crate::index::index_writer_config::IndexWriterConfig;
+        use crate::index::merge_policy::NoMergePolicy;
+        use crate::index::{directory_reader, IndexReader, Term};
+        use crate::search::index_searcher::IndexSearcher;
+        use crate::search::{BooleanQueryBuilder, Occur, Query, TermQuery, TopDocs};
+        use crate::store::{ByteBuffersDirectory, Directory};
+        use crate::util::BytesRef;
+        use std::sync::Arc;
+
+        type Value = fn(i64) -> Option<i64>;
+        const DOCS: i64 = 20_000;
+        const FIELDS: [(&str, Value); 4] = [
+            ("noskip", |i| Some(i * 7919 % 1000)),
+            ("partial", |i| Some(i % 20)),
+            ("runs", |i| Some(i / 3000)),
+            ("missing", |i| (i % 2 == 0).then_some(i / 5000)),
+        ];
+
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let config = IndexWriterConfig::new();
+        config
+            .set_merge_policy(Some(NoMergePolicy::instance()))
+            .unwrap();
+        let writer = IndexWriter::new(Arc::clone(&dir), config).unwrap();
+        for i in 0..DOCS {
+            let mut body = String::new();
+            for (term, period) in [("a", 2), ("b", 3), ("c", 11)] {
+                if i % period == 0 {
+                    body.push_str(&format!("{term} ").repeat(1 + (i % 5) as usize));
+                }
+            }
+            let mut doc = Document::new();
+            doc.add(TextField::new("body".to_string(), body, Store::NO).unwrap());
+            doc.add(StringField::new("third".to_string(), (i % 3).to_string(), Store::NO).unwrap());
+            for (name, value) in FIELDS {
+                if let Some(value) = value(i) {
+                    if name == "noskip" {
+                        doc.add(SortedNumericDocValuesField::new(name, value));
+                    } else {
+                        doc.add(SortedNumericDocValuesField::indexed_field(name, value));
+                    }
+                }
+            }
+            writer.add_document(&doc).unwrap();
+        }
+        writer.commit().unwrap();
+
+        let term = |field: &'static str, text: &str| -> Arc<dyn Query> {
+            Arc::new(TermQuery::new(Term::new(
+                field,
+                BytesRef::new(text.as_bytes().to_vec()),
+            )))
+        };
+        let or = |terms: &[&str]| -> Arc<dyn Query> {
+            let mut builder = BooleanQueryBuilder::new();
+            for text in terms {
+                builder.add(term("body", text), Occur::SHOULD).unwrap();
+            }
+            Arc::new(builder.build())
+        };
+        let hits = |top: &TopDocs| -> Vec<(i32, u32)> {
+            top.score_docs
+                .iter()
+                .map(|hit| (hit.doc, hit.score.to_bits()))
+                .collect()
+        };
+        for deletes in [false, true] {
+            if deletes {
+                let term = Term::new("third", BytesRef::new(b"1".to_vec()));
+                writer.delete_documents_by_terms(vec![term]).unwrap();
+                writer.commit().unwrap();
+            }
+            let reader = directory_reader::open(Arc::clone(&dir)).unwrap() as Arc<dyn IndexReader>;
+            assert_eq!(Arc::clone(&reader).leaves().unwrap().len(), 1);
+            let mut searcher = IndexSearcher::new(reader).unwrap();
+            searcher.set_query_cache(None);
+            for terms in [&["a", "b"][..], &["a", "c"], &["a", "b", "c"]] {
+                let all = searcher.search(or(terms), DOCS as i32).unwrap();
+                for (name, value) in FIELDS {
+                    for (min, max) in [(0, 0), (1, 3), (0, 299), (2, 1), (5, 5000)] {
+                        let filter =
+                            SortedNumericDocValuesField::new_slow_range_query(name, min, max);
+                        let query = BooleanQueryBuilder::new()
+                            .add(or(terms), Occur::MUST)
+                            .unwrap()
+                            .add(filter, Occur::FILTER)
+                            .unwrap()
+                            .build();
+                        let query: Arc<dyn Query> = Arc::new(query);
+                        let expected: Vec<(i32, u32)> = hits(&all)
+                            .into_iter()
+                            .filter(|&(doc, _)| {
+                                value(i64::from(doc)).is_some_and(|v| (min..=max).contains(&v))
+                            })
+                            .collect();
+                        for top in [50, DOCS as i32] {
+                            let actual = searcher.search(Arc::clone(&query), top).unwrap();
+                            let expected = &expected[..expected.len().min(top as usize)];
+                            assert_eq!(
+                                hits(&actual),
+                                expected,
+                                "{terms:?} {name} [{min}, {max}] top {top} deletes {deletes}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        writer.close().unwrap();
+    }
+
+    /// #786: a disjunction filtered by a term, an exact phrase or a sloppy
+    /// phrase returns the documents the filter matches, with the scores they
+    /// have without it. The frequent filters run in the leap-frog loop of the
+    /// disjunctions with the rare term, and the rare ones fill the bit set.
+    #[test]
+    fn a_term_or_phrase_filter_returns_the_documents_it_matches() {
+        use crate::document::{Document, Store, TextField};
+        use crate::index::index_writer::IndexWriter;
+        use crate::index::index_writer_config::IndexWriterConfig;
+        use crate::index::merge_policy::NoMergePolicy;
+        use crate::index::{directory_reader, IndexReader, Term};
+        use crate::search::index_searcher::IndexSearcher;
+        use crate::search::{
+            BooleanQueryBuilder, Occur, PhraseQuery, PhraseQueryBuilder, Query, TermQuery, TopDocs,
+        };
+        use crate::store::{ByteBuffersDirectory, Directory};
+        use crate::util::BytesRef;
+        use std::sync::Arc;
+
+        const DOCS: i32 = 20_000;
+        // The filter field, by document; `rx ry` is the rare form of `x y`.
+        const TEXTS: [&str; 6] = ["x y", "y x", "x z y", "x", "z x y x y", "y z z x"];
+        let text = |i: i32| TEXTS[(i % 6) as usize];
+        let rare = |i: i32| i % 37 == 0;
+
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let config = IndexWriterConfig::new();
+        config
+            .set_merge_policy(Some(NoMergePolicy::instance()))
+            .unwrap();
+        let writer = IndexWriter::new(Arc::clone(&dir), config).unwrap();
+        for i in 0..DOCS {
+            let mut body = String::new();
+            for (term, period) in [("a", 2), ("b", 3), ("c", 11)] {
+                if i % period == 0 {
+                    body.push_str(&format!("{term} ").repeat(1 + (i % 5) as usize));
+                }
+            }
+            let mut filter = text(i).to_string();
+            if rare(i) {
+                filter.push(' ');
+                filter.push_str(&text(i).replace('x', "rx").replace('y', "ry"));
+            }
+            let mut doc = Document::new();
+            doc.add(TextField::new("body".to_string(), body, Store::NO).unwrap());
+            doc.add(TextField::new("filter".to_string(), filter, Store::NO).unwrap());
+            writer.add_document(&doc).unwrap();
+        }
+        writer.commit().unwrap();
+        writer.close().unwrap();
+
+        let term = |field: &'static str, text: &str| {
+            Term::new(field, BytesRef::new(text.as_bytes().to_vec()))
+        };
+        let phrase = |words: [&str; 2], slop: i32| -> Arc<dyn Query> {
+            let mut builder = PhraseQueryBuilder::new();
+            for word in words {
+                builder.add(term("filter", word)).unwrap();
+            }
+            builder.set_slop(slop);
+            let phrase: PhraseQuery = builder.build().unwrap();
+            Arc::new(phrase)
+        };
+        // Sloppy: `y x` is two moves away from `x y`, `x z y` is one, and
+        // `y z z x` is four.
+        let exact = |i: i32| text(i).contains("x y");
+        let sloppy = |i: i32| exact(i) || matches!(text(i), "x z y" | "y x");
+        type Matches<'a> = Box<dyn Fn(i32) -> bool + 'a>;
+        let filters: [(&str, Arc<dyn Query>, Matches); 6] = [
+            (
+                "term",
+                Arc::new(TermQuery::new(term("filter", "y"))),
+                Box::new(|i| text(i).contains('y')),
+            ),
+            (
+                "rare term",
+                Arc::new(TermQuery::new(term("filter", "ry"))),
+                Box::new(|i| rare(i) && text(i).contains('y')),
+            ),
+            ("exact", phrase(["x", "y"], 0), Box::new(exact)),
+            (
+                "rare exact",
+                phrase(["rx", "ry"], 0),
+                Box::new(|i| rare(i) && exact(i)),
+            ),
+            ("sloppy", phrase(["x", "y"], 2), Box::new(sloppy)),
+            (
+                "rare sloppy",
+                phrase(["rx", "ry"], 2),
+                Box::new(|i| rare(i) && sloppy(i)),
+            ),
+        ];
+
+        let or = |terms: &[&str]| -> Arc<dyn Query> {
+            let mut builder = BooleanQueryBuilder::new();
+            for text in terms {
+                let query = Arc::new(TermQuery::new(term("body", text)));
+                builder.add(query, Occur::SHOULD).unwrap();
+            }
+            Arc::new(builder.build())
+        };
+        let hits = |top: &TopDocs| -> Vec<(i32, u32)> {
+            top.score_docs
+                .iter()
+                .map(|hit| (hit.doc, hit.score.to_bits()))
+                .collect()
+        };
+        let reader = directory_reader::open(Arc::clone(&dir)).unwrap() as Arc<dyn IndexReader>;
+        assert_eq!(Arc::clone(&reader).leaves().unwrap().len(), 1);
+        let mut searcher = IndexSearcher::new(reader).unwrap();
+        searcher.set_query_cache(None);
+        for terms in [&["a", "b"][..], &["a", "c"], &["a", "b", "c"]] {
+            let all = searcher.search(or(terms), DOCS).unwrap();
+            for (name, filter, matches) in &filters {
+                let query = BooleanQueryBuilder::new()
+                    .add(or(terms), Occur::MUST)
+                    .unwrap()
+                    .add(Arc::clone(filter), Occur::FILTER)
+                    .unwrap()
+                    .build();
+                let query: Arc<dyn Query> = Arc::new(query);
+                let expected: Vec<(i32, u32)> = hits(&all)
+                    .into_iter()
+                    .filter(|&(doc, _)| matches(doc))
+                    .collect();
+                assert!(!expected.is_empty(), "{terms:?} {name}");
+                for top in [50, DOCS] {
+                    let actual = searcher.search(Arc::clone(&query), top).unwrap();
+                    let expected = &expected[..expected.len().min(top as usize)];
+                    assert_eq!(hits(&actual), expected, "{terms:?} {name} top {top}");
+                }
+            }
+        }
     }
 }

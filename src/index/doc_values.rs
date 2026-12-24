@@ -64,6 +64,48 @@ pub trait DocValuesIterator: DocIdSetIterator {
 // Numeric doc values
 // -----------------------------------------------------------------------------
 
+/// The body of [`NumericDocValues::long_values`], which an override reaches as
+/// Java's does through `super.longValues`.
+pub(crate) fn default_long_values<T: NumericDocValues + ?Sized>(
+    values_iterator: &mut T,
+    size: i32,
+    docs: &[i32],
+    docs_offset: i32,
+    values: &mut [i64],
+    values_offset: i32,
+    default_value: i64,
+) -> Result<()> {
+    let aioobe = |index: i32, length: usize| {
+        LuceneError::unchecked(
+            "java.lang.ArrayIndexOutOfBoundsException",
+            format!("Index {index} out of bounds for length {length}"),
+        )
+    };
+    // `for (int di = docsOffset, vi = valuesOffset, end = docsOffset + size;
+    // di < end; di++, vi++)`: `int` arithmetic, which wraps.
+    let end = docs_offset.wrapping_add(size);
+    let (mut di, mut vi) = (docs_offset, values_offset);
+    while di < end {
+        let doc = usize::try_from(di)
+            .ok()
+            .and_then(|i| docs.get(i).copied())
+            .ok_or_else(|| aioobe(di, docs.len()))?;
+        let value = if values_iterator.advance_exact(doc)? {
+            values_iterator.long_value()?
+        } else {
+            default_value
+        };
+        let length = values.len();
+        *usize::try_from(vi)
+            .ok()
+            .and_then(|i| values.get_mut(i))
+            .ok_or_else(|| aioobe(vi, length))? = value;
+        di += 1;
+        vi = vi.wrapping_add(1);
+    }
+    Ok(())
+}
+
 /// Iterator over the numeric doc values of a single field.
 ///
 /// Equivalent to `org.apache.lucene.index.NumericDocValues`.
@@ -117,35 +159,15 @@ pub trait NumericDocValues: DocValuesIterator {
         values_offset: i32,
         default_value: i64,
     ) -> Result<()> {
-        let aioobe = |index: i32, length: usize| {
-            LuceneError::unchecked(
-                "java.lang.ArrayIndexOutOfBoundsException",
-                format!("Index {index} out of bounds for length {length}"),
-            )
-        };
-        // `for (int di = docsOffset, vi = valuesOffset, end = docsOffset + size;
-        // di < end; di++, vi++)`: `int` arithmetic, which wraps.
-        let end = docs_offset.wrapping_add(size);
-        let (mut di, mut vi) = (docs_offset, values_offset);
-        while di < end {
-            let doc = usize::try_from(di)
-                .ok()
-                .and_then(|i| docs.get(i).copied())
-                .ok_or_else(|| aioobe(di, docs.len()))?;
-            let value = if self.advance_exact(doc)? {
-                self.long_value()?
-            } else {
-                default_value
-            };
-            let length = values.len();
-            *usize::try_from(vi)
-                .ok()
-                .and_then(|i| values.get_mut(i))
-                .ok_or_else(|| aioobe(vi, length))? = value;
-            di += 1;
-            vi = vi.wrapping_add(1);
-        }
-        Ok(())
+        default_long_values(
+            self,
+            size,
+            docs,
+            docs_offset,
+            values,
+            values_offset,
+            default_value,
+        )
     }
 
     /// Fills a [`FixedBitSet`] with the doc IDs in `[from_doc, to_doc)` whose

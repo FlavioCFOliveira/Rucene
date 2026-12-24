@@ -698,15 +698,16 @@ impl VectorUtilSupport for DefaultVectorUtilSupport {
         min_score_inclusive: f64,
         up_to: usize,
     ) -> usize {
+        // PERF: slices of the same length, so that each entry is bounds-checked
+        // where it is written only.
+        let docs = &mut doc_buffer[..up_to];
+        let scores = &mut score_buffer[..up_to];
         let mut new_size = 0usize;
-        for i in 0..up_to {
-            let doc = doc_buffer[i];
-            let score = score_buffer[i];
-            doc_buffer[new_size] = doc;
-            score_buffer[new_size] = score;
-            if score >= min_score_inclusive {
-                new_size += 1;
-            }
+        for i in 0..docs.len() {
+            let score = scores[i];
+            docs[new_size] = docs[i];
+            scores[new_size] = score;
+            new_size += usize::from(score >= min_score_inclusive);
         }
         new_size
     }

@@ -51,6 +51,9 @@ enum SharedEnum {
     /// as an impacts source only, so the bulk methods the latter does not
     /// override go to the delegate ([`with_iterator!`]).
     Slow(SlowImpactsEnum),
+    /// [`Slow`](Self::Slow) over the core's own postings enum, held by its
+    /// concrete type as [`Block`](Self::Block) holds it.
+    SlowBlock(SlowImpactsEnum<BlockPostingsEnum>),
 }
 
 /// Calls `$body` with `$e` bound to the enum, statically for the block enum.
@@ -60,6 +63,7 @@ macro_rules! with_enum {
             SharedEnum::Block($e) => $body,
             SharedEnum::Dyn($e) => $body,
             SharedEnum::Slow($e) => $body,
+            SharedEnum::SlowBlock($e) => $body,
         }
     };
 }
@@ -71,6 +75,10 @@ macro_rules! with_iterator {
             SharedEnum::Block($e) => $body,
             SharedEnum::Dyn($e) => $body,
             SharedEnum::Slow(slow) => {
+                let $e = slow.delegate_mut();
+                $body
+            }
+            SharedEnum::SlowBlock(slow) => {
                 let $e = slow.delegate_mut();
                 $body
             }
@@ -109,12 +117,25 @@ impl SharedPostings {
     /// `SlowImpactsEnum` over it.
     ///
     /// Equivalent to `iterators.add(postingsEnum); impacts.add(new
-    /// SlowImpactsEnum(postingsEnum))` (`SynonymQuery.java:320-322`).
-    pub(crate) fn from_postings(postings: Box<dyn PostingsEnum>) -> Self {
+    /// SlowImpactsEnum(postingsEnum))` (`SynonymQuery.java:320-322`), and to
+    /// what `PhraseQuery` builds when the mode is not `TOP_SCORES`
+    /// (`PhraseQuery.java:539-541`).
+    pub(crate) fn from_postings(mut postings: Box<dyn PostingsEnum>) -> Self {
+        let is_block = postings
+            .as_any_mut()
+            .is_some_and(|any| any.is::<BlockPostingsEnum>());
+        let shared = if is_block {
+            SharedEnum::SlowBlock(SlowImpactsEnum::new_typed(
+                postings
+                    .into_any()
+                    .and_then(|any| any.downcast::<BlockPostingsEnum>().ok())
+                    .expect("INVARIANT: as_any_mut named a BlockPostingsEnum"),
+            ))
+        } else {
+            SharedEnum::Slow(SlowImpactsEnum::new(postings))
+        };
         Self {
-            inner: Rc::new(RefCell::new(SharedEnum::Slow(SlowImpactsEnum::new(
-                postings,
-            )))),
+            inner: Rc::new(RefCell::new(shared)),
         }
     }
 
@@ -183,6 +204,7 @@ impl DocIdSetIterator for SharedPostings {
             SharedEnum::Block(e) => e.java_to_string(),
             SharedEnum::Dyn(e) => e.java_to_string(),
             SharedEnum::Slow(e) => e.delegate_ref().java_to_string(),
+            SharedEnum::SlowBlock(e) => e.delegate_ref().java_to_string(),
         }
     }
 
@@ -236,6 +258,7 @@ impl ImpactsSource for SharedPostings {
                 SharedEnum::Block(e) => e.get_impacts(),
                 SharedEnum::Dyn(e) => e.get_impacts(),
                 SharedEnum::Slow(e) => e.get_impacts(),
+                SharedEnum::SlowBlock(e) => e.get_impacts(),
             };
             match impacts {
                 Ok(ImpactsRef::Borrowed(view)) => Some(view),
@@ -267,6 +290,7 @@ impl std::fmt::Display for SharedPostings {
             SharedEnum::Block(e) => std::fmt::Display::fmt(&**e, f),
             SharedEnum::Dyn(e) => std::fmt::Display::fmt(&**e, f),
             SharedEnum::Slow(e) => std::fmt::Display::fmt(e.delegate_ref(), f),
+            SharedEnum::SlowBlock(e) => std::fmt::Display::fmt(e.delegate_ref(), f),
         }
     }
 }
@@ -332,6 +356,29 @@ impl std::fmt::Debug for PhrasePostings {
 }
 
 impl PhrasePostings {
+    /// The core's block postings enum, when it is the one held.
+    ///
+    /// PERF: the methods a phrase calls per document and per position inline
+    /// this case and leave the others out of line.
+    #[inline(always)]
+    fn block(&self) -> Option<&BlockPostingsEnum> {
+        match &self.inner {
+            SharedEnum::Block(e) => Some(e),
+            SharedEnum::SlowBlock(e) => Some(e.delegate_ref()),
+            SharedEnum::Dyn(_) | SharedEnum::Slow(_) => None,
+        }
+    }
+
+    /// The mutable form of [`block`](Self::block).
+    #[inline(always)]
+    fn block_mut(&mut self) -> Option<&mut BlockPostingsEnum> {
+        match &mut self.inner {
+            SharedEnum::Block(e) => Some(e),
+            SharedEnum::SlowBlock(e) => Some(e.delegate_mut()),
+            SharedEnum::Dyn(_) | SharedEnum::Slow(_) => None,
+        }
+    }
+
     /// Returns the term frequency in the current document.
     ///
     /// Equivalent to `PostingsEnum.freq()`.
@@ -339,8 +386,16 @@ impl PhrasePostings {
     /// # Errors
     ///
     /// Propagates any I/O error raised while reading the frequency.
-    #[inline]
+    #[inline(always)]
     pub fn freq(&self) -> Result<i32> {
+        match self.block() {
+            Some(e) => e.freq(),
+            None => self.freq_of_other(),
+        }
+    }
+
+    #[inline(never)]
+    fn freq_of_other(&self) -> Result<i32> {
         with_enum!(&self.inner, e => e.freq())
     }
 
@@ -351,8 +406,16 @@ impl PhrasePostings {
     /// # Errors
     ///
     /// Propagates any I/O error raised while reading the position.
-    #[inline]
+    #[inline(always)]
     pub fn next_position(&mut self) -> Result<i32> {
+        match self.block_mut() {
+            Some(e) => e.next_position_inlined(),
+            None => self.next_position_of_other(),
+        }
+    }
+
+    #[inline(never)]
+    fn next_position_of_other(&mut self) -> Result<i32> {
         with_enum!(&mut self.inner, e => e.next_position())
     }
 
@@ -375,8 +438,16 @@ impl PhrasePostings {
         with_enum!(&self.inner, e => e.doc_id())
     }
 
-    #[inline]
+    #[inline(always)]
     fn next_doc(&mut self) -> Result<i32> {
+        match self.block_mut() {
+            Some(e) => e.next_doc_inlined(),
+            None => self.next_doc_of_other(),
+        }
+    }
+
+    #[inline(never)]
+    fn next_doc_of_other(&mut self) -> Result<i32> {
         with_enum!(&mut self.inner, e => e.next_doc())
     }
 
@@ -385,8 +456,16 @@ impl PhrasePostings {
         with_iterator!(&mut self.inner, e => e.into_bit_set(up_to, bit_set, offset))
     }
 
-    #[inline]
+    #[inline(always)]
     fn advance(&mut self, target: i32) -> Result<i32> {
+        match self.block_mut() {
+            Some(e) => e.advance_inlined(target),
+            None => self.advance_of_other(target),
+        }
+    }
+
+    #[inline(never)]
+    fn advance_of_other(&mut self, target: i32) -> Result<i32> {
         with_enum!(&mut self.inner, e => e.advance(target))
     }
 
@@ -512,7 +591,11 @@ impl PhraseConjunction {
 
     /// Equivalent to the private `ConjunctionDISI.doNext(int)`
     /// (`ConjunctionDISI.java:165-199`).
-    #[inline]
+    ///
+    /// PERF: compiled into its two callers. A conjunction that leap-frogs with
+    /// another iterator makes one call of `advance` per candidate, so a second
+    /// frame is a visible share of it.
+    #[inline(always)]
     fn do_next(&mut self, mut doc: i32) -> Result<i32> {
         let (lead1, lead2) = (self.lead1, self.lead2);
         'advance_head: loop {
@@ -817,6 +900,49 @@ pub trait PhraseMatcher {
     ///
     /// Propagates any I/O error raised while reading positions.
     fn next_match(&mut self) -> Result<bool>;
+
+    /// `approximation().next_doc()`; an override makes the same call through
+    /// the concrete type of its approximation.
+    #[doc(hidden)]
+    fn next_approximation_doc(&mut self) -> Result<i32> {
+        self.approximation().next_doc()
+    }
+
+    /// `approximation().advance(target)`; see
+    /// [`next_approximation_doc`](Self::next_approximation_doc).
+    #[doc(hidden)]
+    fn advance_approximation(&mut self, target: i32) -> Result<i32> {
+        self.approximation().advance(target)
+    }
+
+    /// `resetPositions(); return nextMatch();`, the end of the `matches()` of
+    /// `PhraseScorer`'s two-phase view (`PhraseScorer.java:79-81`), in one call.
+    #[doc(hidden)]
+    fn reset_and_match(&mut self) -> Result<bool> {
+        self.reset_positions()?;
+        self.next_match()
+    }
+
+    /// Sets the bit `doc - offset` of every document of the approximation, from
+    /// its current one up to `up_to`, on which the phrase occurs.
+    ///
+    /// **This has no counterpart in Lucene.** It is the loop of
+    /// `TwoPhaseIterator.intoBitSet` (`TwoPhaseIterator.java:128-137`) over the
+    /// two-phase view of `PhraseScorer` without a minimum competitive score.
+    /// As a method of the trait it is compiled once per matcher, with direct
+    /// calls; none should override it with another result.
+    #[doc(hidden)]
+    #[allow(clippy::wrong_self_convention)]
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        let mut doc = self.approximation_ref().doc_id();
+        while doc < up_to {
+            if self.reset_and_match()? {
+                bit_set.set((doc - offset) as usize);
+            }
+            doc = self.next_approximation_doc()?;
+        }
+        Ok(())
+    }
 
     /// The slop-adjusted weight of the current match; the sum of these weights
     /// is the frequency used for scoring.

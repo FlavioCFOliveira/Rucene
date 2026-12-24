@@ -135,6 +135,10 @@ impl TwoPhaseIterator for PhraseScorer {
         self.matcher.approximation_ref()
     }
 
+    fn advance_approximation(&mut self, target: i32) -> Result<i32> {
+        self.matcher.advance_approximation(target)
+    }
+
     fn matches(&mut self) -> Result<bool> {
         if self.score_mode == ScoreMode::TOP_SCORES && self.min_competitive_score > 0.0 {
             let max_freq = self.matcher.max_freq()?;
@@ -146,9 +150,8 @@ impl TwoPhaseIterator for PhraseScorer {
                 return Ok(false);
             }
         }
-        self.matcher.reset_positions()?;
         self.freq = 0.0;
-        self.matcher.next_match()
+        self.matcher.reset_and_match()
     }
 
     fn match_cost(&self) -> f32 {
@@ -156,6 +159,13 @@ impl TwoPhaseIterator for PhraseScorer {
     }
 
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        if self.score_mode != ScoreMode::TOP_SCORES {
+            // The walk below, compiled for the matcher.
+            if self.matcher.approximation_ref().doc_id() < up_to {
+                self.freq = 0.0;
+            }
+            return self.matcher.into_bit_set(up_to, bit_set, offset);
+        }
         let mut doc = self.matcher.approximation_ref().doc_id();
         while doc < up_to {
             if TwoPhaseIterator::matches(self)? {

@@ -47,6 +47,36 @@ pub trait TwoPhaseIterator {
     /// the trait documentation for why it exists.
     fn approximation_ref(&self) -> &dyn DocIdSetIterator;
 
+    /// `approximation().advance(target)` in one call.
+    ///
+    /// **This has no counterpart in Lucene.** Java's callers hold the
+    /// approximation in a field; here it is reached through its owner on each
+    /// call, and a method of the trait compiles both calls once per
+    /// implementation. An override makes the same call through the concrete
+    /// type of its approximation, with the same result.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while advancing.
+    #[doc(hidden)]
+    fn advance_approximation(&mut self, target: i32) -> Result<i32> {
+        self.approximation().advance(target)
+    }
+
+    /// This iterator as the range check over the numeric doc values of the
+    /// default format that it is, or `None` for any other.
+    ///
+    /// **This has no counterpart in Lucene**, where the JIT sees the concrete
+    /// class of `filter.twoPhaseView` and inlines its methods in the leap-frog
+    /// loop of `MaxScoreBulkScorer`. The view returned confirms the same
+    /// documents.
+    #[doc(hidden)]
+    fn numeric_range_filter(
+        &mut self,
+    ) -> Option<crate::search::doc_values_range_iterator::NumericRangeFilter<'_>> {
+        None
+    }
+
     /// Returns whether the current doc ID that the approximation is on matches.
     ///
     /// Equivalent to `TwoPhaseIterator.matches()`. This method should only be
@@ -236,6 +266,16 @@ impl<T: TwoPhaseIterator + ?Sized> TwoPhaseIterator for Box<T> {
 
     fn approximation_ref(&self) -> &dyn DocIdSetIterator {
         (**self).approximation_ref()
+    }
+
+    fn advance_approximation(&mut self, target: i32) -> Result<i32> {
+        (**self).advance_approximation(target)
+    }
+
+    fn numeric_range_filter(
+        &mut self,
+    ) -> Option<crate::search::doc_values_range_iterator::NumericRangeFilter<'_>> {
+        (**self).numeric_range_filter()
     }
 
     fn matches(&mut self) -> Result<bool> {

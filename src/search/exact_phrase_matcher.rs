@@ -117,7 +117,7 @@ impl ExactPhraseMatcher {
     ///
     /// Equivalent to the private static
     /// `ExactPhraseMatcher.advancePosition(PostingsAndPosition, int)`.
-    #[inline]
+    #[inline(always)]
     fn advance_position(
         posting: &mut PostingsAndPosition,
         arena: &mut [PhrasePostings],
@@ -157,6 +157,24 @@ impl PhraseMatcher for ExactPhraseMatcher {
         }
     }
 
+    #[inline]
+    fn next_approximation_doc(&mut self) -> Result<i32> {
+        if self.use_impacts {
+            self.impacts_approximation.next_doc()
+        } else {
+            self.impacts_approximation.inner().next_doc()
+        }
+    }
+
+    #[inline]
+    fn advance_approximation(&mut self, target: i32) -> Result<i32> {
+        if self.use_impacts {
+            self.impacts_approximation.advance(target)
+        } else {
+            self.impacts_approximation.inner().advance(target)
+        }
+    }
+
     fn max_freq(&mut self) -> Result<f32> {
         // Load freqs eagerly so that `max_freq` can be called before
         // `reset_positions` in TOP_SCORES mode. `PhraseScorer` uses this to
@@ -174,6 +192,7 @@ impl PhraseMatcher for ExactPhraseMatcher {
         Ok(min_freq as f32)
     }
 
+    #[inline]
     fn reset_positions(&mut self) -> Result<()> {
         if self.freqs_loaded {
             // Freqs were already loaded by `max_freq`; only reset the position
@@ -195,6 +214,7 @@ impl PhraseMatcher for ExactPhraseMatcher {
         Ok(())
     }
 
+    #[inline]
     fn next_match(&mut self) -> Result<bool> {
         let arena = self.impacts_approximation.inner().postings_mut();
         {

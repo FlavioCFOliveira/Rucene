@@ -600,6 +600,7 @@ impl MemorySegment {
 
     /// Reads a little-endian `i64` at `pos`, or `None` if the eight bytes are
     /// not fully contained in this segment.
+    #[inline]
     pub fn get_i64_le(&self, pos: i64) -> Option<i64> {
         self.window::<8>(pos).map(i64::from_le_bytes)
     }
@@ -631,7 +632,7 @@ impl MemorySegment {
     }
 
     /// Returns the `N` bytes starting at `pos`, if they fit in this segment.
-    #[inline]
+    #[inline(always)]
     fn window<const N: usize>(&self, pos: i64) -> Option<[u8; N]> {
         // PERF: as in `get_u8`.
         let pos = usize::try_from(pos).ok()?;

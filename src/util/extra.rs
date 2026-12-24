@@ -42,6 +42,21 @@ pub trait LongValues {
     /// Equivalent to `org.apache.lucene.util.LongValues#get`.
     fn get(&self, index: i64) -> i64;
 
+    /// Writes the values of `[start, start + values.len())` to `values`.
+    ///
+    /// **This has no counterpart in Lucene.** It is the loop of
+    /// `PanamaDocValuesRangeSupport.rangeIntoBitSet` that loads its scratch
+    /// buffer with one [`get`](Self::get) per lane, which HotSpot inlines. As a
+    /// method of the trait the loop is compiled once per implementation, with
+    /// a direct call of its `get`, and only the batch is dispatched. None
+    /// should override it with other values.
+    #[doc(hidden)]
+    fn fill(&self, start: i64, values: &mut [i64]) {
+        for (index, value) in (start..).zip(values) {
+            *value = self.get(index);
+        }
+    }
+
     /// Answers `instanceof` and the identity of the shared `LongValues.ZEROES`
     /// and `LongValues.IDENTITY` instances: the default `None`, overridden by
     /// [`ZeroesLongValues`] and [`IdentityLongValues`], which stand for those

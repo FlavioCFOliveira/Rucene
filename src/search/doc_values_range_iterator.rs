@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use crate::codecs::lucene90::doc_values::LazyNumericDocValues;
 use crate::error::Result;
 use crate::index::{
     DocValuesSkipper, NumericDocValues, SortedDocValues, SortedNumericDocValues,
@@ -14,6 +15,7 @@ use crate::internal::hppc::LongHashSet;
 use crate::search::doc_id_set_iterator::{
     empty, DocIdSetIterator, EmptyDocIdSetIterator, NO_MORE_DOCS,
 };
+use crate::search::max_score_bulk_scorer::LeapFrogFilter;
 use crate::search::skip_block_range_iterator::{Match, SkipBlockRangeIterator};
 use crate::search::two_phase_iterator::{default_apply_mask, TwoPhaseIterator};
 use crate::util::{BitSet, FixedBitSet, LongBitSet};
@@ -23,6 +25,12 @@ use crate::util::{BitSet, FixedBitSet, LongBitSet};
 /// Equivalent to the `disi` field of `DocValuesRangeIterator`'s subclasses,
 /// which in Java is the very doc-values instance the predicate reads.
 enum RangeValues {
+    /// The codec's own numeric values, held by their concrete type.
+    ///
+    /// PERF: Java's JIT inlines the monomorphic `longValue` and `advance` of
+    /// the confirmation, which this port reaches with static calls. Same
+    /// object, same calls as [`Numeric`](Self::Numeric).
+    Codec(Box<LazyNumericDocValues>),
     Numeric(Box<dyn NumericDocValues>),
     SortedNumeric(Box<dyn SortedNumericDocValues>),
     Sorted(Box<dyn SortedDocValues>),
@@ -32,9 +40,26 @@ enum RangeValues {
 }
 
 impl RangeValues {
+    /// `values`, by their concrete type when they are the codec's.
+    fn numeric(mut values: Box<dyn NumericDocValues>) -> Self {
+        if values
+            .disi_as_any_mut()
+            .is_some_and(|any| any.is::<LazyNumericDocValues>())
+        {
+            return Self::Codec(
+                values
+                    .disi_into_any()
+                    .and_then(|any| any.downcast::<LazyNumericDocValues>().ok())
+                    .expect("INVARIANT: disi_as_any_mut named a LazyNumericDocValues"),
+            );
+        }
+        Self::Numeric(values)
+    }
+
     /// Returns the values as the [`DocIdSetIterator`] Java treats them as.
     fn as_iterator(&mut self) -> &mut dyn DocIdSetIterator {
         match self {
+            RangeValues::Codec(values) => &mut **values,
             RangeValues::Numeric(values) => &mut **values,
             RangeValues::SortedNumeric(values) => &mut **values,
             RangeValues::Sorted(values) => &mut **values,
@@ -46,6 +71,7 @@ impl RangeValues {
     /// The shared-borrow sibling of [`as_iterator`](Self::as_iterator).
     fn as_iterator_ref(&self) -> &dyn DocIdSetIterator {
         match self {
+            RangeValues::Codec(values) => &**values,
             RangeValues::Numeric(values) => &**values,
             RangeValues::SortedNumeric(values) => &**values,
             RangeValues::Sorted(values) => &**values,
@@ -253,7 +279,7 @@ impl DocValuesRangeIterator {
         let predicate = RangePredicate::NumericRange { min, max };
         match skipper {
             None => Self {
-                values: RangeValues::Numeric(values),
+                values: RangeValues::numeric(values),
                 block_iterator: None,
                 predicate,
                 match_cost: 2.0,
@@ -261,7 +287,7 @@ impl DocValuesRangeIterator {
                 bulk_bounds: (min, max),
             },
             Some(skipper) => Self {
-                values: RangeValues::Numeric(values),
+                values: RangeValues::numeric(values),
                 block_iterator: Some(SkipBlockRangeIterator::new(skipper, min, max)),
                 predicate,
                 match_cost: 2.0,
@@ -511,12 +537,18 @@ impl DocValuesRangeIterator {
     }
 
     /// Equivalent to the `final DocValuesBlockRangeIterator.advanceDisi(int)`.
+    #[inline]
     fn advance_disi(&mut self, target: i32) -> Result<bool> {
-        let disi = self.values.as_iterator();
-        if disi.doc_id() >= target {
-            return Ok(disi.doc_id() == target);
+        fn advance<D: DocIdSetIterator + ?Sized>(disi: &mut D, target: i32) -> Result<bool> {
+            if disi.doc_id() >= target {
+                return Ok(disi.doc_id() == target);
+            }
+            Ok(disi.advance(target)? == target)
         }
-        Ok(disi.advance(target)? == target)
+        match &mut self.values {
+            RangeValues::Codec(values) => advance(&mut **values, target),
+            other => advance(other.as_iterator(), target),
+        }
     }
 
     /// Evaluates the confirmation the factory installed.
@@ -527,10 +559,11 @@ impl DocValuesRangeIterator {
             RangePredicate::Never => Ok(false),
             RangePredicate::NumericRange { min, max } => {
                 let (min, max) = (*min, *max);
-                let RangeValues::Numeric(values) = &mut self.values else {
-                    return Ok(false);
+                let v = match &self.values {
+                    RangeValues::Codec(values) => values.long_value()?,
+                    RangeValues::Numeric(values) => values.long_value()?,
+                    _ => return Ok(false),
                 };
-                let v = values.long_value()?;
                 Ok(v >= min && v <= max)
             }
             RangePredicate::SortedNumericRange { min, max } => {
@@ -614,6 +647,11 @@ impl DocValuesRangeIterator {
     ) -> Result<()> {
         let (min_value, max_value) = self.bulk_bounds;
         match &mut self.values {
+            RangeValues::Codec(values) => {
+                // As the next arm, over the codec's values.
+                let from = block_start.max(values.doc_id());
+                values.range_into_bit_set(from, block_end, min_value, max_value, bit_set, offset)
+            }
             RangeValues::Numeric(values) => {
                 // The doc values are the same instance as the approximation, so
                 // a preceding `matches()` call may have moved them beyond
@@ -652,6 +690,61 @@ impl DocValuesRangeIterator {
     }
 }
 
+/// A [`DocValuesRangeIterator`] over the numeric doc values of the default
+/// format, borrowed with its parts resolved.
+///
+/// Equivalent to the views `DocValuesRangeIterator.forRange(NumericDocValues,
+/// DocValuesSkipper, long, long)` returns: a `DocValuesValueRangeIterator`
+/// without `blocks`, a `BulkNumericRangeIterator` with them.
+///
+/// PERF: a loop that holds this type confirms each document with direct calls,
+/// as the JIT inlines them in Java.
+#[doc(hidden)]
+pub struct NumericRangeFilter<'a> {
+    blocks: Option<&'a mut SkipBlockRangeIterator>,
+    values: &'a mut LazyNumericDocValues,
+    min: i64,
+    max: i64,
+}
+
+impl NumericRangeFilter<'_> {
+    /// `check.get()`.
+    #[inline(always)]
+    fn value_in_range(&self) -> Result<bool> {
+        let v = self.values.long_value()?;
+        Ok(v >= self.min && v <= self.max)
+    }
+}
+
+impl LeapFrogFilter for NumericRangeFilter<'_> {
+    #[inline(always)]
+    fn advance(&mut self, target: i32) -> Result<i32> {
+        match &mut self.blocks {
+            Some(blocks) => blocks.advance(target),
+            None => self.values.advance(target),
+        }
+    }
+
+    /// As [`DocValuesRangeIterator`]'s `matches`.
+    #[inline(always)]
+    fn matches(&mut self) -> Result<bool> {
+        let Some(blocks) = &self.blocks else {
+            return self.value_in_range();
+        };
+        let r#match = blocks.get_match();
+        if r#match == Match::Yes {
+            return Ok(true);
+        }
+        // `advanceDisi(doc)`.
+        let doc = blocks.doc_id();
+        let mut values_doc = self.values.doc_id();
+        if values_doc < doc {
+            values_doc = self.values.advance(doc)?;
+        }
+        Ok(values_doc == doc && (r#match == Match::YesIfPresent || self.value_in_range()?))
+    }
+}
+
 impl TwoPhaseIterator for DocValuesRangeIterator {
     /// Opts in to the `instanceof` test of `TestDocValuesQueries`.
     fn two_phase_as_any(&self) -> Option<&dyn std::any::Any> {
@@ -669,6 +762,30 @@ impl TwoPhaseIterator for DocValuesRangeIterator {
         match self.block_iterator.as_ref() {
             Some(block_iterator) => block_iterator,
             None => self.values.as_iterator_ref(),
+        }
+    }
+
+    fn advance_approximation(&mut self, target: i32) -> Result<i32> {
+        match (&mut self.block_iterator, &mut self.values) {
+            (Some(block_iterator), _) => block_iterator.advance(target),
+            (None, RangeValues::Codec(values)) => values.advance(target),
+            (None, values) => values.as_iterator().advance(target),
+        }
+    }
+
+    fn numeric_range_filter(&mut self) -> Option<NumericRangeFilter<'_>> {
+        match (&self.predicate, &mut self.values) {
+            (RangePredicate::NumericRange { min, max }, RangeValues::Codec(values))
+                if self.bulk || self.block_iterator.is_none() =>
+            {
+                Some(NumericRangeFilter {
+                    blocks: self.block_iterator.as_mut(),
+                    values,
+                    min: *min,
+                    max: *max,
+                })
+            }
+            _ => None,
         }
     }
 
@@ -712,6 +829,12 @@ impl TwoPhaseIterator for DocValuesRangeIterator {
     }
 
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        if let (None, RangeValues::Codec(values), RangePredicate::NumericRange { min, max }) =
+            (&self.block_iterator, &mut self.values, &self.predicate)
+        {
+            // The walk below, with static calls.
+            return values.confirm_range_into_bit_set(up_to, *min, *max, bit_set, offset);
+        }
         if !self.bulk || self.block_iterator.is_none() {
             // The default confirmation walk, which Java inherits from
             // `TwoPhaseIterator`.

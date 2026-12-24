@@ -6,7 +6,8 @@ use crate::error::Result;
 use crate::search::doc_id_set_iterator::DocIdSetIterator;
 use crate::search::scorable::Scorable;
 use crate::search::scorer::Scorer;
-use crate::search::scorer_util::ScorerUtil;
+use crate::search::scorer_util::{DocAndScoreAccBuffer, ScorerUtil};
+use crate::search::term_scorer::TermScorer;
 use crate::search::two_phase_iterator::TwoPhaseIterator;
 
 /// Message used where a two-phase view is known to be present because it was
@@ -14,6 +15,49 @@ use crate::search::two_phase_iterator::TwoPhaseIterator;
 /// every call.
 const TWO_PHASE_INVARIANT: &str =
     "INVARIANT: two_phase was observed at construction and a Scorer returns a stable view";
+
+/// The scorer a [`DisiWrapper`] owns: a [`TermScorer`] by its concrete type,
+/// any other one boxed.
+///
+/// Java's fields point at the very scorer and iterator, and the JIT inlines
+/// the monomorphic calls the wrapper's loops make on them, which is what
+/// `ScorerUtil.likelyTermScorer` and `likelyImpactsEnum` are for
+/// (`DisiWrapper.java:52-63`). The concrete type makes them static calls here.
+/// Same object, same calls.
+enum HeldScorer {
+    Term(Box<TermScorer>),
+    Dyn(Box<dyn Scorer>),
+}
+
+impl HeldScorer {
+    fn new(scorer: Box<dyn Scorer>) -> Self {
+        if scorer.as_any().is_some_and(|any| any.is::<TermScorer>()) {
+            return Self::Term(
+                scorer
+                    .into_any()
+                    .and_then(|any| any.downcast::<TermScorer>().ok())
+                    .expect("INVARIANT: as_any named a TermScorer"),
+            );
+        }
+        Self::Dyn(scorer)
+    }
+
+    #[inline]
+    fn as_dyn(&self) -> &dyn Scorer {
+        match self {
+            Self::Term(scorer) => &**scorer,
+            Self::Dyn(scorer) => &**scorer,
+        }
+    }
+
+    #[inline]
+    fn as_dyn_mut(&mut self) -> &mut dyn Scorer {
+        match self {
+            Self::Term(scorer) => &mut **scorer,
+            Self::Dyn(scorer) => &mut **scorer,
+        }
+    }
+}
 
 /// Wrapper used in [`DisiPriorityQueue`](crate::search::DisiPriorityQueue).
 ///
@@ -33,7 +77,7 @@ const TWO_PHASE_INVARIANT: &str =
 /// that HotSpot sees a monomorphic receiver, and nothing in Lucene 10.5.0 reads
 /// it.
 pub struct DisiWrapper {
-    scorer: Box<dyn Scorer>,
+    scorer: HeldScorer,
     two_phase: bool,
 
     /// The cost of the wrapped iterator, read once at construction.
@@ -112,7 +156,7 @@ impl DisiWrapper {
         // delegates, so the iteration is the same.
         let _ = impacts;
         Self {
-            scorer,
+            scorer: HeldScorer::new(scorer),
             two_phase,
             cost,
             match_cost,
@@ -127,7 +171,7 @@ impl DisiWrapper {
     ///
     /// Equivalent to reading the `public final Scorer scorer` field.
     pub fn scorer(&mut self) -> &mut dyn Scorer {
-        &mut *self.scorer
+        self.scorer.as_dyn_mut()
     }
 
     /// Returns the wrapped scorer viewed as a [`Scorable`].
@@ -135,7 +179,7 @@ impl DisiWrapper {
     /// Equivalent to reading the `public final Scorable scorable` field, which
     /// Java initialises with `ScorerUtil.likelyTermScorer(scorer)`.
     pub fn scorable(&mut self) -> &mut dyn Scorable {
-        ScorerUtil::likely_term_scorer(&mut *self.scorer)
+        ScorerUtil::likely_term_scorer(self.scorer.as_dyn_mut())
     }
 
     /// Returns the iterator over matching documents.
@@ -143,7 +187,7 @@ impl DisiWrapper {
     /// Equivalent to reading the `public final DocIdSetIterator iterator`
     /// field.
     pub fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
-        self.scorer.iterator()
+        self.scorer.as_dyn_mut().iterator()
     }
 
     /// Returns the approximation: the two-phase approximation when the scorer
@@ -154,11 +198,12 @@ impl DisiWrapper {
     pub fn approximation(&mut self) -> &mut dyn DocIdSetIterator {
         if self.two_phase {
             self.scorer
+                .as_dyn_mut()
                 .two_phase_iterator()
                 .expect(TWO_PHASE_INVARIANT)
                 .approximation()
         } else {
-            self.scorer.iterator()
+            self.scorer.as_dyn_mut().iterator()
         }
     }
 
@@ -167,7 +212,7 @@ impl DisiWrapper {
     /// The shared-borrow companion of [`approximation`](Self::approximation);
     /// Java reads `approximation.docID()` directly.
     pub fn approximation_doc_id(&self) -> i32 {
-        self.scorer.doc_id()
+        self.scorer.as_dyn().doc_id()
     }
 
     /// Returns the two-phase view of the scorer, or `None` when the scorer does
@@ -177,7 +222,7 @@ impl DisiWrapper {
     /// field.
     pub fn two_phase_view(&mut self) -> Option<&mut dyn TwoPhaseIterator> {
         if self.two_phase {
-            self.scorer.two_phase_iterator()
+            self.scorer.as_dyn_mut().two_phase_iterator()
         } else {
             None
         }
@@ -187,6 +232,14 @@ impl DisiWrapper {
     /// is, whether Java's `twoPhaseView` field is non-`null`.
     pub fn has_two_phase(&self) -> bool {
         self.two_phase
+    }
+
+    /// The wrapped scorer, when it is a [`TermScorer`].
+    pub(crate) fn term_scorer_mut(&mut self) -> Option<&mut TermScorer> {
+        match &mut self.scorer {
+            HeldScorer::Term(scorer) => Some(scorer),
+            HeldScorer::Dyn(_) => None,
+        }
     }
 
     /// Confirms the current document through the two-phase view, or returns
@@ -202,6 +255,65 @@ impl DisiWrapper {
         match self.two_phase_view() {
             None => Ok(true),
             Some(view) => view.matches(),
+        }
+    }
+
+    /// `w.iterator.nextDoc()`.
+    #[inline(always)]
+    pub(crate) fn iterator_next_doc(&mut self) -> Result<i32> {
+        match &mut self.scorer {
+            HeldScorer::Term(scorer) => scorer.next_doc_in_window(),
+            HeldScorer::Dyn(scorer) => scorer.iterator().next_doc(),
+        }
+    }
+
+    /// `w.iterator.advance(target)`.
+    #[inline(always)]
+    pub(crate) fn iterator_advance(&mut self, target: i32) -> Result<i32> {
+        match &mut self.scorer {
+            HeldScorer::Term(scorer) => scorer.advance_static(target),
+            HeldScorer::Dyn(scorer) => scorer.iterator().advance(target),
+        }
+    }
+
+    /// `w.approximation.advance(target)`. A `TermScorer` has no two-phase
+    /// view, so its approximation is its iterator.
+    #[inline(always)]
+    pub(crate) fn approximation_advance(&mut self, target: i32) -> Result<i32> {
+        match &mut self.scorer {
+            HeldScorer::Term(scorer) => scorer.advance_static(target),
+            HeldScorer::Dyn(scorer) => scorer.advance_approximation(target),
+        }
+    }
+
+    /// `w.scorable.score()`.
+    #[inline(always)]
+    pub(crate) fn score(&mut self) -> Result<f32> {
+        match &mut self.scorer {
+            HeldScorer::Term(scorer) => scorer.score_static(),
+            HeldScorer::Dyn(scorer) => scorer.score(),
+        }
+    }
+
+    /// `ScorerUtil.applyRequiredClause(buffer, w.iterator, w.scorable)`.
+    pub(crate) fn apply_required_clause(
+        &mut self,
+        buffer: &mut DocAndScoreAccBuffer,
+    ) -> Result<()> {
+        match &mut self.scorer {
+            HeldScorer::Term(scorer) => ScorerUtil::apply_required_clause(buffer, &mut **scorer),
+            HeldScorer::Dyn(scorer) => ScorerUtil::apply_required_clause(buffer, &mut **scorer),
+        }
+    }
+
+    /// `ScorerUtil.applyOptionalClause(buffer, w.iterator, w.scorable)`.
+    pub(crate) fn apply_optional_clause(
+        &mut self,
+        buffer: &mut DocAndScoreAccBuffer,
+    ) -> Result<()> {
+        match &mut self.scorer {
+            HeldScorer::Term(scorer) => ScorerUtil::apply_optional_clause(buffer, &mut **scorer),
+            HeldScorer::Dyn(scorer) => ScorerUtil::apply_optional_clause(buffer, &mut **scorer),
         }
     }
 }

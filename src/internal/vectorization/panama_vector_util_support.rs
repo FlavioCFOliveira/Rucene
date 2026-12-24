@@ -1246,31 +1246,38 @@ impl VectorUtilSupport for PanamaVectorUtilSupport {
         min_score_inclusive: f64,
         up_to: usize,
     ) -> usize {
+        if !*HAS_FAST_COMPRESS_MASK_CAST {
+            // Only the scalar loop is left, which is the default support's.
+            return DefaultVectorUtilSupport.filter_by_score(
+                doc_buffer,
+                score_buffer,
+                min_score_inclusive,
+                up_to,
+            );
+        }
         let mut new_upto = 0usize;
         let mut i = 0usize;
-        if *HAS_FAST_COMPRESS_MASK_CAST {
-            // DOUBLE_SPECIES and INT_FOR_DOUBLE_SPECIES have the long lane count.
-            let lanes = PanamaVectorConstants::long_lanes();
-            let bound = loop_bound(up_to, lanes);
-            while i < bound {
-                // compress(mask): the selected lanes move down in order, the
-                // others become zero; intoArray then stores all the lanes.
-                let mut scores = [0.0f64; 32];
-                let mut docs = [0i32; 32];
-                let mut true_count = 0;
-                for k in 0..lanes {
-                    let score = score_buffer[i + k];
-                    if score >= min_score_inclusive {
-                        scores[true_count] = score;
-                        docs[true_count] = doc_buffer[i + k];
-                        true_count += 1;
-                    }
+        // DOUBLE_SPECIES and INT_FOR_DOUBLE_SPECIES have the long lane count.
+        let lanes = PanamaVectorConstants::long_lanes();
+        let bound = loop_bound(up_to, lanes);
+        while i < bound {
+            // compress(mask): the selected lanes move down in order, the
+            // others become zero; intoArray then stores all the lanes.
+            let mut scores = [0.0f64; 32];
+            let mut docs = [0i32; 32];
+            let mut true_count = 0;
+            for k in 0..lanes {
+                let score = score_buffer[i + k];
+                if score >= min_score_inclusive {
+                    scores[true_count] = score;
+                    docs[true_count] = doc_buffer[i + k];
+                    true_count += 1;
                 }
-                score_buffer[new_upto..new_upto + lanes].copy_from_slice(&scores[..lanes]);
-                doc_buffer[new_upto..new_upto + lanes].copy_from_slice(&docs[..lanes]);
-                new_upto += true_count;
-                i += lanes;
             }
+            score_buffer[new_upto..new_upto + lanes].copy_from_slice(&scores[..lanes]);
+            doc_buffer[new_upto..new_upto + lanes].copy_from_slice(&docs[..lanes]);
+            new_upto += true_count;
+            i += lanes;
         }
         while i < up_to {
             let doc = doc_buffer[i];

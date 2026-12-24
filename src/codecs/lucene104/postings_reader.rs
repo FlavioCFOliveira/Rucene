@@ -94,13 +94,59 @@ fn sum_over_range(arr: &[i32], start: usize, end: usize) -> i32 {
     arr[start..end].iter().sum()
 }
 
-/// Find the first index in `arr[start..end]` whose value is >= target.
+/// The first index of `[start, end)` whose value in the sorted `arr` is at or
+/// above `target`, or `end`.
+///
+/// Equivalent to the `VectorUtil.findNextGEQ` calls of
+/// `Lucene104PostingsReader` (`Lucene104PostingsReader.java:938, 1088`), with
+/// the algorithm of `PanamaVectorUtilSupport.findNextGEQ`
+/// (`PanamaVectorUtilSupport.java:1164-1184`) over eight `int` lanes: strides
+/// of nine values that test the last one only, then the count of the values
+/// below `target` in the stride that holds the answer. It is called
+/// statically, once per `advance`, where the JIT inlines Java's call.
+///
+/// PERF: the first stride, where most calls stop, is compiled into the caller.
+/// A test of the first value before it would be a branch that no predictor
+/// learns when the calls come from a leap-frog of iterators.
+#[inline(always)]
 fn find_next_geq(arr: &[i32], target: i32, start: usize, end: usize) -> usize {
-    arr[start..end]
+    if let Some(stride) = arr[start..end].first_chunk::<{ GEQ_LANES + 1 }>() {
+        if stride[GEQ_LANES] >= target {
+            return start + count_below(stride, target);
+        }
+        return find_next_geq_by_strides(arr, target, start + GEQ_LANES + 1, end);
+    }
+    find_next_geq_by_strides(arr, target, start, end)
+}
+
+/// `INT_SPECIES.length()` of a 256-bit species.
+const GEQ_LANES: usize = 8;
+
+/// `vector.compare(LT, target).trueCount()`, over the first
+/// [`GEQ_LANES`] values of `stride`.
+#[inline(always)]
+fn count_below(stride: &[i32; GEQ_LANES + 1], target: i32) -> usize {
+    let mask = (0..GEQ_LANES).fold(0u8, |mask, lane| {
+        mask | (u8::from(stride[lane] < target) << lane)
+    });
+    mask.count_ones() as usize
+}
+
+/// The strides of [`find_next_geq`] after the first one, and the values past
+/// the last whole stride.
+#[inline(never)]
+fn find_next_geq_by_strides(arr: &[i32], target: i32, start: usize, end: usize) -> usize {
+    let mut from = start;
+    while let Some(stride) = arr[from..end].first_chunk::<{ GEQ_LANES + 1 }>() {
+        if stride[GEQ_LANES] >= target {
+            return from + count_below(stride, target);
+        }
+        from += GEQ_LANES + 1;
+    }
+    arr[from..end]
         .iter()
         .position(|&v| v >= target)
-        .map(|p| start + p)
-        .unwrap_or(end)
+        .map_or(end, |p| from + p)
 }
 
 /// Decodes the impacts `input` holds into `reuse`, from its first entry.
@@ -1620,6 +1666,7 @@ impl BlockPostingsEnum {
         self.skip_level0_to(target)
     }
 
+    #[inline(never)]
     fn skip_positions(&mut self, freq: i32) -> Result<()> {
         let mut to_skip = self.pos_pending_count - freq;
         let left_in_block = BS_I32 - self.pos_buffer_upto;
@@ -1825,6 +1872,21 @@ impl BlockPostingsEnum {
         }
     }
 
+    /// The `ArrayIndexOutOfBoundsException` of `freqBuffer[docBufferUpto - 1]`,
+    /// out of line of [`PostingsEnum::freq`].
+    #[cold]
+    #[inline(never)]
+    fn freq_out_of_bounds(upto: i32) -> LuceneError {
+        LuceneError::unchecked(
+            "java.lang.ArrayIndexOutOfBoundsException",
+            format!(
+                "Index {} out of bounds for length {BS}",
+                upto.wrapping_sub(1)
+            ),
+        )
+    }
+
+    #[inline(always)]
     fn accumulate_pending_positions(&mut self) -> Result<()> {
         // Trigger the lazy decoding of the frequencies.
         let freq = self.freq()?;
@@ -1838,7 +1900,13 @@ impl BlockPostingsEnum {
         debug_assert!(self.pos_pending_count > 0);
 
         if self.pos_pending_count > freq {
-            self.skip_positions(freq)?;
+            let to_skip = self.pos_pending_count - freq;
+            if to_skip < BS_I32 - self.pos_buffer_upto && !self.needs_payloads {
+                // The first branch of `skipPositions`.
+                self.pos_buffer_upto += to_skip;
+            } else {
+                self.skip_positions(freq)?;
+            }
             self.pos_pending_count = freq;
         }
         Ok(())
@@ -1862,6 +1930,18 @@ impl BlockPostingsEnum {
     /// out-of-line part of [`PostingsEnum::next_position`] for this enum.
     #[inline(never)]
     fn next_position_slow(&mut self) -> Result<i32> {
+        self.next_position_inlined()
+    }
+
+    /// The body of `nextPosition()` for an enum that needs positions, forced
+    /// inline into the phrase loop that calls it per position through the
+    /// concrete type (`PhrasePostings::next_position`), as Java's JIT inlines
+    /// the monomorphic call; the block refill stays out of line.
+    #[inline(always)]
+    pub(crate) fn next_position_inlined(&mut self) -> Result<i32> {
+        if !self.needs_pos {
+            return Ok(-1);
+        }
         debug_assert!(self.pos_doc_buffer_upto <= self.doc_buffer_upto);
         if self.pos_doc_buffer_upto != self.doc_buffer_upto {
             self.accumulate_pending_positions()?;
@@ -2205,13 +2285,7 @@ impl PostingsEnum for BlockPostingsEnum {
         // `freqBuffer[docBufferUpto - 1]` on a `long[BLOCK_SIZE]`: the JVM's
         // `ArrayIndexOutOfBoundsException` outside the block.
         if !(1..=BS_I32).contains(&upto) {
-            return Err(LuceneError::unchecked(
-                "java.lang.ArrayIndexOutOfBoundsException",
-                format!(
-                    "Index {} out of bounds for length {BS}",
-                    upto.wrapping_sub(1)
-                ),
-            ));
+            return Err(Self::freq_out_of_bounds(upto));
         }
         Ok(self.freq_buffer.borrow()[upto as usize - 1])
     }
@@ -2322,8 +2396,9 @@ impl PostingsEnum for BlockPostingsEnum {
         debug_assert!(buffer.size > 0);
         {
             let freqs = self.freq_buffer.borrow();
-            for i in 0..buffer.size {
-                buffer.features[i] = freqs[start + i] as f32;
+            let freqs = &freqs[start..start + buffer.size];
+            for (feature, &freq) in buffer.features[..buffer.size].iter_mut().zip(freqs) {
+                *feature = freq as f32;
             }
         }
 
@@ -2473,6 +2548,25 @@ mod tests {
         MockIndexInput,
     };
     use std::sync::Arc;
+
+    /// #786: the stride search of `find_next_geq` answers the first index at or
+    /// above the target, for every bound around a stride of nine values.
+    #[test]
+    fn find_next_geq_is_the_first_value_at_or_above_the_target() {
+        let sorted: Vec<i32> = (0..60).map(|i| i * 3 + i % 2).collect();
+        for start in 0..sorted.len() {
+            for end in start..=sorted.len() {
+                for target in (-1..185).chain([i32::MIN, i32::MAX]) {
+                    let expected = (start..end).find(|&i| sorted[i] >= target).unwrap_or(end);
+                    assert_eq!(
+                        find_next_geq(&sorted, target, start, end),
+                        expected,
+                        "{target} in {start}..{end}"
+                    );
+                }
+            }
+        }
+    }
 
     /// Java's `getImpacts()` returns the enum's own `impacts` field, and its
     /// `getImpacts(level)` refills the enum's one `impactBuffer`

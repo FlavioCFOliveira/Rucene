@@ -6040,14 +6040,46 @@ impl FixedBitSet {
         }
 
         let num_bits_to_copy = bit_count.min(docs.len() - offset);
+        if num_bits_to_copy == bit_count {
+            let docs = &mut docs[offset..offset + bit_count];
+            match bit_count {
+                16..=32 => return offset + Self::word_ends_to_array::<16>(word, base, docs),
+                8..16 => return offset + Self::word_ends_to_array::<8>(word, base, docs),
+                4..8 => return offset + Self::word_ends_to_array::<4>(word, base, docs),
+                _ => {}
+            }
+        }
 
-        for i in 0..num_bits_to_copy {
+        for doc in &mut docs[offset..offset + num_bits_to_copy] {
             let ntz = word.trailing_zeros();
-            docs[offset + i] = base.wrapping_add(ntz as i32);
+            *doc = base.wrapping_add(ntz as i32);
             word ^= 1u64 << ntz;
         }
 
         offset + num_bits_to_copy
+    }
+
+    /// The loop of [`word_to_array`](Self::word_to_array) for a word with `N` to
+    /// `2 * N` bits set, one per entry of `docs`; returns how many.
+    ///
+    /// PERF: the `N` lowest and the `N` highest bits are written from both ends,
+    /// where the two sequences may overlap in the middle. The number of
+    /// iterations is fixed, so that no word costs the misprediction of the
+    /// loop's exit, and the two chains of bits run in parallel.
+    #[inline]
+    fn word_ends_to_array<const N: usize>(word: u64, base: i32, docs: &mut [i32]) -> usize {
+        let count = docs.len();
+        debug_assert!(N <= count && count <= 2 * N && count == word.count_ones() as usize);
+        assert!(N <= count);
+        let (mut low, mut high) = (word, word);
+        for i in 0..N {
+            docs[i] = base.wrapping_add(low.trailing_zeros() as i32);
+            low &= low.wrapping_sub(1);
+            let last = 63 - high.leading_zeros();
+            docs[count - 1 - i] = base.wrapping_add(last as i32);
+            high ^= 1u64 << (last & 63);
+        }
+        count
     }
 
     /// Equivalent to the private `FixedBitSet.denseWord2Array(long, int, int[], int)`,
@@ -7632,6 +7664,56 @@ mod pass_e_fixed_bit_set_sharing_tests {
         set.set(2);
         assert!(clone.get(1) && !clone.get(2));
         assert_eq!(clone.get_bits().len(), set.get_bits().len());
+    }
+}
+
+#[cfg(test)]
+mod fixed_bit_set_into_array_tests {
+    use super::FixedBitSet;
+
+    /// #786: `into_array` writes the set bits in order, whatever the number of
+    /// bits of a word and the room left, and nothing past them: only the
+    /// branch-free path of a dense word may write one more entry, as in Java.
+    #[test]
+    fn every_density_and_capacity_writes_the_set_bits_in_order() {
+        const UNTOUCHED: i32 = -7;
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for count in 0..=64usize {
+            for _ in 0..20 {
+                // Two words of `count` bits each.
+                let mut bits = FixedBitSet::new(128);
+                for word in 0..2 {
+                    let mut left = count;
+                    while left > 0 {
+                        let bit = word * 64 + (next() % 64) as usize;
+                        if !bits.get(bit) {
+                            bits.set(bit);
+                            left -= 1;
+                        }
+                    }
+                }
+                let expected: Vec<i32> = (0..128)
+                    .filter(|&i| bits.get(i))
+                    .map(|i| i as i32 + 1000)
+                    .collect();
+                for capacity in [0, 1, count, count + 3, 2 * count, 2 * count + 1, 200] {
+                    let mut docs = vec![UNTOUCHED; capacity];
+                    let size = bits.into_array(0, 128, 1000, &mut docs);
+                    assert_eq!(size, expected.len().min(capacity), "{count} {capacity}");
+                    assert_eq!(docs[..size], expected[..size], "{count} {capacity}");
+                    let past = size + usize::from(count >= 32);
+                    if past < capacity {
+                        assert!(docs[past..].iter().all(|&doc| doc == UNTOUCHED));
+                    }
+                }
+            }
+        }
     }
 }
 

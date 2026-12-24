@@ -84,6 +84,47 @@ pub trait DocValuesRangeSupport: Send + Sync + Debug {
     }
 }
 
+/// The loop of `rangeIntoBitSet` both supports run.
+///
+/// Java's vector support loads the values of one vector into a scratch buffer,
+/// compares them against both bounds and ORs the mask into the bit set; its
+/// scalar support compares and sets one document at a time. Both set the same
+/// bits. This loop is the first one over the documents of one bit set word at
+/// a time: the values are read through [`LongValues::fill`], in document
+/// order, with one dynamic call per batch.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn batched_range_into_bit_set(
+    values: &dyn LongValues,
+    from_doc: i32,
+    to_doc: i32,
+    min_value: i64,
+    max_value: i64,
+    bit_set: &mut FixedBitSet,
+    offset: i32,
+) {
+    let mut scratch = [0i64; 64];
+    let mut doc = from_doc;
+    while doc < to_doc {
+        let count = (to_doc - doc).min(64);
+        let batch = &mut scratch[..count as usize];
+        values.fill(i64::from(doc), batch);
+        let mask = range_mask(batch, min_value, max_value);
+        if mask != 0 {
+            bit_set.or_mask((doc - offset) as usize, mask, count as usize);
+        }
+        doc += count;
+    }
+}
+
+/// The mask of the at most 64 `values` that are in `[min_value, max_value]`.
+#[inline]
+pub(crate) fn range_mask(values: &[i64], min_value: i64, max_value: i64) -> u64 {
+    debug_assert!(values.len() <= 64);
+    values.iter().enumerate().fold(0, |mask, (i, &v)| {
+        mask | u64::from(v >= min_value && v <= max_value) << (i & 63)
+    })
+}
+
 /// The default of [`DocValuesRangeSupport::sorted_numeric_range_into_bit_set`],
 /// which an override calls as `DocValuesRangeSupport.super`.
 #[allow(clippy::too_many_arguments)]
