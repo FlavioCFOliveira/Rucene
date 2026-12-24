@@ -1,11 +1,12 @@
 //! Port of `org.apache.lucene.util.hnsw.MergingHnswGraphBuilder`.
 
 use crate::error::Result;
+use crate::index::merge_scheduler::now_ns;
 use crate::internal::hppc::IntHashSet;
 use crate::search::NO_MORE_DOCS;
 use crate::util::FixedBitSet;
 
-use super::builder::{HnswBuilder, HnswGraphBuilder, HNSW_COMPONENT};
+use super::builder::{AbortCheck, HnswBuilder, HnswGraphBuilder, HNSW_COMPONENT};
 use super::initialized_builder::InitializedHnswGraphBuilder;
 use super::on_heap::OnHeapHnswGraph;
 use super::scorer::RandomVectorScorerSupplier;
@@ -58,17 +59,55 @@ impl MergingHnswGraphBuilder {
         m: i32,
         beam_width: i32,
         seed: u64,
-        mut graphs: Vec<Box<dyn HnswGraph>>,
+        graphs: Vec<Box<dyn HnswGraph>>,
         ord_maps: Vec<Vec<i32>>,
         total_number_of_vectors: i32,
         initialized_nodes: Option<FixedBitSet>,
     ) -> Result<Self> {
-        let graph = InitializedHnswGraphBuilder::init_graph(
+        Self::from_graphs_with_abort_check(
+            scorer_supplier,
+            m,
+            beam_width,
+            seed,
+            graphs,
+            ord_maps,
+            total_number_of_vectors,
+            initialized_nodes,
+            None,
+        )
+    }
+
+    /// Same as [`from_graphs`](Self::from_graphs), with a check polled while
+    /// the base graph is initialized and repaired, so that a cancelled merge
+    /// stops promptly rather than only during the later node insertions.
+    ///
+    /// Equivalent to the `MergingHnswGraphBuilder.fromGraphs` overload that
+    /// takes an `IORunnable abortCheck`. As in Java, the check covers the
+    /// initialization only; the insertions run the one given to
+    /// [`set_abort_check`](HnswBuilder::set_abort_check).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the abort check, reading a graph or scoring fails.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_graphs_with_abort_check(
+        scorer_supplier: &dyn RandomVectorScorerSupplier,
+        m: i32,
+        beam_width: i32,
+        seed: u64,
+        mut graphs: Vec<Box<dyn HnswGraph>>,
+        ord_maps: Vec<Vec<i32>>,
+        total_number_of_vectors: i32,
+        initialized_nodes: Option<FixedBitSet>,
+        abort_check: Option<AbortCheck>,
+    ) -> Result<Self> {
+        let graph = InitializedHnswGraphBuilder::init_graph_with_abort_check(
             graphs[0].as_mut(),
             &ord_maps[0],
             total_number_of_vectors,
             beam_width,
             scorer_supplier,
+            abort_check,
         )?;
         let inner =
             HnswGraphBuilder::with_graph(scorer_supplier.scorer()?, m, beam_width, seed, graph)?;
@@ -135,13 +174,19 @@ impl HnswBuilder for MergingHnswGraphBuilder {
         self.inner.set_info_stream(info_stream);
     }
 
+    /// Equivalent to the inherited `HnswGraphBuilder.setAbortCheck(IORunnable)`.
+    fn set_abort_check(&mut self, abort_check: AbortCheck) -> Result<()> {
+        self.inner.set_abort_check(abort_check)
+    }
+
     fn build(&mut self, max_ord: i32) -> Result<&OnHeapHnswGraph> {
         if self.inner.frozen {
             return Err(crate::error::LuceneError::illegal_state(
                 "This HnswGraphBuilder is frozen and cannot be updated".to_string(),
             ));
         }
-        // `MergingHnswGraphBuilder.java:115-128`: the size of every graph,
+        let start_time_ns = now_ns();
+        // `MergingHnswGraphBuilder.build(int)`: the size of every graph,
         // each followed by a space.
         if self.inner.info_stream.is_enabled(HNSW_COMPONENT) {
             let mut graph_sizes = String::new();
@@ -175,6 +220,16 @@ impl HnswBuilder for MergingHnswGraphBuilder {
             }
         }
 
+        if self.inner.info_stream.is_enabled(HNSW_COMPONENT) {
+            let elapsed_ms = (now_ns() - start_time_ns) as f64 / 1_000_000.0;
+            self.inner.info_stream.message(
+                HNSW_COMPONENT,
+                &format!(
+                    "merge completed: {max_ord} vectors from merging {} graphs in {elapsed_ms:.2} ms",
+                    self.graphs.len()
+                ),
+            );
+        }
         self.get_completed_graph()
     }
 

@@ -15,10 +15,10 @@ use crate::index::VectorEncoding;
 use crate::search::{TaskExecutor, NO_MORE_DOCS};
 use crate::util::{Bits, FixedBitSet, InfoStream};
 
-use super::builder::{HnswBuilder, DEFAULT_RAND_SEED};
+use super::builder::{AbortCheck, HnswBuilder, DEFAULT_RAND_SEED};
 use super::concurrent_merge_builder::HnswConcurrentMergeBuilder;
 use super::incremental_merger::IncrementalHnswGraphMerger;
-use super::initialized_builder::InitializedHnswGraphBuilder;
+use super::initialized_builder::{InitializedHnswGraphBuilder, PrunedGraph};
 use super::on_heap::OnHeapHnswGraph;
 use super::scorer::RandomVectorScorerSupplier;
 
@@ -82,8 +82,40 @@ impl ConcurrentHnswMerger {
         task_executor: Arc<TaskExecutor>,
         num_worker: i32,
     ) -> Self {
+        Self::with_abort_check(
+            field_info,
+            scorer_supplier,
+            m,
+            beam_width,
+            task_executor,
+            num_worker,
+            None,
+        )
+    }
+
+    /// Creates a merger driving `num_worker` merge workers on `task_executor`,
+    /// with a check that may fail to abort the build when the surrounding merge
+    /// has been aborted.
+    ///
+    /// Equivalent to the `ConcurrentHnswMerger` constructor that takes an
+    /// `IORunnable abortCheck`.
+    pub fn with_abort_check(
+        field_info: FieldInfo,
+        scorer_supplier: Arc<dyn RandomVectorScorerSupplier>,
+        m: i32,
+        beam_width: i32,
+        task_executor: Arc<TaskExecutor>,
+        num_worker: i32,
+        abort_check: Option<AbortCheck>,
+    ) -> Self {
         Self {
-            inner: IncrementalHnswGraphMerger::new(field_info, scorer_supplier, m, beam_width),
+            inner: IncrementalHnswGraphMerger::with_abort_check(
+                field_info,
+                scorer_supplier,
+                m,
+                beam_width,
+                abort_check,
+            ),
             task_executor,
             num_worker,
         }
@@ -104,39 +136,47 @@ impl ConcurrentHnswMerger {
         let m = self.inner.m();
         let beam_width = self.inner.beam_width();
         let mut initialized_nodes: Option<FixedBitSet> = None;
+        let mut pruned_graph: Option<PrunedGraph> = None;
 
         let graph = match self.inner.largest_graph_reader.clone() {
-            None => OnHeapHnswGraph::new(m, max_ord),
+            None => Arc::new(OnHeapHnswGraph::new(m, max_ord)),
             Some(largest) => {
-                // `((HnswGraphProvider) initReader).getGraph(fieldInfo.name)`
-                // (`ConcurrentHnswMerger.java:66`).
+                // `((HnswGraphProvider) initReader).getGraph(fieldInfo.name)`.
                 let mut initializer_graph = largest
                     .graph_provider()
                     .get_graph(&self.inner.field_info().name)?;
                 if initializer_graph.size() == 0 {
-                    OnHeapHnswGraph::new(m, max_ord)
+                    Arc::new(OnHeapHnswGraph::new(m, max_ord))
                 } else {
                     let mut nodes = FixedBitSet::new(max_ord.max(0) as usize);
                     let old_to_new_ordinal_map = Self::get_new_ord_mapping(
                         self.inner.field_info(),
-                        largest.reader.as_ref(),
+                        largest.field_reader(),
                         largest.init_doc_map.as_ref(),
                         largest.graph_size,
                         merged_vector_values,
                         &mut nodes,
                     )?;
                     initialized_nodes = Some(nodes);
-                    InitializedHnswGraphBuilder::init_graph(
+                    // The deletes' repair and rebalance are left to the builder,
+                    // which repairs across its workers.
+                    let result = InitializedHnswGraphBuilder::prune_graph(
+                        self.inner.scorer_supplier().as_ref(),
+                        beam_width,
                         initializer_graph.as_mut(),
                         &old_to_new_ordinal_map,
                         max_ord,
-                        beam_width,
-                        self.inner.scorer_supplier().as_ref(),
-                    )?
+                        self.inner.abort_check().cloned(),
+                    )?;
+                    let graph = result.graph();
+                    if result.has_deletes {
+                        pruned_graph = Some(result);
+                    }
+                    graph
                 }
             }
         };
-        Ok(Box::new(HnswConcurrentMergeBuilder::new(
+        Ok(Box::new(HnswConcurrentMergeBuilder::with_pruned_graph(
             Arc::clone(&self.task_executor),
             self.num_worker,
             self.inner.scorer_supplier().as_ref(),
@@ -144,6 +184,7 @@ impl ConcurrentHnswMerger {
             beam_width,
             graph,
             initialized_nodes,
+            pruned_graph,
         )?))
     }
 
@@ -233,6 +274,9 @@ impl HnswGraphMerger for ConcurrentHnswMerger {
     ) -> Result<OnHeapHnswGraph> {
         let mut builder = self.create_builder(merged_vector_values, max_ord)?;
         builder.set_info_stream(info_stream);
+        if let Some(abort_check) = self.inner.abort_check() {
+            builder.set_abort_check(Arc::clone(abort_check))?;
+        }
         builder.build(max_ord)?;
         builder.into_completed_graph()
     }

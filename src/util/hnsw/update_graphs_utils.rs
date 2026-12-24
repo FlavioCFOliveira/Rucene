@@ -34,7 +34,7 @@ impl UpdateGraphsUtils {
         for v in 0..size {
             graph.seek(0, v)?;
             let degree = graph.neighbor_count();
-            k = if degree < 9 { 2 } else { ceil_div(degree, 4) };
+            k = coverage(degree);
             g_exit += i64::from(k);
             let gain = k + degree;
             heap.push(encode(gain, v));
@@ -55,7 +55,7 @@ impl UpdateGraphsUtils {
                 }
                 ns.push(u);
             }
-            k = if degree < 9 { 2 } else { ceil_div(degree, 4) };
+            k = coverage(degree);
             if stale[v as usize] {
                 // if stale, recalculate the gain
                 let mut new_gain = 0.max(k - i32::from(counts[v as usize]));
@@ -93,6 +93,18 @@ impl UpdateGraphsUtils {
         }
         Ok(j)
     }
+}
+
+/// Returns the coverage a node of the given degree needs: how many neighbours
+/// must join before it is covered.
+///
+/// Equivalent to the private `UpdateGraphsUtils.coverage(int)`: capped at
+/// `degree`, since a node can never be covered more times than it has
+/// neighbours; without the cap, isolated and degree-1 nodes would inflate the
+/// exit gain and drag every other node into the join set.
+fn coverage(degree: i32) -> i32 {
+    let k = if degree < 9 { 2 } else { ceil_div(degree, 4) };
+    k.min(degree)
 }
 
 /// `java.lang.Math.ceilDiv(int, int)` for the non-negative degrees used here.

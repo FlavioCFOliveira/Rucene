@@ -439,6 +439,9 @@ impl VectorUtilSupport for VectorUtilApi {
     fn int4_dot_product_both_packed(&self, a: &[u8], b: &[u8]) -> rucene::error::Result<i32> {
         vector_util::int4_dot_product_both_packed(a, b)
     }
+    fn int4_unpack(&self, packed: &[u8], unpacked: &mut [u8]) -> rucene::error::Result<()> {
+        vector_util::int4_unpack(packed, unpacked)
+    }
     fn uint8_dot_product(&self, a: &[u8], b: &[u8]) -> rucene::error::Result<i32> {
         vector_util::uint8_dot_product(a, b)
     }

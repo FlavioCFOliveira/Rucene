@@ -1,6 +1,6 @@
 //! Port of `org.apache.lucene.util.hnsw.HnswConcurrentMergeBuilder`.
 
-use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::error::{LuceneError, Result};
@@ -9,7 +9,11 @@ use crate::internal::hppc::IntHashSet;
 use crate::search::TaskExecutor;
 use crate::util::{FixedBitSet, InfoStream};
 
-use super::builder::{check_params, HnswBuilder, HnswGraphBuilder, HNSW_COMPONENT};
+use super::builder::{
+    abort_check_already_set, check_params, AbortCheck, HnswBuilder, HnswGraphBuilder,
+    HNSW_COMPONENT,
+};
+use super::initialized_builder::PrunedGraph;
 use super::on_heap::OnHeapHnswGraph;
 use super::scorer::RandomVectorScorerSupplier;
 use super::HnswLock;
@@ -18,6 +22,14 @@ use super::HnswLock;
 ///
 /// Equivalent to `HnswConcurrentMergeBuilder.DEFAULT_BATCH_SIZE`.
 const DEFAULT_BATCH_SIZE: i32 = 2048;
+
+/// Number of disconnected nodes a repair worker claims at a time.
+///
+/// Equivalent to `HnswConcurrentMergeBuilder.REPAIR_BATCH_SIZE`.
+const REPAIR_BATCH_SIZE: usize = 64;
+
+/// A task handed to the [`TaskExecutor`], a `Callable<Void>` in Java.
+type WorkerTask = Box<dyn FnOnce() -> Result<()> + Send + 'static>;
 
 /// A graph builder that manages multiple workers; it only supports adding the whole
 /// graph at once.
@@ -30,8 +42,10 @@ const DEFAULT_BATCH_SIZE: i32 = 2048;
 /// the workers finish at about the same time. As in Lucene, the workers share
 /// the graph through one [`HnswLock`], created with the builder, and the
 /// graph a concurrent merge produces depends on how the threads interleave.
+/// When the reused graph had deletes, `build` first repairs its disconnected
+/// nodes across the same workers and rebalances it on the calling thread.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Java builds the `ConcurrentMergeWorker`s in the constructor, each from its
 /// own `scorerSupplier.copy()`, and runs them later. A worker's scorer is not
@@ -41,8 +55,11 @@ const DEFAULT_BATCH_SIZE: i32 = 2048;
 /// used by exactly one `build`, so its state — a fresh level generator seeded
 /// with `randSeed`, a fresh searcher, the shared graph and lock, the info
 /// stream and the batch size this builder holds — is the state Java's worker
-/// has when its `run` starts. A scorer the supplier cannot create is reported
-/// by `build` rather than by the constructor.
+/// has when its `run` starts. The repair of a reused graph runs on workers of
+/// its own, built the same way from further copies for each level: repairing
+/// draws nothing from a worker's level generator, so the insertion workers
+/// start in the same state as Java's. A scorer the supplier cannot create is
+/// reported by `build` rather than by the constructor.
 pub struct HnswConcurrentMergeBuilder {
     /// Runs the workers.
     ///
@@ -68,6 +85,13 @@ pub struct HnswConcurrentMergeBuilder {
     /// Java hands each worker it constructs
     /// (`HnswConcurrentMergeBuilder.java:66-75`).
     rand_seed: u64,
+    /// The deferred repair state, or `None` when the reused graph had no
+    /// deletes or no graph was reused.
+    ///
+    /// Equivalent to `HnswConcurrentMergeBuilder.prunedGraph`.
+    pruned_graph: Option<PrunedGraph>,
+    /// The check every worker is given.
+    abort_check: Option<AbortCheck>,
     /// Where this builder reports the merge as a whole.
     ///
     /// Equivalent to `HnswConcurrentMergeBuilder.infoStream`, which defaults
@@ -97,6 +121,40 @@ impl HnswConcurrentMergeBuilder {
         hnsw: OnHeapHnswGraph,
         initialized_nodes: Option<FixedBitSet>,
     ) -> Result<Self> {
+        Self::with_pruned_graph(
+            task_executor,
+            num_worker,
+            scorer_supplier,
+            m,
+            beam_width,
+            Arc::new(hnsw),
+            initialized_nodes,
+            None,
+        )
+    }
+
+    /// Creates a builder that, when the pruned source graph had deletes,
+    /// repairs its disconnected nodes across the workers and rebalances it
+    /// before inserting the remaining vectors.
+    ///
+    /// Equivalent to the package-private `HnswConcurrentMergeBuilder`
+    /// constructor that takes a `PrunedGraph`; `hnsw` is that pruned graph's
+    /// [`graph`](PrunedGraph::graph) when there is one.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn with_pruned_graph(
+        task_executor: Arc<TaskExecutor>,
+        num_worker: i32,
+        scorer_supplier: &dyn RandomVectorScorerSupplier,
+        m: i32,
+        beam_width: i32,
+        hnsw: Arc<OnHeapHnswGraph>,
+        initialized_nodes: Option<FixedBitSet>,
+        pruned_graph: Option<PrunedGraph>,
+    ) -> Result<Self> {
         check_params(m, beam_width)?;
         let num_worker = num_worker.max(1);
         let worker_suppliers = (0..num_worker)
@@ -107,7 +165,7 @@ impl HnswConcurrentMergeBuilder {
             worker_suppliers,
             m,
             beam_width,
-            hnsw: Arc::new(hnsw),
+            hnsw,
             // `hnswLock = new HnswLock()` (`HnswConcurrentMergeBuilder.java:63`).
             hnsw_lock: Arc::new(HnswLock::new()),
             work_progress: Arc::new(AtomicI32::new(0)),
@@ -115,6 +173,8 @@ impl HnswConcurrentMergeBuilder {
             batch_size: DEFAULT_BATCH_SIZE,
             num_worker,
             rand_seed: HnswGraphBuilder::rand_seed(),
+            pruned_graph,
+            abort_check: None,
             info_stream: crate::util::default_info_stream(),
             frozen: false,
         })
@@ -141,6 +201,142 @@ impl HnswConcurrentMergeBuilder {
     /// is no worker left to mark; `frozen` on this builder is the state that
     /// refuses further work.
     fn finish(&mut self) {}
+
+    /// Everything a task needs to build the graph builder of one worker on the
+    /// thread that runs it.
+    fn worker_spec(&self, scorer_supplier: Box<dyn RandomVectorScorerSupplier>) -> WorkerSpec {
+        WorkerSpec {
+            scorer_supplier,
+            m: self.m,
+            beam_width: self.beam_width,
+            rand_seed: self.rand_seed,
+            hnsw: Arc::clone(&self.hnsw),
+            hnsw_lock: Arc::clone(&self.hnsw_lock),
+            info_stream: Arc::clone(&self.info_stream),
+            abort_check: self.abort_check.clone(),
+        }
+    }
+
+    /// Repairs and rebalances the reused graph, when it had deletes.
+    ///
+    /// Equivalent to the `prunedGraph != null` block of
+    /// `HnswConcurrentMergeBuilder.build(int)`.
+    fn repair_pruned_graph(&mut self) -> Result<()> {
+        let Some(mut pruned_graph) = self.pruned_graph.take() else {
+            return Ok(());
+        };
+        let repair_start_ns = now_ns();
+        let repaired_nodes = self.repair_disconnected_nodes(&pruned_graph)?;
+        let rebalance_start_ns = now_ns();
+        // Promoting a node grows its level array, which needs exclusive access
+        // to the graph: this builder gives up its handle while the pruned
+        // graph's builder rebalances, and takes the graph over afterwards.
+        self.hnsw = Arc::new(OnHeapHnswGraph::new(self.m, 0));
+        let rebalanced = pruned_graph.builder.rebalance_graph();
+        self.hnsw = pruned_graph.builder.into_shared_graph();
+        rebalanced?;
+        let rebalance_end_ns = now_ns();
+        if self.info_stream.is_enabled(HNSW_COMPONENT) {
+            self.info_stream.message(
+                HNSW_COMPONENT,
+                &format!(
+                    "repaired reused graph: {repaired_nodes} nodes in {:.2} ms with {} workers, \
+                     {:.2} ms rebalance",
+                    (rebalance_start_ns - repair_start_ns) as f64 / 1_000_000.0,
+                    self.num_worker,
+                    (rebalance_end_ns - rebalance_start_ns) as f64 / 1_000_000.0
+                ),
+            );
+        }
+        Ok(())
+    }
+
+    /// Repairs the pruned graph's disconnected nodes across the workers, one
+    /// level at a time from the top down, and returns how many were repaired,
+    /// counting a node once per level it was repaired on.
+    ///
+    /// Equivalent to the private
+    /// `HnswConcurrentMergeBuilder.repairDisconnectedNodes()`.
+    fn repair_disconnected_nodes(&self, pruned_graph: &PrunedGraph) -> Result<usize> {
+        let mut repaired_nodes = 0;
+        for level in (0..pruned_graph.num_levels()).rev() {
+            let Some(disconnected_nodes) = &pruned_graph.disconnected_nodes_by_level[level] else {
+                continue;
+            };
+            let total = disconnected_nodes.len();
+            repaired_nodes += total;
+            // Use at most one task per worker and no more tasks than repair
+            // batches; each task dynamically claims batches below.
+            let task_count = total.div_ceil(REPAIR_BATCH_SIZE);
+            let repair_progress = Arc::new(AtomicUsize::new(0));
+            let tasks = self
+                .worker_suppliers
+                .iter()
+                .take(task_count)
+                .map(|scorer_supplier| {
+                    let worker = self.worker_spec(scorer_supplier.copy()?);
+                    let disconnected_nodes = Arc::clone(disconnected_nodes);
+                    let repair_progress = Arc::clone(&repair_progress);
+                    Ok(Box::new(move || {
+                        let mut builder = worker.builder()?;
+                        loop {
+                            // Only the atomicity of the increment matters: the
+                            // counter hands out disjoint ranges and orders
+                            // nothing else.
+                            let from =
+                                repair_progress.fetch_add(REPAIR_BATCH_SIZE, Ordering::Relaxed);
+                            if from >= total {
+                                return Ok(());
+                            }
+                            let to = total.min(from + REPAIR_BATCH_SIZE);
+                            builder.fix_disconnected_nodes(
+                                &disconnected_nodes[from..to],
+                                level as i32,
+                            )?;
+                        }
+                    }) as WorkerTask)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            // Finish every repair task at this level before repairing the next
+            // lower level, because `add_connections` descends through the
+            // already-repaired upper levels.
+            self.task_executor.invoke_all(tasks)?;
+        }
+        Ok(repaired_nodes)
+    }
+}
+
+/// What the constructor of one `ConcurrentMergeWorker` takes, moved into the
+/// task that runs the worker (see the divergence of
+/// [`HnswConcurrentMergeBuilder`]).
+struct WorkerSpec {
+    scorer_supplier: Box<dyn RandomVectorScorerSupplier>,
+    m: i32,
+    beam_width: i32,
+    rand_seed: u64,
+    hnsw: Arc<OnHeapHnswGraph>,
+    hnsw_lock: Arc<HnswLock>,
+    info_stream: Arc<dyn InfoStream>,
+    abort_check: Option<AbortCheck>,
+}
+
+impl WorkerSpec {
+    /// Builds the worker's graph builder over the shared graph and lock.
+    fn builder(self) -> Result<HnswGraphBuilder> {
+        let mut builder = HnswGraphBuilder::with_shared_graph(
+            self.scorer_supplier.scorer()?,
+            self.m,
+            self.beam_width,
+            self.rand_seed,
+            self.hnsw,
+            Some(self.hnsw_lock),
+        )?;
+        builder.set_info_stream(self.info_stream);
+        if let Some(abort_check) = self.abort_check {
+            builder.set_abort_check(abort_check)?;
+        }
+        Ok(builder)
+    }
 }
 
 /// One worker of a concurrent merge.
@@ -210,28 +406,17 @@ impl HnswBuilder for HnswConcurrentMergeBuilder {
             );
         }
         let cumulative_work_time_ns = Arc::new(AtomicI64::new(0));
-        type WorkerTask = Box<dyn FnOnce() -> Result<()> + Send + 'static>;
+        self.repair_pruned_graph()?;
         let tasks: Vec<WorkerTask> = std::mem::take(&mut self.worker_suppliers)
             .into_iter()
             .map(|scorer_supplier| {
-                let hnsw = Arc::clone(&self.hnsw);
-                let hnsw_lock = Arc::clone(&self.hnsw_lock);
+                let worker = self.worker_spec(scorer_supplier);
                 let work_progress = Arc::clone(&self.work_progress);
                 let initialized_nodes = self.initialized_nodes.clone();
-                let info_stream = Arc::clone(&self.info_stream);
                 let cumulative_work_time_ns = Arc::clone(&cumulative_work_time_ns);
-                let (m, beam_width, batch_size) = (self.m, self.beam_width, self.batch_size);
-                let rand_seed = self.rand_seed;
+                let batch_size = self.batch_size;
                 Box::new(move || {
-                    let mut builder = HnswGraphBuilder::with_shared_graph(
-                        scorer_supplier.scorer()?,
-                        m,
-                        beam_width,
-                        rand_seed,
-                        hnsw,
-                        Some(hnsw_lock),
-                    )?;
-                    builder.set_info_stream(info_stream);
+                    let mut builder = worker.builder()?;
                     builder.set_merge_start_time_ns(merge_start_time_ns);
                     builder.set_cumulative_work_time_ns(Some(cumulative_work_time_ns));
                     ConcurrentMergeWorker {
@@ -287,6 +472,17 @@ impl HnswBuilder for HnswConcurrentMergeBuilder {
     /// builder's stream when its task builds it.
     fn set_info_stream(&mut self, info_stream: Arc<dyn InfoStream>) {
         self.info_stream = info_stream;
+    }
+
+    /// Equivalent to `HnswConcurrentMergeBuilder.setAbortCheck`, which forwards
+    /// the check to every worker: each worker is handed it when its task builds
+    /// it, and a second check is refused here as Java's workers refuse it.
+    fn set_abort_check(&mut self, abort_check: AbortCheck) -> Result<()> {
+        if self.abort_check.is_some() {
+            return Err(abort_check_already_set());
+        }
+        self.abort_check = Some(abort_check);
+        Ok(())
     }
 
     fn get_completed_graph(&mut self) -> Result<&OnHeapHnswGraph> {

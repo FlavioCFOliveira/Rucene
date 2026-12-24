@@ -1,18 +1,16 @@
 //! Port of `org.apache.lucene.util.hnsw.InitializedHnswGraphBuilder`.
 
-use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::error::Result;
 use crate::internal::hppc::IntHashSet;
 use crate::search::NO_MORE_DOCS;
-use crate::util::FixedBitSet;
+use crate::util::{java_math, FixedBitSet};
 
-use super::builder::{
-    pop_to_scratch, GraphBuilderKnnCollector, HnswBuilder, HnswGraphBuilder, SplittableRandom,
-};
-use super::on_heap::{OnHeapGraphReader, OnHeapHnswGraph};
+use super::builder::{AbortCheck, HnswBuilder, HnswGraphBuilder, SplittableRandom};
+use super::on_heap::OnHeapHnswGraph;
 use super::scorer::RandomVectorScorerSupplier;
-use super::{HnswGraph, NeighborArray};
+use super::HnswGraph;
 
 /// The threshold factor for deciding whether a node is disconnected.
 ///
@@ -20,6 +18,16 @@ use super::{HnswGraph, NeighborArray};
 /// considered disconnected if its new neighbour count is less than
 /// `old neighbour count * DISCONNECTED_NODE_FACTOR`.
 const DISCONNECTED_NODE_FACTOR: f64 = 0.85;
+
+/// The cumulative disconnection threshold.
+///
+/// Equivalent to `InitializedHnswGraphBuilder.CUMULATIVE_DEGREE_FLOOR_FACTOR`. A
+/// node that lost neighbours is disconnected when its out-degree falls below
+/// this fraction of the level's connection budget (`M` on upper levels, `2*M` at
+/// level 0). Because the budget is fixed, the check holds a node to the same
+/// target on every merge, so it catches out-degree that drifts down gradually
+/// across many merges rather than in a single one.
+const CUMULATIVE_DEGREE_FLOOR_FACTOR: f64 = 0.5;
 
 /// A graph builder initialized with the structure of an existing [`HnswGraph`].
 ///
@@ -29,14 +37,10 @@ const DISCONNECTED_NODE_FACTOR: f64 = 0.85;
 /// their neighbours to deletions, rebalances the level hierarchy, and then allows
 /// incremental addition of new nodes while preserving the initialized ones.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
-/// * Java derives this class from `HnswGraphBuilder`; this port holds one instead,
-///   because Rust has no implementation inheritance.
-/// * `rebalanceGraph` seeds a fresh `SplittableRandom()` from the JVM's entropy, so
-///   Lucene's rebalancing is not reproducible. This port derives the generator from
-///   the builder's own seed, which keeps the merged graph deterministic; the
-///   distribution promoted nodes are drawn from is unchanged.
+/// Java derives this class from `HnswGraphBuilder`; this port holds one instead,
+/// because Rust has no implementation inheritance.
 pub struct InitializedHnswGraphBuilder {
     inner: HnswGraphBuilder,
     /// Tracks which nodes have already been initialized from the source graph.
@@ -45,7 +49,36 @@ pub struct InitializedHnswGraphBuilder {
     level_to_nodes: Vec<Vec<i32>>,
     /// Tracks whether the source graph had deletions.
     has_deletes: bool,
+    /// Seed for the random promotions in [`Self::rebalance_graph`].
     seed: u64,
+}
+
+/// A pruned graph and the state needed to repair and rebalance it.
+///
+/// Equivalent to `InitializedHnswGraphBuilder.PrunedGraph`, what
+/// [`InitializedHnswGraphBuilder::prune_graph`] produces. Repair and rebalance
+/// are deferred so a caller can parallelize the repair phase; the builder is
+/// retained because the serial rebalance runs on it.
+pub(crate) struct PrunedGraph {
+    pub(crate) builder: InitializedHnswGraphBuilder,
+    /// The nodes to repair by level, shared with the repair tasks; `None`
+    /// means no node needs repair at that level.
+    pub(crate) disconnected_nodes_by_level: Vec<Option<Arc<Vec<i32>>>>,
+    pub(crate) has_deletes: bool,
+}
+
+impl PrunedGraph {
+    /// The pruned graph, shared with the builder that keeps it.
+    ///
+    /// Equivalent to `PrunedGraph.graph()`.
+    pub(crate) fn graph(&self) -> Arc<OnHeapHnswGraph> {
+        Arc::clone(&self.builder.inner.hnsw)
+    }
+
+    /// Equivalent to `PrunedGraph.numLevels()`.
+    pub(crate) fn num_levels(&self) -> usize {
+        self.disconnected_nodes_by_level.len()
+    }
 }
 
 impl InitializedHnswGraphBuilder {
@@ -66,19 +99,81 @@ impl InitializedHnswGraphBuilder {
         initialized_nodes: Option<FixedBitSet>,
         total_number_of_vectors: i32,
     ) -> Result<Self> {
+        Self::from_graph_with_abort_check(
+            scorer_supplier,
+            beam_width,
+            seed,
+            initializer_graph,
+            new_ord_map,
+            initialized_nodes,
+            total_number_of_vectors,
+            None,
+        )
+    }
+
+    /// Same as [`from_graph`](Self::from_graph), with a check polled while
+    /// copying, repairing and rebalancing the initializer graph and before each
+    /// node insertion.
+    ///
+    /// Equivalent to the `InitializedHnswGraphBuilder.fromGraph` overload that
+    /// takes an `IORunnable abortCheck`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the abort check, reading the initializer graph or
+    /// scoring fails.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_graph_with_abort_check(
+        scorer_supplier: &dyn RandomVectorScorerSupplier,
+        beam_width: i32,
+        seed: u64,
+        initializer_graph: &mut dyn HnswGraph,
+        new_ord_map: &[i32],
+        initialized_nodes: Option<FixedBitSet>,
+        total_number_of_vectors: i32,
+        abort_check: Option<AbortCheck>,
+    ) -> Result<Self> {
+        let mut builder = Self::new(
+            scorer_supplier,
+            beam_width,
+            seed,
+            initializer_graph,
+            initialized_nodes,
+            total_number_of_vectors,
+            abort_check,
+        )?;
+        builder.initialize_from_graph(initializer_graph, new_ord_map)?;
+        Ok(builder)
+    }
+
+    /// Creates the builder over an empty graph shaped after
+    /// `initializer_graph`, with the abort check already installed.
+    ///
+    /// Equivalent to the private `InitializedHnswGraphBuilder` constructor and
+    /// the `setAbortCheck` its callers follow it with.
+    fn new(
+        scorer_supplier: &dyn RandomVectorScorerSupplier,
+        beam_width: i32,
+        seed: u64,
+        initializer_graph: &dyn HnswGraph,
+        initialized_nodes: Option<FixedBitSet>,
+        total_number_of_vectors: i32,
+        abort_check: Option<AbortCheck>,
+    ) -> Result<Self> {
         let graph = OnHeapHnswGraph::new(initializer_graph.max_conn(), total_number_of_vectors);
         let m = HnswGraph::max_conn(&graph);
-        let inner =
+        let mut inner =
             HnswGraphBuilder::with_graph(scorer_supplier.scorer()?, m, beam_width, seed, graph)?;
-        let mut builder = Self {
+        if let Some(abort_check) = abort_check {
+            inner.set_abort_check(abort_check)?;
+        }
+        Ok(Self {
             inner,
             initialized_nodes,
             level_to_nodes: Vec::new(),
             has_deletes: false,
             seed,
-        };
-        builder.initialize_from_graph(initializer_graph, new_ord_map)?;
-        Ok(builder)
+        })
     }
 
     /// Builds a fully initialized on-heap graph without tracking initialized nodes.
@@ -95,7 +190,35 @@ impl InitializedHnswGraphBuilder {
         beam_width: i32,
         scorer_supplier: &dyn RandomVectorScorerSupplier,
     ) -> Result<OnHeapHnswGraph> {
-        let builder = Self::from_graph(
+        Self::init_graph_with_abort_check(
+            initializer_graph,
+            new_ord_map,
+            total_number_of_vectors,
+            beam_width,
+            scorer_supplier,
+            None,
+        )
+    }
+
+    /// Same as [`init_graph`](Self::init_graph), with a check polled while
+    /// copying, repairing and rebalancing the initializer graph.
+    ///
+    /// Equivalent to the `InitializedHnswGraphBuilder.initGraph` overload that
+    /// takes an `IORunnable abortCheck`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the abort check, reading the initializer graph or
+    /// scoring fails.
+    pub fn init_graph_with_abort_check(
+        initializer_graph: &mut dyn HnswGraph,
+        new_ord_map: &[i32],
+        total_number_of_vectors: i32,
+        beam_width: i32,
+        scorer_supplier: &dyn RandomVectorScorerSupplier,
+        abort_check: Option<AbortCheck>,
+    ) -> Result<OnHeapHnswGraph> {
+        let builder = Self::from_graph_with_abort_check(
             scorer_supplier,
             beam_width,
             HnswGraphBuilder::rand_seed(),
@@ -103,8 +226,54 @@ impl InitializedHnswGraphBuilder {
             new_ord_map,
             None,
             total_number_of_vectors,
+            abort_check,
         )?;
         builder.inner.into_graph()
+    }
+
+    /// Hands back the graph and drops the builder.
+    pub(crate) fn into_shared_graph(self) -> Arc<OnHeapHnswGraph> {
+        self.inner.hnsw
+    }
+
+    /// Prunes deleted nodes and edges from `initializer_graph` without
+    /// repairing or rebalancing it, and returns the pruned graph plus the state
+    /// a caller needs to run those phases itself.
+    ///
+    /// Equivalent to `InitializedHnswGraphBuilder.pruneGraph`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the abort check, reading the initializer graph or
+    /// scoring fails.
+    pub(crate) fn prune_graph(
+        scorer_supplier: &dyn RandomVectorScorerSupplier,
+        beam_width: i32,
+        initializer_graph: &mut dyn HnswGraph,
+        new_ord_map: &[i32],
+        total_number_of_vectors: i32,
+        abort_check: Option<AbortCheck>,
+    ) -> Result<PrunedGraph> {
+        let mut builder = Self::new(
+            scorer_supplier,
+            beam_width,
+            HnswGraphBuilder::rand_seed(),
+            initializer_graph,
+            None,
+            total_number_of_vectors,
+            abort_check,
+        )?;
+        let disconnected_nodes_by_level =
+            builder.copy_and_prune_graph_structure(initializer_graph, new_ord_map)?;
+        let has_deletes = builder.has_deletes;
+        Ok(PrunedGraph {
+            builder,
+            disconnected_nodes_by_level: disconnected_nodes_by_level
+                .into_iter()
+                .map(|nodes| nodes.map(Arc::new))
+                .collect(),
+            has_deletes,
+        })
     }
 
     fn initialize_from_graph(
@@ -116,13 +285,12 @@ impl InitializedHnswGraphBuilder {
         // Phase 1: copy the structure and identify nodes that lost too many
         // neighbours.
         let disconnected_nodes_by_level =
-            self.copy_graph_structure(initializer_graph, new_ord_map)?;
+            self.copy_and_prune_graph_structure(initializer_graph, new_ord_map)?;
 
         // Repair the graph if it has deletes.
         if self.has_deletes {
             // Phase 2: repair nodes with insufficient connections.
-            let num_levels = initializer_graph.num_levels()?;
-            self.repair_disconnected_nodes(&disconnected_nodes_by_level, num_levels)?;
+            self.repair_disconnected_nodes(&disconnected_nodes_by_level)?;
 
             // Phase 3: rebalance the graph to maintain a proper level distribution.
             self.rebalance_graph()?;
@@ -130,20 +298,31 @@ impl InitializedHnswGraphBuilder {
         Ok(())
     }
 
-    fn copy_graph_structure(
+    /// Copies the surviving graph structure while pruning deleted nodes and
+    /// edges and applying the ordinal remapping, and returns the nodes to
+    /// repair by level; `None` means no node needs repair at that level.
+    ///
+    /// Equivalent to
+    /// `InitializedHnswGraphBuilder.copyAndPruneGraphStructure(HnswGraph, int[])`.
+    /// A node that loses neighbours is flagged when it crosses one of the two
+    /// thresholds, [`DISCONNECTED_NODE_FACTOR`] and
+    /// [`CUMULATIVE_DEGREE_FLOOR_FACTOR`].
+    fn copy_and_prune_graph_structure(
         &mut self,
         initializer_graph: &mut dyn HnswGraph,
         new_ord_map: &[i32],
-    ) -> Result<HashMap<i32, Vec<i32>>> {
+    ) -> Result<Vec<Option<Vec<i32>>>> {
         let num_levels = initializer_graph.num_levels()?;
         self.level_to_nodes = vec![Vec::new(); num_levels.max(0) as usize];
-        let mut disconnected_nodes_by_level: HashMap<i32, Vec<i32>> = HashMap::new();
+        let mut disconnected_nodes_by_level: Vec<Option<Vec<i32>>> =
+            vec![None; num_levels.max(0) as usize];
 
         for level in (0..num_levels).rev() {
-            let mut disconnected_nodes: Vec<i32> = Vec::new();
+            let mut disconnected_nodes: Option<Vec<i32>> = None;
             let mut it = initializer_graph.get_nodes_on_level(level)?;
 
             while it.has_next() {
+                self.inner.maybe_abort()?;
                 let old_ord = it.next_int();
                 let new_ord = new_ord_map[old_ord as usize];
 
@@ -176,77 +355,51 @@ impl InitializedHnswGraphBuilder {
                     }
                 }
 
-                // Mark as disconnected if the node lost more than the acceptable
-                // threshold of neighbours.
+                // Flag a node that lost neighbours and crossed either
+                // disconnection threshold.
                 let kept = new_neighbors.size();
-                if f64::from(kept) < f64::from(old_neighbour_count) * DISCONNECTED_NODE_FACTOR {
-                    disconnected_nodes.push(new_ord);
+                // M on upper levels, 2*M on level 0.
+                let max_conn_on_level = new_neighbors.max_size() - 1;
+                if f64::from(kept) < f64::from(old_neighbour_count) * DISCONNECTED_NODE_FACTOR
+                    || (kept < old_neighbour_count
+                        && f64::from(kept)
+                            < f64::from(max_conn_on_level) * CUMULATIVE_DEGREE_FLOOR_FACTOR)
+                {
+                    disconnected_nodes.get_or_insert_default().push(new_ord);
                 }
             }
-            disconnected_nodes_by_level.insert(level, disconnected_nodes);
+            disconnected_nodes_by_level[level as usize] = disconnected_nodes;
         }
         Ok(disconnected_nodes_by_level)
     }
 
+    /// Repairs the disconnected nodes of every level, from the top down.
+    ///
+    /// Equivalent to `InitializedHnswGraphBuilder.repairDisconnectedNodes`.
     fn repair_disconnected_nodes(
         &mut self,
-        disconnected_nodes_by_level: &HashMap<i32, Vec<i32>>,
-        num_levels: i32,
+        disconnected_nodes_by_level: &[Option<Vec<i32>>],
     ) -> Result<()> {
-        for level in (0..num_levels).rev() {
-            if let Some(nodes) = disconnected_nodes_by_level.get(&level) {
-                self.fix_disconnected_nodes(nodes, level)?;
+        for (level, nodes) in disconnected_nodes_by_level.iter().enumerate().rev() {
+            if let Some(nodes) = nodes {
+                self.inner.fix_disconnected_nodes(nodes, level as i32)?;
             }
         }
         Ok(())
     }
 
-    fn fix_disconnected_nodes(&mut self, disconnected_nodes: &[i32], level: i32) -> Result<()> {
-        if disconnected_nodes.is_empty() {
-            return Ok(());
-        }
-
-        let beam_width = self.inner.beam_candidates.k();
-        let mut candidates = GraphBuilderKnnCollector::new(beam_width)?;
-        let scratch_array = NeighborArray::new(beam_width, false);
-        let mut node_buffer = Vec::new();
-
-        for &node in disconnected_nodes {
-            self.inner.scorer.set_scoring_ordinal(node)?;
-            let entry_points: Vec<i32> = self.inner.hnsw.get_neighbors(level, node)?.nodes();
-
-            // Only repair if the node has at least one neighbour to enter from.
-            if !entry_points.is_empty() {
-                // Search from the entry points to find candidate neighbours.
-                self.inner.graph_searcher.search_level(
-                    candidates.as_collector(),
-                    self.inner.scorer.as_mut(),
-                    level,
-                    &entry_points,
-                    &mut OnHeapGraphReader::new(
-                        &self.inner.hnsw,
-                        self.inner.hnsw_lock.as_deref(),
-                        &mut node_buffer,
-                    ),
-                    None,
-                )?;
-                pop_to_scratch(&mut candidates, &scratch_array);
-
-                // Add diverse neighbours using the HNSW heuristic.
-                self.inner
-                    .add_diverse_neighbors(level, node, &scratch_array, true)?;
-            } else {
-                // The node has no neighbours; add connections from scratch.
-                self.add_connections(node, level)?;
-            }
-
-            scratch_array.clear();
-            candidates.clear();
-        }
-        Ok(())
-    }
-
-    fn rebalance_graph(&mut self) -> Result<()> {
+    /// Rebalances the graph hierarchy by promoting nodes to higher levels, to
+    /// maintain the expected exponential decay in level sizes.
+    ///
+    /// Equivalent to `InitializedHnswGraphBuilder.rebalanceGraph()`: a level
+    /// holding fewer than `totalNodes * (1/M)^level` nodes takes nodes of the
+    /// level below, each with probability `1/M`, until it holds that many. The
+    /// draws come from a generator seeded with the builder's seed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the abort check, scoring or reading the graph fails.
+    pub(crate) fn rebalance_graph(&mut self) -> Result<()> {
         let mut random = SplittableRandom::new(self.seed);
         let size = self.inner.hnsw.size();
         let inv_max_conn = 1.0 / f64::from(self.inner.m);
@@ -255,7 +408,8 @@ impl InitializedHnswGraphBuilder {
         let mut level = 1i32;
         loop {
             // Expected number of nodes at this level.
-            let max_nodes_at_level = (f64::from(size) * inv_max_conn.powi(level)) as i32;
+            let max_nodes_at_level =
+                (f64::from(size) * java_math::pow(inv_max_conn, f64::from(level))) as i32;
             if max_nodes_at_level <= 0 {
                 break;
             }
@@ -283,6 +437,7 @@ impl InitializedHnswGraphBuilder {
                 if random.next_f64() < inv_max_conn
                     && !self.inner.hnsw.node_exists_at_level(level, node)
                 {
+                    self.inner.maybe_abort()?;
                     self.inner.scorer.set_scoring_ordinal(node)?;
                     self.inner.add_node_to_graph(level, node)?;
 
@@ -292,7 +447,7 @@ impl InitializedHnswGraphBuilder {
                             .hnsw
                             .try_promote_new_entry_node(node, level, num_levels - 1);
                     } else {
-                        self.add_connections(node, level)?;
+                        self.inner.add_connections(node, level)?;
                     }
 
                     self.level_to_nodes[level as usize].push(node);
@@ -303,60 +458,16 @@ impl InitializedHnswGraphBuilder {
         }
         Ok(())
     }
-
-    fn add_connections(&mut self, node: i32, target_level: i32) -> Result<()> {
-        let beam_width = self.inner.beam_candidates.k();
-        let mut candidates = GraphBuilderKnnCollector::new(beam_width)?;
-        let mut eps = vec![self.inner.hnsw.entry_node()?];
-        let mut node_buffer = Vec::new();
-
-        // Navigate down from the top to the target level, greedily moving toward the
-        // new node.
-        let mut level = self.inner.hnsw.num_levels()? - 1;
-        while level > target_level {
-            self.inner.graph_searcher.search_level(
-                candidates.as_collector(),
-                self.inner.scorer.as_mut(),
-                level,
-                &eps,
-                &mut OnHeapGraphReader::new(
-                    &self.inner.hnsw,
-                    self.inner.hnsw_lock.as_deref(),
-                    &mut node_buffer,
-                ),
-                None,
-            )?;
-            eps[0] = candidates.pop_node();
-            candidates.clear();
-            level -= 1;
-        }
-
-        // Perform a full search at the target level to find neighbours.
-        self.inner.graph_searcher.search_level(
-            candidates.as_collector(),
-            self.inner.scorer.as_mut(),
-            target_level,
-            &eps,
-            &mut OnHeapGraphReader::new(
-                &self.inner.hnsw,
-                self.inner.hnsw_lock.as_deref(),
-                &mut node_buffer,
-            ),
-            None,
-        )?;
-
-        let scratch_array = NeighborArray::new(beam_width, false);
-        pop_to_scratch(&mut candidates, &scratch_array);
-
-        // Add diverse neighbours and establish bidirectional connections.
-        self.inner
-            .add_diverse_neighbors(target_level, node, &scratch_array, true)
-    }
 }
 
 impl HnswBuilder for InitializedHnswGraphBuilder {
     fn set_info_stream(&mut self, info_stream: std::sync::Arc<dyn crate::util::InfoStream>) {
         self.inner.set_info_stream(info_stream);
+    }
+
+    /// Equivalent to the inherited `HnswGraphBuilder.setAbortCheck(IORunnable)`.
+    fn set_abort_check(&mut self, abort_check: AbortCheck) -> Result<()> {
+        self.inner.set_abort_check(abort_check)
     }
 
     /// Equivalent to the inherited `HnswGraphBuilder.build(int)`, whose

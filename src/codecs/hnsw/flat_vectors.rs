@@ -25,7 +25,8 @@ use crate::error::{LuceneError, Result};
 use crate::index::vector_values::{from_bytes, from_floats, KnnVectorValues};
 use crate::index::{VectorEncoding, VectorSimilarityFunction};
 use crate::util::hnsw::{
-    RandomVectorScorer, RandomVectorScorerSupplier, UpdateableRandomVectorScorer,
+    CloseableRandomVectorScorerSupplier, RandomVectorScorer, RandomVectorScorerSupplier,
+    UpdateableRandomVectorScorer,
 };
 use crate::util::quantization::{LegacyQuantizedByteVectorValues, QuantizedVectorsReader};
 use crate::util::Bits;
@@ -1403,6 +1404,87 @@ pub trait FlatVectorsWriter: KnnVectorsWriter {
         field_info: &FieldInfo,
         merge_state: &MergeState,
     ) -> Result<()>;
+
+    /// Merges one field and, while writing the merged vectors, optionally
+    /// prepares what a merge scorer needs, so that the merged float vectors
+    /// need not be read back.
+    ///
+    /// A wrapping writer should forward this method along with
+    /// [`merge_one_flat_vector_field`](Self::merge_one_flat_vector_field).
+    /// Forwarding only the latter stays correct, but the wrapped writer then
+    /// prepares nothing. Forwarding helps only when the wrapping format's
+    /// reader over the merged segment is the wrapped writer's own reader.
+    /// Otherwise [`MergeScorerData::scorer_supplier`] rejects the prepared data
+    /// and the merge uses its fallback.
+    ///
+    /// `needs_merge_scorer` tells whether to prepare scorer data for a vector
+    /// count. The writer applies it to the number of live vectors written
+    /// after deletions, so it does not prepare data for a merged field that is
+    /// too small to build a graph.
+    ///
+    /// Returns prepared data that the caller must close, or `None` if none was
+    /// prepared, which is what the default implementation returns and what any
+    /// writer returns for a field it cannot prepare for. The caller then builds
+    /// the scorer itself.
+    ///
+    /// Equivalent to
+    /// `FlatVectorsWriter.mergeOneFlatVectorFieldForMergeScorer(FieldInfo, MergeState, IntPredicate)`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever merging the field raises.
+    fn merge_one_flat_vector_field_for_merge_scorer(
+        &mut self,
+        field_info: &FieldInfo,
+        merge_state: &MergeState,
+        needs_merge_scorer: &dyn Fn(i32) -> bool,
+    ) -> Result<Option<Box<dyn MergeScorerData>>> {
+        let _ = needs_merge_scorer;
+        self.merge_one_flat_vector_field(field_info, merge_state)?;
+        Ok(None)
+    }
+}
+
+/// Data prepared while merging a field for scoring its merged vectors.
+///
+/// The caller must [`close`](Self::close) it whether or not it obtains a
+/// supplier; closing releases only what
+/// [`scorer_supplier`](Self::scorer_supplier) did not hand over. A single merge
+/// thread uses each instance at a time.
+///
+/// Equivalent to `org.apache.lucene.codecs.hnsw.FlatVectorsWriter.MergeScorerData`.
+pub trait MergeScorerData: Send {
+    /// Creates a scorer supplier for `merged_reader`, a reader over the segment
+    /// the writer wrote. The caller must close the supplier to release the
+    /// prepared data.
+    ///
+    /// The reader is matched to the preparing writer's own reader by type; any
+    /// other reader is rejected with `None`.
+    ///
+    /// This method may be called at most once, after the preparing writer is
+    /// finished and closed and `merged_reader` is open on the segment it wrote.
+    ///
+    /// Equivalent to `MergeScorerData.scorerSupplier(FlatVectorsReader)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::IllegalState`](crate::error::LuceneErrorKind::IllegalState) on a second call and on a call
+    /// after [`close`](Self::close), and whatever opening the prepared data
+    /// raises.
+    fn scorer_supplier(
+        &mut self,
+        merged_reader: &dyn FlatVectorsReader,
+    ) -> Result<Option<Box<dyn CloseableRandomVectorScorerSupplier>>>;
+
+    /// Releases what [`scorer_supplier`](Self::scorer_supplier) did not hand
+    /// over. Closing twice does nothing more.
+    ///
+    /// Equivalent to the `Closeable.close()` that `MergeScorerData` extends.
+    ///
+    /// # Errors
+    ///
+    /// Whatever releasing the prepared data raises.
+    fn close(&mut self) -> Result<()>;
 }
 
 // -----------------------------------------------------------------------------

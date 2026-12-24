@@ -546,6 +546,15 @@ impl VectorUtilSupport for DefaultVectorUtilSupport {
         Ok(total)
     }
 
+    fn int4_unpack(&self, packed: &[u8], unpacked: &mut [u8]) -> Result<()> {
+        check_single_packed(unpacked, packed)?;
+        for i in 0..packed.len() {
+            unpacked[i] = packed[i] >> 4;
+            unpacked[packed.len() + i] = packed[i] & 0x0F;
+        }
+        Ok(())
+    }
+
     fn cosine_bytes(&self, a: &[u8], b: &[u8]) -> Result<f32> {
         check_same_dimensions(a, b)?;
         let mut sum: i32 = 0;

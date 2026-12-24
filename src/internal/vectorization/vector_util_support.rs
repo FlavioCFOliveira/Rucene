@@ -104,6 +104,20 @@ pub trait VectorUtilSupport: Send + Sync + Debug {
     /// differ.
     fn int4_dot_product_both_packed(&self, a: &[u8], b: &[u8]) -> Result<i32>;
 
+    /// Unpacks a uint4 "packed" vector (two values per byte) into one value per
+    /// byte: the high nibble of `packed[i]` lands at `unpacked[i]`, the low
+    /// nibble at `unpacked[packed.len() + i]`.
+    ///
+    /// Equivalent to `VectorUtilSupport.int4Unpack(byte[], byte[])`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::LuceneErrorKind::IllegalArgument`] when `unpacked` is
+    /// shorter than twice the length of `packed`. Lucene has no explicit check
+    /// here and writes out of bounds instead; `VectorUtil.int4Unpack` checks
+    /// the exact length before it calls this method.
+    fn int4_unpack(&self, packed: &[u8], unpacked: &mut [u8]) -> Result<()>;
+
     /// Returns the dot product computed as though the bytes were unsigned.
     ///
     /// Equivalent to `VectorUtilSupport.uint8DotProduct(byte[], byte[])`.

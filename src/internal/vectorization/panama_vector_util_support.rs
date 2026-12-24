@@ -409,6 +409,39 @@ impl PanamaVectorUtilSupport {
         Ok(res)
     }
 
+    /// Unpacks a vector of two half-bytes per byte into one value per byte.
+    ///
+    /// Equivalent to `PanamaVectorUtilSupport.int4Unpack(byte[], byte[])`: the
+    /// whole `BYTE_SPECIES_FULL` registers first, each with a logical shift
+    /// for the high nibbles and a mask for the low ones, then a scalar tail.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::LuceneErrorKind::IllegalArgument`] when `unpacked` is
+    /// shorter than twice the length of `packed`.
+    pub fn int4_unpack(packed: &[u8], unpacked: &mut [u8]) -> Result<()> {
+        check_single_packed(unpacked, packed)?;
+        let len = packed.len();
+        // `BYTE_SPECIES_FULL.length()`: one byte lane per 8 bits of the
+        // preferred register.
+        let bound = loop_bound(len, vector_bitsize() as usize / 8);
+        let (high, low) = unpacked.split_at_mut(len);
+        // One loop per output, each over slices of equal length: the compiler
+        // turns both into whole-register operations.
+        for (h, &p) in high[..bound].iter_mut().zip(&packed[..bound]) {
+            *h = lshr4(p);
+        }
+        for (l, &p) in low[..bound].iter_mut().zip(&packed[..bound]) {
+            *l = p & 0x0F;
+        }
+        // scalar tail
+        for i in bound..len {
+            high[i] = packed[i] >> 4;
+            low[i] = packed[i] & 0x0F;
+        }
+        Ok(())
+    }
+
     /// Returns the dot product computed over unsigned half-bytes, one
     /// compressed.
     ///
@@ -1047,6 +1080,10 @@ impl VectorUtilSupport for PanamaVectorUtilSupport {
 
     fn int4_dot_product_both_packed(&self, a: &[u8], b: &[u8]) -> Result<i32> {
         Self::int4_dot_product_both_packed(a, b)
+    }
+
+    fn int4_unpack(&self, packed: &[u8], unpacked: &mut [u8]) -> Result<()> {
+        Self::int4_unpack(packed, unpacked)
     }
 
     fn uint8_dot_product(&self, a: &[u8], b: &[u8]) -> Result<i32> {

@@ -442,6 +442,26 @@ pub fn int4_dot_product_single_packed(unpacked: &[u8], packed: &[u8]) -> Result<
     support().int4_dot_product_single_packed(unpacked, packed)
 }
 
+/// Unpacks a vector of packed nibbles: the high nibble of `packed[i]` goes to
+/// `unpacked[i]`, the low nibble to `unpacked[packed.len() + i]`.
+///
+/// Equivalent to `VectorUtil.int4Unpack(byte[], byte[])`.
+///
+/// # Errors
+///
+/// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) when `unpacked` is not
+/// exactly twice as long as `packed`.
+pub fn int4_unpack(packed: &[u8], unpacked: &mut [u8]) -> Result<()> {
+    if unpacked.len() != packed.len() * 2 {
+        return Err(LuceneError::illegal_argument(format!(
+            "vector dimensions differ: {} != 2 * {}",
+            unpacked.len(),
+            packed.len()
+        )));
+    }
+    support().int4_unpack(packed, unpacked)
+}
+
 /// Dot product over two uint4 vectors that are both packed two values to the
 /// byte.
 ///

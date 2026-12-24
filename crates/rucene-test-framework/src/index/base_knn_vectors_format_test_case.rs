@@ -548,7 +548,7 @@ impl KnnVectorsFormat for SharedKnnFormat {
 }
 
 /// `getNumVectors(reader, fieldInfo)` (`static`).
-fn get_num_vectors(reader: &dyn KnnVectorsReader, field_info: &FieldInfo) -> Result<i32> {
+pub fn get_num_vectors(reader: &dyn KnnVectorsReader, field_info: &FieldInfo) -> Result<i32> {
     Ok(match field_info.vector_encoding {
         VectorEncoding::BYTE => reader
             .get_byte_vector_values(&field_info.name)?
@@ -617,7 +617,7 @@ fn has_quantized(reader: &dyn KnnVectorsReader, field_info: &FieldInfo) -> Resul
 /// `hasHNSW(knnVectorsReader, fieldInfo)` (`static`): `instanceof
 /// HnswGraphProvider` after unwrapping an `AssertingKnnVectorsReader`
 /// (`BaseKnnVectorsFormatTestCase.java:2196-2207`).
-fn has_hnsw(reader: &dyn KnnVectorsReader, field_info: &FieldInfo) -> Result<bool> {
+pub fn has_hnsw(reader: &dyn KnnVectorsReader, field_info: &FieldInfo) -> Result<bool> {
     let reader = unwrap_asserting(reader);
     if let Some(provider) = reader.as_hnsw_graph_provider() {
         return Ok(provider.get_graph(&field_info.name)?.size() > 0);

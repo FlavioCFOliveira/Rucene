@@ -19,7 +19,8 @@ use crate::codecs::codec_util::{
 };
 use crate::codecs::hnsw::flat_vectors::{
     DocsWithFieldSet, FlatFieldVectorWriter, FlatFieldVectorsWriter, FlatVectorScorerUtil,
-    FlatVectorsFormat, FlatVectorsReader, FlatVectorsWriter, SharedFlatFieldVectorsWriter,
+    FlatVectorsFormat, FlatVectorsReader, FlatVectorsWriter, MergeScorerData,
+    SharedFlatFieldVectorsWriter,
 };
 use crate::codecs::hnsw::graph_provider::HnswGraphProvider;
 use crate::codecs::knn_vectors::{
@@ -40,6 +41,7 @@ use crate::search::knn::KnnCollector;
 use crate::search::{AcceptDocs, DocIdSetIterator, TaskExecutor, NO_MORE_DOCS};
 use crate::store::SharedIndexInput;
 use crate::store::{DataInput, IndexInput, IndexOutput};
+use crate::util::hnsw::builder::AbortCheck;
 use crate::util::hnsw::{
     ArrayNodesIterator, CloseableRandomVectorScorerSupplier, ConcurrentHnswMerger,
     DenseNodesIterator, EmptyHnswGraph, HnswBuilder, HnswGraph, HnswGraphBuilder, HnswGraphMerger,
@@ -417,6 +419,11 @@ struct HnswWriterState {
     /// `List<FieldWriter<?>>` the writer keeps for `flush` and
     /// `ramBytesUsed`.
     fields: Vec<Arc<Mutex<dyn HnswFieldWriterOps>>>,
+    /// The scorer data the flat writer prepared for the merged fields, in merge
+    /// order, until [`close`](Self::close) releases what no graph build took.
+    ///
+    /// Equivalent to `Lucene99HnswVectorsWriter.preparedMergeScorers`.
+    prepared_merge_scorers: Vec<Box<dyn MergeScorerData>>,
     finished: bool,
 }
 
@@ -437,15 +444,15 @@ impl fmt::Debug for Lucene99HnswVectorsWriter {
 
 /// `RamUsageEstimator.shallowSizeOfInstance(Lucene99HnswVectorsWriter.class)`
 /// (`Lucene99HnswVectorsWriter.java:77-78`) on a 64-bit JVM with compressed
-/// oops: a 12-byte header, eight references (`segmentWriteState`, `meta`,
+/// oops: a 12-byte header, nine references (`segmentWriteState`, `meta`,
 /// `vectorIndex`, `flatVectorWriter`, `flatVectorsFormat`,
-/// `flatVectorsReader`, `mergeExec`, `fields`), five `int`s (`M`,
-/// `beamWidth`, `numMergeWorkers`, `tinySegmentsThreshold`, `version`) and two
-/// `boolean`s (`flatWriterClosed`, `finished`), aligned to 8: 72 bytes, as
-/// measured on the JDK 25 oracle.
+/// `flatVectorsReader`, `mergeExec`, `fields`, `preparedMergeScorers`), five
+/// `int`s (`M`, `beamWidth`, `numMergeWorkers`, `tinySegmentsThreshold`,
+/// `version`) and two `boolean`s (`flatWriterClosed`, `finished`), aligned to
+/// 8: 72 bytes.
 const HNSW_VECTORS_WRITER_SHALLOW_SIZE: i64 = crate::util::RamUsageEstimator::align_object_size(
     crate::util::RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
-        + 8 * crate::util::RamUsageEstimator::NUM_BYTES_OBJECT_REF
+        + 9 * crate::util::RamUsageEstimator::NUM_BYTES_OBJECT_REF
         + 5 * 4
         + 2,
 );
@@ -591,11 +598,19 @@ impl<T: Clone + Send + 'static> HnswFieldWriter<T> {
         Ok(())
     }
 
-    /// Equivalent to `FieldWriter.ramBytesUsed()`
-    /// (`Lucene99HnswVectorsWriter.java:806-813`): the shallow size, the flat
-    /// field writer and, once it exists, the graph being built.
+    /// Equivalent to `FieldWriter.ramBytesUsed()`: what this writer holds
+    /// itself plus the flat field writer.
     fn ram_bytes_used(&self) -> i64 {
-        let mut total = HNSW_FIELD_WRITER_SHALLOW_SIZE + self.flat().ram_bytes_used();
+        self.own_ram_bytes_used() + self.flat().ram_bytes_used()
+    }
+
+    /// What this writer holds itself, without the flat field writer, which the
+    /// flat writer accounts for: the shallow size and, once it exists, the
+    /// graph being built.
+    ///
+    /// Equivalent to `FieldWriter.ownRamBytesUsed()`.
+    fn own_ram_bytes_used(&self) -> i64 {
+        let mut total = HNSW_FIELD_WRITER_SHALLOW_SIZE;
         if let Some(builder) = self.hnsw_graph_builder.as_ref() {
             total += crate::util::Accountable::ram_bytes_used(builder.get_graph());
         }
@@ -615,8 +630,8 @@ trait HnswFieldWriterOps: Send {
     /// the completed graph, or `None` when no graph was built or no vector
     /// was added.
     fn get_graph(&mut self) -> Result<Option<&OnHeapHnswGraph>>;
-    /// `FieldWriter.ramBytesUsed()`.
-    fn field_ram_bytes_used(&self) -> i64;
+    /// `FieldWriter.ownRamBytesUsed()`.
+    fn field_own_ram_bytes_used(&self) -> i64;
 }
 
 impl<T: Clone + Send + 'static> HnswFieldWriterOps for HnswFieldWriter<T> {
@@ -638,8 +653,8 @@ impl<T: Clone + Send + 'static> HnswFieldWriterOps for HnswFieldWriter<T> {
         }
     }
 
-    fn field_ram_bytes_used(&self) -> i64 {
-        HnswFieldWriter::ram_bytes_used(self)
+    fn field_own_ram_bytes_used(&self) -> i64 {
+        self.own_ram_bytes_used()
     }
 }
 
@@ -956,6 +971,7 @@ impl HnswWriterState {
             tiny_segments_threshold,
             version,
             fields: Vec::new(),
+            prepared_merge_scorers: Vec::new(),
             finished: false,
         })
     }
@@ -1279,6 +1295,7 @@ impl HnswWriterState {
                 scorer_supplier,
                 merge_state.intra_merge_task_executor.as_ref(),
                 self.num_merge_workers,
+                abort_check(merge_state),
             );
         for i in 0..merge_state.live_docs.len() {
             if !MergedVectorValues::has_vector_values(&merge_state.field_infos[i], &field_info.name)
@@ -1325,13 +1342,16 @@ impl HnswWriterState {
     /// `parallel_merge_task_executor` is the merge's
     /// `MergeState.intraMergeTaskExecutor`, `None` where Java passes `null`
     /// (`Lucene99HnswVectorsWriter.java:477-479`); see
-    /// [`choose_graph_merger`] for the selection.
+    /// [`choose_graph_merger`] for the selection. `abort_check` is what the
+    /// merger and its builders call periodically, `None` when there is no merge
+    /// to abort.
     fn create_graph_merger(
         &self,
         field_info: &FieldInfo,
         scorer_supplier: Arc<dyn crate::util::hnsw::RandomVectorScorerSupplier>,
         parallel_merge_task_executor: Option<&Arc<dyn crate::search::Executor>>,
         num_parallel_merge_workers: i32,
+        abort_check: Option<AbortCheck>,
     ) -> Box<dyn HnswGraphMerger> {
         if choose_graph_merger(
             self.merge_exec.as_ref(),
@@ -1351,20 +1371,22 @@ impl HnswWriterState {
                 ),
                 (None, None) => unreachable!("INVARIANT: choose_graph_merger needs an executor"),
             };
-            Box::new(ConcurrentHnswMerger::new(
+            Box::new(ConcurrentHnswMerger::with_abort_check(
                 field_info.clone(),
                 scorer_supplier,
                 self.m,
                 self.beam_width,
                 task_executor,
                 num_worker,
+                abort_check,
             ))
         } else {
-            Box::new(IncrementalHnswGraphMerger::new(
+            Box::new(IncrementalHnswGraphMerger::with_abort_check(
                 field_info.clone(),
                 scorer_supplier,
                 self.m,
                 self.beam_width,
+                abort_check,
             ))
         }
     }
@@ -1579,7 +1601,9 @@ impl HnswWriterState {
     /// (`Lucene99HnswVectorsWriter.java:425-460`): reopen the flat vectors just
     /// written, then either build the field's graph and write it with its
     /// metadata, or — when there are no vectors or too few to be worth a graph
-    /// — write a metadata entry with no graph.
+    /// — write a metadata entry with no graph. `prepared` is the index in
+    /// [`prepared_merge_scorers`](Self::prepared_merge_scorers) of the data the
+    /// first phase prepared for this field.
     ///
     /// # Errors
     ///
@@ -1589,7 +1613,11 @@ impl HnswWriterState {
         &mut self,
         field_info: &FieldInfo,
         merge_state: &MergeState,
+        prepared: Option<usize>,
     ) -> Result<()> {
+        // Bail out before the potentially heavy graph build if the merge was
+        // already aborted
+        merge_state.check_aborted()?;
         // Lazily finish flat writer and open a reader for the written segment
         self.ensure_flat_reader_open()?;
         let flat_vectors_reader = self
@@ -1607,25 +1635,12 @@ impl HnswWriterState {
                     .map(|values| values as Box<dyn crate::index::vector_values::KnnVectorValues>),
             };
         let total_vector_count = vector_values.as_ref().map_or(0, |values| values.size());
-        if let Some(vector_values) = vector_values.filter(|_| {
-            total_vector_count > 0
-                && should_create_graph(self.tiny_segments_threshold, total_vector_count)
-        }) {
-            let quantized_vectors_reader = match field_info.vector_encoding {
-                VectorEncoding::FLOAT32 => flat_vectors_reader.as_quantized_vectors_reader(),
-                VectorEncoding::BYTE => None,
-            };
-            if let Some(quantized_vectors_reader) = quantized_vectors_reader {
-                let scorer_supplier: Arc<dyn CloseableRandomVectorScorerSupplier> = Arc::from(
-                    quantized_vectors_reader
-                        .get_random_vector_scorer_supplier_for_merge(
-                            field_info,
-                            &self.segment_write_state.borrow(),
-                        )?
-                        // A `null` supplier dereferenced: the JVM's
-                        // `NullPointerException`.
-                        .ok_or_else(LuceneError::null_pointer)?,
-                );
+        if let Some(vector_values) =
+            vector_values.filter(|_| builds_graph(self.tiny_segments_threshold, total_vector_count))
+        {
+            if let Some(merge_scorer) = self.merge_scorer_supplier(field_info, prepared)? {
+                let scorer_supplier: Arc<dyn CloseableRandomVectorScorerSupplier> =
+                    Arc::from(merge_scorer);
                 let built = self.build_and_write_graph(
                     field_info,
                     merge_state,
@@ -1649,6 +1664,10 @@ impl HnswWriterState {
                     Ok(()) => IOUtils::close([Some(close_supplier)])?,
                 }
             } else {
+                let flat_vectors_reader = self
+                    .flat_vectors_reader
+                    .as_ref()
+                    .expect("ensure_flat_reader_open opened the reader");
                 let scorer = flat_vectors_reader.get_flat_vector_scorer(&field_info.name)?;
                 let scorer_supplier: Box<dyn crate::util::hnsw::RandomVectorScorerSupplier> =
                     match field_info.vector_encoding {
@@ -1691,29 +1710,66 @@ impl HnswWriterState {
         Ok(())
     }
 
-    /// Equivalent to `Lucene99HnswVectorsWriter.ramBytesUsed()`
-    /// (`Lucene99HnswVectorsWriter.java:240-248`): the writer's shallow size
-    /// plus every field writer's footprint (shallow size, flat field writer
-    /// and the graph built so far). As in Java, the flat writer itself is not
-    /// counted, and the fields stay counted after `flush`.
+    /// Returns the merge scorer the flat writer prepared, or the one the reader
+    /// builds from the merged vectors; `None` if neither path supports the
+    /// field. The flat reader must be open.
+    ///
+    /// Equivalent to
+    /// `Lucene99HnswVectorsWriter.mergeScorerSupplier(FieldInfo, MergeScorerData)`.
+    fn merge_scorer_supplier(
+        &mut self,
+        field_info: &FieldInfo,
+        prepared: Option<usize>,
+    ) -> Result<Option<Box<dyn CloseableRandomVectorScorerSupplier>>> {
+        let flat_vectors_reader = self
+            .flat_vectors_reader
+            .as_ref()
+            .expect("ensure_flat_reader_open opened the reader");
+        if let Some(prepared) = prepared {
+            let supplier = self.prepared_merge_scorers[prepared]
+                .scorer_supplier(flat_vectors_reader.as_ref())?;
+            if supplier.is_some() {
+                return Ok(supplier);
+            }
+        }
+        match flat_vectors_reader.as_quantized_vectors_reader() {
+            Some(quantized_vectors_reader)
+                if field_info.vector_encoding == VectorEncoding::FLOAT32 =>
+            {
+                quantized_vectors_reader.get_random_vector_scorer_supplier_for_merge(
+                    field_info,
+                    &self.segment_write_state.borrow(),
+                )
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Equivalent to `Lucene99HnswVectorsWriter.ramBytesUsed()`: the writer's
+    /// shallow size, the flat writer with all its field writers, and what each
+    /// field writer of this writer holds itself (its shallow size and the graph
+    /// built so far). As in Java, the fields stay counted after `flush`.
     fn ram_bytes_used(&self) -> i64 {
-        let mut total = HNSW_VECTORS_WRITER_SHALLOW_SIZE;
+        let mut total = HNSW_VECTORS_WRITER_SHALLOW_SIZE + self.flat_vector_writer.ram_bytes_used();
         for field in &self.fields {
-            // The field tracks the delegate field usage.
+            // The flat writer tracks the delegate field usage.
             total += field
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .field_ram_bytes_used();
+                .field_own_ram_bytes_used();
         }
         total
     }
 
-    /// Equivalent to `Lucene99HnswVectorsWriter.close()`
-    /// (`Lucene99HnswVectorsWriter.java:648-656`): `IOUtils.close(meta,
-    /// vectorIndex, flatVectorWriter, flatVectorsReader)`, without the flat
-    /// writer once `ensureFlatReaderOpen` has closed it.
+    /// Equivalent to `Lucene99HnswVectorsWriter.close()`: `IOUtils.close(meta,
+    /// vectorIndex, flatVectorWriter, flatVectorsReader, handles)`, without the
+    /// flat writer once `ensureFlatReaderOpen` has closed it. The handles are
+    /// the prepared merge scorers left by aborted merges, by fields that built
+    /// no graph after deletions, and by fields skipped after another graph
+    /// build failed.
     fn close(&mut self) -> Result<()> {
         let flat_writer_closed = self.flat_writer_closed;
+        let prepared_merge_scorers = &mut self.prepared_merge_scorers;
         IOUtils::close([
             self.meta
                 .as_mut()
@@ -1727,8 +1783,24 @@ impl HnswWriterState {
             self.flat_vectors_reader
                 .as_mut()
                 .and_then(|r| IOUtils::closeable(move || r.close())),
+            IOUtils::closeable(move || {
+                IOUtils::close(
+                    prepared_merge_scorers
+                        .iter_mut()
+                        .map(|handle| Some(move || handle.close())),
+                )
+            }),
         ])
     }
+}
+
+/// `mergeState::checkAborted`, as the merger and its builders hold it.
+///
+/// The Java method reference keeps the merge state; here the check keeps a
+/// clone of the state's `one_merge`, which shares the merge's abort flag.
+fn abort_check(merge_state: &MergeState) -> Option<AbortCheck> {
+    let one_merge = merge_state.one_merge.clone()?;
+    Some(Arc::new(move || one_merge.check_aborted()))
 }
 
 /// The error for flat vectors that vanished between counting them and scoring
@@ -1761,13 +1833,26 @@ impl KnnVectorsWriter for Lucene99HnswVectorsWriter {
         field_info: &FieldInfo,
         merge_state: &'m MergeState,
     ) -> Result<Option<Box<dyn crate::codecs::knn_vectors::IORunnable + 'm>>> {
-        self.lock()?
-            .flat_vector_writer
-            .merge_one_flat_vector_field(field_info, merge_state)?;
+        let prepared = {
+            let mut state = self.lock()?;
+            let tiny_segments_threshold = state.tiny_segments_threshold;
+            let merge_scorer_data = state
+                .flat_vector_writer
+                .merge_one_flat_vector_field_for_merge_scorer(
+                    field_info,
+                    merge_state,
+                    &|num_vectors| builds_graph(tiny_segments_threshold, num_vectors),
+                )?;
+            merge_scorer_data.map(|data| {
+                state.prepared_merge_scorers.push(data);
+                state.prepared_merge_scorers.len() - 1
+            })
+        };
         Ok(Some(Box::new(HnswDeferredMerge {
             state: Arc::clone(&self.state),
             field_info: field_info.clone(),
             merge_state,
+            prepared,
         })))
     }
 
@@ -1793,6 +1878,8 @@ struct HnswDeferredMerge<'m> {
     state: Arc<Mutex<HnswWriterState>>,
     field_info: FieldInfo,
     merge_state: &'m MergeState,
+    /// Where the writer keeps the `mergeScorerData` the lambda captures.
+    prepared: Option<usize>,
 }
 
 impl crate::codecs::knn_vectors::IORunnable for HnswDeferredMerge<'_> {
@@ -1800,7 +1887,7 @@ impl crate::codecs::knn_vectors::IORunnable for HnswDeferredMerge<'_> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .merge_one_field_deferred(&self.field_info, self.merge_state)
+            .merge_one_field_deferred(&self.field_info, self.merge_state, self.prepared)
     }
 }
 
@@ -1864,6 +1951,15 @@ fn num_bytes(v: i32) -> usize {
 fn write_int_le_bytes(out: &mut dyn IndexOutput, v: i32, n: usize) -> Result<()> {
     let bytes = v.to_le_bytes();
     out.write_bytes(&bytes, 0, n)
+}
+
+/// Whether a merged field of `num_vectors` vectors gets a graph.
+///
+/// Equivalent to `Lucene99HnswVectorsWriter.buildsGraph(int)`; the threshold is
+/// a parameter so that the flat writer can apply the test while the graph
+/// writer's state is borrowed.
+fn builds_graph(tiny_segments_threshold: i32, num_vectors: i32) -> bool {
+    num_vectors > 0 && should_create_graph(tiny_segments_threshold, num_vectors)
 }
 
 fn should_create_graph(k: i32, num_nodes: i32) -> bool {
@@ -2173,6 +2269,14 @@ impl Lucene99HnswVectorsReader {
                 Err(error)
             }
         }
+    }
+
+    /// Returns the reader of the flat vectors this reader wraps.
+    ///
+    /// Equivalent to
+    /// `org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsReader#getFlatVectorsReader`.
+    pub fn get_flat_vectors_reader(&self) -> &dyn FlatVectorsReader {
+        self.flat_vectors_reader.as_ref()
     }
 
     /// Returns the quantizer the vectors of `field` were compressed with, or
