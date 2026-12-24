@@ -91,7 +91,7 @@ pub trait DocValuesRangeSupport: Send + Sync + Debug {
 /// scalar support compares and sets one document at a time. Both set the same
 /// bits. This loop is the first one over the documents of one bit set word at
 /// a time: the values are read through [`LongValues::fill`], in document
-/// order, with one dynamic call per batch.
+/// order, with one dynamic call per batch of four words.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn batched_range_into_bit_set(
     values: &dyn LongValues,
@@ -102,17 +102,20 @@ pub(super) fn batched_range_into_bit_set(
     bit_set: &mut FixedBitSet,
     offset: i32,
 ) {
-    let mut scratch = [0i64; 64];
+    const BATCH_SIZE: usize = 4 * 64;
+    let mut scratch = [0i64; BATCH_SIZE];
     let mut doc = from_doc;
     while doc < to_doc {
-        let count = (to_doc - doc).min(64);
+        let count = (to_doc - doc).min(BATCH_SIZE as i32);
         let batch = &mut scratch[..count as usize];
         values.fill(i64::from(doc), batch);
-        let mask = range_mask(batch, min_value, max_value);
-        if mask != 0 {
-            bit_set.or_mask((doc - offset) as usize, mask, count as usize);
+        for word in batch.chunks(64) {
+            let mask = range_mask(word, min_value, max_value);
+            if mask != 0 {
+                bit_set.or_mask((doc - offset) as usize, mask, word.len());
+            }
+            doc += word.len() as i32;
         }
-        doc += count;
     }
 }
 

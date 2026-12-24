@@ -47,6 +47,17 @@ pub trait TwoPhaseIterator {
     /// the trait documentation for why it exists.
     fn approximation_ref(&self) -> &dyn DocIdSetIterator;
 
+    /// `approximation().next_doc()` in one call; see
+    /// [`advance_approximation`](Self::advance_approximation).
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while advancing.
+    #[doc(hidden)]
+    fn next_approximation_doc(&mut self) -> Result<i32> {
+        self.approximation().next_doc()
+    }
+
     /// `approximation().advance(target)` in one call.
     ///
     /// **This has no counterpart in Lucene.** Java's callers hold the
@@ -266,6 +277,10 @@ impl<T: TwoPhaseIterator + ?Sized> TwoPhaseIterator for Box<T> {
 
     fn approximation_ref(&self) -> &dyn DocIdSetIterator {
         (**self).approximation_ref()
+    }
+
+    fn next_approximation_doc(&mut self) -> Result<i32> {
+        (**self).next_approximation_doc()
     }
 
     fn advance_approximation(&mut self, target: i32) -> Result<i32> {

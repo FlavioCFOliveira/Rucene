@@ -4431,22 +4431,29 @@ impl Constants {
     /// `IllegalArgumentException` from `ReadAdvice.valueOf`.
     pub fn default_read_advice() -> crate::store::ReadAdvice {
         use crate::store::ReadAdvice;
-        match Self::get_sys_prop("org.apache.lucene.store.defaultReadAdvice") {
-            None => ReadAdvice::Normal,
-            Some(a) => match a.to_uppercase().as_str() {
-                "NORMAL" => ReadAdvice::Normal,
-                "RANDOM" => ReadAdvice::Random,
-                "SEQUENTIAL" => ReadAdvice::Sequential,
-                // `ReadAdvice.valueOf`: `Enum.valueOf`'s
-                // `IllegalArgumentException`.
-                other => crate::store::java_nio_file::throw_unchecked(
-                    "java.lang.IllegalArgumentException",
-                    Some(&format!(
-                        "No enum constant org.apache.lucene.store.ReadAdvice.{other}"
-                    )),
-                ),
-            },
-        }
+        // The `static final` of Java, read once. PERF (rmp #786): every file
+        // opened and every slice taken asks for it, and the property is an
+        // environment variable, behind the process-wide lock of the
+        // environment (1.5 % of opening a reader).
+        static VALUE: std::sync::OnceLock<ReadAdvice> = std::sync::OnceLock::new();
+        *VALUE.get_or_init(|| {
+            match Self::get_sys_prop("org.apache.lucene.store.defaultReadAdvice") {
+                None => ReadAdvice::Normal,
+                Some(a) => match a.to_uppercase().as_str() {
+                    "NORMAL" => ReadAdvice::Normal,
+                    "RANDOM" => ReadAdvice::Random,
+                    "SEQUENTIAL" => ReadAdvice::Sequential,
+                    // `ReadAdvice.valueOf`: `Enum.valueOf`'s
+                    // `IllegalArgumentException`.
+                    other => crate::store::java_nio_file::throw_unchecked(
+                        "java.lang.IllegalArgumentException",
+                        Some(&format!(
+                            "No enum constant org.apache.lucene.store.ReadAdvice.{other}"
+                        )),
+                    ),
+                },
+            }
+        })
     }
 }
 

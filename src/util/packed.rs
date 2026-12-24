@@ -794,37 +794,118 @@ impl DirectReader {
     ///
     /// As [`get_checked`](Self::get_checked), for the first such value.
     pub(crate) fn fill_checked(&self, start: i64, values: &mut [i64]) -> Result<()> {
+        // Per width: the bytes of the smallest group of values that starts and
+        // ends on a byte, and its values.
         macro_rules! fill {
-            ($($width:literal)*) => {
+            ($($width:literal: $bytes:literal / $values:literal,)*) => {
                 match self.bits_per_value {
-                    $($width => self.fill_width::<$width>(start, values),)*
+                    $($width => self.fill_width::<$width, $bytes, $values>(start, values),)*
                     // `check_bits_per_value` admits no other width.
                     _ => unreachable!(),
                 }
             };
         }
-        fill!(1 2 4 8 12 16 20 24 28 32 40 48 56 64)
+        fill!(
+            1: 1 / 8,
+            2: 1 / 4,
+            4: 1 / 2,
+            8: 1 / 1,
+            12: 3 / 2,
+            16: 2 / 1,
+            20: 5 / 2,
+            24: 3 / 1,
+            28: 7 / 2,
+            32: 4 / 1,
+            40: 5 / 1,
+            48: 6 / 1,
+            56: 7 / 1,
+            64: 8 / 1,
+        )
     }
 
-    /// [`fill_checked`](Self::fill_checked) for values of `WIDTH` bits.
-    fn fill_width<const WIDTH: i32>(&self, start: i64, values: &mut [i64]) -> Result<()> {
+    /// [`fill_checked`](Self::fill_checked) for values of `WIDTH` bits, of which
+    /// `VALUES` fill `BYTES` bytes.
+    fn fill_width<const WIDTH: i32, const BYTES: usize, const VALUES: usize>(
+        &self,
+        start: i64,
+        values: &mut [i64],
+    ) -> Result<()> {
         let mut read = 0;
         if let Some(segment) = self.segment.as_ref().filter(|s| s.is_alive()) {
-            let mut bytes = SegmentBytes(segment.bytes());
-            for (i, value) in values.iter_mut().enumerate() {
-                let index = start.wrapping_add(i as i64);
-                let Ok(decoded) = Self::decode(&mut bytes, WIDTH, self.offset, index) else {
-                    // A read past the end: the input below reports it.
-                    break;
-                };
-                *value = decoded;
-                read = i + 1;
+            let bytes = segment.bytes();
+            // The groups start at the multiples of `VALUES`, a power of two.
+            let head = (start.wrapping_neg() as usize & (VALUES - 1)).min(values.len());
+            read = self.fill_each::<WIDTH>(bytes, start, &mut values[..head]);
+            if read == head {
+                let aligned = start.wrapping_add(head as i64);
+                read +=
+                    self.fill_groups::<WIDTH, BYTES, VALUES>(bytes, aligned, &mut values[head..]);
+                let rest = start.wrapping_add(read as i64);
+                read += self.fill_each::<WIDTH>(bytes, rest, &mut values[read..]);
             }
         }
+        // A read past the end of the segment: the input reports it.
         for (i, value) in values.iter_mut().enumerate().skip(read) {
             *value = self.get_from_input(start.wrapping_add(i as i64))?;
         }
         Ok(())
+    }
+
+    /// Decodes `values` from `bytes` one by one, up to the first that passes the
+    /// end; returns how many were read.
+    #[inline(always)]
+    fn fill_each<const WIDTH: i32>(&self, bytes: &[u8], start: i64, values: &mut [i64]) -> usize {
+        let mut bytes = SegmentBytes(bytes);
+        for (i, value) in values.iter_mut().enumerate() {
+            let index = start.wrapping_add(i as i64);
+            match Self::decode(&mut bytes, WIDTH, self.offset, index) {
+                Ok(decoded) => *value = decoded,
+                Err(_) => return i,
+            }
+        }
+        values.len()
+    }
+
+    /// Decodes the whole groups at the front of `values`, whose first value is
+    /// the first of a group; returns how many values were read, which is none
+    /// when `bytes` does not hold all of them.
+    ///
+    /// PERF: the range is checked once for all the groups, not per value, so
+    /// that the loop is made of loads, shifts and masks.
+    #[inline(always)]
+    fn fill_groups<const WIDTH: i32, const BYTES: usize, const VALUES: usize>(
+        &self,
+        bytes: &[u8],
+        start: i64,
+        values: &mut [i64],
+    ) -> usize {
+        /// The bytes the read of a value may take past its own: 40 bits are
+        /// read as 64.
+        const READ_AHEAD: usize = 3;
+        debug_assert_eq!(WIDTH as usize * VALUES, BYTES * 8);
+        let groups = values.as_chunks_mut::<VALUES>().0;
+        let run = usize::try_from(start).ok().and_then(|start| {
+            let from = (start / VALUES)
+                .checked_mul(BYTES)?
+                .checked_add(usize::try_from(self.offset).ok()?)?;
+            let run = bytes.get(from..)?;
+            let length = groups.len() * BYTES;
+            run.get(..length + READ_AHEAD)?;
+            Some(run[..length].as_chunks::<BYTES>().0)
+        });
+        let Some(run) = run else {
+            return 0;
+        };
+        let mask = u64::MAX >> (64 - WIDTH);
+        for (group, bytes) in groups.iter_mut().zip(run) {
+            let mut word = [0; 8];
+            word[..BYTES].copy_from_slice(bytes);
+            let word = u64::from_le_bytes(word);
+            for (i, value) in group.iter_mut().enumerate() {
+                *value = ((word >> (i as i32 * WIDTH)) & mask) as i64;
+            }
+        }
+        groups.len() * VALUES
     }
 
     /// The value at `index` when it can be read with one eight-byte load from

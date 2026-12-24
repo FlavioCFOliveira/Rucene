@@ -5,6 +5,8 @@
 
 use crate::error::Result;
 use crate::index::DocAndFloatFeatureBuffer;
+use crate::search::collection_terminated_exception::CollectionResult;
+use crate::search::collector::LeafCollector;
 use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
 use crate::search::scorable::{ChildScorable, Scorable};
 use crate::search::two_phase_iterator::{ScorerIterator, TwoPhaseIterator};
@@ -78,6 +80,23 @@ pub trait Scorer: Scorable {
             return two_phase.advance_approximation(target);
         }
         self.iterator().advance(target)
+    }
+
+    /// The loop of `DefaultBulkScorer.scoreTwoPhaseIterator` (`Weight.java:303-315`)
+    /// over this scorer, from its current document up to `max`, or `None` to
+    /// leave it to the bulk scorer.
+    ///
+    /// **This has no counterpart in Lucene**, whose JIT compiles the loop for
+    /// the concrete class of the scorer. An override makes the same calls in
+    /// the same order through the concrete types.
+    #[doc(hidden)]
+    fn score_two_phase(
+        &mut self,
+        _collector: &mut dyn LeafCollector,
+        _accept_docs: Option<&dyn Bits>,
+        _max: i32,
+    ) -> Option<CollectionResult<()>> {
+        None
     }
 
     /// Returns this scorer viewed as an [`IndriScorer`](crate::search::IndriScorer), or `None` when it is

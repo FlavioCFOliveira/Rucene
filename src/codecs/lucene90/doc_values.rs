@@ -3397,6 +3397,10 @@ impl ValueReads for NumericValueSource {
         } = self
         {
             reader.read_run(start, values)?;
+            if *gcd == 1 && *min == 0 {
+                // The values are stored as they are.
+                return Ok(());
+            }
             for value in values {
                 *value = gcd.wrapping_mul(*value).wrapping_add(*min);
             }

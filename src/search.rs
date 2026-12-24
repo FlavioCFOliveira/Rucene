@@ -130,7 +130,7 @@ pub mod patience_knn_vector_query;
 pub mod phrase_matcher;
 pub mod phrase_positions;
 pub mod phrase_query;
-pub mod phrase_queue;
+mod phrase_queue;
 pub mod phrase_scorer;
 pub mod phrase_weight;
 pub mod point_in_set_query;
@@ -446,7 +446,6 @@ pub use phrase_positions::PhrasePositions;
 pub use phrase_query::{
     term_positions_cost, Builder as PhraseQueryBuilder, PhraseQuery, PostingsAndFreq,
 };
-pub use phrase_queue::PhraseQueue;
 pub use phrase_scorer::PhraseScorer;
 pub use phrase_weight::{PhraseWeight, PhraseWeightImpl};
 pub use point_in_set_query::{PointFormatter, PointInSetQuery};

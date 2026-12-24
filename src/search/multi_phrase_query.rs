@@ -461,12 +461,16 @@ impl PhraseWeightImpl for MultiPhraseWeightImpl {
         let collection_stats = searcher
             .collection_statistics(field)?
             .ok_or_else(LuceneError::null_pointer)?;
-        Ok(Some(Arc::new(SimScorerSource::new(
-            Arc::clone(&self.similarity),
-            self.boost,
-            collection_stats,
-            all_term_stats,
-        ))))
+        // The scorer itself: a document is scored with one dynamic call.
+        Ok(Some(
+            SimScorerSource::new(
+                Arc::clone(&self.similarity),
+                self.boost,
+                collection_stats,
+                all_term_stats,
+            )
+            .into_shared(),
+        ))
     }
 
     fn get_phrase_matcher(

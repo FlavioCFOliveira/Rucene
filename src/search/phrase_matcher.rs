@@ -10,11 +10,12 @@ use crate::codecs::lucene104::postings_reader::BlockPostingsEnum;
 use crate::error::Result;
 use crate::index::{
     DocAndFloatFeatureBuffer, FreqAndNormBuffer, Impacts, ImpactsEnum, ImpactsRef, ImpactsSource,
-    PostingsEnum, SlowImpactsEnum,
+    NumericDocValues, PostingsEnum, SlowImpactsEnum,
 };
 use crate::search::conjunction_disi::{ConjunctionOp, ConjunctionPart, ConjunctionParts};
 use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
 use crate::search::impacts_disi::ImpactsDISI;
+use crate::search::sim_scorer_source::SharedSimScorer;
 use crate::search::two_phase_iterator::ScorerIterator;
 use crate::util::FixedBitSet;
 
@@ -411,6 +412,40 @@ impl PhrasePostings {
         match self.block_mut() {
             Some(e) => e.next_position_inlined(),
             None => self.next_position_of_other(),
+        }
+    }
+
+    /// [`next_position`](Self::next_position) where the positions of the
+    /// current document are normally pending: only that step is inlined, and
+    /// the rest of `nextPosition()` stays out of line.
+    #[inline(always)]
+    pub(crate) fn next_position_in_doc(&mut self) -> Result<i32> {
+        match self.block_mut() {
+            Some(e) => e.next_position_in_doc(),
+            None => self.next_position_of_other(),
+        }
+    }
+
+    /// Calls [`next_position`](Self::next_position) until it returns a position
+    /// at or above `target`, at least once and at most `max_calls` times.
+    /// Returns the last position and the number of calls.
+    #[inline(always)]
+    pub(crate) fn advance_position(&mut self, target: i32, max_calls: u32) -> Result<(i32, u32)> {
+        match self.block_mut() {
+            Some(e) => e.advance_position(target, max_calls),
+            None => self.advance_position_of_other(target, max_calls),
+        }
+    }
+
+    #[inline(never)]
+    fn advance_position_of_other(&mut self, target: i32, max_calls: u32) -> Result<(i32, u32)> {
+        let mut calls = 0;
+        loop {
+            let position = with_enum!(&mut self.inner, e => e.next_position())?;
+            calls += 1;
+            if position >= target || calls == max_calls {
+                return Ok((position, calls));
+            }
         }
     }
 
@@ -837,6 +872,29 @@ impl<I: DocIdSetIterator> ImpactsSource for IteratorWithImpacts<I> {
 /// `ExactPhraseMatcher.java:67-68`).
 pub type PhraseImpactsDISI = ImpactsDISI<PhraseConjunction>;
 
+/// The part of a [`PhraseScorer`](crate::search::PhraseScorer) that scores a
+/// frequency: Java's `simScorer`, `norms` and `minCompetitiveScore` fields.
+#[doc(hidden)]
+pub struct PhraseScoring {
+    pub(crate) sim_scorer: SharedSimScorer,
+    pub(crate) norms: Option<Box<dyn NumericDocValues>>,
+    pub(crate) min_competitive_score: f32,
+}
+
+impl PhraseScoring {
+    /// The score of `freq` on `doc`, whose norm is `1` when the field has none.
+    #[inline]
+    pub(crate) fn score(&mut self, freq: f32, doc: i32) -> Result<f32> {
+        let mut norm = 1;
+        if let Some(norms) = self.norms.as_mut() {
+            if norms.advance_exact(doc)? {
+                norm = norms.long_value()?;
+            }
+        }
+        Ok(self.sim_scorer.score(freq, norm))
+    }
+}
+
 /// The base of exact and sloppy phrase matching.
 ///
 /// Equivalent to the abstract class `org.apache.lucene.search.PhraseMatcher`.
@@ -901,6 +959,27 @@ pub trait PhraseMatcher {
     /// Propagates any I/O error raised while reading positions.
     fn next_match(&mut self) -> Result<bool>;
 
+    /// Whether [`into_any`](Self::into_any) answers.
+    #[doc(hidden)]
+    fn has_any(&self) -> bool {
+        false
+    }
+
+    /// This matcher as [`Any`](std::any::Any), so that
+    /// [`PhraseScorer`](crate::search::PhraseScorer) can hold it by its concrete
+    /// type.
+    #[doc(hidden)]
+    fn into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
+
+    /// `approximation_ref().doc_id()`; an override makes the same call through
+    /// the concrete type of its approximation.
+    #[doc(hidden)]
+    fn doc_id(&self) -> i32 {
+        self.approximation_ref().doc_id()
+    }
+
     /// `approximation().next_doc()`; an override makes the same call through
     /// the concrete type of its approximation.
     #[doc(hidden)]
@@ -915,12 +994,47 @@ pub trait PhraseMatcher {
         self.approximation().advance(target)
     }
 
+    /// The `matches()` of `PhraseScorer`'s two-phase view
+    /// (`PhraseScorer.java:64-81`), with the scoring it reads once a minimum
+    /// competitive score is set.
+    ///
+    /// As a method of the trait it is compiled once per matcher, with direct
+    /// calls; none should override it with another result.
+    #[doc(hidden)]
+    fn matches(&mut self, competitive: Option<&mut PhraseScoring>) -> Result<bool> {
+        if let Some(scoring) = competitive {
+            let max_freq = self.max_freq()?;
+            if scoring.score(max_freq, self.doc_id())? < scoring.min_competitive_score {
+                // The maximum score we could get is less than the minimum
+                // competitive score.
+                return Ok(false);
+            }
+        }
+        self.reset_and_match()
+    }
+
     /// `resetPositions(); return nextMatch();`, the end of the `matches()` of
     /// `PhraseScorer`'s two-phase view (`PhraseScorer.java:79-81`), in one call.
     #[doc(hidden)]
+    #[inline(always)]
     fn reset_and_match(&mut self) -> Result<bool> {
         self.reset_positions()?;
         self.next_match()
+    }
+
+    /// The sum of the weights of the current match and of every later match on
+    /// the current document: the loop of `PhraseScorer.score()`
+    /// (`PhraseScorer.java:87-92`).
+    ///
+    /// As a method of the trait it is compiled once per matcher, with direct
+    /// calls; none should override it with another result.
+    #[doc(hidden)]
+    fn sum_sloppy_weights(&mut self) -> Result<f32> {
+        let mut freq = self.sloppy_weight();
+        while self.next_match()? {
+            freq += self.sloppy_weight();
+        }
+        Ok(freq)
     }
 
     /// Sets the bit `doc - offset` of every document of the approximation, from
@@ -934,7 +1048,7 @@ pub trait PhraseMatcher {
     #[doc(hidden)]
     #[allow(clippy::wrong_self_convention)]
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
-        let mut doc = self.approximation_ref().doc_id();
+        let mut doc = self.doc_id();
         while doc < up_to {
             if self.reset_and_match()? {
                 bit_set.set((doc - offset) as usize);

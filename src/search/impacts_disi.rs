@@ -185,6 +185,9 @@ impl<I: DocIdSetIterator + ImpactsSource> DocIdSetIterator for ImpactsDISI<I> {
         self.inner.advance(target)
     }
 
+    // PERF: one comparison before the wrapped iterator, compiled into the loops
+    // that call it through the concrete type.
+    #[inline(always)]
     fn next_doc(&mut self) -> Result<i32> {
         if self.inner.doc_id() < self.up_to {
             return self.inner.next_doc();
