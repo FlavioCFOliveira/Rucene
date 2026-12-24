@@ -2705,12 +2705,20 @@ impl StoredFieldsReader for Lucene90CompressingStoredFieldsReader {
     fn document(&self, doc_id: i32, visitor: &mut dyn StoredFieldVisitor) -> Result<()> {
         let doc = self.serialized_document(doc_id)?;
 
+        // Java hands `fieldsStream` to the exceptions, which render it. PERF:
+        // rendered here, and its lock taken, only when an error is raised.
+        let source = || {
+            self.fields_stream
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .to_java_string()
+                .into_owned()
+        };
+
         let mut input = ByteArrayDataInput::new(doc.slice());
         for field_idx in 0..doc.num_stored_fields {
             let info_and_bits = input.read_v_long()? as u64;
             let field_number = (info_and_bits >> (TYPE_BITS as u32)) as i32;
-            let bits = (info_and_bits & TYPE_MASK as u64) as i32;
-            debug_assert!(bits <= TYPE_NUMERIC_DOUBLE, "bits={bits:x}");
 
             // The shared handle onto the field's one `FieldInfo` object, which
             // Java hands every callback as a reference the visitor may keep.
@@ -2718,20 +2726,24 @@ impl StoredFieldsReader for Lucene90CompressingStoredFieldsReader {
                 .field_infos
                 .field_info_checked_shared(field_number)?
                 .ok_or_else(|| {
-                    LuceneError::from(LuceneErrorKind::corrupt_index_message(format!(
-                        "field number {field_number} not found"
-                    )))
+                    LuceneError::corrupt_index(
+                        format!("Unknown field number: {field_number}, docID={doc_id}"),
+                        source(),
+                    )
                 })?;
+
+            let bits = (info_and_bits & TYPE_MASK as u64) as i32;
+            debug_assert!(bits <= TYPE_NUMERIC_DOUBLE, "bits={bits:x}");
 
             match visitor.needs_field(field_info)? {
                 StoredFieldVisitorStatus::Yes => {
-                    Self::read_field(&mut input, visitor, field_info, bits)?;
+                    Self::read_field(&mut input, visitor, field_info, bits, &source)?;
                 }
                 StoredFieldVisitorStatus::No => {
                     if field_idx == doc.num_stored_fields - 1 {
                         return Ok(());
                     }
-                    Self::skip_field(&mut input, bits)?;
+                    Self::skip_field(&mut input, bits, &source)?;
                 }
                 StoredFieldVisitorStatus::Stop => return Ok(()),
             }
@@ -3063,11 +3075,25 @@ impl Lucene90CompressingStoredFieldsReader {
         }
     }
 
+    /// Hands the stored value at `input`, of the type `bits` flags, to
+    /// `visitor`.
+    ///
+    /// Equivalent to
+    /// `Lucene90CompressingStoredFieldsReader.readField(DataInput, StoredFieldVisitor, FieldInfo, int, DataInput)`,
+    /// package-private in Java for its test. Java's last argument is the input
+    /// the exception names; here `source` renders it, and runs only when the
+    /// error is raised.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::CorruptIndex`] for an unknown type flag, and
+    /// propagates the errors of the input and of the visitor.
     fn read_field(
         input: &mut dyn DataInput,
         visitor: &mut dyn StoredFieldVisitor,
         info: &Arc<FieldInfo>,
         bits: i32,
+        source: &dyn Fn() -> String,
     ) -> Result<()> {
         match bits & TYPE_MASK {
             TYPE_BYTE_ARR => {
@@ -3089,15 +3115,26 @@ impl Lucene90CompressingStoredFieldsReader {
             TYPE_NUMERIC_FLOAT => visitor.float_field(info, Self::read_z_float(input)?),
             TYPE_NUMERIC_LONG => visitor.long_field(info, Self::read_t_long(input)?),
             TYPE_NUMERIC_DOUBLE => visitor.double_field(info, Self::read_z_double(input)?),
-            // `throw new AssertionError("Unknown type flag: " +
-            // Integer.toHexString(bits))` (`Lucene90CompressingStoredFieldsReader.java:285, 309`).
-            _ => Err(LuceneError::from(LuceneErrorKind::AssertionError(format!(
-                "Unknown type flag: {bits:x}"
-            )))),
+            // `throw new CorruptIndexException("Unknown type flag: " +
+            // Integer.toHexString(bits), source)`.
+            _ => Err(LuceneError::corrupt_index(
+                format!("Unknown type flag: {bits:x}"),
+                source(),
+            )),
         }
     }
 
-    fn skip_field(input: &mut dyn DataInput, bits: i32) -> Result<()> {
+    /// Skips the stored value at `input`, of the type `bits` flags.
+    ///
+    /// Equivalent to
+    /// `Lucene90CompressingStoredFieldsReader.skipField(DataInput, int, DataInput)`;
+    /// see [`read_field`](Self::read_field) for `source`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::CorruptIndex`] for an unknown type flag, and
+    /// propagates the errors of the input.
+    fn skip_field(input: &mut dyn DataInput, bits: i32, source: &dyn Fn() -> String) -> Result<()> {
         match bits & TYPE_MASK {
             TYPE_BYTE_ARR | TYPE_STRING => {
                 let length = input.read_v_int()? as i64;
@@ -3119,11 +3156,12 @@ impl Lucene90CompressingStoredFieldsReader {
                 Self::read_z_double(input)?;
                 Ok(())
             }
-            // `throw new AssertionError("Unknown type flag: " +
-            // Integer.toHexString(bits))` (`Lucene90CompressingStoredFieldsReader.java:285, 309`).
-            _ => Err(LuceneError::from(LuceneErrorKind::AssertionError(format!(
-                "Unknown type flag: {bits:x}"
-            )))),
+            // `throw new CorruptIndexException("Unknown type flag: " +
+            // Integer.toHexString(bits), source)`.
+            _ => Err(LuceneError::corrupt_index(
+                format!("Unknown type flag: {bits:x}"),
+                source(),
+            )),
         }
     }
 

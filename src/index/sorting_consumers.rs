@@ -30,18 +30,21 @@ use crate::index::stored_fields_consumer::StoredFieldsConsumer;
 use crate::index::term_vectors_consumer::TermVectorsConsumer;
 use crate::index::{FieldInfo, FieldInfos, Fields};
 use crate::search::{DocIdSetIterator, NO_MORE_DOCS};
-use crate::store::{Directory, IOContext, IndexInput, IndexOutput, Lock, DEFAULT_IO_CONTEXT};
-use crate::util::BytesRef;
+use crate::store::{
+    Directory, IOContext, IndexInput, IndexOutput, Lock, DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
+};
+use crate::util::{BytesRef, IOUtils};
 
 /// A directory that turns every output it is asked to create into a temporary
 /// output of the wrapped directory, and remembers the temporary name each
 /// requested name was given.
 ///
 /// Equivalent to `org.apache.lucene.index.TrackingTmpOutputDirectoryWrapper`
-/// (`TrackingTmpOutputDirectoryWrapper.java:29-53`), a `FilterDirectory`:
-/// `createOutput(name)` is `createTempOutput(name, "", context)`, and
+/// (`TrackingTmpOutputDirectoryWrapper.java`), a `FilterDirectory`:
+/// `createOutput(name)` is `createTempOutput(name, "", context)`,
 /// `openInput(name)` opens the temporary file `name` was mapped to, or `name`
-/// itself when it was not. Every other call is passed through. Java wraps the
+/// itself when it was not, and a failed `copyFrom` removes the temporary file
+/// and its mapping. Every other call is passed through. Java wraps the
 /// `Directory` the consumer holds; this port's consumers share theirs through
 /// an `Arc`, so the wrapper delegates to it directly rather than through
 /// [`FilterDirectory`](crate::store::FilterDirectory), which owns a `Box`.
@@ -158,6 +161,42 @@ impl Directory for TrackingTmpOutputDirectoryWrapper {
             .cloned();
         self.inner
             .open_input(temporary.as_deref().unwrap_or(name), context)
+    }
+
+    /// Equivalent to `TrackingTmpOutputDirectoryWrapper.copyFrom(Directory,
+    /// String, String, IOContext)`: the inherited failure clean-up would
+    /// delete `dest`, but [`create_output`](Self::create_output) redirects
+    /// `dest` to a temporary file. On any failure, closing the two streams
+    /// included, the mapping is removed and the temporary file deleted
+    /// instead, ignoring further failures; the first error is returned.
+    fn copy_from(
+        &self,
+        from: &dyn Directory,
+        src: &str,
+        dest: &str,
+        context: &dyn IOContext,
+    ) -> Result<()> {
+        let result: Result<()> = (|| {
+            let mut is = from.open_input(src, &*READONCE_IO_CONTEXT)?;
+            let copied = (|| -> Result<()> {
+                let mut os = self.create_output(dest, context)?;
+                let len = is.length();
+                let copied = os.copy_bytes(is.as_mut(), len);
+                copied.and(os.close())
+            })();
+            copied.and(is.close())
+        })();
+        if result.is_err() {
+            let temporary = self
+                .file_names
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(dest);
+            if let Some(temporary) = temporary {
+                IOUtils::delete_files_ignoring_exceptions_in(self.inner.as_ref(), [temporary]);
+            }
+        }
+        result
     }
 
     fn obtain_lock(&self, name: &str) -> Result<Box<dyn Lock>> {

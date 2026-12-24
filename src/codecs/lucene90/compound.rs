@@ -6,7 +6,7 @@
 #![deny(unsafe_code)]
 
 use crate::util::{IOUtils, PriorityQueue, PriorityQueueComparator};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::codecs::codec_util;
@@ -17,7 +17,7 @@ use crate::error::{LuceneError, LuceneErrorKind, Result};
 use crate::index::index_file_names::{
     segment_file_name, strip_segment_name, COMPOUND_FILE_ENTRIES_EXTENSION, COMPOUND_FILE_EXTENSION,
 };
-use crate::store::{Directory, IOContext, IndexInput, IndexOutput, Lock};
+use crate::store::{Directory, IOContext, IndexInput, IndexOutput, Lock, DEFAULT_IO_CONTEXT};
 
 const DATA_CODEC: &str = "Lucene90CompoundData";
 /// Codec name of the entries (`.cfe`) file.
@@ -208,18 +208,55 @@ fn write_compound_file(
 /// Read-only directory view over a Lucene 9.0 compound file.
 ///
 /// Equivalent to `org.apache.lucene.codecs.lucene90.Lucene90CompoundReader`:
-/// the `.cfs` is opened once as `handle` and every sub-file is a slice of it.
+/// the `.cfs` is opened as `handle` and every sub-file is a slice of it. It is
+/// opened again, and that copy kept until the reader closes, when a sub-file
+/// already opened with one access pattern is opened with one that conflicts
+/// with it.
 pub struct Lucene90CompoundReader {
     /// The directory the compound file was opened from, as Java's `final
-    /// Directory directory` (`Lucene90CompoundReader.java:50`): read only by
-    /// `toString()`.
+    /// Directory directory`: opens the further copies of the data file, and
+    /// is rendered by `toString()`.
     directory: Arc<dyn Directory>,
     segment_name: String,
+    data_file_name: String,
     entries: CompoundEntries,
-    ///
-    /// Behind a mutex because `close()` closes it through the shared
-    /// reader, as Java's `IOUtils.close(handle)` does.
-    handle: Mutex<Box<dyn IndexInput>>,
+    /// The input the constructor opened, which is also the first copy.
+    handle: SharedData,
+    /// Java's `copies` and `closed`, which it guards by the reader's monitor.
+    copies: Mutex<Copies>,
+}
+
+/// An open input over the data file.
+///
+/// Shared because Java's `handle` is also the data of the first `Copy`; behind
+/// a mutex because `close()` closes it through the shared reader. Where both
+/// locks are needed, `Lucene90CompoundReader::copies` is taken first.
+type SharedData = Arc<Mutex<Box<dyn IndexInput>>>;
+
+/// Locks an input over the data file.
+fn lock_data(data: &SharedData) -> MutexGuard<'_, Box<dyn IndexInput>> {
+    data.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A copy of the data file and the context each inner file was first opened
+/// with on it.
+///
+/// Equivalent to the record `Lucene90CompoundReader.Copy`.
+struct Copy {
+    data: SharedData,
+    contexts: HashMap<String, Box<dyn IOContext>>,
+}
+
+/// The state Java guards by the reader's monitor.
+struct Copies {
+    /// The copies of the data file, starting with `handle`; empty once closed.
+    copies: Vec<Copy>,
+    closed: bool,
+}
+
+/// An owned copy of `context`, which the caller only lends.
+fn owned_context(context: &dyn IOContext) -> Box<dyn IOContext> {
+    context.with_hints(context.hints())
 }
 
 impl std::fmt::Debug for Lucene90CompoundReader {
@@ -234,7 +271,7 @@ impl std::fmt::Debug for Lucene90CompoundReader {
 impl Lucene90CompoundReader {
     /// The `.cfs` handle every sub-file is sliced from.
     fn handle(&self) -> MutexGuard<'_, Box<dyn IndexInput>> {
-        self.handle.lock().unwrap_or_else(PoisonError::into_inner)
+        lock_data(&self.handle)
     }
 
     /// Opens the compound reader for the given segment.
@@ -248,11 +285,10 @@ impl Lucene90CompoundReader {
     /// file's header or footer structure is invalid, or when the data file's
     /// length is not the one the entries imply; propagates any I/O error.
     pub fn new(directory: &Arc<dyn Directory>, segment_info: &SegmentInfo) -> Result<Self> {
-        // PERF: the directory is kept and rendered by `toString()` only, as
-        // Java does; its rendering used to be formatted at every open.
+        // PERF: the directory is rendered by `toString()` only, as Java does.
         let dir: &dyn Directory = directory.as_ref();
         let segment_name = segment_info.name.clone();
-        let data_file = segment_file_name(&segment_name, "", COMPOUND_FILE_EXTENSION);
+        let data_file_name = segment_file_name(&segment_name, "", COMPOUND_FILE_EXTENSION);
         let entries_file = segment_file_name(&segment_name, "", COMPOUND_FILE_ENTRIES_EXTENSION);
 
         let (version, entries) = read_entries(&segment_info.id(), dir, &entries_file)?;
@@ -266,7 +302,7 @@ impl Lucene90CompoundReader {
             .unwrap_or_else(|| codec_util::index_header_length(DATA_CODEC, "") as i64)
             + codec_util::footer_length() as i64;
 
-        let mut handle = dir.open_input(&data_file, &*crate::store::DEFAULT_IO_CONTEXT)?;
+        let mut handle = dir.open_input(&data_file_name, &*DEFAULT_IO_CONTEXT)?;
         let checked = (|| -> Result<()> {
             codec_util::check_index_header(
                 handle.as_mut(),
@@ -304,11 +340,20 @@ impl Lucene90CompoundReader {
             return Err(e);
         }
 
+        let handle: SharedData = Arc::new(Mutex::new(handle));
         Ok(Self {
             directory: Arc::clone(directory),
             segment_name,
+            data_file_name,
             entries,
-            handle: Mutex::new(handle),
+            copies: Mutex::new(Copies {
+                copies: vec![Copy {
+                    data: Arc::clone(&handle),
+                    contexts: HashMap::new(),
+                }],
+                closed: false,
+            }),
+            handle,
         })
     }
 }
@@ -489,8 +534,16 @@ impl Directory for Lucene90CompoundReader {
         Err(LuceneError::unsupported_operation(String::new()))
     }
 
-    /// Equivalent to `Lucene90CompoundReader.openInput(String, IOContext)`
-    /// (`Lucene90CompoundReader.java:152-171`): a slice of the handle.
+    /// A slice of the first copy of the data file that suits `context`,
+    /// opening a further copy when none does.
+    ///
+    /// Equivalent to `Lucene90CompoundReader.openInput(String, IOContext)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a "not found" I/O error for a file the compound file does not
+    /// hold, [`LuceneErrorKind::AlreadyClosed`] once the reader is closed, and
+    /// propagates any error opening or slicing the data file.
     fn open_input(&self, name: &str, context: &dyn IOContext) -> Result<Box<dyn IndexInput>> {
         let id = strip_segment_name(name);
         let Some(entry) = self.entries.get(id) else {
@@ -503,17 +556,83 @@ impl Directory for Lucene90CompoundReader {
                 ),
             ))));
         };
-        self.handle()
-            .slice_with_context(name, entry.offset, entry.length, context)
+        let mut guard = self.copies.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.closed {
+            return Err(LuceneError::already_closed("this Directory is closed"));
+        }
+        for copy in &mut guard.copies {
+            // an inner file keeps the advice it was first opened with on a copy
+            let first = copy.contexts.get(id);
+            let slice_context = first.map_or(context, |first| first.as_ref());
+            let slice = lock_data(&copy.data).slice_with_context(
+                name,
+                entry.offset,
+                entry.length,
+                slice_context,
+            );
+            if first.is_none() {
+                // `putIfAbsent` comes before the slice: the entry stays when
+                // slicing fails.
+                copy.contexts.insert(id.to_string(), owned_context(context));
+                return slice;
+            }
+            let slice = slice?;
+            if slice.is_efficient_for(context) {
+                return Ok(slice);
+            }
+        }
+        // without advice, like `handle`, so inner files advise their own pages
+        let data = match self
+            .directory
+            .open_input(&self.data_file_name, &*DEFAULT_IO_CONTEXT)
+        {
+            Ok(data) => data,
+            Err(e) if crate::store::is_missing_file(&e) => {
+                // an open reader outlives its files, so read through the copy
+                // it already holds
+                let first = guard
+                    .copies
+                    .first()
+                    .and_then(|copy| copy.contexts.get(id))
+                    .expect("INVARIANT: the loop above registered the file on the first copy");
+                return self.handle().slice_with_context(
+                    name,
+                    entry.offset,
+                    entry.length,
+                    first.as_ref(),
+                );
+            }
+            Err(e) => return Err(e),
+        };
+        // The copy is registered before it is sliced, so `close` closes it even
+        // when slicing fails.
+        let data: SharedData = Arc::new(Mutex::new(data));
+        guard.copies.push(Copy {
+            data: Arc::clone(&data),
+            contexts: HashMap::from([(id.to_string(), owned_context(context))]),
+        });
+        let slice = lock_data(&data).slice_with_context(name, entry.offset, entry.length, context);
+        slice
     }
 
     fn obtain_lock(&self, _name: &str) -> Result<Box<dyn Lock>> {
         Err(LuceneError::unsupported_operation(String::new()))
     }
 
-    /// Equivalent to `Lucene90CompoundReader.close()`: `IOUtils.close(handle)`.
+    /// Marks the reader closed, then closes every copy of the data file.
+    ///
+    /// Equivalent to `Lucene90CompoundReader.close()`.
     fn close(&self) -> Result<()> {
-        IOUtils::close([Some(|| self.handle().close())])
+        let to_close = {
+            let mut guard = self.copies.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.closed = true;
+            std::mem::take(&mut guard.copies)
+        };
+        IOUtils::close(
+            to_close
+                .iter()
+                .map(|copy| Some(move || lock_data(&copy.data).close())),
+        )
     }
 
     fn get_pending_deletions(&self) -> Result<HashSet<String>> {

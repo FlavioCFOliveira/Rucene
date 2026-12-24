@@ -488,6 +488,17 @@ impl IndexInput for MockIndexInputWrapper {
         self.r#in.update_io_context(context)
     }
 
+    /// `isEfficientFor(context)`: checks that the input is open and
+    /// accessible, then asks the delegate. Java throws unchecked exceptions
+    /// from the two checks; this method returns no `Result`, so it panics, as
+    /// [`length`](IndexInput::length) and [`is_loaded`](IndexInput::is_loaded)
+    /// do.
+    fn is_efficient_for(&self, context: &dyn IOContext) -> bool {
+        self.ensure_open_unchecked();
+        self.ensure_accessible_unchecked();
+        self.r#in.is_efficient_for(context)
+    }
+
     fn is_loaded(&self) -> Option<bool> {
         self.ensure_open_unchecked();
         self.ensure_accessible_unchecked();

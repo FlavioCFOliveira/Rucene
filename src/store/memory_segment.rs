@@ -179,12 +179,24 @@ impl Arena for SharedArena {
 /// Equivalent to `RefCountedSharedArena.DEFAULT_MAX_PERMITS`.
 pub const DEFAULT_MAX_PERMITS: i32 = 64;
 
+/// The largest configurable number of permits, since the remaining permits are
+/// tracked in the high 16 bits of the (signed) state.
+///
+/// Equivalent to `RefCountedSharedArena.MAX_PERMITS`.
+pub const MAX_PERMITS: i32 = 0x7FFF;
+
 /// State value meaning the arena is closed.
 const CLOSED: i32 = 0;
 /// Minimum value beyond which permits are exhausted.
 const REMAINING_UNIT: i32 = 1 << 16;
 /// Acquire decrement: effectively decrements permits and increments ref count.
 const ACQUIRE_DECREMENT: i32 = REMAINING_UNIT - 1;
+
+/// The callback a [`RefCountedSharedArena`] runs, with itself as the argument,
+/// when its last reference is released.
+///
+/// Equivalent to the `Consumer<RefCountedSharedArena>` of its constructors.
+pub type OnClose = Box<dyn Fn(&RefCountedSharedArena) + Send + Sync>;
 
 /// A reference counted shared [`Arena`].
 ///
@@ -204,11 +216,16 @@ const ACQUIRE_DECREMENT: i32 = REMAINING_UNIT - 1;
 /// lifetime of one instance is capped at `max_permits`. Once they are exhausted
 /// [`acquire`](Self::acquire) returns `false` forever, which is what makes a
 /// long-lived group eventually roll over to a fresh arena.
+///
+/// Java pins `equals` and `hashCode` to object identity, because
+/// `arenas.remove(key, arena)` relies on it. This type has no equality at all:
+/// the callback receives the arena itself, and compares it with
+/// [`std::ptr::eq`].
 pub struct RefCountedSharedArena {
     segment_name: String,
     /// `on_close` may run more than once if closing the inner arena fails, as
     /// in Java.
-    on_close: Box<dyn Fn() + Send + Sync>,
+    on_close: OnClose,
     arena: SharedArena,
     /// High 16 bits hold the total remaining acquires and decrease
     /// monotonically; the low 16 bits hold the current reference count.
@@ -218,15 +235,15 @@ pub struct RefCountedSharedArena {
 impl RefCountedSharedArena {
     /// Creates an arena for `segment_name` with [`DEFAULT_MAX_PERMITS`].
     ///
-    /// Equivalent to `RefCountedSharedArena(String, Runnable)`.
-    pub fn new(segment_name: impl Into<String>, on_close: Box<dyn Fn() + Send + Sync>) -> Self {
+    /// Equivalent to `RefCountedSharedArena(String, Consumer)`.
+    pub fn new(segment_name: impl Into<String>, on_close: OnClose) -> Self {
         Self::with_max_permits(segment_name, on_close, DEFAULT_MAX_PERMITS)
             .expect("INVARIANT: DEFAULT_MAX_PERMITS passes validMaxPermits")
     }
 
     /// Creates an arena for `segment_name` with an explicit permit budget.
     ///
-    /// Equivalent to `RefCountedSharedArena(String, Runnable, int)`.
+    /// Equivalent to `RefCountedSharedArena(String, Consumer, int)`.
     ///
     /// # Errors
     ///
@@ -234,7 +251,7 @@ impl RefCountedSharedArena {
     /// accepted by [`valid_max_permits`](Self::valid_max_permits).
     pub fn with_max_permits(
         segment_name: impl Into<String>,
-        on_close: Box<dyn Fn() + Send + Sync>,
+        on_close: OnClose,
         max_permits: i32,
     ) -> Result<Self> {
         if !Self::valid_max_permits(max_permits) {
@@ -254,7 +271,7 @@ impl RefCountedSharedArena {
     ///
     /// Equivalent to `RefCountedSharedArena.validMaxPermits(int)`.
     pub fn valid_max_permits(value: i32) -> bool {
-        value > 0 && value <= 0x7FFF
+        value > 0 && value <= MAX_PERMITS
     }
 
     /// Returns the group name this arena was created for. For debugging.
@@ -306,7 +323,7 @@ impl RefCountedSharedArena {
                 .is_ok()
             {
                 if new_value == CLOSED {
-                    (self.on_close)();
+                    (self.on_close)(self);
                     self.arena.close();
                 }
                 return;

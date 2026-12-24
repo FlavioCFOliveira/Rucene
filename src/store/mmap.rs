@@ -156,15 +156,14 @@ pub struct MMapDirectory {
     /// Equivalent to `MMapDirectory.attachment`, the provider's per-directory
     /// arena map.
     attachment: SharedArenas,
-    /// The current read-advice policy. Each input's `toReadAdvice` reads it
-    /// when it is called, as Java's lambda reads the `readAdvice` field
-    /// (`MMapDirectory.java:317-318`), so a later
-    /// [`set_read_advice`](Self::set_read_advice) reaches inputs already open.
-    read_advice: Arc<std::sync::RwLock<ReadAdvicePolicy>>,
+    /// The current read-advice policy. Each input keeps the policy it was
+    /// opened with (`MMapDirectory.java`, `openInput`: `readAdviceFunction`),
+    /// so a later [`set_read_advice`](Self::set_read_advice) does not reach
+    /// inputs already open.
+    read_advice: Arc<ReadAdvicePolicy>,
     /// The preload policy. Java's `setPreload` assigns a field of a directory
     /// that may already be shared, so the policy sits behind a lock and the
-    /// setter takes `&self`, as [`set_read_advice`](Self::set_read_advice)
-    /// does.
+    /// setter takes `&self`.
     preload: std::sync::RwLock<PreloadPredicate>,
     grouping_function: GroupingFunction,
 }
@@ -232,7 +231,7 @@ impl MMapDirectory {
             inner,
             chunk_size_power,
             attachment: Self::lookup_provider().attachment(),
-            read_advice: Arc::new(std::sync::RwLock::new(Box::new(|_filename, _context| None))),
+            read_advice: Arc::new(Box::new(|_filename, _context| None)),
             preload: std::sync::RwLock::new(Self::no_files()),
             grouping_function: Self::group_by_segment(),
         })
@@ -259,6 +258,22 @@ impl MMapDirectory {
             .lock()
             .map(|arenas| arenas.len())
             .unwrap_or(0)
+    }
+
+    /// Returns the shared arena the directory currently keeps for `group`, if
+    /// it has one; two arenas are the same when [`Arc::ptr_eq`] says so.
+    ///
+    /// Equivalent to `((ConcurrentHashMap<?, ?>) attachment).get(group)`,
+    /// which `TestMMapDirectory.testArenasOldArenaCloseKeepsNewerArena` reads
+    /// through the package-private `MMapDirectory.attachment` field and
+    /// compares by identity.
+    #[doc(hidden)]
+    pub fn shared_arena(&self, group: &str) -> Option<Arc<super::RefCountedSharedArena>> {
+        self.attachment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(group)
+            .cloned()
     }
 
     /// Returns the current mmap chunk size, the configured maximum rounded
@@ -366,14 +381,12 @@ impl MMapDirectory {
 
     /// Configures the [`ReadAdvice`] certain files are opened with. The default
     /// policy returns `None` for every file, so every file takes
-    /// `Constants::default_read_advice()`.
+    /// `Constants::default_read_advice()`. Inputs already open keep the policy
+    /// they were opened with.
     ///
     /// Equivalent to `org.apache.lucene.store.MMapDirectory#setReadAdvice`.
     pub fn set_read_advice(&mut self, to_read_advice: ReadAdvicePolicy) {
-        *self
-            .read_advice
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = to_read_advice;
+        self.read_advice = Arc::new(to_read_advice);
     }
 
     /// Configures the grouping of files that belong to the same logical group,
@@ -471,15 +484,14 @@ impl Directory for MMapDirectory {
         self.inner.ensure_open()?;
         self.inner.ensure_can_read(name)?;
         let path = self.inner.get_directory()?.resolve_str(name);
-        let read_advice = Arc::clone(&self.read_advice);
+        // the function this input is opened with, even if `set_read_advice` is
+        // called later
+        let read_advice_function = Arc::clone(&self.read_advice);
         let file_name = name.to_string();
-        // `c -> readAdvice.apply(name, c).orElse(Constants.DEFAULT_READADVICE)`
+        // `c -> readAdviceFunction.apply(name, c).orElse(Constants.DEFAULT_READADVICE)`
         let to_read_advice: super::memory_segment_index_input::ToReadAdvice =
             Arc::new(move |context: &dyn IOContext| {
-                let policy = read_advice
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (*policy)(&file_name, context)
+                (*read_advice_function)(&file_name, context)
                     .unwrap_or_else(crate::util::Constants::default_read_advice)
             });
         let input = Self::lookup_provider().open_input(
@@ -817,33 +829,6 @@ mod tests {
                 .max_chunk_size(),
             1usize << 62
         );
-    }
-
-    /// `toReadAdvice` reads the directory's policy when it is called, as
-    /// Java's lambda reads the `readAdvice` field (`MMapDirectory.java:317-318`):
-    /// a policy set after an input was opened is the one its
-    /// `updateIOContext` consults.
-    #[test]
-    fn update_io_context_reads_the_policy_set_after_opening() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let temp = TempDir::new().unwrap();
-        let mut dir = MMapDirectory::open(&temp).unwrap();
-        let context = &*DEFAULT_IO_CONTEXT;
-        {
-            let mut out = dir.create_output("data.bin", context).unwrap();
-            out.write_long(7).unwrap();
-            out.close().unwrap();
-        }
-        let input = dir.open_input("data.bin", context).unwrap();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&calls);
-        dir.set_read_advice(Box::new(move |_name, _context| {
-            counted.fetch_add(1, Ordering::SeqCst);
-            None
-        }));
-        input.update_io_context(context).unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     /// The default maximum chunk size is the provider's

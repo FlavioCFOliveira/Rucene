@@ -964,6 +964,18 @@ pub trait IndexInput: DataInput + Send + Sync {
         Ok(())
     }
 
+    /// Returns `false` if a caller reading with `context` should open the file
+    /// again rather than read through this input. This is a hint based on the
+    /// advice applied when this input was opened or sliced.
+    ///
+    /// The default implementation returns `true`, so callers never open the
+    /// file again.
+    ///
+    /// Equivalent to `org.apache.lucene.store.IndexInput#isEfficientFor`.
+    fn is_efficient_for(&self, _context: &dyn IOContext) -> bool {
+        true
+    }
+
     /// Returns a hint whether the entire input is resident in physical memory.
     ///
     /// `Some(true)` suggests it is likely resident. `Some(false)` and `None`
@@ -5855,28 +5867,7 @@ pub trait Directory: Send + Sync {
         dest: &str,
         context: &dyn IOContext,
     ) -> Result<()> {
-        let mut success = false;
-        let result: Result<()> = (|| {
-            let mut is = from.open_input(src, &*READONCE_IO_CONTEXT)?;
-            let mut os = match self.create_output(dest, context) {
-                Ok(os) => os,
-                Err(e) => {
-                    let _suppressed = is.close();
-                    return Err(e);
-                }
-            };
-            let len = is.length();
-            let copied = os.copy_bytes(&mut *is, len);
-            success = copied.is_ok();
-            let os_closed = os.close();
-            let is_closed = is.close();
-            copied.and(os_closed).and(is_closed)
-        })();
-        if !success {
-            // IOUtils.deleteFilesIgnoringExceptions(this, dest)
-            crate::util::IOUtils::delete_files_ignoring_exceptions_in(self, [dest]);
-        }
-        result
+        copy_from_through_create_output(self, from, src, dest, context)
     }
 
     /// Returns the set of files currently pending deletion.
@@ -6140,6 +6131,57 @@ impl std::fmt::Debug for BaseDirectory {
     }
 }
 
+/// The body of `Directory.copyFrom` (`Directory.java:177-189`): copies `src` of
+/// `from` into the file `dest` that `dir` creates through its own
+/// [`Directory::create_output`].
+///
+/// Rust has no `super.copyFrom(...)`, so [`Directory::copy_from`] and the
+/// override of [`FilterDirectory`] both call it.
+fn copy_from_through_create_output<D: Directory + ?Sized>(
+    dir: &D,
+    from: &dyn Directory,
+    src: &str,
+    dest: &str,
+    context: &dyn IOContext,
+) -> Result<()> {
+    let mut success = false;
+    let result: Result<()> = (|| {
+        let mut is = from.open_input(src, &*READONCE_IO_CONTEXT)?;
+        let mut os = match dir.create_output(dest, context) {
+            Ok(os) => os,
+            Err(e) => {
+                let _suppressed = is.close();
+                return Err(e);
+            }
+        };
+        let len = is.length();
+        let copied = os.copy_bytes(&mut *is, len);
+        success = copied.is_ok();
+        let os_closed = os.close();
+        let is_closed = is.close();
+        copied.and(os_closed).and(is_closed)
+    })();
+    if !success {
+        // IOUtils.deleteFilesIgnoringExceptions(this, dest)
+        crate::util::IOUtils::delete_files_ignoring_exceptions_in(dir, [dest]);
+    }
+    result
+}
+
+/// Returns whether Java would throw `error` as a `FileNotFoundException` or a
+/// `NoSuchFileException` (or a subclass): what a `catch (FileNotFoundException
+/// | NoSuchFileException e)` clause catches.
+///
+/// Those are an [`LuceneErrorKind::Io`] of kind [`io::ErrorKind::NotFound`],
+/// [`LuceneErrorKind::NotFound`] and its subclass `IndexNotFoundException`.
+pub(crate) fn is_missing_file(error: &LuceneError) -> bool {
+    match &error.kind {
+        LuceneErrorKind::Io(error) => error.kind() == io::ErrorKind::NotFound,
+        LuceneErrorKind::NotFound(_) | LuceneErrorKind::IndexNotFound(_) => true,
+        _ => false,
+    }
+}
+
 /// A [`Directory`] implementation that delegates every call to a wrapped
 /// directory.
 ///
@@ -6237,6 +6279,24 @@ impl Directory for FilterDirectory {
 
     fn close(&self) -> Result<()> {
         self.inner.close()
+    }
+
+    /// Not delegated to the wrapped directory: the default algorithm goes
+    /// through [`create_output`](Self::create_output), so per-file bookkeeping
+    /// there covers copied files too. A subclass that does not override
+    /// `create_output` and wants an optimised copy may delegate to its
+    /// `in.copy_from(from, src, dest, context)`.
+    ///
+    /// Equivalent to `FilterDirectory.copyFrom(Directory, String, String,
+    /// IOContext)`, whose body is `super.copyFrom(from, src, dest, context)`.
+    fn copy_from(
+        &self,
+        from: &dyn Directory,
+        src: &str,
+        dest: &str,
+        context: &dyn IOContext,
+    ) -> Result<()> {
+        copy_from_through_create_output(self, from, src, dest, context)
     }
 
     fn get_pending_deletions(&self) -> Result<HashSet<String>> {
