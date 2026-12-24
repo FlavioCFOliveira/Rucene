@@ -3207,6 +3207,49 @@ impl DocsCursor {
         }
     }
 
+    /// `docIDRunEnd()` of Lucene's dense and sparse iterators
+    /// (`Lucene90DocValuesProducer.java:807,861`); an empty field has
+    /// `DocIdSetIterator`'s default.
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        match self {
+            Self::Empty { doc } => Ok(doc.wrapping_add(1)),
+            Self::Dense { max_doc, .. } => Ok(*max_doc),
+            Self::Sparse { disi } => disi.doc_id_run_end(),
+        }
+    }
+
+    /// `intoBitSet(int, FixedBitSet, int)` of Lucene's dense and sparse
+    /// iterators (`Lucene90DocValuesProducer.java:812-819,851-853`); an empty
+    /// field has `DocIdSetIterator`'s default.
+    #[allow(clippy::wrong_self_convention)] // Java's name
+    fn into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        match self {
+            Self::Empty { doc } => {
+                debug_assert!(offset <= *doc);
+                if *doc < up_to {
+                    bit_set.set((*doc - offset) as usize);
+                    *doc = NO_MORE_DOCS;
+                }
+                Ok(())
+            }
+            Self::Dense { max_doc, doc } => {
+                debug_assert!(offset <= *doc);
+                let up_to = up_to.min(*max_doc);
+                if up_to > *doc {
+                    bit_set.set_range((*doc - offset) as usize, (up_to - offset) as usize);
+                    self.advance(up_to)?;
+                }
+                Ok(())
+            }
+            Self::Sparse { disi } => disi.into_bit_set(up_to, bit_set, offset),
+        }
+    }
+
     /// The ordinal of the current document within the value stream.
     ///
     /// A dense field indexes its values by document id and a sparse one by
@@ -3695,6 +3738,19 @@ impl DocIdSetIterator for LazyNumericDocValues {
     fn cost(&self) -> i64 {
         self.docs.cost(self.cost)
     }
+
+    fn into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.docs.into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.docs.doc_id_run_end()
+    }
 }
 
 impl DocValuesIterator for LazyNumericDocValues {
@@ -3969,6 +4025,19 @@ impl DocIdSetIterator for LazyBinaryDocValues {
 
     fn cost(&self) -> i64 {
         self.docs.cost(self.cost)
+    }
+
+    fn into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.docs.into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.docs.doc_id_run_end()
     }
 }
 
@@ -4722,6 +4791,19 @@ impl DocIdSetIterator for LazySortedDocValues {
     fn cost(&self) -> i64 {
         self.ords.cost()
     }
+
+    fn into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.ords.into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.ords.doc_id_run_end()
+    }
 }
 
 impl DocValuesIterator for LazySortedDocValues {
@@ -5025,6 +5107,31 @@ impl DocIdSetIterator for LazySortedNumericDocValues {
     fn cost(&self) -> i64 {
         self.docs.cost(self.cost)
     }
+
+    fn into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        let doc = self.docs.doc_id();
+        self.docs.into_bit_set(up_to, bit_set, offset)?;
+        // Java locates the values of the document reached: in `advance` for a
+        // dense field, on the next read (`set = false`) for a sparse one, whose
+        // values are then read from the first again even if it did not move.
+        if self.docs.doc_id() == doc {
+            if !self.docs.is_dense() {
+                self.cursor = self.start;
+            }
+        } else if self.docs.doc_id() != NO_MORE_DOCS {
+            self.position()?;
+        }
+        Ok(())
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.docs.doc_id_run_end()
+    }
 }
 
 impl DocValuesIterator for LazySortedNumericDocValues {
@@ -5282,6 +5389,19 @@ impl DocIdSetIterator for LazySortedSetDocValues {
 
     fn cost(&self) -> i64 {
         self.ords.cost()
+    }
+
+    fn into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.ords.into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.ords.doc_id_run_end()
     }
 }
 

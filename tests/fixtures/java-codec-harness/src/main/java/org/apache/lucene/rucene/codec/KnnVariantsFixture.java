@@ -41,6 +41,7 @@ import org.apache.lucene.search.BooleanClause;
 import org.apache.lucene.search.BooleanQuery;
 import org.apache.lucene.search.ByteVectorSimilarityQuery;
 import org.apache.lucene.search.DocIdSetIterator;
+import org.apache.lucene.search.Explanation;
 import org.apache.lucene.search.FloatVectorSimilarityQuery;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.KnnByteVectorQuery;
@@ -49,9 +50,11 @@ import org.apache.lucene.search.PatienceKnnVectorQuery;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.RescoreTopNQuery;
 import org.apache.lucene.search.ScoreDoc;
+import org.apache.lucene.search.ScoreMode;
 import org.apache.lucene.search.SeededKnnVectorQuery;
 import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.search.TopDocs;
+import org.apache.lucene.search.Weight;
 import org.apache.lucene.search.knn.KnnCollectorManager;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.FSDirectory;
@@ -69,7 +72,9 @@ import org.apache.lucene.util.Constants;
  * <ul>
  *   <li>{@code write <root>}: writes the corpus under {@code root}.
  *   <li>{@code query <root>}: runs the query set and prints, per hit, the doc id, the score bits
- *       and the id, after the total hits value and relation.
+ *       and the id, after the query's text and the total hits value and relation; then whether each
+ *       similarity query equals each of a second set, and whether their hash codes are equal; then
+ *       the explanation of every document for five kNN queries.
  *   <li>{@code probe <root>}: runs the exact-search fallback queries through subclasses that
  *       record every {@code approximateSearch} and {@code exactSearch} call, proving the corpus
  *       drives Lucene into both fallback paths.
@@ -128,6 +133,9 @@ public final class KnnVariantsFixture {
     }
     if (i % 7 != 6) {
       d.add(new KnnByteVectorField("bvec", bvec(i), VectorSimilarityFunction.DOT_PRODUCT));
+    }
+    if (i >= BATCHES[2][0]) {
+      d.add(new KnnFloatVectorField("late", fvec(i), VectorSimilarityFunction.EUCLIDEAN));
     }
     return d;
   }
@@ -253,6 +261,40 @@ public final class KnnVariantsFixture {
     }
   }
 
+  /** A query of the nested class {@code Explicit}, which exists since 10.6. */
+  static Query explicit(Class<? extends Query> type, Class<?> target, Object... arguments) {
+    try {
+      return Class.forName(type.getName() + "$Explicit")
+          .asSubclass(Query.class)
+          .getConstructor(String.class, target, float.class, float.class, Query.class)
+          .newInstance(arguments);
+    } catch (ReflectiveOperationException e) {
+      throw new AssertionError(e);
+    }
+  }
+
+  static Query floatExplicit(float[] target, float traversal, float result, Query filter) {
+    return explicit(
+        FloatVectorSimilarityQuery.class,
+        float[].class,
+        "fvec",
+        target,
+        traversal,
+        result,
+        filter);
+  }
+
+  static Query byteExplicit(byte[] target, float traversal, float result, Query filter) {
+    return explicit(
+        ByteVectorSimilarityQuery.class,
+        byte[].class,
+        "bvec",
+        target,
+        traversal,
+        result,
+        filter);
+  }
+
   static List<Object[]> queries() {
     float[] ta = fvec(123);
     float[] tb = fvec(1233);
@@ -341,6 +383,24 @@ public final class KnnVariantsFixture {
           "bsim B result=0.55 filter=tag:t3",
           byteSimilarity("bvec", bb, 0.55f, tq("tag", "t3"))
         });
+    for (float traversal : new float[] {0.0005f, 0.002f}) {
+      for (Query filter : new Query[] {null, tq("g", "g3")}) {
+        q.add(
+            new Object[] {
+              "fsim-explicit A traversal=" + traversal + " result=0.002 filter=" + filter,
+              floatExplicit(ta, traversal, 0.002f, filter)
+            });
+      }
+    }
+    for (float traversal : new float[] {0.5f, 0.55f}) {
+      for (Query filter : new Query[] {null, tq("tag", "t3")}) {
+        q.add(
+            new Object[] {
+              "bsim-explicit B traversal=" + traversal + " result=0.55 filter=" + filter,
+              byteExplicit(bb, traversal, 0.55f, filter)
+            });
+      }
+    }
     q.add(
         new Object[] {
           "rescore knn-float k=20 X n=5",
@@ -512,9 +572,79 @@ public final class KnnVariantsFixture {
       StoredFields stored = searcher.storedFields();
       printReader(reader);
       for (Object[] q : queries()) {
+        // RescoreTopNQuery.toString() throws a NullPointerException for the values source of a
+        // field's own similarity function.
+        if (!(q[1] instanceof RescoreTopNQuery)) {
+          System.out.println("text " + q[0] + " | " + q[1]);
+        }
         printHits(stored, "query " + q[0], searcher.search((Query) q[1], TOP_N));
       }
+      for (Object[] a : queries()) {
+        for (Object[] b : queries()) {
+          if (isSimilarity(a) && isSimilarity(b)) {
+            System.out.println(
+                "relation "
+                    + a[0]
+                    + " | "
+                    + b[0]
+                    + " | "
+                    + a[1].equals(b[1])
+                    + " "
+                    + (a[1].hashCode() == b[1].hashCode()));
+          }
+        }
+      }
+      try (DirectoryReader other = DirectoryReader.open(dir)) {
+        printExplanations(searcher, other);
+      }
     }
+  }
+
+  /**
+   * The queries whose explanations are printed. The targets are the vectors of several documents,
+   * so a small k cuts through equal scores; only the last segment has the field {@code late}.
+   */
+  static List<Object[]> explained() {
+    return List.of(
+        new Object[] {"float", new KnnFloatVectorQuery("fvec", fvec(17), 5)},
+        new Object[] {"float g3", new KnnFloatVectorQuery("fvec", fvec(17), 5, tq("g", "g3"))},
+        new Object[] {"byte", new KnnByteVectorQuery("bvec", bvec(17), 5)},
+        new Object[] {"byte t3", new KnnByteVectorQuery("bvec", bvec(17), 5, tq("tag", "t3"))},
+        new Object[] {"late", new KnnFloatVectorQuery("late", fvec(17), 5)});
+  }
+
+  static void printExplanation(String name, int doc, Explanation e) {
+    System.out.println(
+        "explain "
+            + name
+            + " doc="
+            + doc
+            + " "
+            + e.isMatch()
+            + " "
+            + bits(e.getValue().floatValue())
+            + " "
+            + e.getDescription()
+            + " "
+            + e.getDetails().length);
+  }
+
+  /** The explanation of every document, then of one document of another reader. */
+  static void printExplanations(IndexSearcher searcher, DirectoryReader other) throws IOException {
+    for (Object[] q : explained()) {
+      Weight weight =
+          searcher.createWeight(searcher.rewrite((Query) q[1]), ScoreMode.COMPLETE, 1f);
+      for (LeafReaderContext ctx : searcher.getIndexReader().leaves()) {
+        for (int doc = 0; doc < ctx.reader().maxDoc(); doc++) {
+          printExplanation((String) q[0], ctx.docBase + doc, weight.explain(ctx, doc));
+        }
+      }
+      printExplanation(q[0] + " other reader", 1, weight.explain(other.leaves().get(0), 1));
+    }
+  }
+
+  static boolean isSimilarity(Object[] q) {
+    return ((String) q[0]).startsWith("fsim") || ((String) q[0]).startsWith("bsim");
   }
 
   static void probe(String root) throws IOException {

@@ -888,9 +888,11 @@ pub fn enum_source(field: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// The oracle over `index` with the function bindings and the `values`
-/// dumper.
+/// dumper, on Lucene 10.6.1: an older Lucene cannot read the format of the
+/// `segments_N` file Rucene writes.
 pub fn oracle(index: &OracleIndex) -> crate::query_oracle::SearchOracle {
     let mut oracle = crate::query_oracle::SearchOracle::new(index, registry());
+    oracle.lucene(crate::query_oracle::jvm_fixture::LUCENE_10_6_1);
     oracle.custom_dumper("values", values_dumper());
     oracle
 }

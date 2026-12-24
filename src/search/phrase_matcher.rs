@@ -10,7 +10,7 @@ use crate::codecs::lucene104::postings_reader::BlockPostingsEnum;
 use crate::error::Result;
 use crate::index::{
     DocAndFloatFeatureBuffer, FreqAndNormBuffer, Impacts, ImpactsEnum, ImpactsRef, ImpactsSource,
-    PostingsEnum,
+    PostingsEnum, SlowImpactsEnum,
 };
 use crate::search::conjunction_disi::{ConjunctionOp, ConjunctionPart, ConjunctionParts};
 use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
@@ -42,10 +42,15 @@ pub struct SharedPostings {
 }
 
 /// The enum a [`SharedPostings`] holds: the core's block postings enum by its
-/// concrete type, or any other enum.
+/// concrete type, any other enum, or a plain postings enum with the
+/// `SlowImpactsEnum` Java builds over it.
 enum SharedEnum {
     Block(Box<BlockPostingsEnum>),
     Dyn(Box<dyn ImpactsEnum>),
+    /// Java iterates the postings enum itself and keeps the `SlowImpactsEnum`
+    /// as an impacts source only, so the bulk methods the latter does not
+    /// override go to the delegate ([`with_iterator!`]).
+    Slow(SlowImpactsEnum),
 }
 
 /// Calls `$body` with `$e` bound to the enum, statically for the block enum.
@@ -54,6 +59,21 @@ macro_rules! with_enum {
         match $shared {
             SharedEnum::Block($e) => $body,
             SharedEnum::Dyn($e) => $body,
+            SharedEnum::Slow($e) => $body,
+        }
+    };
+}
+
+/// [`with_enum!`] for the bulk methods: `$e` is the enum Java iterates.
+macro_rules! with_iterator {
+    ($shared:expr, $e:ident => $body:expr) => {
+        match $shared {
+            SharedEnum::Block($e) => $body,
+            SharedEnum::Dyn($e) => $body,
+            SharedEnum::Slow(slow) => {
+                let $e = slow.delegate_mut();
+                $body
+            }
         }
     };
 }
@@ -82,6 +102,19 @@ impl SharedPostings {
         };
         Self {
             inner: Rc::new(RefCell::new(shared)),
+        }
+    }
+
+    /// Shares a postings list that has no impacts, together with the
+    /// `SlowImpactsEnum` over it.
+    ///
+    /// Equivalent to `iterators.add(postingsEnum); impacts.add(new
+    /// SlowImpactsEnum(postingsEnum))` (`SynonymQuery.java:320-322`).
+    pub(crate) fn from_postings(postings: Box<dyn PostingsEnum>) -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(SharedEnum::Slow(SlowImpactsEnum::new(
+                postings,
+            )))),
         }
     }
 
@@ -146,7 +179,11 @@ impl SharedPostings {
 
 impl DocIdSetIterator for SharedPostings {
     fn java_to_string(&self) -> String {
-        with_enum!(&*self.inner.borrow(), e => e.java_to_string())
+        match &*self.inner.borrow() {
+            SharedEnum::Block(e) => e.java_to_string(),
+            SharedEnum::Dyn(e) => e.java_to_string(),
+            SharedEnum::Slow(e) => e.delegate_ref().java_to_string(),
+        }
     }
 
     #[inline]
@@ -169,15 +206,15 @@ impl DocIdSetIterator for SharedPostings {
     }
 
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
-        with_enum!(&mut *self.inner.borrow_mut(), e => e.into_bit_set(up_to, bit_set, offset))
+        with_iterator!(&mut *self.inner.borrow_mut(), e => e.into_bit_set(up_to, bit_set, offset))
     }
 
     fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
-        with_enum!(&mut *self.inner.borrow_mut(), e => e.into_array(up_to, docs))
+        with_iterator!(&mut *self.inner.borrow_mut(), e => e.into_array(up_to, docs))
     }
 
     fn doc_id_run_end(&mut self) -> Result<i32> {
-        with_enum!(&mut *self.inner.borrow_mut(), e => e.doc_id_run_end())
+        with_iterator!(&mut *self.inner.borrow_mut(), e => e.doc_id_run_end())
     }
 }
 
@@ -198,6 +235,7 @@ impl ImpactsSource for SharedPostings {
             let impacts = match inner {
                 SharedEnum::Block(e) => e.get_impacts(),
                 SharedEnum::Dyn(e) => e.get_impacts(),
+                SharedEnum::Slow(e) => e.get_impacts(),
             };
             match impacts {
                 Ok(ImpactsRef::Borrowed(view)) => Some(view),
@@ -225,7 +263,11 @@ impl std::fmt::Display for SharedPostings {
     /// same `ImpactsEnum` object to three collaborators, so what would be
     /// rendered there is the enumeration itself. This forwards to it.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        with_enum!(&*self.inner.borrow(), e => std::fmt::Display::fmt(&**e, f))
+        match &*self.inner.borrow() {
+            SharedEnum::Block(e) => std::fmt::Display::fmt(&**e, f),
+            SharedEnum::Dyn(e) => std::fmt::Display::fmt(&**e, f),
+            SharedEnum::Slow(e) => std::fmt::Display::fmt(e.delegate_ref(), f),
+        }
     }
 }
 
@@ -259,7 +301,7 @@ impl PostingsEnum for SharedPostings {
     }
 
     fn next_postings(&mut self, up_to: i32, buffer: &mut DocAndFloatFeatureBuffer) -> Result<()> {
-        with_enum!(&mut *self.inner.borrow_mut(), e => e.next_postings(up_to, buffer))
+        with_iterator!(&mut *self.inner.borrow_mut(), e => e.next_postings(up_to, buffer))
     }
 }
 
@@ -340,7 +382,7 @@ impl PhrasePostings {
 
     #[allow(clippy::wrong_self_convention)]
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
-        with_enum!(&mut self.inner, e => e.into_bit_set(up_to, bit_set, offset))
+        with_iterator!(&mut self.inner, e => e.into_bit_set(up_to, bit_set, offset))
     }
 
     #[inline]

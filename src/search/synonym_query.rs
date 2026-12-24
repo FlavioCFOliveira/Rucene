@@ -9,8 +9,8 @@ use std::sync::Arc;
 use crate::error::{LuceneError, Result};
 use crate::index::TermStates;
 use crate::index::{
-    FreqAndNormBuffer, Impacts, ImpactsEnum, ImpactsRef, ImpactsSource, LeafReaderContext,
-    NumericDocValues, SlowImpactsEnum, Term, POSTINGS_ENUM_FREQS,
+    FreqAndNormBuffer, Impacts, ImpactsRef, ImpactsSource, LeafReaderContext, NumericDocValues,
+    Term, POSTINGS_ENUM_FREQS,
 };
 use crate::search::boolean_clause::Occur;
 use crate::search::boolean_query::Builder as BooleanQueryBuilder;
@@ -384,18 +384,17 @@ impl SynonymWeightState {
             };
             let mut terms_enum = terms.iterator()?;
             terms_enum.seek_term_state(&t.term, &*state)?;
-            let enumeration: Box<dyn ImpactsEnum> = if self.score_mode == ScoreMode::TOP_SCORES {
-                terms_enum.impacts(POSTINGS_ENUM_FREQS)?
+            // Java keeps the enum twice, in `iterators` and in `impacts`; a
+            // shared handle is how this port expresses that aliasing.
+            let shared = if self.score_mode == ScoreMode::TOP_SCORES {
+                SharedPostings::new(terms_enum.impacts(POSTINGS_ENUM_FREQS)?)
             } else {
-                Box::new(SlowImpactsEnum::new(
+                SharedPostings::from_postings(
                     terms_enum
                         .postings(None, POSTINGS_ENUM_FREQS)?
                         .ok_or_else(LuceneError::null_pointer)?,
-                ))
+                )
             };
-            // Java keeps the enum twice, in `iterators` and in `impacts`; a
-            // shared handle is how this port expresses that aliasing.
-            let shared = SharedPostings::new(enumeration);
             impacts.push(shared.clone());
             iterators.push(shared);
             term_boosts.push(t.boost);
