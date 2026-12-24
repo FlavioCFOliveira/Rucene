@@ -196,5 +196,6 @@ public class JavaMathOracle {
     binary(9, "IEEEremainder", seed, n, false, StrictMath::IEEEremainder, Math::IEEEremainder);
     unary(10, "exp", seed, n, StrictMath::exp, Math::exp);
     unary(11, "tanh", seed, n, StrictMath::tanh, Math::tanh);
+    unary(12, "log", seed, n, StrictMath::log, Math::log);
   }
 }

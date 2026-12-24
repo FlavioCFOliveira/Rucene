@@ -16,8 +16,8 @@
  */
 
 //! Portability test of `rucene::util::strict_math` and
-//! `rucene::util::java_math` (rmp #628; `exp` and `tanh`, rmp #647): over the edge cases and 1,000,000
-//! seeded inputs per function, every [`StrictMath`] function equals JDK 25
+//! `rucene::util::java_math` (rmp #628; `exp` and `tanh`, rmp #647;
+//! `log`, rmp #782): over the edge cases and 1,000,000 seeded inputs per function, every [`StrictMath`] function equals JDK 25
 //! `java.lang.StrictMath`, and every `java_math` function equals
 //! `java.lang.Math` under `-XX:-UseLibmIntrinsic` (the divergence
 //! `java_math` declares), bit for bit (`NaN`s compared as
@@ -316,6 +316,7 @@ fn strict_math_and_java_math_equal_the_jdk() {
     );
     check(&oracle, "exp", "StrictMath", &unary(10, StrictMath::exp));
     check(&oracle, "tanh", "StrictMath", &unary(11, StrictMath::tanh));
+    check(&oracle, "log", "StrictMath", &unary(12, StrictMath::log));
 
     // java_math: every function, against java.lang.Math (without the LIBM
     // intrinsics).
@@ -341,4 +342,5 @@ fn strict_math_and_java_math_equal_the_jdk() {
     );
     check(&oracle, "exp", "Math", &unary(10, java_math::exp));
     check(&oracle, "tanh", "Math", &unary(11, java_math::tanh));
+    check(&oracle, "log", "Math", &unary(12, java_math::log));
 }

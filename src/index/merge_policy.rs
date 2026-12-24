@@ -14,7 +14,9 @@ use crate::index::codec_reader::CodecReader;
 use crate::index::segment_info::SegmentCommitInfo;
 use crate::index::segment_infos::SegmentInfos;
 use crate::index::segment_reader::SegmentReader;
+use crate::util::java_collections::java_identity_hash_code_stand_in;
 use crate::util::java_fmt::{double_to_string, float_to_string, format_fixed};
+use crate::util::java_math;
 use crate::util::{Bits, InfoStream};
 
 /// Why a merge is being considered.
@@ -1140,16 +1142,12 @@ impl OneMerge {
         self.merged.join_until(std::time::Instant::now() + timeout)
     }
 
-    /// Returns the total number of documents the merge inputs hold, deletions
-    /// excluded.
+    /// Returns the total number of documents to be merged; this does not
+    /// account for deleted documents.
     ///
-    /// Equivalent to `OneMerge.totalNumDocs()`.
-    pub fn total_num_docs(&self) -> Result<i32> {
-        let mut total = 0i32;
-        for info in &self.segments {
-            total += info.info.max_doc()? - info.get_del_count();
-        }
-        Ok(total)
+    /// Equivalent to `OneMerge.totalNumDocs()`, which returns `totalMaxDoc`.
+    pub fn total_num_docs(&self) -> i32 {
+        self.total_max_doc
     }
 
     /// Returns the summed byte size of the merge inputs.
@@ -1959,6 +1957,29 @@ pub fn merge_policy_size<P: MergePolicy + ?Sized>(
     })
 }
 
+/// `segmentsToMerge` as Java's `Map<SegmentCommitInfo, Boolean>.toString()`:
+/// `{info=true, ...}`, each key by `SegmentCommitInfo.toString()`, which holds
+/// no deletion count (`SegmentCommitInfo.java:400-402`); the order is a hash
+/// order in Java too. The map is keyed by name, so a key no longer in
+/// `segment_infos` (a segment already merged away) renders as its name, where
+/// Java still holds the object.
+fn segments_to_merge_string(
+    segment_infos: &SegmentInfos,
+    segments_to_merge: &HashMap<String, bool>,
+) -> String {
+    let entries: Vec<String> = segments_to_merge
+        .iter()
+        .map(|(name, is_original)| {
+            let key = segment_infos
+                .iter()
+                .find(|info| &info.info.name == name)
+                .map_or_else(|| name.clone(), ToString::to_string);
+            format!("{key}={is_original}")
+        })
+        .collect();
+    format!("{{{}}}", entries.join(", "))
+}
+
 /// Renders `infos` the way `MergePolicy.segString(MergeContext, Iterable)` does.
 ///
 /// # Errors
@@ -2530,6 +2551,23 @@ struct SegmentSizeAndDocs {
     max_doc: i32,
 }
 
+impl std::fmt::Display for SegmentSizeAndDocs {
+    /// `Object.toString()`, which Java's class does not override: the class
+    /// name and the identity hash, here the one of
+    /// [`java_identity_hash_code_stand_in`].
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const CLASS: &str = "org.apache.lucene.index.TieredMergePolicy$SegmentSizeAndDocs";
+        let hash = java_identity_hash_code_stand_in(&format!("{CLASS}#{}", self.name));
+        write!(f, "{CLASS}@{hash:x}")
+    }
+}
+
+/// `"eligible=" + sortedSizeAndDocs` (`TieredMergePolicy.java`).
+fn eligible_string(sorted: &[SegmentSizeAndDocs]) -> String {
+    let segments: Vec<String> = sorted.iter().map(ToString::to_string).collect();
+    format!("eligible=[{}]", segments.join(", "))
+}
+
 /// An `int` setting of a merge policy that Java's public setter can change on
 /// the live policy, through any alias of it.
 ///
@@ -2708,8 +2746,10 @@ impl TieredMergePolicy {
                 crate::util::java_fmt::double_to_string(v)
             )));
         }
-        let bytes = (v * 1024.0 * 1024.0).min(i64::MAX as f64);
-        self.max_merged_segment_bytes.set(bytes as i64);
+        // `v > Long.MAX_VALUE ? Long.MAX_VALUE : (long) v`: the cast saturates,
+        // and `NaN` becomes 0, as in Java.
+        self.max_merged_segment_bytes
+            .set((v * 1024.0 * 1024.0) as i64);
         Ok(self)
     }
 
@@ -2955,11 +2995,11 @@ impl TieredMergePolicy {
         // Gently favor smaller merges over bigger ones. We don't want to make
         // this exponent too large else we can end up doing poor merges of small
         // segments in order to avoid the large merges.
-        merge_score *= (tot_after_merge_bytes as f64).powf(0.05);
+        merge_score *= java_math::pow(tot_after_merge_bytes as f64, 0.05);
 
         // Strongly favor merges that reclaim deletes.
         let non_del_ratio = tot_after_merge_bytes as f64 / tot_before_merge_bytes as f64;
-        // `Math.pow(nonDelRatio, 2)`, which HotSpot computes as the product.
+        // `Math.pow(nonDelRatio, 2)`, which every JVM computes as the product.
         merge_score *= non_del_ratio * non_del_ratio;
 
         Ok(TieredMergeScore {
@@ -3353,9 +3393,9 @@ impl MergePolicy for TieredMergePolicy {
     /// `maxMergeBytes` until the forced merge would leave `max_num_segments`
     /// segments.
     ///
-    /// The `eligible=` message names the segments, where Java prints the
-    /// identity strings of its private `SegmentSizeAndDocs` objects
-    /// (`TieredMergePolicy.java:892`), which no port can reproduce.
+    /// The `eligible=` message holds the identity strings of the private
+    /// `SegmentSizeAndDocs` objects, as Java's does; a JVM draws their hashes
+    /// at random, so the digits differ.
     fn find_forced_merges(
         &self,
         segment_infos: &SegmentInfos,
@@ -3364,32 +3404,12 @@ impl MergePolicy for TieredMergePolicy {
         merge_context: &dyn MergeContext,
     ) -> Result<Option<MergeSpecification>> {
         if mp_verbose(merge_context) {
-            // `segmentsToMerge` renders as Java's `Map<SegmentCommitInfo,
-            // Boolean>.toString()`: `{info=true, ...}`, each key by
-            // `SegmentCommitInfo.toString()`, which is `SegmentInfo.toString()`
-            // with no deletion count (`SegmentCommitInfo.java:357-359`); the
-            // order is a hash order in Java too. The map is keyed by name, so a
-            // key no longer in `segment_infos` (a segment already merged away)
-            // renders as its name, where Java still holds the object.
-            let entries: Vec<String> = segments_to_merge
-                .iter()
-                .map(|(name, is_original)| {
-                    let key = segment_infos
-                        .iter()
-                        .find(|info| &info.info.name == name)
-                        .map_or_else(
-                            || name.clone(),
-                            |info| info.info.to_string_with_del_count(0),
-                        );
-                    format!("{key}={is_original}")
-                })
-                .collect();
             mp_message(
                 &format!(
                     "findForcedMerges maxSegmentCount={max_num_segments} infos={} \
-                     segmentsToMerge={{{}}}",
+                     segmentsToMerge={}",
                     seg_string(merge_context, segment_infos.iter())?,
-                    entries.join(", ")
+                    segments_to_merge_string(segment_infos, segments_to_merge)
                 ),
                 merge_context,
             );
@@ -3475,8 +3495,7 @@ impl MergePolicy for TieredMergePolicy {
         }
 
         if mp_verbose(merge_context) {
-            let names: Vec<&str> = sorted.iter().map(|s| s.name.as_str()).collect();
-            mp_message(&format!("eligible=[{}]", names.join(", ")), merge_context);
+            mp_message(&eligible_string(&sorted), merge_context);
         }
 
         let starting_segment_count = sorted.len();
@@ -3560,9 +3579,9 @@ impl MergePolicy for TieredMergePolicy {
     /// `doFindMerges` with no merge-factor or segment-count limit, and with the
     /// document budget of the whole index.
     ///
-    /// The `eligible=` message names the segments, where Java prints the
-    /// identity strings of its private `SegmentSizeAndDocs` objects
-    /// (`TieredMergePolicy.java:1006`), which no port can reproduce.
+    /// The `eligible=` message holds the identity strings of the private
+    /// `SegmentSizeAndDocs` objects, as Java's does; a JVM draws their hashes
+    /// at random, so the digits differ.
     fn find_forced_deletes_merges(
         &self,
         segment_infos: &SegmentInfos,
@@ -3611,8 +3630,7 @@ impl MergePolicy for TieredMergePolicy {
         });
 
         if mp_verbose(merge_context) {
-            let names: Vec<&str> = sorted_infos.iter().map(|s| s.name.as_str()).collect();
-            mp_message(&format!("eligible=[{}]", names.join(", ")), merge_context);
+            mp_message(&eligible_string(&sorted_infos), merge_context);
         }
         self.do_find_merges(
             segment_infos,
@@ -4156,7 +4174,7 @@ impl LogMergePolicy {
                     mp_message(
                         &format!(
                             "findForcedMergesSizeLimit: skip segment={}: size is > maxMergeSize ({}) or sizeDocs is > maxMergeDocs ({})",
-                            info.info.name, self.max_merge_size_for_forced_merge, self.max_merge_docs.get()
+                            info, self.max_merge_size_for_forced_merge, self.max_merge_docs.get()
                         ),
                         merge_context,
                     );
@@ -4281,14 +4299,14 @@ impl MergePolicy for LogMergePolicy {
 
         // A segment's level is the log of its size, base mergeFactor. Java
         // computes it in `float` (`LogMergePolicy.java:94-110`).
-        let norm = f64::from(self.merge_factor.get()).ln() as f32;
+        let norm = java_math::log(f64::from(self.merge_factor.get())) as f32;
         let mut levels: Vec<SegmentInfoAndLevel> = Vec::with_capacity(num_segments);
         let mut total_doc_count = 0i64;
         for index in 0..num_segments {
             let info = segment_infos.info(index);
             total_doc_count += self.size_docs(info, merge_context)?;
             let size = self.size(info, merge_context)?.max(1);
-            let level = (size as f64).ln() as f32 / norm;
+            let level = java_math::log(size as f64) as f32 / norm;
             levels.push(SegmentInfoAndLevel { index, level });
 
             if mp_verbose(merge_context) {
@@ -4318,7 +4336,7 @@ impl MergePolicy for LogMergePolicy {
         let level_floor = if self.min_merge_size <= 0 {
             0.0f32
         } else {
-            ((self.min_merge_size as f64).ln() / f64::from(norm)) as f32
+            (java_math::log(self.min_merge_size as f64) / f64::from(norm)) as f32
         };
 
         let n = levels.len();
@@ -4470,7 +4488,8 @@ impl MergePolicy for LogMergePolicy {
         if mp_verbose(merge_context) {
             mp_message(
                 &format!(
-                    "findForcedMerges: maxNumSegs={max_num_segments} segsToMerge={segments_to_merge:?}"
+                    "findForcedMerges: maxNumSegs={max_num_segments} segsToMerge={}",
+                    segments_to_merge_string(segment_infos, segments_to_merge)
                 ),
                 merge_context,
             );
@@ -4549,25 +4568,60 @@ impl MergePolicy for LogMergePolicy {
         segment_infos: &SegmentInfos,
         merge_context: &dyn MergeContext,
     ) -> Result<Option<MergeSpecification>> {
-        let merging = merge_context.get_merging_segments();
+        let segments = segment_infos.as_slice();
+        let num_segments = segments.len();
+        if mp_verbose(merge_context) {
+            mp_message(
+                &format!("findForcedDeleteMerges: {num_segments} segments"),
+                merge_context,
+            );
+        }
+
         let mut spec = MergeSpecification::new();
-        let mut batch: Vec<SegmentCommitInfo> = Vec::new();
-        for i in 0..segment_infos.size() {
-            let info = segment_infos.info(i);
-            if merging.contains(&info.info.name) {
-                continue;
+        let add_merge = |spec: &mut MergeSpecification, first: usize, end: usize| -> Result<()> {
+            if mp_verbose(merge_context) {
+                mp_message(
+                    &format!("  add merge {first} to {} inclusive", end - 1),
+                    merge_context,
+                );
             }
-            if merge_context.num_deletes_to_merge(info)? > 0 {
-                batch.push(info.clone());
-                if batch.len() as i32 == self.merge_factor.get() {
-                    spec.add(OneMerge::new(std::mem::take(&mut batch))?);
+            spec.add(OneMerge::new(segments[first..end].to_vec())?);
+            Ok(())
+        };
+        let mut first_segment_with_deletions: Option<usize> = None;
+        for (i, info) in segments.iter().enumerate() {
+            let del_count = merge_context.num_deletes_to_merge(info)?;
+            debug_assert!(self.assert_del_count(del_count, info)?);
+            if del_count > 0 {
+                if mp_verbose(merge_context) {
+                    mp_message(
+                        &format!("  segment {} has deletions", info.info.name),
+                        merge_context,
+                    );
                 }
+                match first_segment_with_deletions {
+                    None => first_segment_with_deletions = Some(i),
+                    Some(first) if i - first == self.merge_factor.get() as usize => {
+                        // We've seen mergeFactor segments in a row with
+                        // deletions, so force a merge now.
+                        add_merge(&mut spec, first, i)?;
+                        first_segment_with_deletions = Some(i);
+                    }
+                    Some(_) => {}
+                }
+            } else if let Some(first) = first_segment_with_deletions.take() {
+                // End of a sequence of segments with deletions, so merge those
+                // past segments even if it's fewer than mergeFactor segments.
+                add_merge(&mut spec, first, i)?;
             }
         }
-        if !batch.is_empty() {
-            spec.add(OneMerge::new(batch)?);
+
+        if let Some(first) = first_segment_with_deletions {
+            add_merge(&mut spec, first, num_segments)?;
         }
-        Ok(if spec.is_empty() { None } else { Some(spec) })
+
+        // Never `null`, even without a merge (`LogMergePolicy.java:475`).
+        Ok(Some(spec))
     }
 
     /// Equivalent to `LogDocMergePolicy.size` / `LogByteSizeMergePolicy.size`,
@@ -5893,32 +5947,43 @@ impl SoftDeletesRetentionMergePolicy {
     /// through `OneMergeWrappingMergePolicy`: `wrapForMerge` first applies the
     /// wrapped merge's own wrapper, and then, if the reader has any deletions
     /// at all, the retention query.
-    fn wrap_merge(&self, mut merge: OneMerge) -> OneMerge {
+    ///
+    /// The result is a new merge of the same segments, as Java's
+    /// `new MergePolicy.OneMerge(toWrap.segments)` is: apart from its reader
+    /// wrapper, nothing the wrapped merge overrides (its `reorder`, say) is
+    /// carried over.
+    fn wrap_merge(&self, to_wrap: &OneMerge) -> Result<OneMerge> {
         let field = self.field.clone();
         let supplier = Arc::clone(&self.retention_query_supplier);
-        let inner_wrap = merge.wrap_for_merge.clone();
+        let inner_wrap = to_wrap.wrap_for_merge.clone();
+        let mut merge = OneMerge::new(to_wrap.segments.clone())?;
         merge.set_wrap_for_merge(Arc::new(move |reader: Arc<dyn CodecReader>| {
+            // The deletions of the reader itself decide, not those of the view
+            // the wrapped merge makes of it
+            // (`SoftDeletesRetentionMergePolicy.java:59-65`).
+            let has_deletes = reader.get_live_docs().is_some();
             let wrapped = match &inner_wrap {
                 Some(wrap) => wrap(reader)?,
                 None => reader,
             };
             // No deletes - just keep going.
-            if wrapped.get_live_docs().is_none() {
+            if !has_deletes {
                 return Ok(wrapped);
             }
             SoftDeletesRetentionMergePolicy::apply_retention_query(&field, supplier(), wrapped)
         }));
-        merge
+        Ok(merge)
     }
 
-    fn wrap_spec(&self, spec: Option<MergeSpecification>) -> Option<MergeSpecification> {
-        spec.map(|spec| MergeSpecification {
-            merges: spec
-                .merges
-                .into_iter()
-                .map(|merge| self.wrap_merge(merge))
-                .collect(),
-        })
+    fn wrap_spec(&self, spec: Option<MergeSpecification>) -> Result<Option<MergeSpecification>> {
+        let Some(spec) = spec else {
+            return Ok(None);
+        };
+        let mut wrapped = MergeSpecification::new();
+        for merge in &spec.merges {
+            wrapped.add(self.wrap_merge(merge)?);
+        }
+        Ok(Some(wrapped))
     }
 
     /// Marks live again every soft-deleted document of `reader` that has a value
@@ -6076,10 +6141,10 @@ impl MergePolicy for SoftDeletesRetentionMergePolicy {
         segment_infos: &SegmentInfos,
         merge_context: &dyn MergeContext,
     ) -> Result<Option<MergeSpecification>> {
-        Ok(self.wrap_spec(
+        self.wrap_spec(
             self.inner
                 .find_merges(merge_trigger, segment_infos, merge_context)?,
-        ))
+        )
     }
 
     /// Inherited from `FilterMergePolicy.findMerges(CodecReader...)`
@@ -6099,12 +6164,12 @@ impl MergePolicy for SoftDeletesRetentionMergePolicy {
         segments_to_merge: &HashMap<String, bool>,
         merge_context: &dyn MergeContext,
     ) -> Result<Option<MergeSpecification>> {
-        Ok(self.wrap_spec(self.inner.find_forced_merges(
+        self.wrap_spec(self.inner.find_forced_merges(
             segment_infos,
             max_num_segments,
             segments_to_merge,
             merge_context,
-        )?))
+        )?)
     }
 
     fn find_forced_deletes_merges(
@@ -6112,10 +6177,10 @@ impl MergePolicy for SoftDeletesRetentionMergePolicy {
         segment_infos: &SegmentInfos,
         merge_context: &dyn MergeContext,
     ) -> Result<Option<MergeSpecification>> {
-        Ok(self.wrap_spec(
+        self.wrap_spec(
             self.inner
                 .find_forced_deletes_merges(segment_infos, merge_context)?,
-        ))
+        )
     }
 
     fn find_full_flush_merges(
@@ -6124,11 +6189,11 @@ impl MergePolicy for SoftDeletesRetentionMergePolicy {
         segment_infos: &SegmentInfos,
         merge_context: &dyn MergeContext,
     ) -> Result<Option<MergeSpecification>> {
-        Ok(self.wrap_spec(self.inner.find_full_flush_merges(
+        self.wrap_spec(self.inner.find_full_flush_merges(
             merge_trigger,
             segment_infos,
             merge_context,
-        )?))
+        )?)
     }
 
     fn get_no_cfs_ratio(&self) -> f64 {
@@ -6286,8 +6351,15 @@ impl SoftDeletesRetentionMergePolicy {
                 }
             }
         }
-        debug_assert!(num_deletes_to_merge >= 0);
-        debug_assert!(num_deletes_to_merge <= info.info.max_doc()?);
+        debug_assert!(
+            num_deletes_to_merge >= 0,
+            "numDeletesToMerge: {num_deletes_to_merge}"
+        );
+        debug_assert!(
+            num_deletes_to_merge <= info.info.max_doc()?,
+            "numDeletesToMerge: {num_deletes_to_merge} maxDoc:{}",
+            info.info.max_doc()?
+        );
         Ok(num_deletes_to_merge)
     }
 }
@@ -7297,5 +7369,158 @@ mod tiered_merge_policy_selection_tests {
             .unwrap()
             .unwrap();
         assert_eq!(names(&two), vec![vec!["_4", "_3", "_2"], vec!["_1", "_0"]]);
+    }
+
+    /// A context with one `[merging]` segment, `_1`.
+    struct MergingContext(Context);
+
+    impl MergeContext for MergingContext {
+        fn num_deletes_to_merge(&self, info: &SegmentCommitInfo) -> Result<i32> {
+            self.0.num_deletes_to_merge(info)
+        }
+        fn num_deleted_docs(&self, info: &SegmentCommitInfo) -> Result<i32> {
+            self.0.num_deleted_docs(info)
+        }
+        fn get_merging_segments(&self) -> HashSet<String> {
+            HashSet::from(["_1".to_string()])
+        }
+        fn get_info_stream(&self) -> Arc<dyn InfoStream> {
+            self.0.get_info_stream()
+        }
+    }
+
+    /// `LogMergePolicy.findForcedDeletesMerges` (`LogMergePolicy.java:417-475`)
+    /// merges runs of adjacent segments with deletions, at most `mergeFactor`
+    /// at a time, whether or not one is merging already.
+    #[test]
+    fn log_forced_deletes_merge_adjacent_segments() {
+        let recording = Arc::new(Recording::default());
+        let context = MergingContext(Context(Arc::clone(&recording)));
+        let policy = LogMergePolicy::by_doc_count();
+        policy.set_merge_factor(2).unwrap();
+        let deletes = [1, 1, 1, 0, 1];
+        let infos = infos(
+            deletes
+                .iter()
+                .enumerate()
+                .map(|(i, &d)| segment(&format!("_{i}"), 10, d, 10))
+                .collect(),
+        );
+        let spec = policy
+            .find_forced_deletes_merges(&infos, &context)
+            .unwrap()
+            .unwrap();
+        assert_eq!(names(&spec), vec![vec!["_0", "_1"], vec!["_2"], vec!["_4"]]);
+        assert_eq!(
+            *recording.0.lock().unwrap(),
+            [
+                "findForcedDeleteMerges: 5 segments",
+                "  segment _0 has deletions",
+                "  segment _1 has deletions",
+                "  segment _2 has deletions",
+                "  add merge 0 to 1 inclusive",
+                "  add merge 2 to 2 inclusive",
+                "  segment _4 has deletions",
+                "  add merge 4 to 4 inclusive",
+            ]
+        );
+    }
+
+    /// Without deletions the specification is empty, not `null`.
+    #[test]
+    fn log_forced_deletes_without_deletions_are_an_empty_specification() {
+        let context = Context(Arc::new(Recording::default()));
+        let spec = LogMergePolicy::by_doc_count()
+            .find_forced_deletes_merges(&infos(vec![segment("_0", 10, 0, 10)]), &context)
+            .unwrap();
+        assert!(spec.expect("not null").is_empty());
+    }
+
+    /// The `segsToMerge` map renders as Java's, and a segment past the size
+    /// limit is logged whole (`LogMergePolicy.java:236-247, 345-349`).
+    #[test]
+    fn log_forced_merges_log_whole_segments() {
+        let recording = Arc::new(Recording::default());
+        let mut policy = LogMergePolicy::by_byte_size();
+        policy.set_max_merge_mb_for_forced_merge(mb(50));
+        let infos = infos(vec![segment("_0", 10, 4, 1000)]);
+        let to_merge = HashMap::from([("_0".to_string(), true)]);
+        policy
+            .find_forced_merges(&infos, 1, &to_merge, &Context(Arc::clone(&recording)))
+            .unwrap();
+        let info = infos.info(0);
+        assert_eq!(
+            *recording.0.lock().unwrap(),
+            [
+                format!("findForcedMerges: maxNumSegs=1 segsToMerge={{{info}=true}}"),
+                format!(
+                    "findForcedMergesSizeLimit: skip segment={info}: size is > maxMergeSize (50) \
+                     or sizeDocs is > maxMergeDocs (2147483647)"
+                ),
+            ]
+        );
+    }
+
+    /// `eligible=` prints a list of objects without a `toString()` of theirs.
+    #[test]
+    fn tiered_eligible_segments_print_as_java_objects() {
+        let recording = Arc::new(Recording::default());
+        TieredMergePolicy::new()
+            .find_forced_deletes_merges(
+                &infos(vec![segment("_0", 10, 5, 100)]),
+                &Context(Arc::clone(&recording)),
+            )
+            .unwrap();
+        let lines = recording.0.lock().unwrap();
+        assert!(
+            lines[1].starts_with(
+                "eligible=[org.apache.lucene.index.TieredMergePolicy$SegmentSizeAndDocs@"
+            ),
+            "{lines:?}"
+        );
+    }
+
+    /// `(long) NaN` is 0 (`TieredMergePolicy.setMaxMergedSegmentMB`).
+    #[test]
+    fn tiered_max_merged_segment_mb_of_nan_is_zero() {
+        let policy = TieredMergePolicy::new();
+        policy.set_max_merged_segment_mb(f64::NAN).unwrap();
+        assert_eq!(policy.get_max_merged_segment_mb(), 0.0);
+    }
+
+    /// `OneMerge.totalNumDocs()` counts deleted documents.
+    #[test]
+    fn total_num_docs_counts_deleted_documents() {
+        let merge = OneMerge::new(vec![segment("_0", 10, 4, 10), segment("_1", 5, 0, 10)]);
+        assert_eq!(merge.unwrap().total_num_docs(), 15);
+    }
+
+    /// `SoftDeletesRetentionMergePolicy` hands over a new merge of the same
+    /// segments (`SoftDeletesRetentionMergePolicy.java:55-68`): what the
+    /// wrapped merge overrides besides its reader wrapper is not kept.
+    #[test]
+    fn retention_makes_a_new_merge_of_the_same_segments() {
+        let wrapped = Arc::new(OneMergeWrappingMergePolicy::new(
+            Arc::new(LogMergePolicy::by_doc_count()),
+            Arc::new(|mut merge: OneMerge| {
+                merge.set_reorder(Arc::new(|_, _, _| panic!("reorder is not inherited")));
+                merge
+            }),
+        ));
+        let policy = SoftDeletesRetentionMergePolicy::new(
+            "soft",
+            Arc::new(|| Arc::new(crate::search::MatchAllDocsQuery::instance()) as _),
+            wrapped,
+        );
+        let spec = policy
+            .find_forced_deletes_merges(
+                &infos(vec![segment("_0", 10, 5, 100)]),
+                &Context(Arc::new(Recording::default())),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(names(&spec), vec![vec!["_0"]]);
+        assert!(spec.merges[0].reorder.is_none());
+        assert!(spec.merges[0].wrap_for_merge.is_some());
     }
 }

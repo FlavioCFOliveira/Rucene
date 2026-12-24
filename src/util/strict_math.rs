@@ -10,8 +10,8 @@
 //! fdlibm 5.3 C sources published at <https://netlib.org/fdlibm/>: `s_sin.c`,
 //! `s_cos.c`, `k_sin.c`, `k_cos.c`, `e_rem_pio2.c`, `k_rem_pio2.c`,
 //! `e_asin.c`, `e_sqrt.c` and `s_scalbn.c` (and, for the later `impl`
-//! blocks, the files each function names, among them `e_exp.c`, `s_tanh.c`
-//! and `s_expm1.c`). Each of those files carries the
+//! blocks, the files each function names, among them `e_exp.c`, `s_tanh.c`,
+//! `s_expm1.c` and `e_log.c`). Each of those files carries the
 //! following notice, which is preserved here as its terms require:
 //!
 //! ```text
@@ -1651,6 +1651,90 @@ fn expm1(mut x: f64) -> f64 {
             y = from_words(hi(y).wrapping_add(k << 20), lo(y)); // add k to y's exponent
         }
         y
+    }
+}
+
+/// The fdlibm function `LogMergePolicy` reaches through `java.lang.Math`.
+impl StrictMath {
+    /// The natural logarithm of `x`, from fdlibm `e_log.c`.
+    ///
+    /// Equivalent to `java.lang.StrictMath.log(double)`.
+    pub fn log(mut x: f64) -> f64 {
+        const LN2_HI: f64 = f64::from_bits(0x3fe62e42_fee00000); // 6.93147180369123816490e-01
+        const LN2_LO: f64 = f64::from_bits(0x3dea39ef_35793c76); // 1.90821492927058770002e-10
+        const TWO54: f64 = f64::from_bits(0x43500000_00000000); // 1.80143985094819840000e+16
+        const LG1: f64 = f64::from_bits(0x3FE55555_55555593); // 6.666666666666735130e-01
+        const LG2: f64 = f64::from_bits(0x3FD99999_9997FA04); // 3.999999999940941908e-01
+        const LG3: f64 = f64::from_bits(0x3FD24924_94229359); // 2.857142874366239149e-01
+        const LG4: f64 = f64::from_bits(0x3FCC71C5_1D8E78AF); // 2.222219843214978396e-01
+        const LG5: f64 = f64::from_bits(0x3FC74664_96CB03DE); // 1.818357216161805012e-01
+        const LG6: f64 = f64::from_bits(0x3FC39A09_D078C69F); // 1.531383769920937332e-01
+        const LG7: f64 = f64::from_bits(0x3FC2F112_DF3E5244); // 1.479819860511658591e-01
+        const ZERO: f64 = 0.0;
+
+        let mut hx = hi(x); // high word of x
+        let lx = lo(x); // low  word of x
+
+        let mut k: i32 = 0;
+        if hx < 0x0010_0000 {
+            // x < 2**-1022
+            if ((hx & 0x7fff_ffff) as u32 | lx) == 0 {
+                return -TWO54 / ZERO; // log(+-0)=-inf
+            }
+            if hx < 0 {
+                return (x - x) / ZERO; // log(-#) = NaN
+            }
+            k -= 54;
+            x *= TWO54; // subnormal number, scale up x
+            hx = hi(x); // high word of x
+        }
+        if hx >= 0x7ff0_0000 {
+            return x + x;
+        }
+        k += (hx >> 20) - 1023;
+        hx &= 0x000f_ffff;
+        let mut i = (hx + 0x95f64) & 0x10_0000;
+        x = from_words(hx | (i ^ 0x3ff0_0000), lo(x)); // normalize x or x/2
+        k += i >> 20;
+        let f = x - 1.0;
+        let dk = f64::from(k);
+        if (0x000f_ffff & (2 + hx)) < 3 {
+            // |f| < 2**-20
+            if f == ZERO {
+                return if k == 0 {
+                    ZERO
+                } else {
+                    dk * LN2_HI + dk * LN2_LO
+                };
+            }
+            let r = f * f * (0.5 - 0.333_333_333_333_333_3 * f);
+            return if k == 0 {
+                f - r
+            } else {
+                dk * LN2_HI - ((r - dk * LN2_LO) - f)
+            };
+        }
+        let s = f / (2.0 + f);
+        let z = s * s;
+        i = hx - 0x6147a;
+        let w = z * z;
+        let j = 0x6b851 - hx;
+        let t1 = w * (LG2 + w * (LG4 + w * LG6));
+        let t2 = z * (LG1 + w * (LG3 + w * (LG5 + w * LG7)));
+        i |= j;
+        let r = t2 + t1;
+        if i > 0 {
+            let hfsq = 0.5 * f * f;
+            if k == 0 {
+                f - (hfsq - s * (hfsq + r))
+            } else {
+                dk * LN2_HI - ((hfsq - (s * (hfsq + r) + dk * LN2_LO)) - f)
+            }
+        } else if k == 0 {
+            f - s * (f - r)
+        } else {
+            dk * LN2_HI - ((s * (f - r) - dk * LN2_LO) - f)
+        }
     }
 }
 

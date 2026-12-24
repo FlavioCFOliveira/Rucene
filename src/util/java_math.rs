@@ -2,7 +2,7 @@
 //!
 //! | Rucene | JDK |
 //! | --- | --- |
-//! | [`sin`], [`cos`], [`tan`], [`asin`], [`acos`], [`atan`], [`atan2`], [`pow`], [`sqrt`], [`ieee_remainder`], [`exp`], [`tanh`] | `java.lang.Math` |
+//! | [`sin`], [`cos`], [`tan`], [`asin`], [`acos`], [`atan`], [`atan2`], [`pow`], [`sqrt`], [`ieee_remainder`], [`exp`], [`tanh`], [`log`] | `java.lang.Math` |
 //!
 //! `java.lang.Math` may use any algorithm within 1 ulp; each function here is
 //! the matching [`StrictMath`] (fdlibm) function. Measured on JDK 25.0.5
@@ -19,7 +19,8 @@
 //!   equals `java.lang.Math` under `-XX:-UseLibmIntrinsic` and on JVMs
 //!   without those intrinsics, and is the same on every platform. The Java
 //!   oracles of the tests run with `-XX:-UseLibmIntrinsic`.
-//! * `Math.exp` and `Math.tanh` (icu4j's LSTM break engine, rmp #647) follow
+//! * `Math.exp` and `Math.tanh` (icu4j's LSTM break engine, rmp #647) and
+//!   `Math.log` (`LogMergePolicy`) follow
 //!   the same decision: fdlibm `StrictMath`, equal to `java.lang.Math` under
 //!   `-XX:-UseLibmIntrinsic`.
 
@@ -91,6 +92,12 @@ pub fn ieee_remainder(x: f64, p: f64) -> f64 {
 #[inline]
 pub fn exp(x: f64) -> f64 {
     StrictMath::exp(x)
+}
+
+/// `Math.log(double)`: [`StrictMath::log`] (see the module's divergence).
+#[inline]
+pub fn log(x: f64) -> f64 {
+    StrictMath::log(x)
 }
 
 /// `Math.tanh(double)`: [`StrictMath::tanh`] (see the module's divergence).
