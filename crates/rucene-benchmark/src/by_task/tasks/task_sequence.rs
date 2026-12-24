@@ -213,12 +213,27 @@ impl TaskSequence {
         }
         self.init_tasks_array();
         let mut count = 0;
-        let (run_time_sec, tasks_array, let_child_report) = {
+        // PERF: Java's loop reads these plain fields per task run; nothing
+        // changes them while the sequence runs, so they are read once here
+        // rather than under the lock five times per task (rmp #786).
+        let (
+            run_time_sec,
+            tasks_array,
+            let_child_report,
+            fixed_time,
+            repetitions,
+            any_exhaustible,
+            counts_time,
+        ) = {
             let s = self.lock();
             (
                 s.run_time_sec,
                 s.tasks_array.clone().unwrap_or_default(),
                 s.let_child_report,
+                s.fixed_time,
+                s.repetitions,
+                s.any_exhaustible_tasks,
+                s.counts_by_time.is_some(),
             )
         };
         let run_time = (run_time_sec * 1000.0) as i64;
@@ -232,15 +247,12 @@ impl TaskSequence {
             > = None;
             let mut k = 0;
             loop {
-                {
-                    let s = self.lock();
-                    let go = s.fixed_time
-                        || (s.repetitions == Self::REPEAT_EXHAUST
-                            && !self.exhausted.load(Ordering::SeqCst))
-                        || k < s.repetitions;
-                    if !go {
-                        break;
-                    }
+                let go = fixed_time
+                    || (repetitions == Self::REPEAT_EXHAUST
+                        && !self.exhausted.load(Ordering::SeqCst))
+                    || k < repetitions;
+                if !go {
+                    break;
                 }
                 if self.base.is_stop_now() {
                     break;
@@ -259,8 +271,10 @@ impl TaskSequence {
                         match run_and_maybe_stats(task, let_child_report) {
                             Ok(inc) => {
                                 count += inc;
-                                self.add_count_by_time(t0, inc);
-                                if self.lock().any_exhaustible_tasks {
+                                if counts_time {
+                                    self.add_count_by_time(t0, inc);
+                                }
+                                if any_exhaustible {
                                     self.update_exhausted(&**task);
                                 }
                             }
@@ -271,7 +285,6 @@ impl TaskSequence {
                         }
                     }
                 }
-                let fixed_time = self.lock().fixed_time;
                 if fixed_time && jdk::current_time_millis() - t0 > run_time {
                     self.lock().repetitions = k + 1;
                     break;

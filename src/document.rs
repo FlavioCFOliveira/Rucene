@@ -1980,14 +1980,32 @@ impl IndexableField for Field {
                 "Non-Tokenized Fields must have a String value".to_string(),
             ));
         }
-        if let Some(ts) = self.token_stream_value() {
-            return Ok(crate::analysis::SharedTokenStream::reuse_or_new(ts, reuse));
-        }
-        if let Some(reader) = self.reader_value() {
-            return reader_token_stream(analyzer, &self.name, &reader, reuse);
-        }
-        if let Some(s) = self.string_value() {
-            return string_token_stream(analyzer, &self.name, &s, reuse);
+        // PERF: Java tests the one `fieldsData` reference three times
+        // (`Field.java:488-500`); here one borrow answers the three, and the
+        // analyzer reads the text in place, with no copy of it (rmp #786).
+        {
+            let data = self.fields_data.borrow();
+            match &*data {
+                FieldData::TokenStream(ts) => {
+                    return Ok(crate::analysis::SharedTokenStream::reuse_or_new(
+                        Arc::clone(ts),
+                        reuse,
+                    ));
+                }
+                FieldData::Reader(reader) => {
+                    let reader = Arc::clone(reader);
+                    drop(data);
+                    return reader_token_stream(analyzer, &self.name, &reader, reuse);
+                }
+                FieldData::String(s) => {
+                    return string_token_stream(analyzer, &self.name, s, reuse);
+                }
+                FieldData::Number(v) => {
+                    let s = v.to_string();
+                    return string_token_stream(analyzer, &self.name, &s, reuse);
+                }
+                _ => {}
+            }
         }
         // `"... got " + this` (`Field.java:501-502`).
         Err(LuceneError::illegal_argument(format!(
@@ -9317,6 +9335,60 @@ mod tests {
         let int = IntField::new(&borrowed, 1, Store::NO);
         assert_ne!(int.name().as_ptr(), borrowed.as_ptr());
         assert_eq!(int.name(), "borrowed_name");
+    }
+
+    /// `Field.tokenStream` of a tokenized field for each kind of value
+    /// (`Field.java:488-502`): the stream itself, the reader's and the
+    /// string's text through the analyzer, a number as its string, and
+    /// `IllegalArgumentException` for bytes.
+    #[test]
+    fn field_token_stream_of_each_value_kind() -> Result<()> {
+        use crate::analysis::tokenattributes::CharTermAttribute;
+        let analyzer = crate::analysis::standard::StandardAnalyzer::new();
+        let field_type = FieldType::new();
+        field_type.set_index_options(IndexOptions::DOCS)?;
+        field_type.set_tokenized(true)?;
+        let mut reuse = None;
+        let mut terms = |data: FieldData| -> Result<Vec<String>> {
+            let field = Field::new_with_type("f", field_type.clone())?;
+            *field.fields_data.borrow_mut() = data;
+            let mut stream = field.token_stream(Some(&analyzer), &mut reuse)?;
+            let mut out = Vec::new();
+            stream.reset()?;
+            while stream.increment_token()? {
+                out.push(
+                    stream
+                        .attribute_source()
+                        .get_attribute_interface::<dyn CharTermAttribute>()
+                        .expect("term")
+                        .term_string(),
+                );
+            }
+            stream.end()?;
+            stream.close()?;
+            reuse = Some(stream);
+            Ok(out)
+        };
+        let string = |s: &str| FieldData::String(s.to_string());
+        assert_eq!(terms(string("one two"))?, ["one", "two"]);
+        assert_eq!(terms(string(""))?, [""; 0]);
+        let reader = crate::analysis::StringCharReader::new("three four");
+        assert_eq!(
+            terms(FieldData::Reader(Arc::new(AtomicRefCell::new(Box::new(
+                reader
+            )))))?,
+            ["three", "four"]
+        );
+        assert_eq!(terms(FieldData::Number(NumericValue::Int(-7)))?, ["7"]);
+        let own = crate::analysis::StringTokenStream::new("own stream".to_string())?;
+        assert_eq!(
+            terms(FieldData::TokenStream(Arc::new(AtomicRefCell::new(own))))?,
+            ["own stream"]
+        );
+        assert_eq!(terms(string("five"))?, ["five"]);
+        let refused = terms(FieldData::Bytes(BytesRef::new(vec![1])));
+        assert!(matches!(refused, Err(e) if e.to_string().contains("Field must have either")));
+        Ok(())
     }
 
     /// Regression: `Field` accepts an empty name, as Java's constructors

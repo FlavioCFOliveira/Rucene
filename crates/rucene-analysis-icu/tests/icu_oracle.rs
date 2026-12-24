@@ -341,6 +341,7 @@ fn rust_collation(seed: i64) -> String {
         })
         .collect();
     let strengths = [-1, PRIMARY, IDENTICAL];
+    let mut reused = rucene::util::BytesRef::default();
     let mut out = String::new();
     for locale in LOCALES {
         for strength in strengths {
@@ -368,6 +369,11 @@ fn rust_collation(seed: i64) -> String {
                         .get_attribute_interface::<dyn TermToBytesRefAttribute>()
                         .expect("TermToBytesRefAttribute")
                         .get_bytes_ref();
+                    ts.attribute_source()
+                        .get_attribute_interface::<dyn TermToBytesRefAttribute>()
+                        .expect("TermToBytesRefAttribute")
+                        .copy_bytes_ref_to(&mut reused);
+                    assert!(bytes == reused, "the copy into a used buffer");
                     let hex: String = bytes.bytes[bytes.offset..bytes.offset + bytes.length]
                         .iter()
                         .map(|b| format!("{b:02x}"))

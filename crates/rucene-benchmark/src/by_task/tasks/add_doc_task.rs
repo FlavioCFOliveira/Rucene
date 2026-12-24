@@ -33,7 +33,7 @@ pub struct AddDocState {
     doc_size: AtomicI32,
     /// `doc`: volatile data passed between setup(), doLogic(), tearDown().
     /// the doc is created at setup() and added at doLogic().
-    pub doc: Mutex<Option<Document>>,
+    pub doc: Mutex<Option<Arc<Document>>>,
 }
 
 impl AddDocState {
@@ -47,13 +47,7 @@ impl AddDocState {
 
     /// `super.clone()`: the clone shares the document object.
     pub fn clone_state(&self) -> Self {
-        let doc = jdk::lock(&self.doc).as_ref().map(|d| {
-            let mut copy = Document::new();
-            for f in d.get_fields() {
-                copy.add_shared(Arc::clone(f));
-            }
-            copy
-        });
+        let doc = jdk::lock(&self.doc).clone();
         AddDocState {
             doc_size: AtomicI32::new(self.doc_size.load(Ordering::SeqCst)),
             doc: Mutex::new(doc),
@@ -87,7 +81,7 @@ impl AddDocState {
             .get_index_writer()
             .ok_or_else(LuceneError::null_pointer)?;
         let doc = jdk::lock(&self.doc);
-        writer.add_document(doc.as_ref())?;
+        writer.add_document(doc.as_deref())?;
         Ok(1)
     }
 

@@ -545,8 +545,8 @@ impl PerfRunData {
     }
 
     /// `getDocMaker()`.
-    pub fn get_doc_maker(&self) -> Arc<dyn DocMakerClass> {
-        Arc::clone(&self.doc_maker)
+    pub fn get_doc_maker(&self) -> &Arc<dyn DocMakerClass> {
+        &self.doc_maker
     }
 
     /// `getFacetSource()`.

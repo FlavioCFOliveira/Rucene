@@ -21,7 +21,7 @@
 use std::any::Any;
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rucene::error::{LuceneError, Result};
 use rucene::store::java_nio_file::JavaIoException;
@@ -348,7 +348,6 @@ struct State {
     file: Option<PathBuf>,
     reader: Option<LineReader>,
     read_count: i32,
-    doc_data_line_reader: Option<Arc<dyn LineParser>>,
     skip_header_line: bool,
 }
 
@@ -373,6 +372,9 @@ struct State {
 #[derive(Default)]
 pub struct LineDocSource {
     base: ContentItemsSourceBase,
+    /// `docDataLineReader`: set once, under the lock of `state`, by the first
+    /// line ever read, and then read without it, as Java's plain field.
+    doc_data_line_reader: OnceLock<Arc<dyn LineParser>>,
     state: Mutex<State>,
 }
 
@@ -502,7 +504,7 @@ impl ContentItemsSource for LineDocSource {
 
 impl ContentSource for LineDocSource {
     fn get_next_doc_data(&self, doc_data: &mut DocData) -> Result<()> {
-        let (line, my_id, parser) = {
+        let (line, my_id) = {
             let mut s = jdk::lock(&self.state);
             loop {
                 let reader = s.reader.as_mut().ok_or_else(LuceneError::null_pointer)?;
@@ -517,10 +519,10 @@ impl ContentSource for LineDocSource {
                         continue;
                     }
                 };
-                if s.doc_data_line_reader.is_none() {
+                if self.doc_data_line_reader.get().is_none() {
                     // first line ever, one time initialization,
                     let parser = self.create_doc_data_line_reader(&mut s, &line)?;
-                    s.doc_data_line_reader = Some(parser);
+                    let _ = self.doc_data_line_reader.set(parser);
                     if s.skip_header_line {
                         continue;
                     }
@@ -528,18 +530,17 @@ impl ContentSource for LineDocSource {
                 // increment IDS only once...
                 let my_id = s.read_count;
                 s.read_count += 1;
-                break (
-                    line,
-                    my_id,
-                    Arc::clone(s.doc_data_line_reader.as_ref().expect("set above")),
-                );
+                break (line, my_id);
             }
         };
 
         // The date String was written in the format of DateTools.dateToString.
         doc_data.clear();
         doc_data.set_id(my_id);
-        parser.parse_line(doc_data, &line)
+        self.doc_data_line_reader
+            .get()
+            .expect("INVARIANT: set with the first line")
+            .parse_line(doc_data, &line)
     }
 }
 

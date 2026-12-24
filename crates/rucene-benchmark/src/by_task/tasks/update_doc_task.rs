@@ -41,7 +41,7 @@ pub struct UpdateDocTask {
     base: PerfTaskBase,
     doc_size: AtomicI32,
     /// volatile data passed between setup(), doLogic(), tearDown().
-    doc: Mutex<Option<Document>>,
+    doc: Mutex<Option<Arc<Document>>>,
 }
 
 impl UpdateDocTask {
@@ -63,13 +63,7 @@ impl PerfTask for UpdateDocTask {
     perf_task::perf_task_plumbing!();
 
     fn clone_task(&self) -> Result<Arc<dyn PerfTask>> {
-        let doc = jdk::lock(&self.doc).as_ref().map(|d| {
-            let mut copy = Document::new();
-            for f in d.get_fields() {
-                copy.add_shared(Arc::clone(f));
-            }
-            copy
-        });
+        let doc = jdk::lock(&self.doc).clone();
         Ok(Arc::new(UpdateDocTask {
             base: self.base.clone_base(),
             doc_size: AtomicI32::new(self.doc_size.load(Ordering::SeqCst)),
@@ -96,7 +90,7 @@ impl PerfTask for UpdateDocTask {
 
     fn do_logic(&self) -> Result<i32> {
         let doc = jdk::lock(&self.doc);
-        let d = doc.as_ref().ok_or_else(LuceneError::null_pointer)?;
+        let d = doc.as_deref().ok_or_else(LuceneError::null_pointer)?;
         let Some(doc_id) = d.get(DocMaker::ID_FIELD) else {
             return Err(LuceneError::illegal_state(
                 "document must define the docid field",

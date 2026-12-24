@@ -169,6 +169,14 @@ impl TermToBytesRefAttribute for ICUCollatedTermAttributeImpl {
     /// `collator.getRawCollationKey(toString(), key)`, then the key's bytes,
     /// offset 0, length `key.size`.
     fn get_bytes_ref(&self) -> BytesRef {
+        let mut bytes = BytesRef::default();
+        self.copy_bytes_ref_to(&mut bytes);
+        bytes
+    }
+
+    /// The key's bytes, written into the caller's buffer: no allocation once
+    /// it is large enough, as in Java, whose `BytesRef` points at the key.
+    fn copy_bytes_ref_to(&self, bytes: &mut BytesRef) {
         let units = &self.inner.buffer()[..self.inner.length()];
         let mut key = self.key.lock().unwrap_or_else(PoisonError::into_inner);
         let filled = self
@@ -176,13 +184,13 @@ impl TermToBytesRefAttribute for ICUCollatedTermAttributeImpl {
             .get_raw_collation_key(Some(units), Some(std::mem::take(&mut *key)))
             .expect("INVARIANT: a non-null source yields the key");
         let size = filled.size.max(0) as usize;
-        let bytes: Vec<u8> = filled
-            .bytes
-            .as_deref()
-            .map(|b| b[..size].iter().map(|&x| x as u8).collect())
-            .unwrap_or_default();
+        bytes.bytes.clear();
+        if let Some(b) = filled.bytes.as_deref() {
+            bytes.bytes.extend(b[..size].iter().map(|&x| x as u8));
+        }
+        bytes.offset = 0;
+        bytes.length = bytes.bytes.len();
         *key = filled;
-        BytesRef::new(bytes)
     }
 }
 

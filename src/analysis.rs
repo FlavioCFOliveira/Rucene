@@ -1607,20 +1607,24 @@ fn token_stream_from_str_impl<A: Analyzer + ?Sized>(
         .analyzer_state()
         .reuse_strategy()
         .get_reusable_components(analyzer.analyzer_state(), field_name);
-    // rmp #679/#682: the components' owned stream, when the analyzer
-    // describes owned stages ([`owned::OwnedTokenStream`]).
-    if use_owned {
-        if let Some(owned) = components.as_ref().and_then(|c| c.borrow().owned.clone()) {
+    // PERF: the components' reader is reused, as Java reuses it
+    // (`Analyzer.java:184-188`), and its buffer with it. It is taken out of
+    // the components, under the one borrow that looks for the owned stream,
+    // and put back with the new input below (rmp #786).
+    let mut str_reader = None;
+    if let Some(c) = &components {
+        let mut c = c.borrow_mut();
+        // rmp #679/#682: the components' owned stream, when the analyzer
+        // describes owned stages ([`owned::OwnedTokenStream`]).
+        if let Some(owned) = c.owned.as_ref().filter(|_| use_owned).cloned() {
+            drop(c);
             owned.borrow_mut().set_text(text)?;
             return Ok(owned);
         }
+        str_reader = c.reusable_string_reader.take();
     }
-    // PERF: the components' reader is reused, as Java reuses it
-    // (`Analyzer.java:184-188`), and its buffer with it.
-    let str_reader = components
-        .as_ref()
-        .and_then(|c| c.borrow().reusable_string_reader.clone())
-        .unwrap_or_else(|| Arc::new(AtomicRefCell::new(ReusableStringReader::new())));
+    let str_reader =
+        str_reader.unwrap_or_else(|| Arc::new(AtomicRefCell::new(ReusableStringReader::new())));
     str_reader.borrow_mut().set_value(text);
     let reader = analyzer.init_reader(
         field_name,
@@ -1647,8 +1651,9 @@ fn token_stream_from_str_impl<A: Analyzer + ?Sized>(
     }
     // PERF: one borrow for the reader and the stream (rmp #679).
     let mut components = components.borrow_mut();
-    components.set_reader(reader)?;
+    let outcome = components.set_reader(reader);
     components.reusable_string_reader = Some(str_reader);
+    outcome?;
     Ok(components.token_stream())
 }
 
