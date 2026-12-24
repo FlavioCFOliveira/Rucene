@@ -39,15 +39,16 @@ use rucene::index::index_writer_config::{IndexWriterConfig, OpenMode};
 use rucene::store::java_nio_file::Files;
 use rucene::store::mmap::MMapDirectory;
 use rucene::store::{
-    align_offset, flush_io_context, merge_io_context, BufferedChecksum, BufferedChecksumIndexInput,
-    BufferedIndexInput, ByteArrayDataInput, ByteArrayDataOutput, ByteBuffer, ByteBufferRecycler,
-    ByteBuffersDataInput, ByteBuffersDataOutput, ByteBuffersDirectory, ByteBuffersIndexOutput,
-    ChecksumIndexInput, DataAccessHint, DataInput, DataOutput, Directory, FSDirectory,
-    FileDataHint, FileOpenHint, FileTypeHint, FilterIndexOutput, FlushInfo, IOContext, IndexInput,
-    IndexOutput, InputStreamDataInput, Lock, LockFactory, LockStressTest, LockVerifyServer,
-    MergeInfo, NIOFSDirectory, NoLockFactory, OutputStreamDataOutput, OutputStreamIndexOutput,
-    PreloadHint, RandomAccessInput, RateLimiter, SimpleRateLimiter, BUFFER_SIZE,
-    CHECKSUM_SKIP_BUFFER_SIZE, DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
+    align_offset, flush_io_context, merge_io_context, merge_io_context_without_info,
+    BufferedChecksum, BufferedChecksumIndexInput, BufferedIndexInput, ByteArrayDataInput,
+    ByteArrayDataOutput, ByteBuffer, ByteBufferRecycler, ByteBuffersDataInput,
+    ByteBuffersDataOutput, ByteBuffersDirectory, ByteBuffersIndexOutput, ChecksumIndexInput,
+    Context, DataAccessHint, DataInput, DataOutput, Directory, FSDirectory, FileDataHint,
+    FileOpenHint, FileTypeHint, FilterIndexOutput, FlushInfo, IOContext, IndexInput, IndexOutput,
+    InputStreamDataInput, Lock, LockFactory, LockStressTest, LockVerifyServer, MergeInfo,
+    NIOFSDirectory, NoLockFactory, OutputStreamDataOutput, OutputStreamIndexOutput, PreloadHint,
+    RandomAccessInput, RateLimiter, SimpleRateLimiter, BUFFER_SIZE, CHECKSUM_SKIP_BUFFER_SIZE,
+    DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
 };
 use rucene::util::Accountable;
 use rucene_test_framework::analysis::MockAnalyzer;
@@ -2388,6 +2389,9 @@ fn input_stream_data_input_class() -> Arc<Class> {
 // TestIOContext
 // -----------------------------------------------------------------------------
 
+/// `IllegalArgumentException.class`.
+const IAE: &str = "java.lang.IllegalArgumentException";
+
 /// `UOE` (`static final Class<UnsupportedOperationException>`).
 const UOE: &str = "java.lang.UnsupportedOperationException";
 
@@ -2410,7 +2414,7 @@ impl FileOpenHint for CustomTestHint {
 
 /// `TestIOContext.testUnmodifiable()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `context.hints()` is an
+/// **Divergence from Lucene 10.6.1.** Java's `context.hints()` is an
 /// unmodifiable `Set`, whose `remove`, `removeAll` and `add` throw
 /// `UnsupportedOperationException`. Rucene's `IOContext::hints()` returns a
 /// shared slice (`&[Arc<dyn FileOpenHint>]`), which the type system makes
@@ -2419,18 +2423,12 @@ impl FileOpenHint for CustomTestHint {
 /// is the slice's immutability.
 fn io_context_test_unmodifiable() -> Result<()> {
     for context in get_contexts() {
-        let _ = random_hint();
-        expect_throws(UOE, || -> Result<()> {
-            Err(LuceneError::unsupported_operation(String::new()))
-        });
-        let _ = random_hint();
-        expect_throws(UOE, || -> Result<()> {
-            Err(LuceneError::unsupported_operation(String::new()))
-        });
-        let _ = random_hint();
-        expect_throws(UOE, || -> Result<()> {
-            Err(LuceneError::unsupported_operation(String::new()))
-        });
+        for _ in 0..3 {
+            let _ = random_hint();
+            expect_throws(UOE, || -> Result<()> {
+                Err(LuceneError::unsupported_operation(String::new()))
+            });
+        }
 
         let prev_hints: Vec<Arc<dyn FileOpenHint>> = context.hints().to_vec();
         let new_hint = random_hint();
@@ -2439,15 +2437,46 @@ fn io_context_test_unmodifiable() -> Result<()> {
         Assert::assert_true(context.context() == new_context.context());
         Assert::assert_true(context.merge_info() == new_context.merge_info());
         Assert::assert_true(context.flush_info() == new_context.flush_info());
-        // `context != newContext`: `withHints` returns `this` for a merge or
-        // flush context.
-        if context.merge_info().is_none() && context.flush_info().is_none() {
-            Assert::assert_true(context.merge_info().is_none() && context.flush_info().is_none());
-            Assert::assert_true(hints_equal(&[new_hint], new_context.hints()));
-        } else {
-            Assert::assert_true(context.merge_info().is_some() || context.flush_info().is_some());
-        }
+        Assert::assert_true(hints_equal(&[new_hint], new_context.hints()));
     }
+    Ok(())
+}
+
+/// `TestIOContext.testRejectsRepeatedHintType()`: every context rejects two
+/// hints of one type, since a hint is looked up by its type.
+fn io_context_test_rejects_repeated_hint_type() -> Result<()> {
+    for context in get_contexts() {
+        expect_throws(IAE, || -> Result<()> {
+            // `withHints` declares no exception, so the port's panics with it.
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                context.with_hints(&[
+                    Arc::new(DataAccessHint::Random),
+                    Arc::new(DataAccessHint::Sequential),
+                ])
+            }))
+            .map(|_| ())
+            .map_err(|payload| rucene::util::concurrent::panic_to_error(&*payload))
+        });
+    }
+    Ok(())
+}
+
+/// `TestIOContext.testMergeWithoutMergeInfo()`: a merge context with no
+/// `MergeInfo`, which is all a reader reopening a file can say.
+fn io_context_test_merge_without_merge_info() -> Result<()> {
+    let context = merge_io_context_without_info();
+    Assert::assert_true(context.context() == Context::Merge);
+    Assert::assert_true(context.merge_info().is_none());
+    Assert::assert_true(context.flush_info().is_none());
+    Assert::assert_true(context.hints().is_empty());
+
+    let with_hint = context.with_hints(&[Arc::new(DataAccessHint::Sequential)]);
+    Assert::assert_true(with_hint.context() == Context::Merge);
+    Assert::assert_true(with_hint.merge_info().is_none());
+    Assert::assert_true(hints_equal(
+        &[Arc::new(DataAccessHint::Sequential)],
+        with_hint.hints(),
+    ));
     Ok(())
 }
 
@@ -2467,6 +2496,7 @@ fn get_contexts() -> Vec<Box<dyn IOContext>> {
         DEFAULT_IO_CONTEXT.with_hints(DEFAULT_IO_CONTEXT.hints()),
         READONCE_IO_CONTEXT.with_hints(READONCE_IO_CONTEXT.hints()),
         flush_io_context(FlushInfo::new(1, 2)),
+        merge_io_context_without_info(),
         merge_io_context(MergeInfo::new(1, 2, true, 4)),
     ]
 }
@@ -2500,6 +2530,14 @@ fn random_hint() -> Arc<dyn FileOpenHint> {
 fn io_context_class() -> Arc<Class> {
     lucene_class("org.apache.lucene.store.TestIOContext")
         .method(t("testUnmodifiable", io_context_test_unmodifiable))
+        .method(t(
+            "testRejectsRepeatedHintType",
+            io_context_test_rejects_repeated_hint_type,
+        ))
+        .method(t(
+            "testMergeWithoutMergeInfo",
+            io_context_test_merge_without_merge_info,
+        ))
         .build()
 }
 

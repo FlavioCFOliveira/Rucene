@@ -1489,7 +1489,7 @@ impl PrefixCodedTermsBuilder {
                 .output
                 .into_buffer_list()
                 .into_iter()
-                .map(ByteBuffer::wrap)
+                .map(ByteBuffer::wrap_block)
                 .collect(),
             size: self.size,
             del_gen: -1,

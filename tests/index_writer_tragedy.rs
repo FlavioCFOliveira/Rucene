@@ -3087,3 +3087,51 @@ fn a_stored_fields_failure_is_the_tragedy_itself_as_in_lucene() {
         "{tragic:?}"
     );
 }
+
+/// Panics in the rollback's own log line, as an unchecked throwable of the
+/// `try` block of `rollbackInternalNoCommit`.
+struct PanickingRollback(&'static str);
+
+impl InfoStream for PanickingRollback {
+    fn java_class_name(&self) -> &'static str {
+        "PanickingRollback"
+    }
+    fn message(&self, _component: &str, message: &str) {
+        if message.starts_with("rollback: done finish merges") {
+            panic!("{}", self.0);
+        }
+    }
+    fn is_enabled(&self, component: &str) -> bool {
+        component == "IW"
+    }
+    fn close(&self) {}
+}
+
+/// Regression (sprint 23): the `finally` of `rollbackInternalNoCommit` records
+/// a throwable that is an `Error` as the writer's tragedy
+/// (`if (throwable instanceof Error)`), a panic that stands for one included;
+/// a panic that stands for an unchecked exception is none.
+#[test]
+fn a_panic_of_a_rollback_is_tragic_when_it_stands_for_an_error() {
+    ensure_codec();
+    for (text, tragic) in [
+        ("java.lang.OutOfMemoryError: fake", true),
+        ("java.lang.NullPointerException: fake", false),
+    ] {
+        let config = IndexWriterConfig::new();
+        config
+            .set_info_stream(Arc::new(PanickingRollback(text)) as Arc<dyn InfoStream>)
+            .unwrap();
+        let writer = IndexWriter::new(Arc::new(ByteBuffersDirectory::new()), config).unwrap();
+        writer.add_document(&id_doc(0)).unwrap();
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| writer.rollback()))
+            .expect_err("the panic leaves the rollback");
+        assert_eq!(
+            payload.downcast_ref::<String>().map(String::as_str),
+            Some(text)
+        );
+        let tragedy = writer.get_tragic_exception();
+        assert_eq!(tragedy.is_some(), tragic, "{text}: {tragedy:?}");
+        assert!(writer.is_closed(), "{text}");
+    }
+}

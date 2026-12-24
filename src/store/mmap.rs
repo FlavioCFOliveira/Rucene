@@ -665,6 +665,32 @@ mod tests {
         assert_eq!(java.as_ptr(), description.as_ptr());
     }
 
+    /// Regression (#739): an input keeps the advice function its directory had
+    /// when it was opened, so `setReadAdvice` changes what
+    /// `isEfficientFor` answers only for later opens.
+    #[test]
+    fn set_read_advice_does_not_reach_an_open_input() {
+        use crate::store::{DataAccessHint, ReadAdvice};
+        let temp = TempDir::new().unwrap();
+        let mut dir = MMapDirectory::open(&temp).unwrap();
+        let context = &*DEFAULT_IO_CONTEXT;
+        let mut out = dir.create_output("data.bin", context).unwrap();
+        // Larger than a page, so that the input gets an advice.
+        for value in 0..32_768 {
+            out.write_long(value).unwrap();
+        }
+        out.close().unwrap();
+        dir.set_read_advice(MMapDirectory::advise_by_context());
+        let random = context.with_hints(&[DataAccessHint::Random.shared()]);
+        let sequential = context.with_hints(&[DataAccessHint::Sequential.shared()]);
+        let before = dir.open_input("data.bin", &*random).unwrap();
+        assert!(!before.is_efficient_for(&*sequential));
+        dir.set_read_advice(Box::new(|_, _| Some(ReadAdvice::Normal)));
+        assert!(!before.is_efficient_for(&*sequential));
+        let after = dir.open_input("data.bin", &*random).unwrap();
+        assert!(after.is_efficient_for(&*sequential));
+    }
+
     #[test]
     fn mmap_index_input_slices_and_clones() {
         let temp = TempDir::new().unwrap();

@@ -14,7 +14,7 @@ use rucene::error::Result;
 use rucene::search::doc_id_set_iterator;
 use rucene::search::NO_MORE_DOCS;
 use rucene::util::bit_set::{BitSet, BitSetIterator};
-use rucene::util::bit_sets::SparseFixedBitSet;
+use rucene::util::bit_sets::{sparse_block_count, SparseFixedBitSet};
 use rucene::util::{Accountable, FixedBitSet};
 use rucene_test_framework::util::base_bit_set_test_case::BaseBitSetTestCase;
 use rucene_test_framework::util::java_exceptions::rethrow_java;
@@ -50,6 +50,11 @@ pub fn methods() -> Vec<Method> {
         test("testRamBytesUsed", test_ram_bytes_used),
         test("testSetRange", test_set_range),
         test("testNextClearBit", test_next_clear_bit),
+        test("testAndNotRange", test_and_not_range),
+        test(
+            "testLargeValuesDoNotOverflow",
+            test_large_values_do_not_overflow,
+        ),
     ]
 }
 
@@ -178,5 +183,93 @@ fn test_next_clear_bit() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+fn test_and_not_range() -> Result<()> {
+    // Three 4096-bit blocks: the first one has all 64 words of its `indices`
+    // set, the second one is strided, and the third one is empty so that the
+    // block scan has to skip it.
+    let num_bits = 3 * 4096;
+    let mut source = SparseFixedBitSet::new(num_bits)?;
+    for i in 0..4096 {
+        source.set(i);
+    }
+    for i in (4096..2 * 4096).step_by(3) {
+        source.set(i);
+    }
+
+    // Test all possible alignments, and both a "short" (less than 64) and a
+    // long length, with the range sweeping the last word before a 4096-bit
+    // block boundary across that boundary: first into a block that has bits
+    // set, then into an empty one.
+    for block_boundary in [4096usize, 2 * 4096] {
+        for source_from in block_boundary - 64..block_boundary {
+            for alignment in 0..64 {
+                for length in [
+                    0,
+                    TestUtil::next_int(&*random(), 1, 63) as usize,
+                    TestUtil::next_int(&*random(), 64, 512) as usize,
+                    block_boundary - source_from, // ends exactly on the block boundary
+                    block_boundary - source_from + 64, // one word past it
+                ] {
+                    // The general case: dest starts a few words in and ends
+                    // well after the range.
+                    assert_and_not_range(&source, source_from, 256 + alignment, length, 1_000);
+                    // destFrom in dest's first word: a word of source may map
+                    // before dest's first word.
+                    assert_and_not_range(&source, source_from, alignment, length, 1_000);
+                    if length > 0 {
+                        // dest ends exactly where the range ends: a word of
+                        // source may map past dest's last word.
+                        assert_and_not_range(
+                            &source,
+                            source_from,
+                            alignment,
+                            length,
+                            alignment + length,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `assertAndNotRange`: sets every other bit of a `destLength`-bit set,
+/// and-nots the given range of `source` into it, and checks every bit of the
+/// result.
+fn assert_and_not_range(
+    source: &SparseFixedBitSet,
+    source_from: usize,
+    dest_from: usize,
+    length: usize,
+    dest_length: usize,
+) {
+    let mut dest = FixedBitSet::new(dest_length);
+    for i in (0..dest.length()).step_by(2) {
+        dest.set(i);
+    }
+    SparseFixedBitSet::and_not_range(source, source_from, &mut dest, dest_from, length);
+    for i in 0..dest.length() {
+        let dest_set = i % 2 == 0;
+        let expected = if i < dest_from || i >= dest_from + length {
+            // Outside of the range, unmodified
+            dest_set
+        } else {
+            dest_set && !source.get(source_from + (i - dest_from))
+        };
+        if expected != dest.get(i) {
+            Assert::fail(&format!(
+                "sourceFrom={source_from}, destFrom={dest_from}, length={length}, \
+                 destLength={dest_length}, bit={i}"
+            ));
+        }
+    }
+}
+
+fn test_large_values_do_not_overflow() -> Result<()> {
+    Assert::assert_equals(524_288usize, sparse_block_count(2_147_479_553));
     Ok(())
 }

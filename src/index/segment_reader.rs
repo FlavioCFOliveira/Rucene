@@ -2550,6 +2550,80 @@ mod shared_bits_tests {
     use crate::error::LuceneErrorKind;
     use crate::util::FixedBitSet;
 
+    /// Regression (#763): the handles over a segment's live docs hand
+    /// `applyMask` to the live docs, dense and sparse, instead of testing the
+    /// mask document by document: the result is the per-document one, and a
+    /// mask with bits past `maxDoc` meets the overrides' refusal.
+    #[test]
+    fn shared_live_docs_apply_their_own_mask() {
+        use crate::util::{DenseLiveDocs, SparseFixedBitSet, SparseLiveDocs};
+        let max_doc = 5000usize;
+        let mut live = FixedBitSet::new(max_doc);
+        live.set_range(0, max_doc);
+        let mut deleted = SparseFixedBitSet::new(max_doc).unwrap();
+        for doc in (0..max_doc).step_by(37) {
+            live.clear(doc);
+            deleted.set(doc);
+        }
+        let expected = |offset: usize, len: usize| -> Vec<usize> {
+            (0..len)
+                .filter(|i| i % 3 == 0 && !(i + offset).is_multiple_of(37))
+                .collect()
+        };
+        /// Live docs whose per-document `get` is never asked.
+        #[derive(Debug)]
+        struct NoGet(Box<dyn Bits>, usize);
+        impl Bits for NoGet {
+            fn get(&self, index: usize) -> bool {
+                panic!("get({index}) asked while masking")
+            }
+            fn length(&self) -> usize {
+                self.1
+            }
+            fn apply_mask(&self, bit_set: &mut FixedBitSet, offset: usize) -> Result<()> {
+                self.0.apply_mask(bit_set, offset)
+            }
+        }
+        for bits in [
+            Box::new(DenseLiveDocs::builder(live.clone(), max_doc).build()) as Box<dyn Bits>,
+            Box::new(SparseLiveDocs::builder(deleted.clone(), max_doc).build()),
+        ] {
+            let shared = SharedBits::new(Box::new(NoGet(bits, max_doc)));
+            let mut mask = FixedBitSet::new(1000);
+            (0..1000).step_by(3).for_each(|i| mask.set(i));
+            shared.apply_mask(&mut mask, 100).unwrap();
+            let left: Vec<usize> = (0..1000).filter(|&i| mask.get(i)).collect();
+            assert_eq!(left, expected(100, 1000));
+        }
+        let both: [Box<dyn Bits>; 2] = [
+            Box::new(DenseLiveDocs::builder(live, max_doc).build()),
+            Box::new(SparseLiveDocs::builder(deleted, max_doc).build()),
+        ];
+        for bits in both {
+            let shared = SharedBits::new(bits);
+            let handles: [Box<dyn Bits>; 2] = [
+                Box::new(shared.clone()),
+                Box::new(SharedLiveDocs(Arc::clone(&shared.0))),
+            ];
+            for handle in handles {
+                for (offset, len) in [(0, max_doc), (100, 1000), (4990, 10), (70, 64)] {
+                    let mut mask = FixedBitSet::new(len);
+                    (0..len).step_by(3).for_each(|i| mask.set(i));
+                    handle.apply_mask(&mut mask, offset).unwrap();
+                    let left: Vec<usize> = (0..len).filter(|&i| mask.get(i)).collect();
+                    assert_eq!(left, expected(offset, len), "offset {offset}, len {len}");
+                }
+                let mut past = FixedBitSet::new(64);
+                past.set(20);
+                let error = handle.apply_mask(&mut past, max_doc - 10).unwrap_err();
+                assert!(
+                    matches!(error.kind, LuceneErrorKind::IllegalArgument { .. }),
+                    "{error:?}"
+                );
+            }
+        }
+    }
+
     /// A segment's live docs answer `applyMask` with `FixedBitSet.applyMask`,
     /// which refuses a mask with bits past the live docs
     /// (`FixedBitSet.java:898-908`): `Some bits are set beyond the end of live

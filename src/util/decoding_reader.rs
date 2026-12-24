@@ -15,6 +15,9 @@ use crate::store::java_nio_file::{io_exception, JavaIoException};
 /// `sun.nio.cs.StreamDecoder`'s byte buffer size.
 const BYTE_BUFFER_SIZE: usize = 8192;
 
+/// `java.io.BufferedReader`'s buffer size.
+const CHAR_BUFFER_SIZE: usize = 8192;
+
 /// How one decoding step ended (`java.nio.charset.CoderResult`).
 enum Step {
     /// The input is used up, or ends inside a sequence.
@@ -276,22 +279,27 @@ fn malformed_input(length: usize) -> LuceneError {
 /// input instead of replacing it.
 ///
 /// Equivalent to the `Reader` of `IOUtils.getDecodingReader(InputStream,
-/// Charset)`. The stream is read as the reader is, a block at a time, and a
-/// malformed sequence fails the read that reaches it: units decoded in that
-/// same read are lost, as in Java.
+/// Charset)`: a `BufferedReader` over an `InputStreamReader`. Both read ahead,
+/// a block at a time, so a malformed sequence fails the read that decodes its
+/// block, not the read that would return it, and the units decoded with it are
+/// lost, as in Java.
 pub struct DecodingReader<R> {
     /// The stream, until [`close`](CharReader::close).
     stream: Option<R>,
     decoder: Decoder,
-    /// `bytes[start..end]` were read and not decoded yet.
+    /// `StreamDecoder`'s buffer: `bytes[start..end]` were read and not decoded
+    /// yet.
     bytes: Box<[u8]>,
     start: usize,
     end: usize,
-    /// A failure of the stream met while the read in progress already had
-    /// units to return: the next read's.
+    /// A failure of the stream met while looking whether it is ready: the next
+    /// read's.
     failure: Option<io::Error>,
-    /// The low surrogate of a pair whose high one filled a one-unit window.
-    low_surrogate: Option<u16>,
+    /// `BufferedReader`'s buffer: `units[next..count]` were decoded and not
+    /// returned yet.
+    units: Box<[u16]>,
+    next: usize,
+    count: usize,
 }
 
 impl<R> std::fmt::Debug for DecodingReader<R> {
@@ -318,7 +326,9 @@ impl<R: io::Read> DecodingReader<R> {
             start: 0,
             end: 0,
             failure: None,
-            low_surrogate: None,
+            units: vec![0; CHAR_BUFFER_SIZE].into_boxed_slice(),
+            next: 0,
+            count: 0,
         })
     }
 
@@ -337,12 +347,42 @@ impl<R: io::Read> DecodingReader<R> {
                 "Stream closed",
             ))));
         }
-        let mut written = 0;
-        if let (Some(unit), Some(slot)) = (self.low_surrogate, buf.first_mut()) {
-            *slot = unit;
-            self.low_surrogate = None;
-            written = 1;
+        let mut read = 0;
+        while read < buf.len() {
+            let step = self.read_buffered(&mut buf[read..])?;
+            read += step;
+            if step == 0 || !self.ready() {
+                break;
+            }
         }
+        Ok(read)
+    }
+
+    /// `BufferedReader.read1(char[], int, int)`: units of the buffer, filled
+    /// again when it is used up, or straight from the decoder when `buf` is no
+    /// shorter than the buffer. `0` is the end of the stream.
+    fn read_buffered(&mut self, buf: &mut [u16]) -> Result<usize> {
+        if self.next >= self.count {
+            if buf.len() >= CHAR_BUFFER_SIZE {
+                return self.decode_block(buf);
+            }
+            let mut units = std::mem::take(&mut self.units);
+            let filled = self.decode_block(&mut units);
+            self.units = units;
+            self.next = 0;
+            self.count = 0;
+            self.count = filled?;
+        }
+        let read = buf.len().min(self.count - self.next);
+        buf[..read].copy_from_slice(&self.units[self.next..self.next + read]);
+        self.next += read;
+        Ok(read)
+    }
+
+    /// `StreamDecoder.implRead(char[], int, int)`: decodes what the stream has
+    /// ready into `buf`, which holds a block. `0` is the end of the stream.
+    fn decode_block(&mut self, buf: &mut [u16]) -> Result<usize> {
+        let mut written = 0;
         loop {
             let bytes = &self.bytes[..self.end];
             match self
@@ -350,29 +390,43 @@ impl<R: io::Read> DecodingReader<R> {
                 .decode(bytes, &mut self.start, buf, &mut written)
             {
                 Step::Malformed(length) => return Err(malformed_input(length)),
-                Step::Overflow if written == 0 && buf.len() == 1 => {
-                    let mut pair = [0u16; 2];
-                    self.decoder
-                        .decode(bytes, &mut self.start, &mut pair, &mut written);
-                    buf[0] = pair[0];
-                    self.low_surrogate = Some(pair[1]);
-                    return Ok(1);
-                }
                 Step::Overflow => return Ok(written),
                 Step::Underflow if written == buf.len() => return Ok(written),
-                Step::Underflow => {}
-            }
-            match self.fill() {
-                Ok(0) if written > 0 => return Ok(written),
-                Ok(0) if self.start == self.end => return Ok(0),
-                // The stream ends inside a sequence.
-                Ok(0) => return Err(malformed_input(self.end - self.start)),
-                Ok(_) => {}
-                Err(error) if written > 0 => {
-                    self.failure = Some(error);
-                    return Ok(written);
+                Step::Underflow if written > 0 => {
+                    if !self.stream_ready() {
+                        return Ok(written);
+                    }
                 }
-                Err(error) => return Err(LuceneError::from(LuceneErrorKind::Io(error))),
+                Step::Underflow => match self.fill() {
+                    Ok(0) if self.start == self.end => return Ok(0),
+                    // The stream ends inside a sequence.
+                    Ok(0) => return Err(malformed_input(self.end - self.start)),
+                    Ok(_) => {}
+                    Err(error) => return Err(LuceneError::from(LuceneErrorKind::Io(error))),
+                },
+            }
+        }
+    }
+
+    /// `StreamDecoder.implReady()`: bytes are left to decode, or the stream has
+    /// more.
+    fn ready(&mut self) -> bool {
+        self.start < self.end || self.stream_ready()
+    }
+
+    /// `StreamDecoder.inReady()`, which is `in.available() > 0`.
+    ///
+    /// A `Read` cannot say what it has available, so this reads it: the bytes
+    /// join the ones to decode, where Java's next read puts them.
+    fn stream_ready(&mut self) -> bool {
+        if self.failure.is_some() {
+            return false;
+        }
+        match self.fill() {
+            Ok(read) => read > 0,
+            Err(error) => {
+                self.failure = Some(error);
+                false
             }
         }
     }

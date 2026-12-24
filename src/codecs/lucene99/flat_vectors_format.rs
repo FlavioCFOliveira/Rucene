@@ -299,7 +299,7 @@ impl Lucene99FlatVectorsWriter {
         // (`Lucene99FlatVectorsWriter.java:113-136, 353-356`).
         let mut meta_opt: Option<Box<dyn IndexOutput>> = None;
         let mut vector_data_opt: Option<Box<dyn IndexOutput>> = None;
-        let result = (|| -> Result<()> {
+        let result = IOUtils::try_block(|| -> Result<()> {
             let meta = meta_opt.insert(
                 state
                     .directory
@@ -329,13 +329,13 @@ impl Lucene99FlatVectorsWriter {
                 &state.segment_suffix,
             )?;
             Ok(())
-        })();
+        });
 
         if let Err(error) = result {
             IOUtils::close_while_handling_exception([Some(|| {
                 close_outputs(&mut meta_opt, &mut vector_data_opt)
             })])?;
-            return Err(error);
+            return Err(error.rethrow());
         }
         Ok(Self {
             meta: meta_opt,

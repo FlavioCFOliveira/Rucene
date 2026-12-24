@@ -1458,6 +1458,40 @@ mod tests {
         }
     }
 
+    /// A match offset that points before the bytes the caller made available
+    /// is refused with Java's message by both paths: with nothing before
+    /// `d_off`, and one byte past a dictionary placed there. The streams are
+    /// those of `TestDecompressLZ4.testDecompressOffsetBeyondOutput` and
+    /// `testDecompressOffsetBeyondOutputWithDictionary`.
+    #[test]
+    fn lz4_refuses_an_offset_before_the_available_bytes() {
+        for (offset, d_off, message) in [
+            (
+                8u8,
+                0usize,
+                "match offset 8 is invalid, only 0 bytes are available",
+            ),
+            (
+                5,
+                4,
+                "match offset 5 is invalid, only 4 bytes are available",
+            ),
+        ] {
+            let bytes = [0, offset, 0, 7 << 4, 0, 0, 0, 0, 0, 0, 0];
+            for lend in [true, false] {
+                let mut dest = vec![0u8; d_off + 18];
+                let mut input = WindowInput {
+                    bytes: &bytes,
+                    pos: 0,
+                    window_end: if lend { bytes.len() } else { 0 },
+                };
+                let error =
+                    Lz4::decompress_with(&mut input, 18, &mut dest, d_off, window_of).unwrap_err();
+                assert!(error.to_string().contains(message), "lend {lend}: {error}");
+            }
+        }
+    }
+
     /// `decompress_with` over a lending input, whose window may end before
     /// the compressed bytes do, leaves the same destination bytes (all of
     /// them), returns the same offset and consumes the same input bytes as

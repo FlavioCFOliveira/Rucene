@@ -322,7 +322,7 @@ impl Lucene104PostingsReader {
 
         // Each input is held as soon as it is opened, as Java assigns `docIn`,
         // `posIn` and `payIn` before checking their headers.
-        let result: Result<()> = (|| {
+        let result = IOUtils::try_block(|| -> Result<()> {
             let d = doc_in.insert(
                 dir.open_input(
                     &doc_name,
@@ -371,7 +371,7 @@ impl Lucene104PostingsReader {
                 }
             }
             Ok(())
-        })();
+        });
 
         if let Err(error) = result {
             // `IOUtils.closeWhileHandlingException(docIn, posIn, payIn)`
@@ -379,7 +379,7 @@ impl Lucene104PostingsReader {
             IOUtils::close_while_handling_exception(
                 [doc_in, pos_in, pay_in].map(|i| i.map(|mut i| move || i.close())),
             )?;
-            return Err(error);
+            return Err(error.rethrow());
         }
 
         Ok(Self {

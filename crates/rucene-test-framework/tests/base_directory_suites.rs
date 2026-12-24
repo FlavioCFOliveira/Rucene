@@ -53,6 +53,7 @@ use rucene_test_framework::util::LuceneTestCase;
 use std::time::Duration;
 
 mod draw_hooks;
+mod hook_directory;
 mod lucene_core_shims;
 mod suite_draws;
 mod suite_seeds;
@@ -70,7 +71,7 @@ use rucene::search::term_query::TermQuery;
 use rucene::store::{
     flush_io_context, merge_io_context, DataAccessHint, DefaultIOContext, FSDirectory,
     FileDataHint, FileOpenHint, FileTypeHint, FlushInfo, IOContext, IndexInput, MergeInfo,
-    PreloadHint, ReadAdvice, ReadOnceHint, DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
+    NoReuseHint, PreloadHint, ReadAdvice, ReadOnceHint, DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
 };
 use rucene::util::{Accountable, BytesRef, Constants};
 use rucene_test_framework::analysis::MockAnalyzer;
@@ -366,9 +367,14 @@ fn mmap_class() -> Arc<Class> {
             own("testMadviseAvail", mmap_test_madvise_avail),
             own("testWithNormal", mmap_test_with_normal),
             own("testAdviseByContextFunc", mmap_test_advise_by_context_func),
+            own("testIsEfficientFor", mmap_test_is_efficient_for),
             own("testPreload", mmap_test_preload),
             own("testConfined", mmap_test_confined),
             own("testArenas", mmap_test_arenas),
+            own(
+                "testArenasOldArenaCloseKeepsNewerArena",
+                mmap_test_arenas_old_arena_close_keeps_newer_arena,
+            ),
             own(
                 "testArenasManySegmentFiles",
                 mmap_test_arenas_many_segment_files,
@@ -404,6 +410,10 @@ fn filter_class() -> Arc<Class> {
         || DirectoryTestInstance::new(TestFilterDirectory),
         vec![
             own("testOverrides", filter_test_overrides),
+            own(
+                "testCopyFromRoutesThroughCreateOutput",
+                filter_test_copy_from_routes_through_create_output,
+            ),
             own("testUnwrap", filter_test_unwrap),
         ],
     )
@@ -928,6 +938,7 @@ fn mmap_test_advise_by_context_func() -> Result<()> {
         Arc::new(FileTypeHint::Data),
         Arc::new(PreloadHint::instance()),
         Arc::new(ReadOnceHint::instance()),
+        Arc::new(NoReuseHint::instance()),
     ];
     for hint in &hints {
         let context = DefaultIOContext::new(vec![Arc::clone(hint)])?;
@@ -946,6 +957,160 @@ fn mmap_test_advise_by_context_func() -> Result<()> {
         contexts.push(Box::new(DefaultIOContext::new(vec![Arc::clone(hint)])?));
     }
     mmap_test_with_advise_by_context(&contexts)
+}
+
+/// `TestMMapDirectory.testIsEfficientFor()`.
+fn mmap_test_is_efficient_for() -> Result<()> {
+    let random = DefaultIOContext::new(vec![Arc::new(DataAccessHint::Random)])?;
+    let sequential = DefaultIOContext::new(vec![Arc::new(DataAccessHint::Sequential)])?;
+    // larger than a page, so that slices get advised
+    let size = 1usize << 17;
+    let mut dir =
+        MMapDirectory::open(LuceneTestCase::create_temp_dir_prefix("testIsEfficientFor"))?;
+    let result = (|| -> Result<()> {
+        {
+            let mut out = dir.create_output("test", &*DEFAULT_IO_CONTEXT)?;
+            out.write_bytes(&vec![0u8; size], 0, size)?;
+            out.close()?;
+        }
+        {
+            let mut r#in = dir.open_input("test", &random)?;
+            Assert::assert_true_msg(
+                "one advice for every context",
+                r#in.is_efficient_for(&sequential),
+            );
+            r#in.close()?;
+        }
+
+        dir.set_read_advice(MMapDirectory::advise_by_context());
+        let advises = MMapDirectory::supports_madvise();
+        {
+            let mut r#in = dir.open_input("test", &random)?;
+            Assert::assert_true(r#in.is_efficient_for(&random));
+            Assert::assert_true_msg(
+                "normal reads share a random input",
+                r#in.is_efficient_for(&*DEFAULT_IO_CONTEXT),
+            );
+            Assert::assert_equals(!advises, r#in.is_efficient_for(&sequential));
+            Assert::assert_equals_msg(
+                Some("a clone reads the same pages"),
+                !advises,
+                r#in.clone_input()?.is_efficient_for(&sequential),
+            );
+            Assert::assert_equals_msg(
+                Some("a slice reads the same pages"),
+                !advises,
+                r#in.slice("slice", 0, size as i64)?
+                    .is_efficient_for(&sequential),
+            );
+            dir.set_read_advice(Box::new(|_, _| Some(ReadAdvice::Normal)));
+            Assert::assert_equals_msg(
+                Some("an input keeps the function it was opened with"),
+                !advises,
+                r#in.is_efficient_for(&sequential),
+            );
+            dir.set_read_advice(MMapDirectory::advise_by_context());
+
+            let advised = r#in.slice_with_context("advised", 0, size as i64, &sequential)?;
+            Assert::assert_true(advised.is_efficient_for(&sequential));
+            Assert::assert_equals(!advises, advised.is_efficient_for(&random));
+            Assert::assert_true_msg(
+                "too small to be advised",
+                r#in.slice_with_context("small", 0, 1, &sequential)?
+                    .is_efficient_for(&random),
+            );
+            r#in.close()?;
+        }
+
+        {
+            let mut out = dir.create_output("small", &*DEFAULT_IO_CONTEXT)?;
+            out.write_byte(0)?;
+            out.close()?;
+        }
+        {
+            let mut r#in = dir.open_input("small", &random)?;
+            Assert::assert_true_msg(
+                "a file within a page is not opened again",
+                r#in.is_efficient_for(&sequential),
+            );
+            r#in.close()?;
+        }
+
+        dir.set_preload(Box::new(|_, _| true));
+        let mut r#in = dir.open_input("test", &random)?;
+        Assert::assert_true_msg(
+            "preloaded pages are resident",
+            r#in.is_efficient_for(&sequential),
+        );
+        r#in.close()
+    })();
+    result.and(dir.close())
+}
+
+/// `TestMMapDirectory.testArenasOldArenaCloseKeepsNewerArena()`.
+fn mmap_test_arenas_old_arena_close_keeps_newer_arena() -> Result<()> {
+    let name = "_1.dat";
+    let mut bytes = vec![0u8; 4];
+    rnd().next_bytes(&mut bytes);
+
+    let dir = MMapDirectory::open(LuceneTestCase::create_temp_dir_prefix(
+        "testArenasOldArenaCloseKeepsNewerArena",
+    ))?;
+    {
+        let mut out = dir.create_output(name, &*DEFAULT_IO_CONTEXT)?;
+        out.write_bytes(&bytes, 0, bytes.len())?;
+        out.close()?;
+    }
+    let key = MMapDirectory::group_by_segment()(name).expect("a segment file has a group");
+
+    let mut old_inputs = vec![dir.open_input(name, &*DEFAULT_IO_CONTEXT)?];
+    let old_arena = dir.shared_arena(&key).expect("assertNotNull(oldArena)");
+
+    // Open the same file until the permits of the first arena are exhausted,
+    // and the arenas map holds a newer arena for the group. The number of
+    // permits is at most 0x7FFF (see RefCountedSharedArena), so the loop is
+    // bounded by one more open than that.
+    let max_opens = 0x7FFF + 1;
+    let mut new_input = None;
+    let mut i = 0;
+    while i <= max_opens && new_input.is_none() {
+        let r#in = dir.open_input(name, &*DEFAULT_IO_CONTEXT)?;
+        if dir
+            .shared_arena(&key)
+            .is_some_and(|arena| Arc::ptr_eq(&arena, &old_arena))
+        {
+            old_inputs.push(r#in);
+        } else {
+            new_input = Some(r#in);
+        }
+        i += 1;
+    }
+    Assert::assert_true_msg("permits were never exhausted", new_input.is_some());
+    let new_arena = dir.shared_arena(&key).expect("assertNotNull(newArena)");
+    Assert::assert_false(Arc::ptr_eq(&old_arena, &new_arena));
+
+    // Closing all inputs of the old arena closes it, but the newer arena is
+    // still live
+    for mut r#in in old_inputs {
+        r#in.close()?;
+    }
+    let is_new = |arena: Option<Arc<_>>| arena.is_some_and(|a| Arc::ptr_eq(&a, &new_arena));
+    Assert::assert_true_msg(
+        "old arena's close evicted the newer arena",
+        is_new(dir.shared_arena(&key)),
+    );
+
+    // Further opens of the group still share the newer arena
+    let mut another = dir.open_input(name, &*DEFAULT_IO_CONTEXT)?;
+    Assert::assert_true(is_new(dir.shared_arena(&key)));
+    Assert::assert_equals(1usize, dir.shared_arena_count());
+    another.close()?;
+
+    if let Some(mut r#in) = new_input {
+        r#in.close()?;
+    }
+    Assert::assert_equals(0usize, dir.shared_arena_count());
+    dir.close()
 }
 
 /// `testWithAdviseByContext(List<IOContext>)`: trivially exercises
@@ -1379,7 +1544,7 @@ const DIRECTORY_METHODS: [&str; 15] = [
 /// The methods `impl Directory for FilterDirectory` (`src/store.rs`)
 /// implements explicitly, as Java's `FilterDirectory` overrides them
 /// (`FilterDirectory.java:59-123`).
-const FILTER_DIRECTORY_OVERRIDES: [&str; 15] = [
+const FILTER_DIRECTORY_OVERRIDES: [&str; 16] = [
     "list_all",
     "delete_file",
     "file_length",
@@ -1391,6 +1556,7 @@ const FILTER_DIRECTORY_OVERRIDES: [&str; 15] = [
     "open_input",
     "obtain_lock",
     "close",
+    "copy_from",
     "get_pending_deletions",
     "ensure_open",
     "directory_to_string",
@@ -1408,7 +1574,6 @@ fn filter_test_overrides() -> Result<()> {
     // verify that all methods of Directory are overridden by FilterDirectory,
     // except those under the 'exclude' list
     let mut exclude: HashSet<&str> = HashSet::new();
-    exclude.insert("copy_from");
     exclude.insert("open_checksum_input");
     for m in DIRECTORY_METHODS {
         if !FILTER_DIRECTORY_OVERRIDES.contains(&m) {
@@ -1416,6 +1581,78 @@ fn filter_test_overrides() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The wrapper of `testCopyFromRoutesThroughCreateOutput`: records the names
+/// `createOutput` is called with.
+#[derive(Default)]
+struct RecordsCreated(Mutex<HashSet<String>>);
+
+impl hook_directory::DirectoryHooks for RecordsCreated {
+    fn create_output(
+        &self,
+        r#in: &dyn Directory,
+        name: &str,
+        context: &dyn IOContext,
+    ) -> Result<Box<dyn rucene::store::IndexOutput>> {
+        self.0.lock().unwrap().insert(name.to_string());
+        r#in.create_output(name, context)
+    }
+}
+
+/// `TestFilterDirectory.testCopyFromRoutesThroughCreateOutput()`.
+///
+/// Java's wrapper is an anonymous `FilterDirectory`, whose `copyFrom` is
+/// `super.copyFrom` (`Directory.copyFrom`); the one here inherits the same
+/// default. A `FilterDirectory` over it routes there too, and so does an
+/// `NRTCachingDirectory`, whose `createOutput` caches the copy.
+fn filter_test_copy_from_routes_through_create_output() -> Result<()> {
+    let src_dir = ByteBuffersDirectory::new();
+    let dest_dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+    {
+        let mut out = src_dir.create_output("test.txt", &*DEFAULT_IO_CONTEXT)?;
+        out.write_string("hello")?;
+        out.close()?;
+    }
+    let created = Arc::new(RecordsCreated::default());
+    let filter_dest_dir =
+        hook_directory::HookDirectory::new(Arc::clone(&dest_dir), Arc::clone(&created));
+    filter_dest_dir.copy_from(&src_dir, "test.txt", "copied.txt", &*DEFAULT_IO_CONTEXT)?;
+    Assert::assert_true_msg(
+        "copyFrom should route through the wrapper's createOutput",
+        created.0.lock().unwrap().contains("copied.txt"),
+    );
+    Assert::assert_true(LuceneTestCase::slow_file_exists(&*dest_dir, "copied.txt")?);
+    {
+        let mut r#in = dest_dir.open_input("copied.txt", &*DEFAULT_IO_CONTEXT)?;
+        Assert::assert_equals_str(None, Some("hello"), Some(&r#in.read_string()?));
+        r#in.close()?;
+    }
+
+    // The library's own wrappers: neither copies into `in` behind its own
+    // `createOutput`.
+    let through = FilterDirectory::new(Box::new(filter_dest_dir));
+    through.copy_from(&src_dir, "test.txt", "filtered.txt", &*DEFAULT_IO_CONTEXT)?;
+    Assert::assert_true(created.0.lock().unwrap().contains("filtered.txt"));
+    let caching = NRTCachingDirectory::new(
+        Box::new(hook_directory::HookDirectory::new(
+            Arc::clone(&dest_dir),
+            Arc::clone(&created),
+        )),
+        1.0,
+        1.0,
+    );
+    let small = flush_io_context(FlushInfo::new(1, 1));
+    caching.copy_from(&src_dir, "test.txt", "cached.txt", &*small)?;
+    Assert::assert_false_msg(
+        "the copy is cached, as createOutput caches it",
+        created.0.lock().unwrap().contains("cached.txt"),
+    );
+    let mut r#in = caching.open_input("cached.txt", &*DEFAULT_IO_CONTEXT)?;
+    Assert::assert_equals_str(None, Some("hello"), Some(&r#in.read_string()?));
+    r#in.close()?;
+    src_dir.close()?;
+    close_shared(dest_dir)
 }
 
 /// `TestFilterDirectory.testUnwrap()`.

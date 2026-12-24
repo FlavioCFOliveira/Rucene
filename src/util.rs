@@ -2472,7 +2472,7 @@ pub type Closer<'a> = Box<dyn FnOnce() -> Result<(), LuceneError> + 'a>;
 
 /// What a `catch (Throwable t)` around one `close()` catches: the error the
 /// closeable returned, or the panic it raised.
-enum Thrown {
+pub(crate) enum Thrown {
     /// A returned [`LuceneError`].
     Error(LuceneError),
     /// A panic payload, the port's form of an unchecked throwable that is not
@@ -2517,8 +2517,34 @@ impl Thrown {
         }
     }
 
+    /// `closeWhileSuppressingExceptions(this, objects); throw this;`. What a
+    /// close throws is dropped, not suppressed, when this is a panic, unless it
+    /// is a Java `Error`, which is returned instead.
+    pub(crate) fn rethrow_closing<I, C>(self, objects: I) -> LuceneError
+    where
+        I: IntoIterator<Item = Option<C>>,
+        C: FnOnce() -> Result<(), LuceneError>,
+    {
+        match self {
+            Self::Error(e) => IOUtils::close_while_suppressing_exceptions(e, objects),
+            Self::Panic(payload) => match IOUtils::close_while_handling_exception(objects) {
+                Ok(()) => std::panic::resume_unwind(payload),
+                Err(e) => e,
+            },
+        }
+    }
+
+    /// Hands an error to `explain`, which returns the one to throw in its
+    /// place; a panic is kept as it is.
+    pub(crate) fn map_error(self, explain: impl FnOnce(LuceneError) -> LuceneError) -> Self {
+        match self {
+            Self::Error(e) => Self::Error(explain(e)),
+            panic => panic,
+        }
+    }
+
     /// Java's `throw`: returns the error, or resumes the panic.
-    fn rethrow(self) -> LuceneError {
+    pub(crate) fn rethrow(self) -> LuceneError {
         match self {
             Self::Error(e) => e,
             Self::Panic(payload) => std::panic::resume_unwind(payload),
@@ -2583,7 +2609,7 @@ impl IOUtils {
 
     /// Runs `body` as a Java `try` block whose `catch (Throwable t)` follows: a
     /// returned error and a panic are both caught.
-    fn try_block<T>(body: impl FnOnce() -> Result<T, LuceneError>) -> Result<T, Thrown> {
+    pub(crate) fn try_block<T>(body: impl FnOnce() -> Result<T, LuceneError>) -> Result<T, Thrown> {
         // What a panic left half-done is only closed or deleted before the
         // panic is resumed.
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
@@ -3057,9 +3083,10 @@ impl IOUtils {
     ///
     /// # Panics
     ///
-    /// Always panics, with the message of `th`.
+    /// Always panics, with `th` itself as the payload, so that whatever catches
+    /// the panic finds the same exception.
     pub fn rethrow_always(th: LuceneError) -> ! {
-        panic!("{th}");
+        std::panic::panic_any(th)
     }
 
     /// Applies `consumer` to every element of `collection`, even after one of
@@ -7106,6 +7133,9 @@ mod tests {
                 message.clone()
             }
             __lerr if let LuceneErrorKind::AssertionError(m) = &__lerr.kind => m.clone(),
+            __lerr if let LuceneErrorKind::Unchecked { message, .. } = &__lerr.kind => {
+                message.clone().unwrap_or_default()
+            }
             other => panic!("{other:?}"),
         };
         format!("{}({message})", error.java_simple_name())
@@ -7300,6 +7330,47 @@ mod tests {
             Some("a")
         );
         assert_eq!(log.borrow().join(","), "a,b");
+    }
+
+    /// A panic is classed by the Java throwable its text names: a
+    /// `NullPointerException` is no `Error`, so `closeWhileHandlingException`
+    /// swallows it, while an `OutOfMemoryError` leaves the call.
+    #[test]
+    fn ioutils_close_while_handling_exception_classes_panics() {
+        let panicking = |text: &'static str| {
+            IOUtils::closeable(move || -> Result<(), LuceneError> { panic!("{text}") })
+        };
+        IOUtils::close_while_handling_exception([panicking("java.lang.NullPointerException: x")])
+            .unwrap();
+        let thrown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            IOUtils::close_while_handling_exception([panicking("java.lang.OutOfMemoryError: x")])
+        }))
+        .unwrap_err();
+        assert_eq!(
+            java_class_and_message(&crate::util::concurrent::panic_to_error(&*thrown)),
+            "OutOfMemoryError(x)"
+        );
+    }
+
+    /// The first failure of `IOUtils.close` carries the later ones: a panic
+    /// after a returned `IOException` is suppressed into it.
+    #[test]
+    fn ioutils_close_suppresses_a_panic_into_the_first_failure() {
+        let error = IOUtils::close([
+            IOUtils::closeable(|| {
+                Err(LuceneError::from(LuceneErrorKind::Io(io::Error::other(
+                    "a",
+                ))))
+            }),
+            IOUtils::closeable(|| panic!("java.lang.NullPointerException: b")),
+        ])
+        .unwrap_err();
+        let suppressed = error.get_suppressed();
+        assert_eq!(suppressed.len(), 1);
+        assert_eq!(
+            java_class_and_message(&suppressed[0]),
+            "NullPointerException(b)"
+        );
     }
 
     /// `IOUtils.fsync(path, false)` opens the file for writing, so a read-only

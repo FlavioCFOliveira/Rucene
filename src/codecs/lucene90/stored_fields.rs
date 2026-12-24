@@ -886,7 +886,7 @@ impl FieldsIndexWriter {
             total_chunks: 0,
             previous_fp: 0,
         };
-        let opened = (|| -> Result<()> {
+        let opened = IOUtils::try_block(|| -> Result<()> {
             let docs_out = writer
                 .docs_out
                 .as_mut()
@@ -909,10 +909,10 @@ impl FieldsIndexWriter {
             );
             writer.file_pointers_out = Some(file_pointers_out);
             written
-        })();
+        });
         if let Err(error) = opened {
             let _ = writer.close();
-            return Err(error);
+            return Err(error.rethrow());
         }
         Ok(writer)
     }
@@ -984,9 +984,11 @@ impl FieldsIndexWriter {
             .dir
             .create_output(&data_file, self.io_context.as_ref())?;
         // `try (IndexOutput dataOut = ...)`: closed whatever the body does.
-        let written = self.write_data(data_out.as_mut(), num_docs, max_pointer, meta_out);
-        let closed = data_out.close();
-        written.and(closed)
+        IOUtils::try_with_resource(
+            data_out.as_mut(),
+            |data_out| self.write_data(data_out, num_docs, max_pointer, meta_out),
+            |data_out| data_out.close(),
+        )
     }
 
     /// The body of `finish`'s `try (IndexOutput dataOut = ...)`.
@@ -1310,7 +1312,7 @@ impl Lucene90CompressingStoredFieldsWriter {
         let mut meta_stream: Option<Box<dyn IndexOutput>> = None;
         let mut fields_stream: Option<Box<dyn IndexOutput>> = None;
         let mut index_writer: Option<FieldsIndexWriter> = None;
-        let opened = (|| -> Result<()> {
+        let opened = IOUtils::try_block(|| -> Result<()> {
             let meta_file = segment_file_name(&segment, segment_suffix, META_EXTENSION);
             let meta = meta_stream.insert(directory.create_output(&meta_file, context)?);
             write_index_header(
@@ -1364,14 +1366,14 @@ impl Lucene90CompressingStoredFieldsWriter {
 
             meta.write_v_int(chunk_size as i32)?;
             Ok(())
-        })();
+        });
         if let Err(error) = opened {
             IOUtils::close_while_handling_exception([
                 meta_stream.and_then(|mut out| IOUtils::closeable(move || out.close())),
                 fields_stream.and_then(|mut out| IOUtils::closeable(move || out.close())),
                 index_writer.and_then(|mut writer| IOUtils::closeable(move || writer.close())),
             ])?;
-            return Err(error);
+            return Err(error.rethrow());
         }
         let (Some(meta_stream), Some(fields_stream), Some(index_writer)) =
             (meta_stream, fields_stream, index_writer)
@@ -2781,7 +2783,7 @@ impl Lucene90CompressingStoredFieldsReader {
         let mut fields_stream: Option<Box<dyn IndexInput>> = None;
         let mut index_reader: Option<FieldsIndexReader> = None;
         let mut meta_in: Option<Box<crate::store::BufferedChecksumIndexInput>> = None;
-        let opened = (|| -> Result<_> {
+        let opened = IOUtils::try_block(|| -> Result<_> {
             let fields_stream =
                 fields_stream.insert(directory.open_input(&fields_file, data_context.as_ref())?);
             let version = check_index_header(
@@ -2872,7 +2874,7 @@ impl Lucene90CompressingStoredFieldsReader {
                 num_dirty_docs,
                 cloned_field_infos,
             ))
-        })();
+        });
         let (
             version,
             chunk_size,
@@ -2888,7 +2890,9 @@ impl Lucene90CompressingStoredFieldsReader {
                 // CodecUtil.checkFooter(metaIn, t); ... } else { throw t; } }`
                 // (`Lucene90CompressingStoredFieldsReader.java:230-236`), before the `finally` closes everything.
                 let error = match meta_in.as_mut() {
-                    Some(meta_in) => check_footer_with_prior(meta_in.as_mut(), error),
+                    Some(meta_in) => {
+                        error.map_error(|e| check_footer_with_prior(meta_in.as_mut(), e))
+                    }
                     None => error,
                 };
                 // `this.close()` is `IOUtils.close(indexReader, fieldsStream)`.
@@ -2907,7 +2911,7 @@ impl Lucene90CompressingStoredFieldsReader {
                         .as_mut()
                         .and_then(|i| IOUtils::closeable(move || i.close())),
                 ])?;
-                return Err(error);
+                return Err(error.rethrow());
             }
         };
         let expect = "INVARIANT: the constructor opened the fields stream and index";
@@ -3983,6 +3987,47 @@ mod tests {
 
         fn needs_field(&mut self, _info: &FieldInfo) -> Result<StoredFieldVisitorStatus> {
             Ok(StoredFieldVisitorStatus::Yes)
+        }
+    }
+
+    /// The type flags no writer produces, 6 and 7, are a
+    /// `CorruptIndexException("Unknown type flag: ...")` naming the file, for a
+    /// field that is read and for one that is skipped
+    /// (`Lucene90CompressingStoredFieldsReader.readField` and `skipField` of
+    /// Lucene 10.6.1).
+    #[test]
+    fn unknown_type_flags_are_a_corrupt_index() {
+        let info = Arc::new(RealFieldInfo::new("f", 0));
+        let source = || "test.fdt".to_string();
+        for bits in [6, 7] {
+            let bytes = [1u8, 2, 3];
+            let mut visitor = crate::document::DocumentStoredFieldVisitor::new();
+            let read = Lucene90CompressingStoredFieldsReader::read_field(
+                &mut crate::store::ByteArrayDataInput::new(&bytes),
+                &mut visitor,
+                &info,
+                bits,
+                &source,
+            )
+            .unwrap_err();
+            let skipped = Lucene90CompressingStoredFieldsReader::skip_field(
+                &mut crate::store::ByteArrayDataInput::new(&bytes),
+                bits,
+                &source,
+            )
+            .unwrap_err();
+            for error in [read, skipped] {
+                assert!(
+                    matches!(error.kind, LuceneErrorKind::CorruptIndex { .. }),
+                    "{error:?}"
+                );
+                let text = error.to_string();
+                assert!(
+                    text.contains(&format!("Unknown type flag: {bits}"))
+                        && text.contains("test.fdt"),
+                    "{text}"
+                );
+            }
         }
     }
 
@@ -5596,6 +5641,29 @@ mod tests {
             writer.get_merge_strategy(&state, &matching, 0),
             MergeStrategy::Visitor,
             "a segment whose fields are numbered differently has to be remapped"
+        );
+    }
+
+    /// A field number the segment's field infos do not know is a
+    /// `CorruptIndexException("Unknown field number: N, docID=D")` naming the
+    /// file (`Lucene90CompressingStoredFieldsReader.document` of Lucene
+    /// 10.6.1).
+    #[test]
+    fn an_unknown_field_number_is_a_corrupt_index() {
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let source = write_merge_source(&dir, "_0", 0, 3);
+        let mut reader = concrete_merge_source(&dir, &source);
+        reader.field_infos = FieldInfos::new(vec![RealFieldInfo::new("other", 9)]).unwrap();
+        let mut visitor = crate::document::DocumentStoredFieldVisitor::new();
+        let error = reader.document(2, &mut visitor).unwrap_err();
+        assert!(
+            matches!(error.kind, LuceneErrorKind::CorruptIndex { .. }),
+            "{error:?}"
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains("Unknown field number: 0, docID=2") && text.contains("_0.fdt"),
+            "{text}"
         );
     }
 

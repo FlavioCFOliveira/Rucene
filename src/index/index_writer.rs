@@ -3584,14 +3584,12 @@ impl IndexWriter {
     /// into the original error; this port drops the closing's error and
     /// catches its panic, the port's form of an unchecked throwable. The
     /// `finally` then records an `Error` as a tragic event
-    /// (`IndexWriter.java:2677-2683`), suppressing whatever that raises; this
-    /// port does so for [`LuceneErrorKind::AssertionError`], its only counterpart
-    /// of `Error`.
+    /// (`IndexWriter.java:2677-2683`), suppressing whatever that raises, for
+    /// an error and for a panic that stands for one alike.
     ///
     /// Java's `catch (Throwable throwable)` (`IndexWriter.java:2647`) catches
     /// an unchecked exception of the `try` block too: a panic there runs the
-    /// same closing, then resumes, as Java's `throw throwable` rethrows it; a
-    /// panic is not an `Error`, so it records no tragic event.
+    /// same closing, then resumes, as Java's `throw throwable` rethrows it.
     fn rollback_internal_no_commit(&self) -> Result<()> {
         if self.info_stream.is_enabled(IW) {
             self.info_stream.message(IW, "rollback");
@@ -3609,17 +3607,20 @@ impl IndexWriter {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.close_after_failed_rollback()
         }));
+        // The `finally`: `if (throwable instanceof Error) { try {
+        // tragicEvent(throwable, "rollbackInternal"); } catch (Throwable t1) {
+        // throwable.addSuppressed(t1); } }` (`IndexWriter.java:2677-2683`).
+        let tragedy = match &throwable {
+            Ok(error) => error.duplicate(),
+            Err(payload) => crate::util::concurrent::panic_to_error(&**payload),
+        };
+        if crate::util::concurrent::is_java_error(&tragedy) {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.tragic_event(&tragedy, "rollbackInternal")
+            }));
+        }
         match throwable {
-            Ok(error) => {
-                // The `finally` (`IndexWriter.java:2677-2683`).
-                if matches!(&error.kind, LuceneErrorKind::AssertionError(_)) {
-                    // `catch (Throwable t1) { throwable.addSuppressed(t1); }`.
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        self.tragic_event(&error, "rollbackInternal")
-                    }));
-                }
-                Err(error)
-            }
+            Ok(error) => Err(error),
             Err(payload) => std::panic::resume_unwind(payload),
         }
     }
@@ -13628,6 +13629,77 @@ mod tests {
         writer.rollback().unwrap();
     }
 
+    /// Regression (row 132): `mergingSegments` holds the objects the merge
+    /// registered. A rollback puts equal infos of the same names back into the
+    /// live infos, and the set still answers the registered objects.
+    #[test]
+    fn get_merging_segments_returns_the_registered_objects() {
+        crate::codecs::register_codec("Lucene104", crate::codecs::Lucene104Codec::new()).ok();
+        let config = IndexWriterConfig::new();
+        config
+            .set_merge_policy(Some(crate::index::merge_policy::NoMergePolicy::instance()))
+            .unwrap();
+        let writer = IndexWriter::new(Arc::new(ByteBuffersDirectory::new()), config).unwrap();
+        let mut doc = Document::new();
+        doc.add(StringField::new("id", "0".to_string(), Store::YES).unwrap());
+        writer.add_document(&doc).unwrap();
+        writer.commit().unwrap();
+        let registered = {
+            let mut state = writer.state().unwrap();
+            let info = state.segment_infos.iter().next().unwrap().clone();
+            state
+                .merging_segments
+                .insert(info.info.name.clone(), info.clone());
+            info
+        };
+        let copy = {
+            let mut state = writer.state().unwrap();
+            // `SegmentInfos.rollbackSegmentInfos` over the saved copies.
+            let copies: Vec<SegmentCommitInfo> = state
+                .segment_infos
+                .iter()
+                .map(|info| info.java_clone())
+                .collect();
+            state.segment_infos.rollback_segment_infos(&copies);
+            let restored = state.segment_infos.iter().next().unwrap().clone();
+            restored
+        };
+        assert_eq!(copy.info.name, registered.info.name);
+        assert!(!copy.same_object(&registered));
+        let merging = writer.get_merging_segments_pub().unwrap();
+        assert_eq!(merging.len(), 1);
+        assert!(merging[0].same_object(&registered));
+        writer.state().unwrap().merging_segments.clear();
+        writer.rollback().unwrap();
+    }
+
+    /// Regression (row 134): `IndexWriter.nrtIsCurrent` asks `ensureOpen`, so
+    /// `isCurrent()` of a near-real-time reader throws while its writer is
+    /// closing; once the writer closed, the reader compares itself with the
+    /// last commit instead (`StandardDirectoryReader.java:530-545`).
+    #[test]
+    fn is_current_of_a_reader_whose_writer_is_closing_throws() {
+        crate::codecs::register_codec("Lucene104", crate::codecs::Lucene104Codec::new()).ok();
+        let writer = IndexWriter::new(
+            Arc::new(ByteBuffersDirectory::new()),
+            IndexWriterConfig::new(),
+        )
+        .unwrap();
+        let reader = crate::index::directory_reader::open_with_writer(&*writer).unwrap();
+        assert!(reader.is_current().unwrap());
+        writer.closing.store(true, Ordering::Release);
+        let error = reader.is_current().unwrap_err();
+        assert!(
+            matches!(error.kind, LuceneErrorKind::AlreadyClosed { .. }),
+            "{error:?}"
+        );
+        writer.closing.store(false, Ordering::Release);
+        writer.close().unwrap();
+        // The close committed a newer version than the reader's.
+        assert!(!reader.is_current().unwrap());
+        reader.close().unwrap();
+    }
+
     /// Records what `MergePolicy.numDeletesToMerge` receives: the delete
     /// count and the live document count of the reader its supplier hands
     /// out. Merges nothing.
@@ -15557,7 +15629,7 @@ mod tests {
         fn close(&self) -> Result<()> {
             let n = self.closes.fetch_add(1, Ordering::SeqCst) + 1;
             if n == 1 && self.panic_first {
-                panic!("close {n} panicked");
+                panic!("java.lang.IllegalStateException: close {n} panicked");
             }
             if n == 1 && self.first_is_io {
                 return Err(LuceneError::from(LuceneErrorKind::Io(
@@ -15671,7 +15743,7 @@ mod tests {
         };
         assert_eq!(
             payload.downcast_ref::<String>().map(String::as_str),
-            Some("close 1 panicked")
+            Some("java.lang.IllegalStateException: close 1 panicked")
         );
         assert_eq!(scheduler.closes.load(Ordering::SeqCst), 2);
         assert!(!writer.is_open());

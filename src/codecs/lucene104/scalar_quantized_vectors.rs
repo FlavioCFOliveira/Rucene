@@ -1908,7 +1908,7 @@ impl Lucene104ScalarQuantizedVectorsReader {
         raw_vectors_reader: Box<dyn FlatVectorsReader>,
         scorer: Arc<Lucene104ScalarQuantizedVectorScorer>,
     ) -> Result<Self> {
-        match Self::open(state) {
+        match IOUtils::try_block(|| Self::open(state)) {
             Ok((fields, vector_data)) => Ok(Self {
                 fields,
                 vector_data: Arc::new(SharedIndexInput::new(vector_data)),
@@ -1924,7 +1924,7 @@ impl Lucene104ScalarQuantizedVectorsReader {
                 IOUtils::close_while_handling_exception([Some(|| {
                     IOUtils::close([Some(|| raw_vectors_reader.close())])
                 })])?;
-                Err(t)
+                Err(t.rethrow())
             }
         }
     }
@@ -3448,7 +3448,7 @@ impl Lucene104ScalarQuantizedVectorsWriter {
         let mut raw_vector_delegate = raw_vector_delegate;
         let mut meta_opt: Option<Box<dyn IndexOutput>> = None;
         let mut vector_data_opt: Option<Box<dyn IndexOutput>> = None;
-        let result = (|| -> Result<()> {
+        let result = IOUtils::try_block(|| -> Result<()> {
             let meta = meta_opt.insert(
                 state
                     .directory
@@ -3478,7 +3478,7 @@ impl Lucene104ScalarQuantizedVectorsWriter {
                 &state.segment_suffix,
             )?;
             Ok(())
-        })();
+        });
         if let Err(t) = result {
             // `IOUtils.closeWhileHandlingException(this)`
             // (`Lucene104ScalarQuantizedVectorsWriter.java:112-115`), whose
@@ -3494,7 +3494,7 @@ impl Lucene104ScalarQuantizedVectorsWriter {
                     IOUtils::closeable(|| raw_vector_delegate.close()),
                 ])
             })])?;
-            return Err(t);
+            return Err(t.rethrow());
         }
         Ok(Self {
             encoding,
@@ -3578,10 +3578,14 @@ impl Lucene104ScalarQuantizedVectorsWriter {
     ) -> Result<R> {
         match (self.meta.take(), self.vector_data.take()) {
             (Some(mut meta), Some(mut vector_data)) => {
-                let result = write(self, meta.as_mut(), vector_data.as_mut());
+                // They return to the writer after a panic too: Java's fields
+                // keep them for `close()`
+                // (`Lucene104ScalarQuantizedVectorsWriter.java:566-570`).
+                let result =
+                    IOUtils::try_block(|| write(self, meta.as_mut(), vector_data.as_mut()));
                 self.meta = Some(meta);
                 self.vector_data = Some(vector_data);
-                result
+                result.map_err(|t| t.rethrow())
             }
             // The outputs are only taken for the duration of `write`, which
             // cannot re-enter this method.

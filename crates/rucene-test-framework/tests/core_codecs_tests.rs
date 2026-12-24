@@ -11,6 +11,7 @@
 )]
 
 mod core_support;
+mod hook_directory;
 
 mod core_codecs {
     pub mod support;
@@ -31,6 +32,7 @@ mod core_codecs {
     pub mod test_prefetchable_flat_vector_scorer;
     pub mod test_stored_fields_int;
     pub mod test_trie;
+    pub mod test_vector_access_hints;
 }
 
 use core_codecs::*;
@@ -129,4 +131,9 @@ fn test_minimal_codec() {
 #[test]
 fn test_per_field_postings_format2() {
     run(test_per_field_postings_format2::class_def);
+}
+
+#[test]
+fn test_vector_access_hints() {
+    run(test_vector_access_hints::class_def);
 }

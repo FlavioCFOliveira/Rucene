@@ -52,8 +52,8 @@ use rucene::analysis::{
     StringCharReader, Tokenizer, TokenizerLogic,
 };
 use rucene::store::{
-    ByteBuffersDataInput, ByteBuffersDataOutput, DataInput, DataOutput, InputStreamDataInput,
-    OutputStreamDataOutput,
+    ByteBuffer, ByteBuffersDataInput, ByteBuffersDataOutput, DataInput, DataOutput,
+    InputStreamDataInput, OutputStreamDataOutput,
 };
 use rucene::util::attribute::AttributeSource;
 use rucene::util::{Accountable, RamUsageEstimator};
@@ -187,28 +187,20 @@ impl Measured {
 
 /// Builds the blocks of one measured layout, e.g. `"1024@1024.1024@300"`.
 ///
-/// Each block is `<capacity>@<remaining>`. `Vec::capacity` stands for
-/// `ByteBuffer.capacity()` and `Vec::len` for `remaining()`, and the two differ
-/// on the short last block of several layouts — which is what makes the test
-/// able to tell `ramBytesUsed()`'s capacity term from the length it would be
-/// mistaken for. The capacity is asserted to be exactly what Java allocated,
-/// because comparing against a `Vec` that over-allocated would compare two
-/// different objects and call it parity.
-fn blocks_for(layout: &str) -> Vec<Vec<u8>> {
+/// Each block is `<capacity>@<remaining>`. The two differ on the short last
+/// block of several layouts — which is what makes the test able to tell
+/// `ramBytesUsed()`'s capacity term from the length it would be mistaken for.
+fn blocks_for(layout: &str) -> Vec<ByteBuffer> {
     layout
         .split('.')
         .map(|block| {
             let (cap, remaining) = block.split_once('@').expect("<capacity>@<remaining>");
             let cap: usize = cap.parse().expect("block capacity");
             let remaining: usize = remaining.parse().expect("block remaining");
-            let mut block = Vec::with_capacity(cap);
-            block.extend((0..remaining).map(|i| i as u8));
-            assert_eq!(
-                block.capacity(),
-                cap,
-                "the test needs a Vec of capacity {cap} to mirror ByteBuffer.allocate({cap})"
-            );
-            assert_eq!(block.len(), remaining, "and of length {remaining}");
+            // `ByteBuffer.allocate(cap)`, filled up to `remaining`.
+            let mut block = ByteBuffer::wrap((0..cap).map(|i| i as u8).collect());
+            block.set_limit(remaining).expect("a limit in the block");
+            assert_eq!((block.capacity(), block.remaining()), (cap, remaining));
             block
         })
         .collect()

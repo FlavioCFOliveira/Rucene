@@ -1,7 +1,7 @@
 //! Portability tests for `org.apache.lucene.store.IOContext` and the things
 //! that read it, for rmp task #157.
 //!
-//! Every expected value here is **measured from `lucene-core-10.5.0.jar`** by
+//! Every expected value here is **measured from `lucene-core-10.6.1.jar`** by
 //! `org.apache.lucene.store.RuceneIOContextFixture` in the same run. None is
 //! written down from a reading of the Java source, and none is derived from
 //! this crate's own arithmetic: an `IOContext` asserted against itself would
@@ -18,9 +18,9 @@
 //!    contexts Lucene can produce: `IOContext.merge(MergeInfo)`,
 //!    `IOContext.flush(FlushInfo)`, `IOContext.DEFAULT` and
 //!    `IOContext.READONCE`.
-//! 2. That the merge and flush contexts **ignore** `withHints` and that the
-//!    default context **replaces** its hint set rather than merging into it —
-//!    two behaviours that look alike from the outside and are not.
+//! 2. That `withHints` **replaces** the hint set of every context, the merge
+//!    and flush ones included, which keep their info, while `union` adds to
+//!    it, keeps an equal hint once and refuses a second hint of one type.
 //! 3. That `withHints` leaves the receiver untouched, `DEFAULT` and `READONCE`
 //!    included, which is what "immutable and thread-safe"
 //!    (`IOContext.java:29`) has to mean in practice.
@@ -62,8 +62,8 @@ use std::sync::Arc;
 
 use rucene::store::{
     flush_io_context, hints_of, merge_io_context, Context, DataAccessHint, DefaultIOContext,
-    FileDataHint, FileOpenHint, FileTypeHint, FlushInfo, IOContext, MergeInfo, PreloadHint,
-    ReadAdvice, ReadOnceHint, DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
+    FileDataHint, FileOpenHint, FileTypeHint, FlushInfo, IOContext, MergeInfo, NoReuseHint,
+    PreloadHint, ReadAdvice, ReadOnceHint, DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
 };
 
 #[cfg(feature = "mmap")]
@@ -109,6 +109,7 @@ fn run_fixture() -> Measured {
     let output = jvm_fixture::launch(
         Command::new(mvn)
             .arg("-q")
+            .arg(jvm_fixture::LUCENE_10_6_1.maven_property())
             .arg("compile")
             .arg("exec:java")
             .arg("-Dexec.mainClass=org.apache.lucene.store.RuceneIOContextFixture")
@@ -178,6 +179,9 @@ fn hint_name(hint: &Arc<dyn FileOpenHint>) -> String {
             FileDataHint::KnnVectors => "FileDataHint.KNN_VECTORS",
         }
         .to_string();
+    }
+    if any.downcast_ref::<NoReuseHint>().is_some() {
+        return "NoReuseHint.INSTANCE".to_string();
     }
     if any.downcast_ref::<PreloadHint>().is_some() {
         return "PreloadHint.INSTANCE".to_string();
@@ -330,7 +334,7 @@ impl IOContext for CustomMergeContext {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn io_context_matches_lucene_1050() {
+fn io_context_matches_lucene_1061() {
     let m = run_fixture();
 
     let merge_info = MergeInfo::new(100, 1024, false, 1);
@@ -365,27 +369,47 @@ fn io_context_matches_lucene_1050() {
         m.one("flush.estimated_segment_size")
     );
 
-    // ---- withHints is ignored by the merge and flush contexts --------------
+    // ---- withHints of the merge and flush contexts --------------------------
     //
-    // Java returns the receiver itself (`IOContext.java:87`, `:118`), which the
-    // fixture confirms with `same_instance=true`. `with_hints` takes `&self`
-    // and hands back an owned `Box`, so it cannot return the receiver; it
-    // returns a context that answers every accessor identically, which is the
-    // declared divergence on `merge_io_context`. That the two are
-    // indistinguishable through the interface is exactly what is asserted here.
-    assert_eq!("true", m.one("merge_hinted.same_instance"));
+    // Lucene 10.6.1 returns a new context of the same kind and info with the
+    // hints given.
+    assert_eq!("false", m.one("merge_hinted.same_instance"));
     let merge_hinted = merge.with_hints(&[
         Arc::new(DataAccessHint::Random),
         Arc::new(FileTypeHint::Data),
     ]);
     assert_accessors(&m, "merge_hinted", merge_hinted.as_ref());
 
-    assert_eq!("true", m.one("flush_hinted.same_instance"));
+    assert_eq!("false", m.one("flush_hinted.same_instance"));
     let flush_hinted = flush.with_hints(&[
         Arc::new(DataAccessHint::Sequential),
         Arc::new(PreloadHint::instance()),
     ]);
     assert_accessors(&m, "flush_hinted", flush_hinted.as_ref());
+
+    // ---- IOContext.union(FileOpenHint...) -----------------------------------
+    let union = merge
+        .with_hints(&[Arc::new(DataAccessHint::Sequential)])
+        .union(&[
+            Arc::new(NoReuseHint::instance()),
+            Arc::new(DataAccessHint::Sequential),
+        ]);
+    assert_accessors(&m, "merge_union", union.as_ref());
+    assert_eq!(
+        "java.lang.IllegalArgumentException",
+        m.one("union_conflict.exception")
+    );
+    let conflict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        union.union(&[Arc::new(DataAccessHint::Random)])
+    }))
+    .map(|_| ())
+    .expect_err("two access hints are refused");
+    assert!(
+        rucene::util::concurrent::panic_to_error(&*conflict)
+            .to_string()
+            .contains(&m.one("union_conflict.message_start")),
+        "the refusal carries Java's message"
+    );
 
     // ---- IOContext.DEFAULT and IOContext.READONCE --------------------------
     assert_accessors(&m, "default", &*DEFAULT_IO_CONTEXT);

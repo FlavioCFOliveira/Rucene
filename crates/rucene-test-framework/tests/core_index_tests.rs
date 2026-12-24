@@ -6,6 +6,7 @@
 #![allow(clippy::needless_range_loop, clippy::explicit_counter_loop)]
 
 mod core_support;
+mod hook_directory;
 
 #[path = "core_document/column/column_batch_test_util.rs"]
 mod column_batch_test_util;
@@ -1382,4 +1383,10 @@ mod test_sorting_codec_reader;
 #[test]
 fn test_sorting_codec_reader() {
     run(test_sorting_codec_reader::class_def);
+}
+#[path = "core_index/test_stored_fields_merge_read_advice.rs"]
+mod test_stored_fields_merge_read_advice;
+#[test]
+fn test_stored_fields_merge_read_advice() {
+    run(test_stored_fields_merge_read_advice::class_def);
 }

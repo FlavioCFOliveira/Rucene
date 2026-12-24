@@ -535,7 +535,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
         let mut meta: Option<Box<dyn IndexOutput>> = None;
         let mut skip_index: Option<Box<dyn IndexOutput>> = None;
         let mut disi_data: Option<Box<dyn IndexOutput>> = None;
-        let opened = (|| -> Result<i32> {
+        let opened = IOUtils::try_block(|| -> Result<i32> {
             let data_name = segment_file_name(
                 &state.segment_info.name,
                 &state.segment_suffix,
@@ -594,7 +594,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
                 &state.segment_suffix,
             )?;
             state.segment_info.max_doc()
-        })();
+        });
         let max_doc = match opened {
             Ok(max_doc) => max_doc,
             Err(error) => {
@@ -608,7 +608,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
                         disi_data.as_mut(),
                     )
                 })])?;
-                return Err(error);
+                return Err(error.rethrow());
             }
         };
         let expect = "INVARIANT: the constructor created every output";
@@ -2202,7 +2202,7 @@ impl Lucene90DocValuesProducer {
         // file, whose header must carry the metadata's version.
         let mut skip_index_data = if version >= VERSION_SKIPPER_SEPARATE_FILE {
             let mut skip_in: Option<Box<dyn IndexInput>> = None;
-            let opened = (|| -> Result<()> {
+            let opened = IOUtils::try_block(|| -> Result<()> {
                 let skip_index_name = segment_file_name(
                     &state.segment_info.name,
                     &state.segment_suffix,
@@ -2236,12 +2236,11 @@ impl Lucene90DocValuesProducer {
                 }
                 let _ = retrieve_checksum(&mut **skip_in)?;
                 Ok(())
-            })();
+            });
             if let Err(t) = opened {
                 // `IOUtils.closeWhileSuppressingExceptions(t, data, skipIn)`,
                 // then `throw t` (`Lucene90DocValuesProducer.java:176-179`).
-                return Err(IOUtils::close_while_suppressing_exceptions(
-                    t,
+                return Err(t.rethrow_closing(
                     [Some(&mut data), skip_in.as_mut()].map(|i| i.map(|i| move || i.close())),
                 ));
             }
@@ -2252,7 +2251,7 @@ impl Lucene90DocValuesProducer {
 
         let disi_data = if version >= VERSION_DISI_SEPARATE_FILE {
             let mut disi_in: Option<Box<dyn IndexInput>> = None;
-            let opened = (|| -> Result<()> {
+            let opened = IOUtils::try_block(|| -> Result<()> {
                 let disi_name = segment_file_name(
                     &state.segment_info.name,
                     &state.segment_suffix,
@@ -2283,12 +2282,11 @@ impl Lucene90DocValuesProducer {
                 }
                 let _ = retrieve_checksum(&mut **disi_in)?;
                 Ok(())
-            })();
+            });
             if let Err(t) = opened {
                 // `IOUtils.closeWhileSuppressingExceptions(t, data,
                 // skipIndexData, disiIn)`, then `throw t`.
-                return Err(IOUtils::close_while_suppressing_exceptions(
-                    t,
+                return Err(t.rethrow_closing(
                     [Some(&mut data), skip_index_data.as_mut(), disi_in.as_mut()]
                         .map(|i| i.map(|i| move || i.close())),
                 ));

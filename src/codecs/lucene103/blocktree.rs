@@ -2092,14 +2092,16 @@ impl<'a> Lucene103BlockTreeTermsWriter<'a> {
     ) -> Result<Self> {
         // terms, index and meta outputs, in the order Java opens them.
         let mut outputs: [Option<Box<dyn IndexOutput>>; 3] = [None, None, None];
-        let opened = Self::open(
-            state,
-            postings_writer.as_mut(),
-            min_items_in_block,
-            max_items_in_block,
-            version,
-            &mut outputs,
-        );
+        let opened = IOUtils::try_block(|| {
+            Self::open(
+                state,
+                postings_writer.as_mut(),
+                min_items_in_block,
+                max_items_in_block,
+                version,
+                &mut outputs,
+            )
+        });
         let max_doc = match opened {
             Ok(max_doc) => max_doc,
             Err(error) => {
@@ -2120,7 +2122,7 @@ impl<'a> Lucene103BlockTreeTermsWriter<'a> {
                     IOUtils::close_while_handling_exception([Some(|| postings_writer.close())]);
                 writer_closed?;
                 outputs_closed?;
-                return Err(error);
+                return Err(error.rethrow());
             }
         };
         let [terms_out, index_out, meta_out] = outputs;
@@ -2416,7 +2418,8 @@ impl Lucene103BlockTreeTermsReader {
         let mut postings_reader: Arc<dyn PostingsReaderBase> = Arc::from(postings_reader);
         // `indexIn` and `termsIn`, once opened.
         let mut inputs: [Option<Arc<SharedIndexInput>>; 2] = [None, None];
-        let error = match Self::open(&mut postings_reader, &mut inputs, state) {
+        let opened = IOUtils::try_block(|| Self::open(&mut postings_reader, &mut inputs, state));
+        let error = match opened {
             Ok(reader) => return Ok(reader),
             Err(error) => error,
         };
@@ -2436,7 +2439,7 @@ impl Lucene103BlockTreeTermsReader {
             IOUtils::close_while_handling_exception([Some(|| postings_reader.close())]);
         caller_closed?;
         this_closed?;
-        Err(error)
+        Err(error.rethrow())
     }
 
     /// The `try` block of the constructor: opens `termsIn` and `indexIn` into

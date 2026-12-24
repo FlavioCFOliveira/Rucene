@@ -1,5 +1,5 @@
 /*
- * Measures, from lucene-core-10.5.0, every observable value that the Rucene
+ * Measures, from lucene-core, every observable value that the Rucene
  * portability test `tests/portability/io_context_contracts.rs` asserts about
  * org.apache.lucene.store.IOContext and the things that read it.
  *
@@ -60,7 +60,7 @@ public final class RuceneIOContextFixture {
     System.out.println(
         "flush.estimated_segment_size=" + flush.flushInfo().estimatedSegmentSize());
 
-    // ---- withHints is ignored by the merge and flush contexts ---------------
+    // ---- withHints of the merge and flush contexts: 10.5.0 ignores it, 10.6.1 applies it ----
     IOContext mergeHinted = merge.withHints(DataAccessHint.RANDOM, FileTypeHint.DATA);
     dump("merge_hinted", mergeHinted);
     System.out.println("merge_hinted.same_instance=" + (mergeHinted == merge));
@@ -68,6 +68,35 @@ public final class RuceneIOContextFixture {
     IOContext flushHinted = flush.withHints(DataAccessHint.SEQUENTIAL, PreloadHint.INSTANCE);
     dump("flush_hinted", flushHinted);
     System.out.println("flush_hinted.same_instance=" + (flushHinted == flush));
+
+    // ---- IOContext.union(FileOpenHint...) and NoReuseHint, since 10.6 -------
+    // Reached by reflection, so that the fixture still compiles against 10.5.0.
+    try {
+      java.lang.reflect.Method union =
+          IOContext.class.getMethod("union", IOContext.FileOpenHint[].class);
+      IOContext.FileOpenHint noReuse =
+          (IOContext.FileOpenHint)
+              Class.forName("org.apache.lucene.store.NoReuseHint").getEnumConstants()[0];
+      IOContext mergeUnion =
+          (IOContext)
+              union.invoke(
+                  merge.withHints(DataAccessHint.SEQUENTIAL),
+                  (Object)
+                      new IOContext.FileOpenHint[] {noReuse, DataAccessHint.SEQUENTIAL});
+      dump("merge_union", mergeUnion);
+      try {
+        union.invoke(mergeUnion, (Object) new IOContext.FileOpenHint[] {DataAccessHint.RANDOM});
+        System.out.println("union_conflict.exception=none");
+      } catch (java.lang.reflect.InvocationTargetException e) {
+        System.out.println("union_conflict.exception=" + e.getCause().getClass().getName());
+        // The rest of the message lists a set, whose order varies.
+        String message = e.getCause().getMessage();
+        System.out.println(
+            "union_conflict.message_start=" + message.substring(0, message.indexOf('=')));
+      }
+    } catch (ReflectiveOperationException e) {
+      System.out.println("merge_union.absent=true");
+    }
 
     // ---- the two constants, IOContext.java:52 and :60 -----------------------
     dump("default", IOContext.DEFAULT);

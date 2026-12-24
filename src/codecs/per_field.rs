@@ -295,31 +295,24 @@ impl<'a> FieldsWriter<'a> {
         groups: &HashMap<usize, FieldsGroup<'a>>,
         mut work: impl FnMut(&mut dyn FieldsConsumer, &FieldsGroup<'a>) -> Result<()>,
     ) -> Result<()> {
-        let mut outcome = Ok(());
-        for group in groups.values() {
-            let consumer = match group.format.fields_consumer(&group.state) {
-                Ok(consumer) => consumer,
-                Err(error) => {
-                    outcome = Err(error);
-                    break;
-                }
-            };
-            self.to_close.push(consumer);
-            let consumer = self
-                .to_close
-                .last_mut()
-                .expect("INVARIANT: the consumer was pushed one line above");
-            if let Err(error) = work(consumer.as_mut(), group) {
-                outcome = Err(error);
-                break;
+        let outcome = IOUtils::try_block(|| {
+            for group in groups.values() {
+                let consumer = group.format.fields_consumer(&group.state)?;
+                self.to_close.push(consumer);
+                let consumer = self
+                    .to_close
+                    .last_mut()
+                    .expect("INVARIANT: the consumer was pushed one line above");
+                work(consumer.as_mut(), group)?;
             }
-        }
-        if outcome.is_err() {
+            Ok(())
+        });
+        outcome.or_else(|error| {
             IOUtils::close_while_handling_exception(
                 self.to_close.iter_mut().map(|c| Some(move || c.close())),
             )?;
-        }
-        outcome
+            Err(error.rethrow())
+        })
     }
 }
 
@@ -457,7 +450,7 @@ impl FieldsReader {
         let mut formats: JavaHashMap<Box<dyn FieldsProducer>> = JavaHashMap::new();
         let mut fields: Vec<(FieldName, String)> = Vec::new();
 
-        let result = (|| -> Result<()> {
+        let result = IOUtils::try_block(|| -> Result<()> {
             for fi in read_state.field_infos.iter_shared() {
                 if fi.index_options != IndexOptions::NONE {
                     // null formatName means the field is in fieldInfos, but has no postings!
@@ -487,7 +480,7 @@ impl FieldsReader {
                 }
             }
             Ok(())
-        })();
+        });
 
         if let Err(e) = result {
             // `IOUtils.closeWhileHandlingException(formats.values())`
@@ -495,7 +488,7 @@ impl FieldsReader {
             IOUtils::close_while_handling_exception(
                 formats.iter_mut().map(|(_, p)| Some(move || p.close())),
             )?;
-            return Err(e);
+            return Err(e.rethrow());
         }
 
         // The `TreeMap`'s key order. Every `put` adds a new key: `FieldInfos`
@@ -957,7 +950,7 @@ impl DvFieldsReader {
         let mut formats: JavaHashMap<Box<dyn DocValuesProducer>> = JavaHashMap::new();
         let mut fields: HashMap<i32, String> = HashMap::new();
 
-        let result = (|| -> Result<()> {
+        let result = IOUtils::try_block(|| -> Result<()> {
             for fi in read_state.field_infos.iter() {
                 if fi.doc_values_type != DocValuesType::NONE {
                     // null formatName means the field is in fieldInfos, but has no docvalues!
@@ -989,7 +982,7 @@ impl DvFieldsReader {
                 }
             }
             Ok(())
-        })();
+        });
 
         if let Err(e) = result {
             // `IOUtils.closeWhileHandlingException(formats.values())`
@@ -997,7 +990,7 @@ impl DvFieldsReader {
             IOUtils::close_while_handling_exception(
                 formats.iter_mut().map(|(_, p)| Some(move || p.close())),
             )?;
-            return Err(e);
+            return Err(e.rethrow());
         }
 
         Ok(Self { formats, fields })
@@ -1436,7 +1429,7 @@ impl KnnFieldsReader {
         let mut field_names: HashMap<String, String> = HashMap::new();
         let mut names: HashMap<i32, String> = HashMap::new();
 
-        let result = (|| -> Result<()> {
+        let result = IOUtils::try_block(|| -> Result<()> {
             for fi in read_state.field_infos.iter() {
                 if fi.has_vector_values() {
                     // null formatName means the field is in fieldInfos, but
@@ -1470,7 +1463,7 @@ impl KnnFieldsReader {
                 }
             }
             Ok(())
-        })();
+        });
 
         if let Err(e) = result {
             // `IOUtils.closeWhileHandlingException(formats.values())`
@@ -1478,7 +1471,7 @@ impl KnnFieldsReader {
             IOUtils::close_while_handling_exception(
                 formats.iter_mut().map(|(_, r)| Some(move || r.close())),
             )?;
-            return Err(e);
+            return Err(e.rethrow());
         }
 
         Ok(Self {

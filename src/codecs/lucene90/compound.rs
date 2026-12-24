@@ -86,38 +86,38 @@ impl CompoundFormat for Lucene90CompoundFormat {
         // creating `entries`) wins over those of the closes, which Java
         // suppresses, and the first failing close wins over the second.
         let mut data = dir.create_output(&data_file, context)?;
-        let mut entries = match dir.create_output(&entries_file, context) {
-            Ok(entries) => entries,
-            Err(e) => {
-                let _ = data.close();
-                return Err(e);
-            }
-        };
+        IOUtils::try_with_resource(
+            data.as_mut(),
+            |data| {
+                let mut entries = dir.create_output(&entries_file, context)?;
+                IOUtils::try_with_resource(
+                    entries.as_mut(),
+                    |entries| {
+                        codec_util::write_index_header(
+                            data,
+                            DATA_CODEC,
+                            VERSION_CURRENT,
+                            &segment_info.id(),
+                            "",
+                        )?;
+                        codec_util::write_index_header(
+                            entries,
+                            ENTRY_CODEC,
+                            VERSION_CURRENT,
+                            &segment_info.id(),
+                            "",
+                        )?;
 
-        let body = (|| -> Result<()> {
-            codec_util::write_index_header(
-                data.as_mut(),
-                DATA_CODEC,
-                VERSION_CURRENT,
-                &segment_info.id(),
-                "",
-            )?;
-            codec_util::write_index_header(
-                entries.as_mut(),
-                ENTRY_CODEC,
-                VERSION_CURRENT,
-                &segment_info.id(),
-                "",
-            )?;
+                        write_compound_file(entries, data, dir, segment_info)?;
 
-            write_compound_file(entries.as_mut(), data.as_mut(), dir, segment_info)?;
-
-            codec_util::write_footer(data.as_mut())?;
-            codec_util::write_footer(entries.as_mut())
-        })();
-        let closed_entries = entries.close();
-        let closed_data = data.close();
-        body.and(closed_entries).and(closed_data)
+                        codec_util::write_footer(data)?;
+                        codec_util::write_footer(entries)
+                    },
+                    |entries| entries.close(),
+                )
+            },
+            |data| data.close(),
+        )
     }
 }
 

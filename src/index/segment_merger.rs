@@ -15,7 +15,7 @@ use crate::index::merge::MergeState;
 use crate::index::merge_policy::OneMerge;
 use crate::index::segment_info::SegmentInfo;
 use crate::search::Executor;
-use crate::store::{Context, Directory, IOContext};
+use crate::store::{Context, Directory, IOContext, DEFAULT_IO_CONTEXT};
 use crate::util::{IOUtils, InfoStream, Version};
 
 /// Component name used in this merger's info-stream messages, as Java does.
@@ -465,7 +465,10 @@ impl SegmentMerger {
                 self.directory.clone(),
                 self.segment_info(),
                 &self.merge_state.merge_field_infos,
-                &*self.context,
+                // `new SegmentReadState(directory, segmentInfo,
+                // mergeFieldInfos, IOContext.DEFAULT, segmentWriteState
+                // .segmentSuffix)`: read as a search reads, not as a merge.
+                &*DEFAULT_IO_CONTEXT,
             );
             Some(self.codec.norms_format().norms_producer(&read_state)?)
         } else {
@@ -589,7 +592,7 @@ mod tests {
     use crate::index::{FieldNumbers, SegmentCommitInfo};
     use crate::search::Sort;
     use crate::search::NO_MORE_DOCS;
-    use crate::store::{ByteBuffersDirectory, DEFAULT_IO_CONTEXT};
+    use crate::store::ByteBuffersDirectory;
     use crate::util::BytesRef;
     use std::sync::Mutex;
 
@@ -826,6 +829,88 @@ mod tests {
         assert!(error.get_suppressed().is_empty());
 
         merge_with(false, false).unwrap();
+    }
+
+    /// Regression (#741): a consumer whose `merge` throws unchecked, a panic in
+    /// this port, is closed all the same, as Java's try-with-resources closes
+    /// it before the throwable leaves (`SegmentMerger.mergeNorms`).
+    #[test]
+    fn a_consumer_that_panics_in_merge_is_closed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug)]
+        struct Panicking(Arc<AtomicUsize>);
+        impl crate::codecs::NormsConsumer for Panicking {
+            fn add_norms_field(
+                &mut self,
+                _field: &crate::index::FieldInfo,
+                _values: &dyn crate::codecs::NormsProducer,
+            ) -> Result<()> {
+                Ok(())
+            }
+            fn merge(&mut self, _merge_state: &MergeState) -> Result<()> {
+                panic!("java.lang.IllegalStateException: merge panicked")
+            }
+            fn close(&mut self) -> Result<()> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        #[derive(Debug)]
+        struct PanickingFormat(Arc<AtomicUsize>);
+        impl crate::codecs::NormsFormat for PanickingFormat {
+            fn name(&self) -> &str {
+                "PanickingNorms"
+            }
+            fn norms_consumer(
+                &self,
+                _state: &SegmentWriteState,
+            ) -> Result<Box<dyn crate::codecs::NormsConsumer>> {
+                Ok(Box::new(Panicking(Arc::clone(&self.0))))
+            }
+            fn norms_producer(
+                &self,
+                _state: &SegmentReadState,
+            ) -> Result<Box<dyn crate::codecs::NormsProducer>> {
+                Err(LuceneError::illegal_state("not read"))
+            }
+        }
+
+        let (_dir, infos) = stored_only_segments(1);
+        let readers = vec![reader_with_min_version(
+            &infos[0],
+            Some(Version::LATEST),
+            10,
+        )];
+        let target: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let closes = Arc::new(AtomicUsize::new(0));
+        let codec: Arc<dyn Codec> = Arc::new(
+            crate::codecs::FilterCodec::new(
+                "Lucene104",
+                crate::codecs::for_name("Lucene104").unwrap(),
+            )
+            .with_norms_format(PanickingFormat(Arc::clone(&closes))),
+        );
+        let context = Arc::from(crate::store::merge_io_context(
+            crate::store::MergeInfo::new(1, -1, false, -1),
+        ));
+        let mut merger = merger_with_codec(
+            &readers,
+            &target,
+            context,
+            None,
+            Arc::new(crate::util::NoOutputInfoStream),
+            codec,
+        )
+        .unwrap();
+        let payload =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| merger.merge_norms()))
+                .unwrap_err();
+        assert_eq!(
+            payload.downcast_ref::<&str>().copied(),
+            Some("java.lang.IllegalStateException: merge panicked")
+        );
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
     }
 
     /// Records the messages of the components it is enabled for.

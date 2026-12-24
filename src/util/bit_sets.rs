@@ -2060,7 +2060,8 @@ impl DenseLiveDocs {
 
 impl Bits for DenseLiveDocs {
     fn get(&self, index: usize) -> bool {
-        assert!(index < self.max_doc, "index={index} out of bounds");
+        // `liveDocs.get(index)`: the backing set, which may be longer than
+        // `max_doc`, bounds the index.
         self.live_docs.get(index)
     }
 
@@ -2234,7 +2235,8 @@ impl SparseLiveDocs {
 
 impl Bits for SparseLiveDocs {
     fn get(&self, index: usize) -> bool {
-        assert!(index < self.max_doc, "index={index} out of bounds");
+        // `!deletedDocs.get(index)`: the backing set, which may be longer than
+        // `max_doc`, bounds the index.
         !self.deleted_docs.get(index)
     }
 

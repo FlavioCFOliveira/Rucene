@@ -800,7 +800,7 @@ impl HnswWriterState {
         let mut flat_vector_writer = flat_vector_writer;
         let mut meta_opt: Option<Box<dyn IndexOutput>> = None;
         let mut vector_index_opt: Option<Box<dyn IndexOutput>> = None;
-        let result = (|| -> Result<()> {
+        let result = IOUtils::try_block(|| -> Result<()> {
             let meta = meta_opt.insert(
                 state
                     .directory
@@ -830,7 +830,7 @@ impl HnswWriterState {
                 &state.segment_suffix,
             )?;
             Ok(())
-        })();
+        });
 
         if let Err(error) = result {
             IOUtils::close_while_handling_exception([Some(|| {
@@ -844,7 +844,7 @@ impl HnswWriterState {
                     IOUtils::closeable(|| flat_vector_writer.close()),
                 ])
             })])?;
-            return Err(error);
+            return Err(error.rethrow());
         }
         Ok(Self {
             segment_write_state: owned_state.with_new_suffix(owned_state.segment_suffix.clone()),
@@ -2050,7 +2050,7 @@ impl Lucene99HnswVectorsReader {
         flat_vectors_reader: Box<dyn FlatVectorsReader>,
     ) -> Result<Self> {
         let flat_vectors_reader = flat_vectors_reader;
-        match Self::open(state) {
+        match IOUtils::try_block(|| Self::open(state)) {
             Ok((fields, vector_index, version_meta, data_context)) => Ok(Self {
                 flat_vectors_reader,
                 field_infos: state.field_infos.clone(),
@@ -2063,7 +2063,7 @@ impl Lucene99HnswVectorsReader {
                 IOUtils::close_while_handling_exception([Some(|| {
                     IOUtils::close([Some(|| flat_vectors_reader.close())])
                 })])?;
-                Err(error)
+                Err(error.rethrow())
             }
         }
     }

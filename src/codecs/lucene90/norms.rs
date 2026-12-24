@@ -147,7 +147,7 @@ impl Lucene90NormsConsumer {
     fn new(state: &SegmentWriteState) -> Result<Self> {
         let mut data: Option<Box<dyn IndexOutput>> = None;
         let mut meta: Option<Box<dyn IndexOutput>> = None;
-        let opened = (|| -> Result<i32> {
+        let opened = IOUtils::try_block(|| -> Result<i32> {
             let data_name = segment_file_name(
                 &state.segment_info.name,
                 &state.segment_suffix,
@@ -176,7 +176,7 @@ impl Lucene90NormsConsumer {
                 &state.segment_suffix,
             )?;
             state.segment_info.max_doc()
-        })();
+        });
         let max_doc = match opened {
             Ok(max_doc) => max_doc,
             Err(error) => {
@@ -185,7 +185,7 @@ impl Lucene90NormsConsumer {
                 IOUtils::close_while_handling_exception([Some(|| {
                     Self::close_outputs(data.as_mut(), meta.as_mut())
                 })])?;
-                return Err(error);
+                return Err(error.rethrow());
             }
         };
         let expect = "INVARIANT: the constructor created both outputs";

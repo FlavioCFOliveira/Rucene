@@ -231,7 +231,7 @@ impl Lucene90PointsWriter {
         let mut data_out = state.directory.create_output(&data_name, state.context)?;
         let mut meta_out: Option<Box<dyn IndexOutput>> = None;
         let mut index_out: Option<Box<dyn IndexOutput>> = None;
-        let opened = (|| -> Result<i32> {
+        let opened = IOUtils::try_block(|| -> Result<i32> {
             write_index_header(
                 data_out.as_mut(),
                 DATA_CODEC_NAME,
@@ -279,7 +279,7 @@ impl Lucene90PointsWriter {
                 &state.segment_suffix,
             )?;
             state.segment_info.max_doc()
-        })();
+        });
         let max_doc = match opened {
             Ok(max_doc) => max_doc,
             Err(error) => {
@@ -289,7 +289,7 @@ impl Lucene90PointsWriter {
                             .map(|o| o.map(|o| move || o.close())),
                     )
                 })])?;
-                return Err(error);
+                return Err(error.rethrow());
             }
         };
 
@@ -688,7 +688,7 @@ impl Lucene90PointsReader {
     pub fn new(state: &SegmentReadState) -> Result<Self> {
         let mut index_in: Option<Arc<SharedIndexInput>> = None;
         let mut data_in: Option<Arc<SharedIndexInput>> = None;
-        match Self::open(state, &mut index_in, &mut data_in) {
+        match IOUtils::try_block(|| Self::open(state, &mut index_in, &mut data_in)) {
             Ok(readers) => {
                 let expect = "INVARIANT: the constructor opened both inputs";
                 Ok(Self {
@@ -705,7 +705,7 @@ impl Lucene90PointsReader {
                         [index_in.as_ref(), data_in.as_ref()].map(|i| i.map(|i| move || i.close())),
                     )
                 })])?;
-                Err(error)
+                Err(error.rethrow())
             }
         }
     }
