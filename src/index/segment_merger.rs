@@ -385,10 +385,13 @@ impl SegmentMerger {
             Arc::clone(&self.context),
         );
         let mut writer = self.codec.knn_vectors_format().fields_writer(&state)?;
-        // try-with-resources (`SegmentMerger.java:269-274`).
-        let merged = writer.merge(self.merge_state());
-        let closed = writer.close();
-        try_with_resources(merged, closed)
+        // try-with-resources, which closes the writer after a panic too: it
+        // owns the temporary files of the merge scorers its close deletes.
+        crate::util::IOUtils::try_with_resource(
+            &mut writer,
+            |writer| writer.merge(self.merge_state()),
+            |writer| writer.close(),
+        )
     }
 
     /// Runs one merge phase and reports how long it took.
@@ -448,7 +451,7 @@ impl SegmentMerger {
 
         let mut norms = if has_norms {
             let read_state = SegmentReadState::new(
-                &*self.directory,
+                self.directory.clone(),
                 self.segment_info(),
                 &self.merge_state.merge_field_infos,
                 &*self.context,
@@ -477,6 +480,27 @@ impl SegmentMerger {
         try_with_resources(merged, closed)
     }
 
+    /// Finishes the merge of every source reader that owns merge resources: the
+    /// vectors readers, then the stored-fields readers. The caller runs it
+    /// after every merge, whether or not it succeeded.
+    ///
+    /// Equivalent to `SegmentMerger.cleanupMerge()`; package-private in Java,
+    /// `pub` for the core tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error a reader's `finish_merge` raises, which leaves
+    /// the readers after it as they are, as in Java.
+    pub fn cleanup_merge(&self) -> Result<()> {
+        for reader in self.merge_state.knn_vectors_readers.iter().flatten() {
+            reader.finish_merge()?;
+        }
+        for reader in self.merge_state.stored_fields_readers.iter().flatten() {
+            reader.finish_merge()?;
+        }
+        Ok(())
+    }
+
     /// Consumes the merger and returns the merged segment's info, carrying
     /// every change the merge made to it.
     ///
@@ -497,7 +521,7 @@ impl SegmentMerger {
     /// Merges the field infos of every reader into the merged segment's,
     /// registering each field in the index's global field numbers.
     ///
-    /// Equivalent to the public `SegmentMerger.mergeFieldInfos()`
+    /// Equivalent to the private `SegmentMerger.mergeFieldInfos()`
     /// (`SegmentMerger.java:230-237`): every field of every reader is added to
     /// the builder, in reader order, and the result becomes
     /// `mergeState.mergeFieldInfos`.
@@ -506,7 +530,7 @@ impl SegmentMerger {
     ///
     /// Propagates whatever adding a field to the builder raises, such as a
     /// field whose schema conflicts with the index's.
-    pub fn merge_field_infos(&mut self) -> Result<()> {
+    fn merge_field_infos(&mut self) -> Result<()> {
         for reader_field_infos in &self.merge_state.field_infos {
             for fi in reader_field_infos.iter() {
                 self.field_infos_builder.add(fi)?;

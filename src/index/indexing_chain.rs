@@ -5541,7 +5541,7 @@ impl IndexingChain for DefaultIndexingChain {
         // `FreqProxTermsWriter.SortingTerms`.
         let mut norms = if state.field_infos.has_norms() {
             let read_state = crate::codecs::state::SegmentReadState::new(
-                state.directory.as_ref(),
+                state.directory.clone(),
                 state.segment_info,
                 state.field_infos,
                 &*crate::store::DEFAULT_IO_CONTEXT,
@@ -7175,7 +7175,7 @@ mod tests {
         let mut norms = Vec::new();
         if finished.has_norms() {
             let read_state = crate::codecs::state::SegmentReadState::new(
-                tracking.as_ref(),
+                tracking.clone(),
                 &segment_info,
                 &finished,
                 &*crate::store::DEFAULT_IO_CONTEXT,
@@ -8129,13 +8129,14 @@ mod tests {
     /// Reads every document of the flushed segment back as a `Document`.
     fn read_back(
         segment_info: &SegmentInfo,
-        directory: &TrackingDirectoryWrapper,
+        directory: &Arc<TrackingDirectoryWrapper>,
         field_infos: &crate::index::FieldInfos,
     ) -> Vec<Vec<(String, String)>> {
+        let directory = Arc::clone(directory) as Arc<dyn Directory>;
         let reader = ensure_codec()
             .stored_fields_format()
             .fields_reader(
-                directory,
+                &directory,
                 segment_info,
                 field_infos,
                 &*crate::store::DEFAULT_IO_CONTEXT,

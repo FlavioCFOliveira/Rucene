@@ -176,27 +176,38 @@ impl Directory for TrackingTmpOutputDirectoryWrapper {
         dest: &str,
         context: &dyn IOContext,
     ) -> Result<()> {
-        let result: Result<()> = (|| {
-            let mut is = from.open_input(src, &*READONCE_IO_CONTEXT)?;
-            let copied = (|| -> Result<()> {
-                let mut os = self.create_output(dest, context)?;
-                let len = is.length();
-                let copied = os.copy_bytes(is.as_mut(), len);
-                copied.and(os.close())
-            })();
-            copied.and(is.close())
-        })();
-        if result.is_err() {
-            let temporary = self
-                .file_names
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(dest);
-            if let Some(temporary) = temporary {
-                IOUtils::delete_files_ignoring_exceptions_in(self.inner.as_ref(), [temporary]);
-            }
-        }
-        result
+        IOUtils::try_catch(
+            &mut (),
+            |()| {
+                let mut is = from.open_input(src, &*READONCE_IO_CONTEXT)?;
+                IOUtils::try_with_resource(
+                    &mut is,
+                    |is| {
+                        let mut os = self.create_output(dest, context)?;
+                        IOUtils::try_with_resource(
+                            &mut os,
+                            |os| {
+                                let len = is.length();
+                                os.copy_bytes(is.as_mut(), len)
+                            },
+                            |os| os.close(),
+                        )
+                    },
+                    |is| is.close(),
+                )
+            },
+            |()| {
+                let temporary = self
+                    .file_names
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(dest);
+                if let Some(temporary) = temporary {
+                    IOUtils::delete_files_ignoring_exceptions_in(self.inner.as_ref(), [temporary]);
+                }
+                Ok(())
+            },
+        )
     }
 
     fn obtain_lock(&self, name: &str) -> Result<Box<dyn Lock>> {
@@ -405,8 +416,9 @@ impl SortingStoredFieldsConsumer {
         self.inner.flush(segment_info)?;
         let max_doc = segment_info.max_doc()?;
         let opened = (|| -> Result<_> {
+            let tmp_directory: Arc<dyn Directory> = self.tmp_directory.clone();
             let reader = temp_stored_fields_format()?.fields_reader(
-                self.tmp_directory.as_ref(),
+                &tmp_directory,
                 segment_info,
                 field_infos,
                 &*DEFAULT_IO_CONTEXT,

@@ -1329,7 +1329,7 @@ mod missing_field_tests {
             out.close().unwrap();
         }
         let infos = FieldInfos::new(Vec::new()).unwrap();
-        let state = SegmentReadState::new(dir.as_ref(), &si, &infos, &*DEFAULT_IO_CONTEXT);
+        let state = SegmentReadState::new(dir.clone(), &si, &infos, &*DEFAULT_IO_CONTEXT);
         let err = FSTTermsReader::new(&state, Box::new(NoopPostings))
             .err()
             .expect("field 99 is missing")

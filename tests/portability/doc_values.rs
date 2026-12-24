@@ -461,7 +461,7 @@ fn read_java_index(dir: &Path) -> Vec<String> {
         .read(directory.as_ref(), &segment_info, "", &*DEFAULT_IO_CONTEXT)
         .expect("field infos");
     let read_state = SegmentReadState::new(
-        directory.as_ref(),
+        directory.clone(),
         &segment_info,
         &field_infos,
         &*DEFAULT_IO_CONTEXT,
@@ -1243,7 +1243,7 @@ fn open_producer(dir: &Path) -> Result<(Box<dyn DocValuesProducer>, FieldInfos),
         .read(directory.as_ref(), &segment_info, "", &*DEFAULT_IO_CONTEXT)
         .map_err(|e| e.to_string())?;
     let read_state = SegmentReadState::new(
-        directory.as_ref(),
+        directory.clone(),
         &segment_info,
         &field_infos,
         &*DEFAULT_IO_CONTEXT,

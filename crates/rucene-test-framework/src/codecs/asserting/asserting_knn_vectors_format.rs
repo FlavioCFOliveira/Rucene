@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
 
 use rucene::codecs::hnsw::graph_provider::HnswGraphProvider;
@@ -33,6 +33,7 @@ use rucene::error::{LuceneError, Result};
 use rucene::index::VectorEncoding;
 use rucene::index::{FieldInfo, FieldInfos};
 use rucene::search::AcceptDocs;
+use rucene::store::DataAccessHint;
 use rucene::util::hnsw::HnswGraph;
 
 use crate::index::asserting_leaf_reader::npe;
@@ -146,7 +147,7 @@ impl KnnVectorsWriter for AssertingKnnVectorsWriter {
 /// `getMergeInstance()` returns.
 #[derive(Debug)]
 struct MergeInstance {
-    finished: bool,
+    finished: AtomicBool,
     parent_merge_finish_count: Arc<AtomicI32>,
 }
 
@@ -189,6 +190,23 @@ impl AssertingKnnVectorsReader {
         );
         Ok(())
     }
+
+    /// `checkFloatVectorValues(String, IOSupplier)`.
+    fn check_float_vector_values(
+        &self,
+        field: &str,
+        values: impl FnOnce() -> Result<Option<Box<dyn FloatVectorValues>>>,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        self.check_field(field, VectorEncoding::FLOAT32)?;
+        let float_values = values()?;
+        java_assert!(float_values.is_some());
+        if let Some(values) = &float_values {
+            java_assert!(values.iterator()?.doc_id() == -1);
+            java_assert!(values.size() >= 0);
+            java_assert!(values.dimension() > 0);
+        }
+        Ok(float_values)
+    }
 }
 
 impl KnnVectorsReader for AssertingKnnVectorsReader {
@@ -212,15 +230,18 @@ impl KnnVectorsReader for AssertingKnnVectorsReader {
     }
 
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>> {
-        self.check_field(field, VectorEncoding::FLOAT32)?;
-        let float_values = self.delegate.get_float_vector_values(field)?;
-        java_assert!(float_values.is_some());
-        if let Some(values) = &float_values {
-            java_assert!(values.iterator()?.doc_id() == -1);
-            java_assert!(values.size() >= 0);
-            java_assert!(values.dimension() > 0);
-        }
-        Ok(float_values)
+        self.check_float_vector_values(field, || self.delegate.get_float_vector_values(field))
+    }
+
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        self.check_float_vector_values(field, || {
+            self.delegate
+                .get_float_vector_values_with_access(field, access)
+        })
     }
 
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
@@ -279,21 +300,23 @@ impl KnnVectorsReader for AssertingKnnVectorsReader {
         self.merge_instance_count.fetch_add(1, Ordering::SeqCst);
         let mut reader = AssertingKnnVectorsReader::new(merge_vectors_reader, self.fis.clone());
         reader.merge_instance = Some(MergeInstance {
-            finished: false,
+            finished: AtomicBool::new(false),
             parent_merge_finish_count: Arc::clone(&self.finish_merge_count),
         });
         Ok(Box::new(reader))
     }
 
-    fn finish_merge(&mut self) -> Result<()> {
-        match &mut self.merge_instance {
+    fn finish_merge(&self) -> Result<()> {
+        match &self.merge_instance {
             None => {
                 java_assert!(false); // can only finish merge on the merge instance
                 Ok(())
             }
             Some(merge) => {
-                java_assert!(!merge.finished, "Merging already finished");
-                merge.finished = true;
+                java_assert!(
+                    !merge.finished.swap(true, Ordering::SeqCst),
+                    "Merging already finished"
+                );
                 self.delegate.finish_merge()?;
                 merge
                     .parent_merge_finish_count
@@ -307,6 +330,10 @@ impl KnnVectorsReader for AssertingKnnVectorsReader {
         self.delegate.get_off_heap_byte_size(field_info)
     }
 
+    fn get_vector_count(&self, field_info: &FieldInfo) -> Result<i32> {
+        self.delegate.get_vector_count(field_info)
+    }
+
     fn close(&self) -> Result<()> {
         if self.merge_instance.is_some() {
             java_assert!(false); // closing the merge instance it not allowed
@@ -314,10 +341,9 @@ impl KnnVectorsReader for AssertingKnnVectorsReader {
         }
         self.delegate.close()?;
         self.delegate.close()?; // impls should be able to handle multiple closes
-        let finish_merge_count = self.finish_merge_count.load(Ordering::SeqCst);
         java_assert!(
-            finish_merge_count <= 0
-                || self.merge_instance_count.load(Ordering::SeqCst) == finish_merge_count
+            self.merge_instance_count.load(Ordering::SeqCst)
+                == self.finish_merge_count.load(Ordering::SeqCst)
         );
         Ok(())
     }

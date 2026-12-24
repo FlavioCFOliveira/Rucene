@@ -2532,7 +2532,7 @@ impl ReadersAndUpdates {
                             gen,
                         )?])?;
                         let read_state = SegmentReadState::with_suffix(
-                            &*state.info.info.directory,
+                            state.info.info.directory.clone(),
                             &state.info.info,
                             &gen_infos,
                             &*DEFAULT_IO_CONTEXT,

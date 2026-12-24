@@ -1094,7 +1094,7 @@ mod constructor_failure_tests {
         let dir = directory();
         let si = segment_info(&dir, "_0", 1);
         let infos = FieldInfos::new(Vec::new()).unwrap();
-        let state = SegmentReadState::new(dir.as_ref(), &si, &infos, &*DEFAULT_IO_CONTEXT);
+        let state = SegmentReadState::new(dir.clone(), &si, &infos, &*DEFAULT_IO_CONTEXT);
         let err = BlockTermsReader::new(Box::new(FailingIndex), Box::new(FailingPostings), &state)
             .err()
             .expect("the .tib file does not exist");

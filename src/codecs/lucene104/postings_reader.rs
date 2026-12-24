@@ -256,7 +256,7 @@ impl Lucene104PostingsReader {
     pub fn new(state: &SegmentReadState<'_>) -> Result<Self> {
         let segment_info = state.segment_info;
         let suffix = &state.segment_suffix;
-        let dir = state.directory;
+        let dir = &state.directory;
         let id = segment_info.id();
 
         let meta_name = segment_file_name(&segment_info.name, suffix, "psm");
@@ -2556,12 +2556,12 @@ mod tests {
     }
 
     fn test_read_state<'a>(
-        dir: &'a dyn Directory,
+        dir: &Arc<dyn Directory>,
         info: &'a crate::index::SegmentInfo,
         infos: &'a FieldInfos,
     ) -> crate::codecs::state::SegmentReadState<'a> {
         crate::codecs::state::SegmentReadState::new(
-            dir,
+            Arc::clone(dir),
             info,
             infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -2654,7 +2654,7 @@ mod tests {
         writer.close()?;
         before_open(dir, &state);
 
-        let read_state = test_read_state(&**dir, &segment_info, field_infos);
+        let read_state = test_read_state(dir, &segment_info, field_infos);
         let mut reader = Lucene104PostingsReader::new(&read_state)?;
         let terms_bytes = terms_out.to_array_copy()?;
         let mut terms_in = MockIndexInput::new(terms_bytes, "terms");
@@ -3274,7 +3274,7 @@ mod close_family_tests {
         write_empty(&dir, &info, &fis);
         let before = log.closed().len();
         rewrite_file(&tracking, "_0.doc", |bytes| bytes[6] ^= 0xff);
-        Lucene104PostingsReader::new(&read_state(&*dir, &info, &fis)).unwrap_err();
+        Lucene104PostingsReader::new(&read_state(&dir, &info, &fis)).unwrap_err();
         // The metadata input is closed first, by its try-with-resources.
         assert_eq!(log.closed()[before..], ["_0.psm", "_0.doc"]);
     }
@@ -3288,7 +3288,7 @@ mod close_family_tests {
         let info = test_segment_info("_0", 10);
         let fis = positions();
         write_empty(&dir, &info, &fis);
-        let reader = Lucene104PostingsReader::new(&read_state(&*dir, &info, &fis)).unwrap();
+        let reader = Lucene104PostingsReader::new(&read_state(&dir, &info, &fis)).unwrap();
         let before = log.closed().len();
         log.fail_close("_0.doc");
         let error = reader.close().unwrap_err();

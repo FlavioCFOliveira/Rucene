@@ -981,14 +981,7 @@ impl LuceneTestCase {
         };
         if !hints_of::<ReadOnceHint>(old_context).is_empty() {
             // just return as-is
-            return match (old_context.merge_info(), old_context.flush_info()) {
-                (Some(m), _) => merge_io_context(m),
-                (_, Some(f)) => flush_io_context(f),
-                _ => Box::new(
-                    DefaultIOContext::with_hints_slice(old_context.hints())
-                        .expect("INVARIANT: the hints of a valid context are valid"),
-                ),
-            };
+            return old_context.with_hints(old_context.hints());
         }
         let random_num_docs = random.next_int_bound(4192);
         let size = random.next_int_bound(512).wrapping_mul(random_num_docs);

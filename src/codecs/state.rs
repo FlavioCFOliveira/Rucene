@@ -21,7 +21,12 @@ use crate::index::{FieldInfos, SegmentInfo};
 #[derive(Clone)]
 pub struct SegmentReadState<'a> {
     /// Directory that contains the segment files.
-    pub directory: &'a dyn Directory,
+    ///
+    /// Owned, as Java's `SegmentReadState.directory` reference is: a reader
+    /// may keep it beyond the call that received the state.
+    /// `Lucene99FlatVectorsReader` keeps it to open a mapping of its own for a
+    /// merge (`Lucene99FlatVectorsReader.java`, `getMergeInstance`).
+    pub directory: Arc<dyn Directory>,
 
     /// Metadata describing the segment.
     pub segment_info: &'a SegmentInfo,
@@ -47,7 +52,7 @@ impl std::fmt::Debug for SegmentReadState<'_> {
 impl<'a> SegmentReadState<'a> {
     /// Creates a read state with an empty segment suffix.
     pub fn new(
-        directory: &'a dyn Directory,
+        directory: Arc<dyn Directory>,
         segment_info: &'a SegmentInfo,
         field_infos: &'a FieldInfos,
         context: &'a dyn IOContext,
@@ -63,7 +68,7 @@ impl<'a> SegmentReadState<'a> {
 
     /// Creates a read state with the given segment suffix.
     pub fn with_suffix(
-        directory: &'a dyn Directory,
+        directory: Arc<dyn Directory>,
         segment_info: &'a SegmentInfo,
         field_infos: &'a FieldInfos,
         context: &'a dyn IOContext,
@@ -81,11 +86,30 @@ impl<'a> SegmentReadState<'a> {
     /// Returns a copy of this state with a new segment suffix.
     pub fn with_new_suffix(&self, segment_suffix: String) -> SegmentReadState<'a> {
         SegmentReadState {
-            directory: self.directory,
+            directory: Arc::clone(&self.directory),
             segment_info: self.segment_info,
             field_infos: self.field_infos,
             context: self.context,
             segment_suffix,
+        }
+    }
+
+    /// Returns a copy of this state with a new I/O context.
+    ///
+    /// Equivalent to `new SegmentReadState(SegmentReadState, IOContext)`. The
+    /// state borrows its context, so the caller keeps the new one:
+    ///
+    /// ```text
+    /// let context = state.context.union(&[...]);
+    /// let state = state.with_context(context.as_ref());
+    /// ```
+    pub fn with_context<'b>(&'b self, context: &'b dyn IOContext) -> SegmentReadState<'b> {
+        SegmentReadState {
+            directory: Arc::clone(&self.directory),
+            segment_info: self.segment_info,
+            field_infos: self.field_infos,
+            context,
+            segment_suffix: self.segment_suffix.clone(),
         }
     }
 }
@@ -238,6 +262,25 @@ impl<'a> SegmentWriteState<'a> {
             live_docs: self.live_docs.clone(),
         }
     }
+
+    /// Returns a copy of this state with a new I/O context.
+    ///
+    /// Equivalent to `new SegmentWriteState(SegmentWriteState, IOContext)`. The
+    /// state borrows its context, so the caller keeps the new one.
+    pub fn with_context<'b>(&'b self, context: &'b dyn IOContext) -> SegmentWriteState<'b> {
+        SegmentWriteState {
+            info_stream: self.info_stream,
+            directory: Arc::clone(&self.directory),
+            segment_info: self.segment_info,
+            field_infos: self.field_infos,
+            seg_updates: self.seg_updates,
+            context,
+            segment_suffix: self.segment_suffix.clone(),
+            del_count_on_flush: self.del_count_on_flush,
+            soft_del_count_on_flush: self.soft_del_count_on_flush,
+            live_docs: self.live_docs.clone(),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -378,6 +421,16 @@ impl OwnedSegmentWriteState {
             del_count_on_flush: self.del_count_on_flush,
             soft_del_count_on_flush: self.soft_del_count_on_flush,
             live_docs: self.live_docs.clone(),
+        }
+    }
+
+    /// Returns a copy of this state with a new I/O context.
+    ///
+    /// Equivalent to `new SegmentWriteState(SegmentWriteState, IOContext)`.
+    pub fn with_context(&self, context: Arc<dyn IOContext>) -> Self {
+        Self {
+            context,
+            ..self.with_new_suffix(self.segment_suffix.clone())
         }
     }
 }

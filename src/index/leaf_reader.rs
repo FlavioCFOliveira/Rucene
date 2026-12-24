@@ -324,6 +324,28 @@ pub trait LeafReader: AsIndexReader + Send + Sync + Debug + Display + 'static {
     /// Returns [`FloatVectorValues`] for `field`, if any.
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>>;
 
+    /// Returns [`FloatVectorValues`] for `field`, if any, to be read with the
+    /// given access pattern, such as [`DataAccessHint::Sequential`] to read all
+    /// vectors in order.
+    ///
+    /// The default implementation ignores `access`.
+    ///
+    /// Equivalent to `LeafReader.getFloatVectorValues(String, DataAccessHint)`.
+    ///
+    /// # Errors
+    ///
+    /// As [`get_float_vector_values`](Self::get_float_vector_values), and
+    /// whatever opening an input for `access` raises.
+    ///
+    /// [`DataAccessHint::Sequential`]: crate::store::DataAccessHint::Sequential
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        _access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        self.get_float_vector_values(field)
+    }
+
     /// Returns [`ByteVectorValues`] for `field`, if any.
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>>;
 

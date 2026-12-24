@@ -1332,23 +1332,6 @@ pub trait FlatVectorsReader: KnnVectorsReader + crate::util::Accountable {
     /// Returns an instance optimized for merging.
     fn get_merge_instance_flat(&self) -> Result<Box<dyn FlatVectorsReader>>;
 
-    /// Returns an independent reader over the same files, leaving the read
-    /// advice of every input as it is.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java has no such method: a reader
-    /// that does not override `getMergeInstance()` answers `this`
-    /// (`FlatVectorsReader.java:90-93`) and keeps sharing the flat reader it
-    /// wraps, untouched. A Rust `&self` cannot hand out a second owning handle
-    /// to itself, so such a reader clones itself, and clones the reader it
-    /// wraps with this method rather than with
-    /// [`get_merge_instance_flat`](Self::get_merge_instance_flat), which in
-    /// `Lucene99FlatVectorsReader` also re-advises the data file for a merge.
-    ///
-    /// # Errors
-    ///
-    /// Propagates whatever cloning the inputs raises.
-    fn clone_flat_reader(&self) -> Result<Box<dyn FlatVectorsReader>>;
-
     /// Returns this reader as a [`QuantizedVectorsReader`] when it stores
     /// quantized vectors, and `None` when it does not.
     ///

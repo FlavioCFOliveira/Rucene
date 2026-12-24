@@ -6742,7 +6742,7 @@ mod tests {
             consumer.close().unwrap();
         }
         let read_state = SegmentReadState::new(
-            dir.as_ref(),
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*DEFAULT_IO_CONTEXT,
@@ -7660,7 +7660,7 @@ mod close_family_tests {
         write_empty(&dir, &info, &fis);
         let before = log.closed().len();
         rewrite_file(&tracking, "_0.dvd", |bytes| bytes[6] ^= 0xff);
-        Lucene90DocValuesProducer::new(&read_state(&*dir, &info, &fis)).unwrap_err();
+        Lucene90DocValuesProducer::new(&read_state(&dir, &info, &fis)).unwrap_err();
         // The metadata input is closed first, by its try-with-resources.
         assert_eq!(log.closed()[before..], ["_0.dvm", "_0.dvd"]);
     }
@@ -7677,7 +7677,7 @@ mod close_family_tests {
         let before = log.closed().len();
         log.fail_close("_0.dvd");
         rewrite_file(&tracking, "_0.dvs", |bytes| bytes[6] ^= 0xff);
-        let error = Lucene90DocValuesProducer::new(&read_state(&*dir, &info, &fis)).unwrap_err();
+        let error = Lucene90DocValuesProducer::new(&read_state(&dir, &info, &fis)).unwrap_err();
         assert!(
             matches!(
                 &error.kind,

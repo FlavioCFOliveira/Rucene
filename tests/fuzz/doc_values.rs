@@ -654,7 +654,7 @@ fn visit_all_unguarded(
     fixture: &Fixture,
 ) -> usize {
     let infos = fixture.field_infos();
-    let read_state = SegmentReadState::new(directory.as_ref(), info, &infos, &*DEFAULT_IO_CONTEXT);
+    let read_state = SegmentReadState::new(directory.clone(), info, &infos, &*DEFAULT_IO_CONTEXT);
     let producer = match Lucene90DocValuesFormat::new().fields_producer(&read_state) {
         Ok(producer) => producer,
         // Refusing to open a corrupt segment is a perfectly good answer.
@@ -1724,12 +1724,8 @@ fn a_metadata_entry_naming_an_unknown_field_is_refused() {
         let corrupt_info = segment_info(&corrupt, fixture.max_doc, id);
 
         let infos = fixture.field_infos();
-        let read_state = SegmentReadState::new(
-            corrupt.as_ref(),
-            &corrupt_info,
-            &infos,
-            &*DEFAULT_IO_CONTEXT,
-        );
+        let read_state =
+            SegmentReadState::new(corrupt.clone(), &corrupt_info, &infos, &*DEFAULT_IO_CONTEXT);
         assert!(
             Lucene90DocValuesFormat::new()
                 .fields_producer(&read_state)
@@ -1764,7 +1760,7 @@ fn a_field_the_metadata_never_mentions_is_never_answered_with_another_fields_val
     infos.push(extra);
     let infos = FieldInfos::new(infos).expect("field infos");
 
-    let read_state = SegmentReadState::new(directory.as_ref(), &info, &infos, &*DEFAULT_IO_CONTEXT);
+    let read_state = SegmentReadState::new(directory.clone(), &info, &infos, &*DEFAULT_IO_CONTEXT);
     let producer = Lucene90DocValuesFormat::new()
         .fields_producer(&read_state)
         .expect("doc values producer");
@@ -1789,7 +1785,7 @@ fn advancing_past_the_segment_exhausts_the_iterator() {
         let (directory, info, _) = build(&fixture);
         let infos = fixture.field_infos();
         let read_state =
-            SegmentReadState::new(directory.as_ref(), &info, &infos, &*DEFAULT_IO_CONTEXT);
+            SegmentReadState::new(directory.clone(), &info, &infos, &*DEFAULT_IO_CONTEXT);
         let producer = Lucene90DocValuesFormat::new()
             .fields_producer(&read_state)
             .expect("doc values producer");
@@ -1828,7 +1824,7 @@ fn an_ordinal_outside_the_dictionary_is_refused() {
         let (directory, info, _) = build(&fixture);
         let infos = fixture.field_infos();
         let read_state =
-            SegmentReadState::new(directory.as_ref(), &info, &infos, &*DEFAULT_IO_CONTEXT);
+            SegmentReadState::new(directory.clone(), &info, &infos, &*DEFAULT_IO_CONTEXT);
         let producer = Lucene90DocValuesFormat::new()
             .fields_producer(&read_state)
             .expect("doc values producer");
@@ -1867,7 +1863,7 @@ fn every_fixture_round_trips_before_it_is_corrupted() {
         let (directory, info, _) = build(&fixture);
         let infos = fixture.field_infos();
         let read_state =
-            SegmentReadState::new(directory.as_ref(), &info, &infos, &*DEFAULT_IO_CONTEXT);
+            SegmentReadState::new(directory.clone(), &info, &infos, &*DEFAULT_IO_CONTEXT);
         let producer = Lucene90DocValuesFormat::new()
             .fields_producer(&read_state)
             .expect("doc values producer");
@@ -1986,12 +1982,8 @@ fn a_value_count_off_disk_sizes_nothing() {
             let corrupt_info = segment_info(&corrupt, fixture.max_doc, id);
 
             let infos = fixture.field_infos();
-            let read_state = SegmentReadState::new(
-                corrupt.as_ref(),
-                &corrupt_info,
-                &infos,
-                &*DEFAULT_IO_CONTEXT,
-            );
+            let read_state =
+                SegmentReadState::new(corrupt.clone(), &corrupt_info, &infos, &*DEFAULT_IO_CONTEXT);
             let producer = Lucene90DocValuesFormat::new()
                 .fields_producer(&read_state)
                 .unwrap_or_else(|error| {

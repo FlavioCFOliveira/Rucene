@@ -656,7 +656,7 @@ pub trait BaseIndexFileFormatTestCase: Send + Sync + 'static {
         );
 
         let read_state = rucene::codecs::state::SegmentReadState::new(
-            &*directory,
+            directory.clone(),
             &segment_info,
             &field_infos,
             &*DEFAULT_IO_CONTEXT,
@@ -815,7 +815,7 @@ pub trait BaseIndexFileFormatTestCase: Send + Sync + 'static {
         {
             try_with(
                 codec.stored_fields_format().fields_reader(
-                    &*directory,
+                    &directory,
                     &segment_info,
                     &field_infos,
                     read_state.context,

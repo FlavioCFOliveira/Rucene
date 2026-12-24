@@ -1545,6 +1545,15 @@ impl Directory for SharedDirectory {
     fn sync_metadata(&self) -> Result<()> {
         self.0.sync_metadata()
     }
+    fn copy_from(
+        &self,
+        from: &dyn Directory,
+        src: &str,
+        dest: &str,
+        context: &dyn IOContext,
+    ) -> Result<()> {
+        self.0.copy_from(from, src, dest, context)
+    }
     fn rename(&self, source: &str, dest: &str) -> Result<()> {
         self.0.rename(source, dest)
     }

@@ -320,7 +320,12 @@ impl KnnVectorsFormat for Lucene99HnswVectorsFormat {
 
     fn fields_reader<'a>(&self, state: &SegmentReadState<'a>) -> Result<Box<dyn KnnVectorsReader>> {
         ensure_registered();
-        let flat_reader = self.flat_format().fields_reader_flat(state)?;
+        let context = state
+            .context
+            .with_hints(&crate::store::random_knn_vector_data_hints());
+        let flat_reader = self
+            .flat_format()
+            .fields_reader_flat(&state.with_context(context.as_ref()))?;
         Ok(Box::new(Lucene99HnswVectorsReader::new(
             state,
             flat_reader,
@@ -921,9 +926,13 @@ impl HnswWriterState {
                     .create_output(&meta_file_name, state.context)?,
             );
             let vector_index = vector_index_opt.insert(
-                state
-                    .directory
-                    .create_output(&vector_index_file_name, state.context)?,
+                state.directory.create_output(
+                    &vector_index_file_name,
+                    state
+                        .context
+                        .union(&crate::store::knn_vector_data_hints())
+                        .as_ref(),
+                )?,
             );
             write_index_header(
                 meta.as_mut(),
@@ -1410,11 +1419,14 @@ impl HnswWriterState {
             self.flat_vector_writer.close()?;
             self.flat_writer_closed = true;
             let state = &self.segment_write_state;
+            let context = state
+                .context
+                .union(&crate::store::random_knn_vector_data_hints());
             let read_state = SegmentReadState::with_suffix(
-                &*state.directory,
+                state.directory.clone(),
                 &state.segment_info,
                 &state.field_infos,
-                &*state.context,
+                context.as_ref(),
                 state.segment_suffix.clone(),
             );
             self.flat_vectors_reader =
@@ -1641,28 +1653,24 @@ impl HnswWriterState {
             if let Some(merge_scorer) = self.merge_scorer_supplier(field_info, prepared)? {
                 let scorer_supplier: Arc<dyn CloseableRandomVectorScorerSupplier> =
                     Arc::from(merge_scorer);
-                let built = self.build_and_write_graph(
-                    field_info,
-                    merge_state,
-                    vector_values.as_ref(),
-                    Arc::clone(&scorer_supplier)
-                        as Arc<dyn crate::util::hnsw::RandomVectorScorerSupplier>,
-                    total_vector_count,
-                );
-                let close_supplier = || scorer_supplier.close();
-                match built {
-                    // `IOUtils.closeWhileSuppressingExceptions(t,
-                    // scorerSupplier)`, then `throw t`
-                    // (`Lucene99HnswVectorsWriter.java:441-447`).
-                    Err(t) => {
-                        return Err(IOUtils::close_while_suppressing_exceptions(
-                            t,
-                            [Some(close_supplier)],
-                        ))
-                    }
-                    // `IOUtils.close(scorerSupplier)` (`:448`).
-                    Ok(()) => IOUtils::close([Some(close_supplier)])?,
-                }
+                // `catch (Throwable t)`:
+                // `IOUtils.closeWhileSuppressingExceptions(t, scorerSupplier)`,
+                // then `throw t`.
+                IOUtils::try_catch(
+                    self,
+                    |writer| {
+                        writer.build_and_write_graph(
+                            field_info,
+                            merge_state,
+                            vector_values.as_ref(),
+                            Arc::clone(&scorer_supplier)
+                                as Arc<dyn crate::util::hnsw::RandomVectorScorerSupplier>,
+                            total_vector_count,
+                        )
+                    },
+                    |_| scorer_supplier.close(),
+                )?;
+                IOUtils::close([Some(|| scorer_supplier.close())])?;
             } else {
                 let flat_vectors_reader = self
                     .flat_vectors_reader
@@ -1736,9 +1744,16 @@ impl HnswWriterState {
             Some(quantized_vectors_reader)
                 if field_info.vector_encoding == VectorEncoding::FLOAT32 =>
             {
+                let context = self
+                    .segment_write_state
+                    .context
+                    .with_hints(&crate::store::random_knn_vector_data_hints());
                 quantized_vectors_reader.get_random_vector_scorer_supplier_for_merge(
                     field_info,
-                    &self.segment_write_state.borrow(),
+                    &self
+                        .segment_write_state
+                        .borrow()
+                        .with_context(context.as_ref()),
                 )
             }
             _ => Ok(None),
@@ -1863,8 +1878,13 @@ impl KnnVectorsWriter for Lucene99HnswVectorsWriter {
         }
     }
 
+    /// Closes the writer whatever a panic left of it: `SegmentMerger` closes
+    /// it when the merge throws, as Java's try-with-resources does.
     fn close(&mut self) -> Result<()> {
-        self.lock()?.close()
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .close()
     }
 }
 
@@ -2657,6 +2677,17 @@ impl KnnVectorsReader for Lucene99HnswVectorsReader {
         self.flat_vectors_reader.get_float_vector_values(field)
     }
 
+    /// Equivalent to
+    /// `Lucene99HnswVectorsReader.getFloatVectorValues(String, DataAccessHint)`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        self.flat_vectors_reader
+            .get_float_vector_values_with_access(field, access)
+    }
+
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
         self.flat_vectors_reader.get_byte_vector_values(field)
     }
@@ -2713,8 +2744,13 @@ impl KnnVectorsReader for Lucene99HnswVectorsReader {
 
     /// Equivalent to `Lucene99HnswVectorsReader.finishMerge()`
     /// (`Lucene99HnswVectorsReader.java:150-153`): the flat reader's.
-    fn finish_merge(&mut self) -> Result<()> {
+    fn finish_merge(&self) -> Result<()> {
         self.flat_vectors_reader.finish_merge()
+    }
+
+    /// Equivalent to `Lucene99HnswVectorsReader.getVectorCount(FieldInfo)`.
+    fn get_vector_count(&self, field_info: &FieldInfo) -> Result<i32> {
+        Ok(self.get_field_entry_or_throw(&field_info.name)?.size)
     }
 
     /// Equivalent to `Lucene99HnswVectorsReader.close()`
@@ -3313,7 +3349,7 @@ mod tests {
             BufferedUpdates::default(),
             Arc::new(DefaultIOContext::default()),
         );
-        let read_state = SegmentReadState::new(dir.as_ref(), seg_info, field_infos, io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), seg_info, field_infos, io_ctx);
         (write_state, read_state)
     }
 
@@ -3444,54 +3480,6 @@ mod tests {
                 "Random".to_string(),
             ]]
         );
-        Ok(())
-    }
-
-    /// `Lucene99HnswVectorsReader.getMergeInstance()` asks the flat reader for
-    /// its merge instance, which advises the raw `.vec` sequential, and
-    /// `finishMerge()` forwards to the flat reader, which reverts it
-    /// (`Lucene99HnswVectorsReader.java:145-153`).
-    #[test]
-    fn finish_merge_reaches_the_flat_reader() -> Result<()> {
-        use crate::codecs::lucene99::flat_vectors_format::tests::RecordingDirectory;
-
-        let recording = Arc::new(RecordingDirectory::default());
-        let dir = Arc::clone(&recording) as Arc<dyn crate::store::Directory>;
-        let seg_info = make_segment_info(&dir, 2)?;
-        let field_info = float_field_info("float_field", 0, 2)?;
-        let field_infos = FieldInfos::new(vec![field_info.clone()])?;
-        let seg_updates = BufferedUpdates::default();
-        let io_ctx = DefaultIOContext::default();
-        let (write_state, read_state) =
-            make_states(&dir, &seg_info, &field_infos, &seg_updates, &io_ctx);
-        let format = Lucene99HnswVectorsFormat::new();
-        {
-            let mut writer = format.fields_writer(&write_state)?;
-            let mut float_writer = match writer.add_field(&field_info)? {
-                FieldVectorWriter::Float(w) => w,
-                _ => panic!("expected float field writer"),
-            };
-            float_writer.add_value(0, vec![1.0, 0.0])?;
-            float_writer.add_value(1, vec![0.0, 1.0])?;
-            writer.flush(2, None)?;
-            writer.finish()?;
-            writer.close()?;
-        }
-
-        let reader = format.fields_reader(&read_state)?;
-        let mut merge_instance = reader.get_merge_instance()?;
-        assert_eq!(
-            recording.events(".vec", "update"),
-            vec![vec!["Sequential".to_string()]]
-        );
-        merge_instance.finish_merge()?;
-        let updates = recording.events(".vec", "update");
-        assert_eq!(updates.len(), 2, "finishMerge reaches the flat reader");
-        let mut reverted = updates[1].clone();
-        let mut opened = recording.events(".vec", "open")[0].clone();
-        reverted.sort();
-        opened.sort();
-        assert_eq!(reverted, opened);
         Ok(())
     }
 
@@ -4175,7 +4163,7 @@ mod tests {
         let field_infos = FieldInfos::new(vec![field_info.clone()])?;
         write_accept_docs_segment(&dir, &seg_info, &field_info, &field_infos, ACCEPT_DOCS_SIZE)?;
         let io_ctx = DefaultIOContext::default();
-        let read_state = SegmentReadState::new(dir.as_ref(), &seg_info, &field_infos, &io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), &seg_info, &field_infos, &io_ctx);
         let reader = Lucene99HnswVectorsFormat::new().fields_reader(&read_state)?;
 
         let mut collector = RecordingKnnCollector {
@@ -4270,7 +4258,7 @@ mod tests {
         let field_infos = FieldInfos::new(vec![field_info.clone()])?;
         write_accept_docs_segment(&dir, &seg_info, &field_info, &field_infos, ACCEPT_DOCS_SIZE)?;
         let io_ctx = DefaultIOContext::default();
-        let read_state = SegmentReadState::new(dir.as_ref(), &seg_info, &field_infos, &io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), &seg_info, &field_infos, &io_ctx);
         let reader = Lucene99HnswVectorsFormat::new().fields_reader(&read_state)?;
 
         let mut zero = KCollector {
@@ -4305,7 +4293,7 @@ mod tests {
         write_accept_docs_segment(&dir, &seg_info, &field_info, &field_infos, ACCEPT_DOCS_SIZE)?;
 
         let io_ctx = DefaultIOContext::default();
-        let read_state = SegmentReadState::new(dir.as_ref(), &seg_info, &field_infos, &io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), &seg_info, &field_infos, &io_ctx);
         let reader = Lucene99HnswVectorsFormat::new().fields_reader(&read_state)?;
 
         // Without deletions the three nearest vectors to [0, 0] are documents
@@ -4338,7 +4326,7 @@ mod tests {
         write_accept_docs_segment(&dir, &seg_info, &field_info, &field_infos, ACCEPT_DOCS_SIZE)?;
 
         let io_ctx = DefaultIOContext::default();
-        let read_state = SegmentReadState::new(dir.as_ref(), &seg_info, &field_infos, &io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), &seg_info, &field_infos, &io_ctx);
         let reader = Lucene99HnswVectorsFormat::new().fields_reader(&read_state)?;
 
         // 54 of the 64 documents pass, which keeps the filtered count above the
@@ -4372,7 +4360,7 @@ mod tests {
         write_accept_docs_segment(&dir, &seg_info, &field_info, &field_infos, ACCEPT_DOCS_SIZE)?;
 
         let io_ctx = DefaultIOContext::default();
-        let read_state = SegmentReadState::new(dir.as_ref(), &seg_info, &field_infos, &io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), &seg_info, &field_infos, &io_ctx);
         let reader = Lucene99HnswVectorsFormat::new().fields_reader(&read_state)?;
 
         // `k == numVectors` makes `doHnsw` false, so this is the exhaustive
@@ -4411,7 +4399,7 @@ mod tests {
         write_accept_docs_segment(&dir, &seg_info, &field_info, &field_infos, ACCEPT_DOCS_SIZE)?;
 
         let io_ctx = DefaultIOContext::default();
-        let read_state = SegmentReadState::new(dir.as_ref(), &seg_info, &field_infos, &io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), &seg_info, &field_infos, &io_ctx);
         let reader = Lucene99HnswVectorsFormat::new().fields_reader(&read_state)?;
 
         // Ten of the 64 documents pass, below the `expectedVisitedNodes(3, 64)
@@ -4602,7 +4590,7 @@ mod close_family_tests {
         let before = closed_of(&log, &ALL).len();
         rewrite_file(&tracking, "_0.vec", |bytes| bytes[6] ^= 0xff);
         Lucene99HnswVectorsFormat::new()
-            .fields_reader(&read_state(&*dir, &info, &fis))
+            .fields_reader(&read_state(&dir, &info, &fis))
             .unwrap_err();
         // The metadata input is closed first, by its try-with-resources.
         assert_eq!(closed_of(&log, &ALL)[before..], ["_0.vemf", "_0.vec"]);
@@ -4621,7 +4609,7 @@ mod close_family_tests {
         let before = closed_of(&log, &ALL).len();
         rewrite_file(&tracking, "_0.vex", |bytes| bytes[6] ^= 0xff);
         Lucene99HnswVectorsFormat::new()
-            .fields_reader(&read_state(&*dir, &info, &fis))
+            .fields_reader(&read_state(&dir, &info, &fis))
             .unwrap_err();
         // The metadata input is closed first, by its try-with-resources.
         assert_eq!(
@@ -4639,7 +4627,7 @@ mod close_family_tests {
         let fis = FieldInfos::default();
         write_empty(&dir, &info);
         let reader = Lucene99HnswVectorsFormat::new()
-            .fields_reader(&read_state(&*dir, &info, &fis))
+            .fields_reader(&read_state(&dir, &info, &fis))
             .unwrap();
         let before = closed_of(&log, &ALL).len();
         log.fail_close("_0.vec");

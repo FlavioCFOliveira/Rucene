@@ -565,7 +565,14 @@ impl Lucene90CompressingTermVectorsWriter {
             );
 
             let vectors_file = segment_file_name(&segment, segment_suffix, VECTORS_EXTENSION);
-            let vectors = vectors_stream.insert(directory.create_output(&vectors_file, context)?);
+            let vectors = vectors_stream.insert(
+                directory.create_output(
+                    &vectors_file,
+                    context
+                        .union(&[crate::store::NoReuseHint.shared()])
+                        .as_ref(),
+                )?,
+            );
             write_index_header(
                 vectors.as_mut(),
                 format_name,
@@ -1827,6 +1834,7 @@ impl Lucene90CompressingTermVectorsReader {
                         .with_hints(&[
                             std::sync::Arc::new(crate::store::FileTypeHint::Data),
                             std::sync::Arc::new(crate::store::DataAccessHint::Random),
+                            crate::store::NoReuseHint.shared(),
                         ])
                         .as_ref(),
                 )?,

@@ -2402,6 +2402,10 @@ impl FileOpenHint for CustomTestHint {
     fn same_type(&self, other: &dyn FileOpenHint) -> bool {
         other.as_any().downcast_ref::<CustomTestHint>().is_some()
     }
+
+    fn hint_equals(&self, other: &dyn FileOpenHint) -> bool {
+        other.as_any().downcast_ref::<CustomTestHint>() == Some(self)
+    }
 }
 
 /// `TestIOContext.testUnmodifiable()`.

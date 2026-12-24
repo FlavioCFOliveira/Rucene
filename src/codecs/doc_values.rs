@@ -873,7 +873,6 @@ mod tests {
 
         let dir: Arc<dyn crate::store::Directory> =
             Arc::new(crate::store::ByteBuffersDirectory::default());
-        let dir_ref: &dyn crate::store::Directory = &*dir;
         let context = &*crate::store::DEFAULT_IO_CONTEXT;
         let field_infos = FieldInfos::default();
         let segment_info = crate::codecs::tests::test_segment_info("test", 10);
@@ -887,7 +886,7 @@ mod tests {
         );
         let _consumer = format.fields_consumer(&state).unwrap();
 
-        let read_state = SegmentReadState::new(dir_ref, &segment_info, &field_infos, context);
+        let read_state = SegmentReadState::new(dir.clone(), &segment_info, &field_infos, context);
         let _producer = format.fields_producer(&read_state).unwrap();
     }
 }

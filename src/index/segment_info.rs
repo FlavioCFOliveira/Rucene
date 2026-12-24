@@ -1912,7 +1912,7 @@ mod tests {
 
     #[test]
     fn segment_read_state_new() {
-        let dir: &dyn Directory = &ByteBuffersDirectory::default();
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
         let info = test_segment_info("_0", 10);
         let field_infos = FieldInfos::default();
         let ctx: &dyn crate::store::IOContext = &DefaultIOContext::default();

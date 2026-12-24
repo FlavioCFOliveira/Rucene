@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use crate::codecs::codec_util::{
@@ -42,7 +43,7 @@ use crate::index::{segment_file_name, FieldInfos, VectorEncoding, VectorSimilari
 use crate::search::vector_scorer::OffHeapVectorScorer;
 use crate::search::{AcceptDocs, DocIdSetIterator, VectorScorer, NO_MORE_DOCS};
 use crate::store::SharedIndexInput;
-use crate::store::{DataAccessHint, DataInput, FileOpenHint, IndexInput, IndexOutput};
+use crate::store::{DataAccessHint, DataInput, Directory, IOContext, IndexInput, IndexOutput};
 use crate::util::extra::LongValues;
 use crate::util::hnsw::scorer::BorrowedBits;
 use crate::util::hnsw::RandomVectorScorer;
@@ -305,9 +306,13 @@ impl Lucene99FlatVectorsWriter {
                     .create_output(&meta_file_name, state.context)?,
             );
             let vector_data = vector_data_opt.insert(
-                state
-                    .directory
-                    .create_output(&vector_data_file_name, state.context)?,
+                state.directory.create_output(
+                    &vector_data_file_name,
+                    state
+                        .context
+                        .union(&crate::store::knn_vector_data_hints())
+                        .as_ref(),
+                )?,
             );
             write_index_header(
                 meta.as_mut(),
@@ -916,18 +921,128 @@ fn read_vector_similarity(ordinal: i32) -> Option<VectorSimilarityFunction> {
 /// Reader for the Lucene 9.9 flat-vector format.
 ///
 /// Equivalent to `org.apache.lucene.codecs.lucene99.Lucene99FlatVectorsReader`.
+/// A merge instance is a copy that shares the state of the reader it was
+/// created from, Java's `original`, and reads through an input of its own.
 pub struct Lucene99FlatVectorsReader {
+    /// What every copy shares with the reader it was created from.
+    original: Arc<OriginalReader>,
+    /// The input this reader reads; for the original, the one that
+    /// [`OriginalReader::vector_data`] holds.
+    vector_data: Arc<SharedIndexInput>,
+    /// Whether this reader is a copy, which closes only its own input.
+    is_copy: bool,
+    /// `closed` of a copy; the original's is in [`LazyInputs`].
+    copy_closed: AtomicBool,
+}
+
+/// The state of the reader every merge instance was created from.
+///
+/// Equivalent to the fields of the reader that Java's private constructor
+/// copies, and to the ones it reaches through `original`.
+struct OriginalReader {
     fields: crate::internal::hppc::IntObjectHashMap<FieldEntry>,
     vector_scorer: Arc<dyn FlatVectorsScorer>,
-    vector_data: SharedIndexInput,
+    vector_data: Arc<SharedIndexInput>,
     field_infos: FieldInfos,
-    data_context: Box<dyn crate::store::IOContext>,
+    data_context: Box<dyn IOContext>,
+    directory: Arc<dyn Directory>,
+    vector_data_fn: String,
+    /// Java's `synchronized (this)` on the original reader.
+    lazy: Mutex<LazyInputs>,
+}
+
+/// The inputs opened lazily for merges and sequential reads, closed with the
+/// original reader.
+#[derive(Default)]
+struct LazyInputs {
+    merge_vector_data: Option<Arc<SharedIndexInput>>,
+    sequential_vector_data: Option<Arc<SharedIndexInput>>,
+    closed: bool,
+}
+
+impl OriginalReader {
+    fn lazy(&self) -> MutexGuard<'_, LazyInputs> {
+        self.lazy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Returns the input for merges, opening the data file again if needed.
+    ///
+    /// Equivalent to `Lucene99FlatVectorsReader.mergeVectorData()`.
+    fn merge_vector_data(&self) -> Result<Arc<SharedIndexInput>> {
+        let mut lazy = self.lazy();
+        lazy.ensure_open()?;
+        if let Some(data) = &lazy.merge_vector_data {
+            return Ok(Arc::clone(data));
+        }
+        let context = crate::store::merge_io_context_without_info()
+            .with_hints(&crate::store::sequential_hints(self.data_context.as_ref()));
+        let data = self.vector_data_for(context.as_ref(), lazy.sequential_vector_data.as_ref())?;
+        lazy.merge_vector_data = Some(Arc::clone(&data));
+        Ok(data)
+    }
+
+    /// Returns the input for sequential reads by searches, opening the data
+    /// file again if needed.
+    ///
+    /// Equivalent to `Lucene99FlatVectorsReader.sequentialVectorData()`.
+    fn sequential_vector_data(&self) -> Result<Arc<SharedIndexInput>> {
+        let mut lazy = self.lazy();
+        lazy.ensure_open()?;
+        if let Some(data) = &lazy.sequential_vector_data {
+            return Ok(Arc::clone(data));
+        }
+        // read by searches, even on a reader a merge opened
+        let context = crate::store::DEFAULT_IO_CONTEXT
+            .with_hints(&crate::store::sequential_hints(self.data_context.as_ref()));
+        let data = self.vector_data_for(context.as_ref(), lazy.merge_vector_data.as_ref())?;
+        lazy.sequential_vector_data = Some(Arc::clone(&data));
+        Ok(data)
+    }
+
+    /// Returns an input efficient for `context`, opening the data file again
+    /// if none is.
+    ///
+    /// Equivalent to
+    /// `Lucene99FlatVectorsReader.vectorDataFor(IOContext, IndexInput)`.
+    fn vector_data_for(
+        &self,
+        context: &dyn IOContext,
+        other: Option<&Arc<SharedIndexInput>>,
+    ) -> Result<Arc<SharedIndexInput>> {
+        if self.vector_data.read().is_efficient_for(context) {
+            return Ok(Arc::clone(&self.vector_data));
+        }
+        if let Some(other) = other {
+            if other.read().is_efficient_for(context) {
+                return Ok(Arc::clone(other));
+            }
+        }
+        match self.directory.open_input(&self.vector_data_fn, context) {
+            Ok(input) => Ok(Arc::new(SharedIndexInput::new(input))),
+            // an open reader outlives its files, so read through the input it
+            // already holds
+            Err(e) if crate::store::is_missing_file(&e) => Ok(Arc::clone(&self.vector_data)),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl LazyInputs {
+    /// Equivalent to `Lucene99FlatVectorsReader.ensureOpen()`.
+    fn ensure_open(&self) -> Result<()> {
+        if self.closed {
+            return Err(LuceneError::already_closed("this reader is closed"));
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Debug for Lucene99FlatVectorsReader {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Lucene99FlatVectorsReader")
-            .field("fields", &self.fields.size())
+            .field("fields", &self.original.fields.size())
             .finish_non_exhaustive()
     }
 }
@@ -946,57 +1061,49 @@ struct FieldEntry {
 }
 
 impl Lucene99FlatVectorsReader {
-    /// Creates a new reader for the given segment read state, reading the
-    /// vectors randomly.
+    /// Creates a new reader for the given segment read state. How the vectors
+    /// are read is up to whoever wraps this format, through the hints of the
+    /// state's context.
     ///
     /// Equivalent to `Lucene99FlatVectorsReader(SegmentReadState,
-    /// FlatVectorsScorer)` (`Lucene99FlatVectorsReader.java:70-73`), which
-    /// passes `DataAccessHint.RANDOM`.
-    pub fn new(
-        state: &SegmentReadState<'_>,
-        vectors_scorer: Arc<dyn FlatVectorsScorer>,
-    ) -> Result<Self> {
-        Self::with_access_hint(state, vectors_scorer, Some(DataAccessHint::Random))
-    }
-
-    /// Creates a new reader whose data file is opened with
-    /// `FileTypeHint.DATA`, `FileDataHint.KNN_VECTORS` and `access_hint`, when
-    /// one is given.
-    ///
-    /// Equivalent to `Lucene99FlatVectorsReader(SegmentReadState,
-    /// FlatVectorsScorer, DataAccessHint)` (`Lucene99FlatVectorsReader.java:82-93`).
+    /// FlatVectorsScorer)`.
     ///
     /// # Errors
     ///
     /// Returns whatever reading the metadata or opening the data file raises.
-    pub fn with_access_hint(
+    pub fn new(
         state: &SegmentReadState<'_>,
         vectors_scorer: Arc<dyn FlatVectorsScorer>,
-        access_hint: Option<DataAccessHint>,
     ) -> Result<Self> {
         let (version_meta, fields) = Self::read_metadata(state)?;
-        let mut hints: Vec<Arc<dyn FileOpenHint>> = vec![
-            Arc::new(crate::store::FileTypeHint::Data),
-            Arc::new(crate::store::FileDataHint::KnnVectors),
-        ];
-        if let Some(access_hint) = access_hint {
-            hints.push(Arc::new(access_hint));
-        }
-        let data_context = state.context.with_hints(&hints);
-        let vector_data = Self::open_data_input(
+        let data_context = state.context.union(&crate::store::knn_vector_data_hints());
+        let vector_data_fn = segment_file_name(
+            &state.segment_info.name,
+            &state.segment_suffix,
+            VECTOR_DATA_EXTENSION,
+        );
+        let vector_data = Arc::new(SharedIndexInput::new(Self::open_data_input(
             state,
             version_meta,
-            VECTOR_DATA_EXTENSION,
+            &vector_data_fn,
             VECTOR_DATA_CODEC_NAME,
             data_context.as_ref(),
-        )?;
+        )?));
 
         Ok(Self {
-            fields,
-            vector_scorer: vectors_scorer,
-            vector_data: SharedIndexInput::new(vector_data),
-            field_infos: state.field_infos.clone(),
-            data_context,
+            original: Arc::new(OriginalReader {
+                fields,
+                vector_scorer: vectors_scorer,
+                vector_data: Arc::clone(&vector_data),
+                field_infos: state.field_infos.clone(),
+                data_context,
+                directory: Arc::clone(&state.directory),
+                vector_data_fn,
+                lazy: Mutex::default(),
+            }),
+            vector_data,
+            is_copy: false,
+            copy_closed: AtomicBool::new(false),
         })
     }
 
@@ -1048,16 +1155,11 @@ impl Lucene99FlatVectorsReader {
     fn open_data_input(
         state: &SegmentReadState<'_>,
         version_meta: i32,
-        file_extension: &str,
+        file_name: &str,
         codec_name: &str,
-        context: &dyn crate::store::IOContext,
+        context: &dyn IOContext,
     ) -> Result<Box<dyn IndexInput>> {
-        let file_name = segment_file_name(
-            &state.segment_info.name,
-            &state.segment_suffix,
-            file_extension,
-        );
-        let mut input = state.directory.open_input(&file_name, context)?;
+        let mut input = state.directory.open_input(file_name, context)?;
         let checked = (|| -> Result<()> {
             let version_vector_data = check_index_header(
                 input.as_mut(),
@@ -1090,33 +1192,51 @@ impl Lucene99FlatVectorsReader {
         }
     }
 
-    /// `vectorData.updateIOContext(dataContext.withHints(DataAccessHint.SEQUENTIAL))`
-    /// (`Lucene99FlatVectorsReader.java:206`).
-    fn update_io_context_for_merge(&self) -> Result<()> {
-        let sequential: Arc<dyn FileOpenHint> = Arc::new(DataAccessHint::Sequential);
-        self.vector_data
-            .read()
-            .update_io_context(self.data_context.with_hints(&[sequential]).as_ref())
-    }
-
-    fn clone_reader(&self) -> Result<Self> {
+    /// Returns a copy of this reader over a clone of the input for merges.
+    ///
+    /// Equivalent to `Lucene99FlatVectorsReader.getMergeInstance()`. Java
+    /// answers `this` when the reader already reads through that input; a
+    /// `&self` cannot hand out a second owner of itself, so this port answers a
+    /// copy then too.
+    fn merge_instance(&self) -> Result<Self> {
+        let data = self.original.merge_vector_data()?;
+        let vector_data = Arc::new(SharedIndexInput::new(data.clone_input()?));
         Ok(Self {
-            fields: self.fields.clone(),
-            vector_scorer: Arc::clone(&self.vector_scorer),
-            vector_data: SharedIndexInput::new(self.vector_data.clone_input()?),
-            field_infos: self.field_infos.clone(),
-            data_context: self.data_context.with_hints(self.data_context.hints()),
+            original: Arc::clone(&self.original),
+            vector_data,
+            is_copy: true,
+            copy_closed: AtomicBool::new(false),
         })
     }
 
+    /// Equivalent to
+    /// `Lucene99FlatVectorsReader.loadFloatVectorValues(String, IndexInput)`.
+    fn load_float_vector_values(
+        &self,
+        field: &str,
+        data: &SharedIndexInput,
+    ) -> Result<Box<dyn FloatVectorValues>> {
+        let entry = self.get_field_entry(field, VectorEncoding::FLOAT32)?;
+        OffHeapFloatVectorValues::load(
+            entry.similarity_function,
+            Arc::clone(&self.original.vector_scorer),
+            &entry.ord_to_doc,
+            entry.dimension,
+            entry.vector_data_offset,
+            entry.vector_data_length,
+            &**data.read(),
+        )
+    }
+
     fn get_field_entry_or_throw(&self, field: &str) -> Result<&FieldEntry> {
-        let info = self
-            .field_infos
-            .field_info(field)
-            .ok_or_else(|| LuceneError::illegal_argument(format!("field=\"{field}\" not found")))?;
+        let info =
+            self.original.field_infos.field_info(field).ok_or_else(|| {
+                LuceneError::illegal_argument(format!("field=\"{field}\" not found"))
+            })?;
         // `Lucene99FlatVectorsReader.java:210-217`: one message for both a
         // missing field and a field without an entry.
-        self.fields
+        self.original
+            .fields
             .get(info.number)
             .ok_or_else(|| LuceneError::illegal_argument(format!("field=\"{field}\" not found")))
     }
@@ -1147,24 +1267,30 @@ impl KnnVectorsReader for Lucene99FlatVectorsReader {
     }
 
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>> {
-        let entry = self.get_field_entry(field, VectorEncoding::FLOAT32)?;
-        OffHeapFloatVectorValues::load(
-            entry.similarity_function,
-            Arc::clone(&self.vector_scorer),
-            &entry.ord_to_doc,
-            entry.dimension,
-            entry.vector_data_offset,
-            entry.vector_data_length,
-            &**self.vector_data.read(),
-        )
-        .map(Some)
+        self.load_float_vector_values(field, &self.vector_data)
+            .map(Some)
+    }
+
+    /// Equivalent to
+    /// `Lucene99FlatVectorsReader.getFloatVectorValues(String, DataAccessHint)`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        if access == DataAccessHint::Sequential {
+            let data = self.original.sequential_vector_data()?;
+            self.load_float_vector_values(field, &data).map(Some)
+        } else {
+            self.get_float_vector_values(field)
+        }
     }
 
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
         let entry = self.get_field_entry(field, VectorEncoding::BYTE)?;
         OffHeapByteVectorValues::load(
             entry.similarity_function,
-            Arc::clone(&self.vector_scorer),
+            Arc::clone(&self.original.vector_scorer),
             &entry.ord_to_doc,
             entry.dimension,
             entry.vector_data_offset,
@@ -1206,32 +1332,49 @@ impl KnnVectorsReader for Lucene99FlatVectorsReader {
         Ok(())
     }
 
-    /// Equivalent to `Lucene99FlatVectorsReader.getMergeInstance()`
-    /// (`Lucene99FlatVectorsReader.java:203-208`): the vectors are read
-    /// sequentially during a merge, so the data input is re-advised with
-    /// `DataAccessHint.SEQUENTIAL` first.
+    /// Returns a reader whose vectors are read through the input for merges,
+    /// which leaves the advice of the input searches read through as it is.
     ///
-    /// Java returns `this`; this port returns a clone over the same mapped
-    /// data, which the advice reaches because it applies to the mapping.
+    /// Equivalent to `Lucene99FlatVectorsReader.getMergeInstance()`.
     fn get_merge_instance(&self) -> Result<Box<dyn KnnVectorsReader>> {
-        self.update_io_context_for_merge()?;
-        Ok(Box::new(self.clone_reader()?))
+        Ok(Box::new(self.merge_instance()?))
     }
 
-    /// Equivalent to `Lucene99FlatVectorsReader.finishMerge()`
-    /// (`Lucene99FlatVectorsReader.java:300-305`): reverts the data input to
-    /// the access pattern of the reader's own context, which the HNSW search
-    /// needs.
-    fn finish_merge(&mut self) -> Result<()> {
-        self.vector_data
-            .read()
-            .update_io_context(self.data_context.as_ref())
-    }
-
-    /// Equivalent to `Lucene99FlatVectorsReader.close()`
-    /// (`Lucene99FlatVectorsReader.java:307-310`): `IOUtils.close(vectorData)`.
+    /// Closes this reader's input and, for the original reader, the ones it
+    /// opened for merges and sequential reads. A second call does nothing.
+    ///
+    /// Equivalent to `Lucene99FlatVectorsReader.close()`.
     fn close(&self) -> Result<()> {
-        IOUtils::close([Some(|| self.vector_data.close())])
+        // the inputs can be the same
+        let mut to_close = vec![Arc::clone(&self.vector_data)];
+        if self.is_copy {
+            if self.copy_closed.swap(true, Ordering::AcqRel) {
+                return Ok(());
+            }
+        } else {
+            let mut lazy = self.original.lazy();
+            if lazy.closed {
+                return Ok(());
+            }
+            lazy.closed = true;
+            for input in [
+                lazy.merge_vector_data.take(),
+                lazy.sequential_vector_data.take(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !to_close.iter().any(|other| Arc::ptr_eq(other, &input)) {
+                    to_close.push(input);
+                }
+            }
+        }
+        IOUtils::close(to_close.iter().map(|input| Some(|| input.close())))
+    }
+
+    /// Equivalent to `Lucene99FlatVectorsReader.getVectorCount(FieldInfo)`.
+    fn get_vector_count(&self, field_info: &FieldInfo) -> Result<i32> {
+        Ok(self.get_field_entry_or_throw(&field_info.name)?.size)
     }
 
     fn get_off_heap_byte_size(&self, field_info: &FieldInfo) -> Result<HashMap<String, i64>> {
@@ -1269,13 +1412,13 @@ const FLAT_VECTORS_READER_SHALLOW_SIZE: i64 = 24;
 /// fields.ramBytesUsed()`, the `IntObjectHashMap`'s own estimate.
 impl crate::util::Accountable for Lucene99FlatVectorsReader {
     fn ram_bytes_used(&self) -> i64 {
-        FLAT_VECTORS_READER_SHALLOW_SIZE + self.fields.ram_bytes_used()
+        FLAT_VECTORS_READER_SHALLOW_SIZE + self.original.fields.ram_bytes_used()
     }
 }
 
 impl FlatVectorsReader for Lucene99FlatVectorsReader {
     fn get_flat_vector_scorer(&self, _field: &str) -> Result<Box<dyn FlatVectorsScorer>> {
-        Ok(Box::new(Arc::clone(&self.vector_scorer)))
+        Ok(Box::new(Arc::clone(&self.original.vector_scorer)))
     }
 
     /// Equivalent to `Lucene99FlatVectorsReader.getRandomVectorScorer(String, float[])`
@@ -1289,14 +1432,15 @@ impl FlatVectorsReader for Lucene99FlatVectorsReader {
         let entry = self.get_field_entry(field, VectorEncoding::FLOAT32)?;
         let values = OffHeapFloatVectorValues::load(
             entry.similarity_function,
-            Arc::clone(&self.vector_scorer),
+            Arc::clone(&self.original.vector_scorer),
             &entry.ord_to_doc,
             entry.dimension,
             entry.vector_data_offset,
             entry.vector_data_length,
             &**self.vector_data.read(),
         )?;
-        self.vector_scorer
+        self.original
+            .vector_scorer
             .get_random_vector_scorer_float(entry.similarity_function, values, target)
             .map(Some)
     }
@@ -1311,26 +1455,22 @@ impl FlatVectorsReader for Lucene99FlatVectorsReader {
         let entry = self.get_field_entry(field, VectorEncoding::BYTE)?;
         let values = OffHeapByteVectorValues::load(
             entry.similarity_function,
-            Arc::clone(&self.vector_scorer),
+            Arc::clone(&self.original.vector_scorer),
             &entry.ord_to_doc,
             entry.dimension,
             entry.vector_data_offset,
             entry.vector_data_length,
             &**self.vector_data.read(),
         )?;
-        self.vector_scorer
+        self.original
+            .vector_scorer
             .get_random_vector_scorer_byte(entry.similarity_function, values, target)
             .map(Some)
     }
 
     /// See [`KnnVectorsReader::get_merge_instance`] for this reader.
     fn get_merge_instance_flat(&self) -> Result<Box<dyn FlatVectorsReader>> {
-        self.update_io_context_for_merge()?;
-        Ok(Box::new(self.clone_reader()?))
-    }
-
-    fn clone_flat_reader(&self) -> Result<Box<dyn FlatVectorsReader>> {
-        Ok(Box::new(self.clone_reader()?))
+        Ok(Box::new(self.merge_instance()?))
     }
 }
 
@@ -2499,57 +2639,6 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// A merge reads the vectors sequentially, so
-    /// `Lucene99FlatVectorsReader.getMergeInstance()` re-advises the data
-    /// input with `DataAccessHint.SEQUENTIAL`, and `finishMerge()` reverts it
-    /// to the reader's own context (`Lucene99FlatVectorsReader.java:203-208,
-    /// 300-305`).
-    #[test]
-    fn merge_instance_advises_the_vector_data_sequential_and_finish_merge_reverts_it() -> Result<()>
-    {
-        let recording = Arc::new(RecordingDirectory::default());
-        let dir = Arc::clone(&recording) as Arc<dyn crate::store::Directory>;
-        let seg_info = make_segment_info(&dir, 2)?;
-        let field_info = float_field_info("float_field", 0, 2)?;
-        let field_infos = FieldInfos::new(vec![field_info.clone()])?;
-        let seg_updates = BufferedUpdates::default();
-        let io_ctx = DefaultIOContext::default();
-        let (write_state, read_state) =
-            make_states(&dir, &seg_info, &field_infos, &seg_updates, &io_ctx);
-
-        let format = Lucene99FlatVectorsFormat::new(DefaultFlatVectorScorer::INSTANCE);
-        {
-            let mut writer =
-                format.fields_writer_flat(&crate::codecs::state::owned_state(&write_state))?;
-            let mut float_writer = match KnnVectorsWriter::add_field(writer.as_mut(), &field_info)?
-            {
-                FieldVectorWriter::Float(w) => w,
-                _ => panic!("expected float field writer"),
-            };
-            float_writer.add_value(0, vec![1.0, 2.0])?;
-            float_writer.add_value(1, vec![3.0, 4.0])?;
-            writer.flush(2, None)?;
-            writer.finish()?;
-            writer.close()?;
-        }
-
-        let reader = format.fields_reader_flat(&read_state)?;
-        assert!(recording.events(".vec", "update").is_empty());
-        let mut merge_instance = reader.get_merge_instance()?;
-        assert_eq!(
-            recording.events(".vec", "update"),
-            vec![vec!["Sequential".to_string()]],
-            "getMergeInstance advises the data input sequential"
-        );
-        merge_instance.finish_merge()?;
-        assert_eq!(
-            recording.events(".vec", "update")[1],
-            recording.events(".vec", "open")[0],
-            "finishMerge reverts to the context the data input was opened with"
-        );
-        Ok(())
-    }
-
     /// The four serialization sites for `VectorEncoding` and
     /// `VectorSimilarityFunction` each carry their own ordinal table. Java has
     /// one, `Enum.ordinal()`, so the tables must agree with the declaration
@@ -2792,7 +2881,7 @@ pub(crate) mod tests {
             seg_updates,
             io_ctx,
         );
-        let read_state = SegmentReadState::new(dir.as_ref(), seg_info, field_infos, io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), seg_info, field_infos, io_ctx);
         (write_state, read_state)
     }
 

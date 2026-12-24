@@ -806,7 +806,7 @@ fn read_java_index(dir: &Path) -> Vec<String> {
         .expect("field infos");
     let producer = if field_infos.has_norms() {
         let read_state = rucene::codecs::state::SegmentReadState::new(
-            directory.as_ref(),
+            directory.clone(),
             &segment_info,
             &field_infos,
             &*DEFAULT_IO_CONTEXT,
@@ -1100,17 +1100,19 @@ fn rucene_reads_the_norms_of_a_compound_file_segment_written_by_lucene() {
         Arc::new(FSDirectory::open(java_tmp.path()).expect("directory"));
     let infos = SegmentInfos::read_latest_commit(Arc::clone(&directory)).expect("segments file");
     let segment_info = infos.info(0).info.clone();
-    let compound = codec
-        .compound_format()
-        .get_compound_reader(&directory, &segment_info)
-        .expect("compound reader");
+    let compound: Arc<dyn Directory> = Arc::from(
+        codec
+            .compound_format()
+            .get_compound_reader(&directory, &segment_info)
+            .expect("compound reader") as Box<dyn Directory>,
+    );
     let field_infos = codec
         .field_infos_format()
         .read(compound.as_ref(), &segment_info, "", &*DEFAULT_IO_CONTEXT)
         .expect("field infos");
     assert!(field_infos.has_norms());
     let read_state = rucene::codecs::state::SegmentReadState::new(
-        compound.as_ref(),
+        compound.clone(),
         &segment_info,
         &field_infos,
         &*DEFAULT_IO_CONTEXT,

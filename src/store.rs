@@ -3689,6 +3689,14 @@ pub trait FileOpenHint: AsAny + std::fmt::Debug + Send + Sync {
     /// each type, matching `DefaultIOContext`'s validation in Lucene 10.5.0.
     fn same_type(&self, other: &dyn FileOpenHint) -> bool;
 
+    /// Returns `true` if `other` is the same hint as `self`: of the same type
+    /// and equal to it, Java's `equals`, which for the constants of an `enum`
+    /// is identity.
+    ///
+    /// The sets of hints of [`IOContext::with_hints`] and
+    /// [`IOContext::union`] tell a hint given twice by it.
+    fn hint_equals(&self, other: &dyn FileOpenHint) -> bool;
+
     /// The hint's Java class name, Java's `getClass().getName()`.
     ///
     /// The default is the Rust type name; the hints of this crate return the
@@ -3718,6 +3726,10 @@ macro_rules! impl_file_open_hint {
         impl FileOpenHint for $name {
             fn same_type(&self, other: &dyn FileOpenHint) -> bool {
                 other.as_any().downcast_ref::<$name>().is_some()
+            }
+
+            fn hint_equals(&self, other: &dyn FileOpenHint) -> bool {
+                other.as_any().downcast_ref::<$name>() == Some(self)
             }
 
             fn java_class_name(&self) -> &'static str {
@@ -3796,6 +3808,40 @@ impl ReadOnceHint {
     /// Returns the singleton instance.
     pub fn instance() -> Self {
         Self
+    }
+}
+
+/// A hint that a file is not worth keeping in memory.
+///
+/// The file may be read often; what it lacks is reuse worth caching for,
+/// because its reads repeat in no pattern a cache can exploit, or because it is
+/// large enough next to the rest of the index that holding it would push out
+/// data that does benefit.
+///
+/// It is close to [`ReadOnceHint`], and weaker: it does not claim the file is
+/// read once, or in order, or even that a read never revisits bytes another
+/// read has touched.
+///
+/// Equivalent to `org.apache.lucene.store.NoReuseHint.INSTANCE`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct NoReuseHint;
+
+impl_file_open_hint!(NoReuseHint, "org.apache.lucene.store.NoReuseHint", |_h| {
+    "INSTANCE"
+});
+
+impl NoReuseHint {
+    /// Returns the singleton instance.
+    pub fn instance() -> Self {
+        Self
+    }
+
+    /// The shared handle of the instance, for [`IOContext::with_hints`].
+    pub(crate) fn shared(self) -> Arc<dyn FileOpenHint> {
+        // PERF: one `Arc`, cloned per call: a call allocates no hint.
+        static INSTANCE: std::sync::LazyLock<Arc<dyn FileOpenHint>> =
+            std::sync::LazyLock::new(|| Arc::new(NoReuseHint));
+        Arc::clone(&INSTANCE)
     }
 }
 
@@ -3977,7 +4023,9 @@ pub trait IOContext: std::fmt::Debug + Send + Sync {
     /// Returns the operation [`Context`].
     fn context(&self) -> Context;
 
-    /// Returns merge metadata if [`context`](Self::context) is [`Context::Merge`].
+    /// Returns merge metadata, or `None` if [`context`](Self::context) is not
+    /// [`Context::Merge`], or if it is but the caller does not know how large
+    /// the merge is (see [`merge_io_context_without_info`]).
     fn merge_info(&self) -> Option<MergeInfo>;
 
     /// Returns flush metadata if [`context`](Self::context) is [`Context::Flush`].
@@ -3986,11 +4034,42 @@ pub trait IOContext: std::fmt::Debug + Send + Sync {
     /// Returns the file-open hints attached to this context.
     fn hints(&self) -> &[Arc<dyn FileOpenHint>];
 
-    /// Returns an [`IOContext`] with the given hints replaced.
+    /// Returns an [`IOContext`] with the given hints, in place of the ones this
+    /// one has.
     ///
-    /// Merge/flush contexts ignore hints and return themselves, matching
-    /// Lucene 10.5.0 behavior.
+    /// The returned context has the same [`context`](Self::context),
+    /// [`merge_info`](Self::merge_info) and [`flush_info`](Self::flush_info)
+    /// as this context, which the call leaves unaffected.
+    ///
+    /// Equivalent to `IOContext.withHints(FileOpenHint...)`.
+    ///
+    /// # Panics
+    ///
+    /// Lucene's contexts raise, as an uncaught Java exception, the
+    /// `IllegalArgumentException` of two hints of one type, or of one hint
+    /// given twice.
     fn with_hints(&self, hints: &[Arc<dyn FileOpenHint>]) -> Box<dyn IOContext>;
+
+    /// Returns an [`IOContext`] with the given hints added to the ones it
+    /// already has. A hint it already has is added once.
+    ///
+    /// Equivalent to `IOContext.union(FileOpenHint...)`.
+    ///
+    /// # Panics
+    ///
+    /// As [`with_hints`](Self::with_hints), if that would give it two different
+    /// hints of the same type.
+    fn union(&self, hints: &[Arc<dyn FileOpenHint>]) -> Box<dyn IOContext> {
+        // `Set<FileOpenHint> merged = new HashSet<>(hints());
+        // Collections.addAll(merged, hints);`
+        let mut merged = self.hints().to_vec();
+        for hint in hints {
+            if !merged.iter().any(|h| h.hint_equals(hint.as_ref())) {
+                merged.push(Arc::clone(hint));
+            }
+        }
+        self.with_hints(&merged)
+    }
 }
 
 /// Returns the hints of `context` whose concrete type is `T`.
@@ -4034,28 +4113,16 @@ pub struct DefaultIOContext {
 impl DefaultIOContext {
     /// Creates a context with the given hints.
     ///
+    /// Equivalent to `DefaultIOContext(FileOpenHint...)`, which gathers the
+    /// hints with `Set.of`.
+    ///
     /// # Errors
     ///
-    /// Returns [`LuceneErrorKind::IllegalArgument`] if more than one hint of the
-    /// same concrete type is supplied.
+    /// Returns [`LuceneErrorKind::IllegalArgument`] if a hint is supplied twice
+    /// (`Set.of`'s `duplicate element: `), or if more than one hint of the
+    /// same type is supplied.
     pub fn new(hints: Vec<Arc<dyn FileOpenHint>>) -> Result<Self> {
-        // `DefaultIOContext.java:30-37`: the hints grouped by class, and the
-        // message renders the offending `Map.Entry<Class, List<FileOpenHint>>`
-        // as `class <name>=[<hint>, <hint>]`.
-        for i in 0..hints.len() {
-            if (i + 1..hints.len()).any(|j| hints[i].same_type(hints[j].as_ref())) {
-                let group: Vec<String> = hints[i..]
-                    .iter()
-                    .filter(|h| hints[i].same_type(h.as_ref()))
-                    .map(|h| h.java_to_string())
-                    .collect();
-                return Err(LuceneError::illegal_argument(format!(
-                    "Multiple hints of type class {}=[{}] specified",
-                    hints[i].java_class_name(),
-                    group.join(", ")
-                )));
-            }
-        }
+        check_one_hint_per_type(&hints)?;
         Ok(Self { hints })
     }
 
@@ -4063,6 +4130,39 @@ impl DefaultIOContext {
     pub fn with_hints_slice(hints: &[Arc<dyn FileOpenHint>]) -> Result<Self> {
         Self::new(hints.to_vec())
     }
+}
+
+/// Rejects any hint given twice and any hint type given more than once.
+///
+/// Equivalent to `Set.of(hints)`, whose refusal of an equal element comes
+/// first, followed by `DefaultIOContext.checkOneHintPerType(Set)`, which every
+/// context of [`IOContext`]'s factories applies to its hints.
+fn check_one_hint_per_type(hints: &[Arc<dyn FileOpenHint>]) -> Result<()> {
+    for (i, hint) in hints.iter().enumerate() {
+        if hints[..i].iter().any(|h| h.hint_equals(hint.as_ref())) {
+            return Err(LuceneError::illegal_argument(format!(
+                "duplicate element: {}",
+                hint.java_to_string()
+            )));
+        }
+    }
+    // The hints grouped by class; the message renders the offending
+    // `Map.Entry<Class, List<FileOpenHint>>` as `class <name>=[<hint>, <hint>]`.
+    for (i, hint) in hints.iter().enumerate() {
+        if hints[i + 1..].iter().any(|h| hint.same_type(h.as_ref())) {
+            let group: Vec<String> = hints[i..]
+                .iter()
+                .filter(|h| hint.same_type(h.as_ref()))
+                .map(|h| h.java_to_string())
+                .collect();
+            return Err(LuceneError::illegal_argument(format!(
+                "Multiple hints of type class {}=[{}] specified",
+                hint.java_class_name(),
+                group.join(", ")
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl IOContext for DefaultIOContext {
@@ -4113,106 +4213,166 @@ pub static READONCE_IO_CONTEXT: std::sync::LazyLock<DefaultIOContext> =
 
 /// Returns an [`IOContext`] for merging with the supplied metadata.
 ///
-/// The returned context reports [`Context::Merge`], carries `merge_info`, has
-/// no flush metadata and no hints, and ignores
-/// [`with_hints`](IOContext::with_hints).
+/// The returned context reports [`Context::Merge`], carries `merge_info`, and
+/// has no flush metadata and no hints; [`with_hints`](IOContext::with_hints)
+/// gives it some.
 ///
 /// Equivalent to `IOContext.merge(MergeInfo)`
-/// (`lucene/core/src/java/org/apache/lucene/store/IOContext.java:64-90`,
-/// tag `releases/lucene/10.5.0`).
+/// (`lucene/core/src/java/org/apache/lucene/store/IOContext.java`, tag
+/// `releases/lucene/10.6.1`).
 ///
 /// # Divergence: the implementation type is named
 ///
-/// Lucene 10.5.0 has **no** named class for the merge context. `IOContext` is
-/// an interface (`IOContext.java:31`) and this factory returns an *anonymous*
-/// implementation of it (`IOContext.java:66`). Rust has no anonymous `impl`,
-/// so a `struct` has to be declared for the trait to be implemented on. It is
-/// declared inside this function body and is therefore unnameable and
-/// unconstructible from anywhere else, which is the closest Rust gets to
-/// Java's anonymous class: the only way to obtain the merge context remains
-/// this factory, exactly as in Lucene.
+/// Lucene has **no** named class for the merge context. `IOContext` is an
+/// interface and this factory returns an *anonymous* implementation of it.
+/// Rust has no anonymous `impl`, so a private `struct` stands for it: the only
+/// way to obtain a merge context remains the factories, exactly as in Lucene.
 ///
-/// `Objects.requireNonNull(mergeInfo)` (`IOContext.java:65`) has no
-/// counterpart because [`MergeInfo`] is a value type that cannot be null.
-///
-/// # Divergence: `with_hints` returns an equal context, not the same one
-///
-/// Java's `withHints` returns `this` (`IOContext.java:87`). `with_hints` takes
-/// `&self` and returns an owned `Box`, so it cannot hand back the receiver;
-/// it returns a context with the same [`Context`], the same
-/// [`merge_info`](IOContext::merge_info), the same
-/// [`flush_info`](IOContext::flush_info) and the same (empty)
-/// [`hints`](IOContext::hints). Every observation through the trait is
-/// therefore identical; only reference identity differs, and the trait exposes
-/// no way to observe it.
+/// `Objects.requireNonNull(mergeInfo)` has no counterpart because
+/// [`MergeInfo`] is a value type that cannot be null.
 pub fn merge_io_context(merge_info: MergeInfo) -> Box<dyn IOContext> {
-    // Named only because Rust has no anonymous `impl`; declared inside the
-    // function body so it is unnameable and unconstructible from outside, the
-    // way Lucene's anonymous class at `IOContext.java:66` is.
-    #[derive(Debug)]
-    struct AnonymousMergeContext {
-        info: MergeInfo,
+    Box::new(MergeIOContext {
+        info: Some(merge_info),
+        hints: Vec::new(),
+    })
+}
+
+/// Returns an [`IOContext`] for merging when the caller does not know how large
+/// the merge is.
+///
+/// Unlike with [`merge_io_context`], [`merge_info`](IOContext::merge_info) on
+/// the returned context is `None`.
+///
+/// Equivalent to `IOContext.merge()`.
+pub fn merge_io_context_without_info() -> Box<dyn IOContext> {
+    Box::new(MergeIOContext {
+        info: None,
+        hints: Vec::new(),
+    })
+}
+
+/// `FileTypeHint.DATA, FileDataHint.KNN_VECTORS`, the hints every vector format
+/// adds to the context of its data files.
+pub(crate) fn knn_vector_data_hints() -> [Arc<dyn FileOpenHint>; 2] {
+    [
+        Arc::new(FileTypeHint::Data),
+        Arc::new(FileDataHint::KnnVectors),
+    ]
+}
+
+/// `FileTypeHint.DATA, FileDataHint.KNN_VECTORS, DataAccessHint.RANDOM`, the
+/// hints of vectors a graph search or a graph build reads by ordinal.
+pub(crate) fn random_knn_vector_data_hints() -> [Arc<dyn FileOpenHint>; 3] {
+    [
+        Arc::new(FileTypeHint::Data),
+        Arc::new(FileDataHint::KnnVectors),
+        Arc::new(DataAccessHint::Random),
+    ]
+}
+
+/// The hints of `context` with sequential access in place of its own access
+/// hint.
+///
+/// Equivalent to `Lucene99FlatVectorsReader.sequentialHints()` and to the same
+/// stream in `Lucene90CompressingStoredFieldsReader`.
+pub(crate) fn sequential_hints(context: &dyn IOContext) -> Vec<Arc<dyn FileOpenHint>> {
+    let sequential: Arc<dyn FileOpenHint> = Arc::new(DataAccessHint::Sequential);
+    context
+        .hints()
+        .iter()
+        .filter(|hint| !hint.same_type(sequential.as_ref()))
+        .cloned()
+        .chain(std::iter::once(Arc::clone(&sequential)))
+        .collect()
+}
+
+/// The anonymous `IOContext` of `IOContext.merge(MergeInfo, Set)`.
+#[derive(Debug)]
+struct MergeIOContext {
+    info: Option<MergeInfo>,
+    hints: Vec<Arc<dyn FileOpenHint>>,
+}
+
+impl IOContext for MergeIOContext {
+    fn context(&self) -> Context {
+        Context::Merge
     }
-    impl IOContext for AnonymousMergeContext {
-        fn context(&self) -> Context {
-            Context::Merge
-        }
-        fn merge_info(&self) -> Option<MergeInfo> {
-            Some(self.info)
-        }
-        fn flush_info(&self) -> Option<FlushInfo> {
-            None
-        }
-        fn hints(&self) -> &[Arc<dyn FileOpenHint>] {
-            &[]
-        }
-        fn with_hints(&self, _hints: &[Arc<dyn FileOpenHint>]) -> Box<dyn IOContext> {
-            Box::new(Self { info: self.info })
-        }
+
+    fn merge_info(&self) -> Option<MergeInfo> {
+        self.info
     }
-    Box::new(AnonymousMergeContext { info: merge_info })
+
+    fn flush_info(&self) -> Option<FlushInfo> {
+        None
+    }
+
+    fn hints(&self) -> &[Arc<dyn FileOpenHint>] {
+        &self.hints
+    }
+
+    /// `merge(mergeInfo, Set.of(hints))`.
+    fn with_hints(&self, hints: &[Arc<dyn FileOpenHint>]) -> Box<dyn IOContext> {
+        if let Err(e) = check_one_hint_per_type(hints) {
+            crate::util::IOUtils::rethrow_always(e)
+        }
+        Box::new(Self {
+            info: self.info,
+            hints: hints.to_vec(),
+        })
+    }
 }
 
 /// Returns an [`IOContext`] for flushing with the supplied metadata.
 ///
-/// The returned context reports [`Context::Flush`], carries `flush_info`, has
-/// no merge metadata and no hints, and ignores
-/// [`with_hints`](IOContext::with_hints).
+/// The returned context reports [`Context::Flush`], carries `flush_info`, and
+/// has no merge metadata and no hints; [`with_hints`](IOContext::with_hints)
+/// gives it some.
 ///
 /// Equivalent to `IOContext.flush(FlushInfo)`
-/// (`lucene/core/src/java/org/apache/lucene/store/IOContext.java:95-121`,
-/// tag `releases/lucene/10.5.0`).
-///
-/// The two divergences documented on [`merge_io_context`] — the implementation
-/// type has to be named because Rust has no anonymous `impl`, and `with_hints`
-/// returns an equal context rather than the receiver itself — apply here
-/// unchanged, for the same reasons.
+/// (`lucene/core/src/java/org/apache/lucene/store/IOContext.java`, tag
+/// `releases/lucene/10.6.1`). As for [`merge_io_context`], a private `struct`
+/// stands for Java's anonymous class.
 pub fn flush_io_context(flush_info: FlushInfo) -> Box<dyn IOContext> {
-    // Named only because Rust has no anonymous `impl`; declared inside the
-    // function body so it is unnameable and unconstructible from outside, the
-    // way Lucene's anonymous class at `IOContext.java:97` is.
-    #[derive(Debug)]
-    struct AnonymousFlushContext {
-        info: FlushInfo,
+    Box::new(FlushIOContext {
+        info: flush_info,
+        hints: Vec::new(),
+    })
+}
+
+/// The anonymous `IOContext` of `IOContext.flush(FlushInfo, Set)`.
+#[derive(Debug)]
+struct FlushIOContext {
+    info: FlushInfo,
+    hints: Vec<Arc<dyn FileOpenHint>>,
+}
+
+impl IOContext for FlushIOContext {
+    fn context(&self) -> Context {
+        Context::Flush
     }
-    impl IOContext for AnonymousFlushContext {
-        fn context(&self) -> Context {
-            Context::Flush
-        }
-        fn merge_info(&self) -> Option<MergeInfo> {
-            None
-        }
-        fn flush_info(&self) -> Option<FlushInfo> {
-            Some(self.info)
-        }
-        fn hints(&self) -> &[Arc<dyn FileOpenHint>] {
-            &[]
-        }
-        fn with_hints(&self, _hints: &[Arc<dyn FileOpenHint>]) -> Box<dyn IOContext> {
-            Box::new(Self { info: self.info })
-        }
+
+    fn merge_info(&self) -> Option<MergeInfo> {
+        None
     }
-    Box::new(AnonymousFlushContext { info: flush_info })
+
+    fn flush_info(&self) -> Option<FlushInfo> {
+        Some(self.info)
+    }
+
+    fn hints(&self) -> &[Arc<dyn FileOpenHint>] {
+        &self.hints
+    }
+
+    /// `flush(flushInfo, Set.of(hints))`.
+    fn with_hints(&self, hints: &[Arc<dyn FileOpenHint>]) -> Box<dyn IOContext> {
+        if let Err(e) = check_one_hint_per_type(hints) {
+            crate::util::IOUtils::rethrow_always(e)
+        }
+        Box::new(Self {
+            info: self.info,
+            hints: hints.to_vec(),
+        })
+    }
 }
 
 /// Interprocess mutex lock acquired from a [`Directory`].
@@ -6144,28 +6304,39 @@ fn copy_from_through_create_output<D: Directory + ?Sized>(
     dest: &str,
     context: &dyn IOContext,
 ) -> Result<()> {
+    use crate::util::IOUtils;
+    // Set once the bytes are copied: a failing close leaves the file.
     let mut success = false;
-    let result: Result<()> = (|| {
-        let mut is = from.open_input(src, &*READONCE_IO_CONTEXT)?;
-        let mut os = match dir.create_output(dest, context) {
-            Ok(os) => os,
-            Err(e) => {
-                let _suppressed = is.close();
-                return Err(e);
+    IOUtils::try_finally(
+        &mut success,
+        |success| {
+            let mut is = from.open_input(src, &*READONCE_IO_CONTEXT)?;
+            IOUtils::try_with_resource(
+                &mut is,
+                |is| {
+                    let mut os = dir.create_output(dest, context)?;
+                    IOUtils::try_with_resource(
+                        &mut os,
+                        |os| {
+                            let len = is.length();
+                            os.copy_bytes(is.as_mut(), len)?;
+                            *success = true;
+                            Ok(())
+                        },
+                        |os| os.close(),
+                    )
+                },
+                |is| is.close(),
+            )
+        },
+        |success| {
+            if !*success {
+                // IOUtils.deleteFilesIgnoringExceptions(this, dest)
+                IOUtils::delete_files_ignoring_exceptions_in(dir, [dest]);
             }
-        };
-        let len = is.length();
-        let copied = os.copy_bytes(&mut *is, len);
-        success = copied.is_ok();
-        let os_closed = os.close();
-        let is_closed = is.close();
-        copied.and(os_closed).and(is_closed)
-    })();
-    if !success {
-        // IOUtils.deleteFilesIgnoringExceptions(this, dest)
-        crate::util::IOUtils::delete_files_ignoring_exceptions_in(dir, [dest]);
-    }
-    result
+            Ok(())
+        },
+    )
 }
 
 /// Returns whether Java would throw `error` as a `FileNotFoundException` or a
@@ -6643,6 +6814,26 @@ impl Directory for TrackingDirectoryWrapper {
 
     fn sync_metadata(&self) -> Result<()> {
         self.inner.sync_metadata()
+    }
+
+    /// Equivalent to `TrackingDirectoryWrapper.copyFrom(Directory, String,
+    /// String, IOContext)`: the delegate itself makes the copy, whatever way of
+    /// its own it has, and `dest` is recorded once that succeeded.
+    fn copy_from(
+        &self,
+        from: &dyn Directory,
+        src: &str,
+        dest: &str,
+        context: &dyn IOContext,
+    ) -> Result<()> {
+        self.inner
+            .get_delegate()
+            .copy_from(from, src, dest, context)?;
+        self.created_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(dest.to_string());
+        Ok(())
     }
 
     fn rename(&self, source: &str, dest: &str) -> Result<()> {

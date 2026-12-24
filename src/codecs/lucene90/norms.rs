@@ -1864,7 +1864,7 @@ mod tests {
         info: &'a crate::index::SegmentInfo,
         fis: &'a FieldInfos,
     ) -> SegmentReadState<'a> {
-        SegmentReadState::new(&**dir, info, fis, &*crate::store::DEFAULT_IO_CONTEXT)
+        SegmentReadState::new(dir.clone(), info, fis, &*crate::store::DEFAULT_IO_CONTEXT)
     }
 
     /// In-memory numeric doc-values iterator used only for tests.
@@ -3035,7 +3035,7 @@ mod close_family_tests {
             .unwrap();
         let before = log.closed().len();
         rewrite_file(&tracking, "_0.nvd", |bytes| bytes[6] ^= 0xff);
-        Lucene90NormsProducer::new(&read_state(&*dir, &info, &fis)).unwrap_err();
+        Lucene90NormsProducer::new(&read_state(&dir, &info, &fis)).unwrap_err();
         // The metadata input is closed first, by its try-with-resources.
         assert_eq!(log.closed()[before..], ["_0.nvm", "_0.nvd"]);
     }

@@ -858,14 +858,14 @@ fn fix_checksum(bytes: &[u8]) -> Vec<u8> {
 
 /// `SimpleTextOracle.readState` over `dir`.
 fn with_read_state<T>(
-    dir: &dyn rucene::store::Directory,
+    dir: &Arc<dyn rucene::store::Directory>,
     leaf: &dyn LeafReader,
     f: impl FnOnce(&rucene::codecs::SegmentReadState<'_>) -> rucene::error::Result<T>,
 ) -> rucene::error::Result<T> {
     let segment = leaf.as_segment_reader().expect("a segment reader");
     let field_infos = leaf.get_field_infos();
     let state = rucene::codecs::SegmentReadState {
-        directory: dir,
+        directory: Arc::clone(dir),
         segment_info: &segment.get_segment_info().info,
         field_infos: &field_infos,
         context: &*rucene::store::DEFAULT_IO_CONTEXT,
@@ -1001,7 +1001,7 @@ fn unknown_field_terms(
 ) -> rucene::error::Result<String> {
     use rucene::index::Fields;
     let dir = open_dir(p);
-    with_read_state(dir.as_ref(), leaf, |state| {
+    with_read_state(&dir, leaf, |state| {
         let fields = rucene_codecs::simpletext::fields_reader::SimpleTextFieldsReader::new(state)?;
         let terms = fields.terms("tx")?.expect("the renamed field");
         f(terms.as_ref())
@@ -1263,7 +1263,7 @@ fn unchecked_exceptions_are_lucenes() {
         ("knn-search-unknown", None, |p, leaf| {
             use rucene::codecs::KnnVectorsReader;
             let dir = open_dir(p);
-            with_read_state(dir.as_ref(), leaf, |state| {
+            with_read_state(&dir, leaf, |state| {
                 let vectors =
                     rucene_codecs::simpletext::knn_vectors_reader::SimpleTextKnnVectorsReader::new(
                         state,
@@ -1277,7 +1277,7 @@ fn unchecked_exceptions_are_lucenes() {
         ("knn-search-bytes-unknown", None, |p, leaf| {
             use rucene::codecs::KnnVectorsReader;
             let dir = open_dir(p);
-            with_read_state(dir.as_ref(), leaf, |state| {
+            with_read_state(&dir, leaf, |state| {
                 let vectors =
                     rucene_codecs::simpletext::knn_vectors_reader::SimpleTextKnnVectorsReader::new(
                         state,
@@ -1296,10 +1296,10 @@ fn unchecked_exceptions_are_lucenes() {
         ("fld-clone-closed", None, |p, leaf| {
             use rucene::codecs::StoredFieldsReader;
             let dir = open_dir(p);
-            with_read_state(dir.as_ref(), leaf, |state| {
+            with_read_state(&dir, leaf, |state| {
                 let mut reader =
                     rucene_codecs::simpletext::stored_fields_reader::SimpleTextStoredFieldsReader::new(
-                        state.directory,
+                        &state.directory,
                         state.segment_info,
                         state.field_infos,
                         state.context,
@@ -1312,10 +1312,10 @@ fn unchecked_exceptions_are_lucenes() {
         ("tvc-clone-closed", None, |p, leaf| {
             use rucene::codecs::TermVectorsReader;
             let dir = open_dir(p);
-            with_read_state(dir.as_ref(), leaf, |state| {
+            with_read_state(&dir, leaf, |state| {
                 let mut reader =
                     rucene_codecs::simpletext::term_vectors_reader::SimpleTextTermVectorsReader::new(
-                        state.directory,
+                        state.directory.as_ref(),
                         state.segment_info,
                         state.context,
                     )?;

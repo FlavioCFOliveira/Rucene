@@ -327,6 +327,16 @@ impl KnnVectorsReader for SimpleTextKnnVectorsReader {
         }
     }
 
+    /// Port of `SimpleTextKnnVectorsReader.getVectorCount`.
+    fn get_vector_count(&self, field_info: &FieldInfo) -> Result<i32> {
+        self.field_entries
+            .get(&field_info.number)
+            .map(|entry| entry.size())
+            .ok_or_else(|| {
+                LuceneError::illegal_argument(format!("field=\"{}\" not found", field_info.name))
+            })
+    }
+
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>> {
         Ok(self
             .float_values(field)?
@@ -728,7 +738,7 @@ mod tests {
         );
         let si = segment_info(&dir, "_0", 1);
         let infos = FieldInfos::new(Vec::new()).unwrap();
-        let state = SegmentReadState::new(dir.as_ref(), &si, &infos, &*DEFAULT_IO_CONTEXT);
+        let state = SegmentReadState::new(dir.clone(), &si, &infos, &*DEFAULT_IO_CONTEXT);
         let error = SimpleTextKnnVectorsReader::new(&state).unwrap_err();
         assert_eq!(
             unchecked(&error),
@@ -754,7 +764,7 @@ mod short_line_tests {
         write_file(dir.as_ref(), "_0.gri", &["field-number 0", "fie"], true);
         let si = segment_info(&dir, "_0", 1);
         let infos = FieldInfos::new(Vec::new()).unwrap();
-        let state = SegmentReadState::new(dir.as_ref(), &si, &infos, &*DEFAULT_IO_CONTEXT);
+        let state = SegmentReadState::new(dir.clone(), &si, &infos, &*DEFAULT_IO_CONTEXT);
         let error = SimpleTextKnnVectorsReader::new(&state).unwrap_err();
         assert_eq!(
             unchecked(&error),

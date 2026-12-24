@@ -783,34 +783,6 @@ mod tests {
         assert_eq!(random.read_long_at(45).unwrap(), expected_long(45));
     }
 
-    /// `IndexInput.updateIOContext` reaches `MemorySegmentIndexInput`'s
-    /// override, which re-derives the read advice from the new context through
-    /// the directory's `toReadAdvice` (`MemorySegmentIndexInput.java:384-386`,
-    /// `MMapDirectory.java:317-318`); the default would not consult it.
-    #[test]
-    fn update_io_context_reaches_the_mapped_input() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let temp = TempDir::new().unwrap();
-        let mut dir = MMapDirectory::open(&temp).unwrap();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&calls);
-        dir.set_read_advice(Box::new(move |_name, _context| {
-            counted.fetch_add(1, Ordering::SeqCst);
-            None
-        }));
-        let context = &*DEFAULT_IO_CONTEXT;
-        {
-            let mut out = dir.create_output("data.bin", context).unwrap();
-            out.write_long(7).unwrap();
-            out.close().unwrap();
-        }
-        let input = dir.open_input("data.bin", context).unwrap();
-        let before = calls.load(Ordering::SeqCst);
-        input.update_io_context(context).unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), before + 1);
-    }
-
     /// A maximum chunk size is a Java `long`: one above `Long.MAX_VALUE` is
     /// rejected, as is zero.
     #[cfg(target_pointer_width = "64")]

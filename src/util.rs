@@ -2533,6 +2533,79 @@ impl IOUtils {
         }
     }
 
+    /// Runs `body` as a Java `try` block whose `catch (Throwable t)` follows: a
+    /// returned error and a panic are both caught.
+    fn try_block<T>(body: impl FnOnce() -> Result<T, LuceneError>) -> Result<T, Thrown> {
+        // What a panic left half-done is only closed or deleted before the
+        // panic is resumed.
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(e)) => Err(Thrown::Error(e)),
+            Err(payload) => Err(Thrown::Panic(payload)),
+        }
+    }
+
+    /// Java's `try (resource) { body }`: `close` always runs, even after a
+    /// panic. When the body throws, a failing `close` is suppressed into what
+    /// it threw; when the body completes, a failing `close` is thrown alone
+    /// (JLS 14.20.3.1).
+    ///
+    /// # Errors
+    ///
+    /// Returns the body's error, or else the one of `close`.
+    pub(crate) fn try_with_resource<R: ?Sized, T>(
+        resource: &mut R,
+        body: impl FnOnce(&mut R) -> Result<T, LuceneError>,
+        close: impl FnOnce(&mut R) -> Result<(), LuceneError>,
+    ) -> Result<T, LuceneError> {
+        match Self::try_block(|| body(resource)) {
+            Ok(value) => close(resource).map(|()| value),
+            Err(mut thrown) => {
+                if let Some(suppressed) = Self::close_one(|| close(resource)) {
+                    thrown.add_suppressed(suppressed);
+                }
+                Err(thrown.rethrow())
+            }
+        }
+    }
+
+    /// Java's `try { body } catch (Throwable t) { cleanUp; throw t; }`:
+    /// `clean_up` runs only when the body throws, an error or a panic, and its
+    /// own failure is suppressed into what the body threw, as
+    /// `closeWhileSuppressingExceptions(t, ...)` does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the body's error.
+    pub(crate) fn try_catch<R: ?Sized, T>(
+        resource: &mut R,
+        body: impl FnOnce(&mut R) -> Result<T, LuceneError>,
+        clean_up: impl FnOnce(&mut R) -> Result<(), LuceneError>,
+    ) -> Result<T, LuceneError> {
+        Self::try_block(|| body(resource)).map_err(|mut thrown| {
+            if let Some(suppressed) = Self::close_one(|| clean_up(resource)) {
+                thrown.add_suppressed(suppressed);
+            }
+            thrown.rethrow()
+        })
+    }
+
+    /// Java's `try { body } finally { last }`: `last` always runs, even after a
+    /// panic, and what it throws replaces what the body threw (JLS 14.20.2).
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `last`, or else the body's.
+    pub(crate) fn try_finally<R: ?Sized, T>(
+        resource: &mut R,
+        body: impl FnOnce(&mut R) -> Result<T, LuceneError>,
+        last: impl FnOnce(&mut R) -> Result<(), LuceneError>,
+    ) -> Result<T, LuceneError> {
+        let completed = Self::try_block(|| body(resource));
+        last(resource)?;
+        completed.map_err(Thrown::rethrow)
+    }
+
     /// Closes all given closeables; `None` entries are ignored. After
     /// everything is closed, returns the first error hit while closing, or
     /// `Ok` when there was none.

@@ -1534,7 +1534,6 @@ mod tests {
     #[test]
     fn writer_reader_round_trip_single_1d_field() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
-        let dir_ref: &dyn Directory = &*dir;
         let segment_info = test_segment_info("points_test", 10);
         let field = int_point_field("int_point", 0, 1);
         let field_infos = FieldInfos::new(vec![field.clone()]).unwrap();
@@ -1557,7 +1556,7 @@ mod tests {
         writer.close().unwrap();
 
         let read_state = SegmentReadState::new(
-            dir_ref,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -1583,7 +1582,6 @@ mod tests {
     #[test]
     fn writer_reader_round_trip_multiple_fields() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
-        let dir_ref: &dyn Directory = &*dir;
         let segment_info = test_segment_info("points_test", 10);
 
         let f1 = point_field("f1", 0, 2, 2, 4);
@@ -1613,7 +1611,7 @@ mod tests {
         writer.close().unwrap();
 
         let read_state = SegmentReadState::new(
-            dir_ref,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -1701,7 +1699,6 @@ mod tests {
     #[test]
     fn empty_point_field_skips_metadata_entry() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
-        let dir_ref: &dyn Directory = &*dir;
         let segment_info = test_segment_info("points_test", 10);
         let field = int_point_field("int_point", 0, 1);
         let field_infos = FieldInfos::new(vec![field.clone()]).unwrap();
@@ -1723,7 +1720,7 @@ mod tests {
         writer.close().unwrap();
 
         let read_state = SegmentReadState::new(
-            dir_ref,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -1736,7 +1733,6 @@ mod tests {
     #[test]
     fn single_point_round_trip() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
-        let dir_ref: &dyn Directory = &*dir;
         let segment_info = test_segment_info("points_test", 5);
         let field = int_point_field("int_point", 0, 1);
         let field_infos = FieldInfos::new(vec![field.clone()]).unwrap();
@@ -1759,7 +1755,7 @@ mod tests {
         writer.close().unwrap();
 
         let read_state = SegmentReadState::new(
-            dir_ref,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -1813,7 +1809,7 @@ mod tests {
             writer.close().unwrap();
 
             let read_state = SegmentReadState::new(
-                &*dir,
+                dir.clone(),
                 &segment_info,
                 &field_infos,
                 &*crate::store::DEFAULT_IO_CONTEXT,
@@ -1859,7 +1855,6 @@ mod tests {
     #[test]
     fn single_field_min_max_and_doc_count() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
-        let dir_ref: &dyn Directory = &*dir;
         let segment_info = test_segment_info("points_test", 10);
         let field = int_point_field("int_point", 0, 1);
         let field_infos = FieldInfos::new(vec![field.clone()]).unwrap();
@@ -1887,7 +1882,7 @@ mod tests {
         writer.close().unwrap();
 
         let read_state = SegmentReadState::new(
-            dir_ref,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -1910,7 +1905,6 @@ mod tests {
     #[test]
     fn get_values_rejects_non_point_field() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
-        let dir_ref: &dyn Directory = &*dir;
         let segment_info = test_segment_info("points_test", 5);
         let field = FieldInfo::new("text", 0);
         let field_infos = FieldInfos::new(vec![field]).unwrap();
@@ -1929,7 +1923,7 @@ mod tests {
         writer.close().unwrap();
 
         let read_state = SegmentReadState::new(
-            dir_ref,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -1955,7 +1949,6 @@ mod tests {
         use crate::codecs::points::{IntersectVisitor, Relation};
 
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
-        let dir_ref: &dyn Directory = &*dir;
         let segment_info = test_segment_info("points_test", 20);
         let field = int_point_field("int_point", 0, 1);
         let field_infos = FieldInfos::new(vec![field.clone()]).unwrap();
@@ -1978,7 +1971,7 @@ mod tests {
         writer.close().unwrap();
 
         let read_state = SegmentReadState::new(
-            dir_ref,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -2033,7 +2026,6 @@ mod tests {
         use crate::codecs::points::{IntersectVisitor, Relation};
 
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
-        let dir_ref: &dyn Directory = &*dir;
         let segment_info = test_segment_info("points_test", 20);
         let field = point_field("box_point", 0, 2, 2, 4);
         let field_infos = FieldInfos::new(vec![field.clone()]).unwrap();
@@ -2056,7 +2048,7 @@ mod tests {
         writer.close().unwrap();
 
         let read_state = SegmentReadState::new(
-            dir_ref,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -2181,7 +2173,7 @@ mod close_family_tests {
         write_empty(&dir, &info, &fis);
         let before = log.closed().len();
         log.fail_open("_0.kdm");
-        Lucene90PointsReader::new(&read_state(&*dir, &info, &fis)).unwrap_err();
+        Lucene90PointsReader::new(&read_state(&dir, &info, &fis)).unwrap_err();
         assert_eq!(log.closed()[before..], ["_0.kdi", "_0.kdd"]);
     }
 
@@ -2193,7 +2185,7 @@ mod close_family_tests {
         let info = test_segment_info("_0", 10);
         let fis = FieldInfos::default();
         write_empty(&dir, &info, &fis);
-        let reader = Lucene90PointsReader::new(&read_state(&*dir, &info, &fis)).unwrap();
+        let reader = Lucene90PointsReader::new(&read_state(&dir, &info, &fis)).unwrap();
         let before = log.closed().len();
         log.fail_close("_0.kdi");
         let error = reader.close().unwrap_err();

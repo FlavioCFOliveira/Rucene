@@ -1319,7 +1319,17 @@ impl Lucene90CompressingStoredFieldsWriter {
             );
 
             let fields_file = segment_file_name(&segment, segment_suffix, FIELDS_EXTENSION);
-            let fields = fields_stream.insert(directory.create_output(&fields_file, context)?);
+            let fields = fields_stream.insert(
+                directory.create_output(
+                    &fields_file,
+                    context
+                        .union(&[
+                            crate::store::DataAccessHint::Sequential.shared(),
+                            crate::store::NoReuseHint.shared(),
+                        ])
+                        .as_ref(),
+                )?,
+            );
             write_index_header(
                 fields.as_mut(),
                 format_name,
@@ -2114,8 +2124,14 @@ pub struct Lucene90CompressingStoredFieldsReader {
     /// `serializedDocument` does (`Lucene90CompressingStoredFieldsReader.java:
     /// 645-652`), so that the pages [`prefetch`](StoredFieldsReader::prefetch)
     /// asked it for are the pages read. Behind a [`Mutex`] because the reader
-    /// is shared where Java clones it per thread.
-    fields_stream: Mutex<Box<dyn IndexInput>>,
+    /// is shared where Java clones it per thread, and behind an [`Arc`] because
+    /// the reader's [`OriginalStream`] reads it too.
+    fields_stream: Arc<Mutex<Box<dyn IndexInput>>>,
+    /// Java's `original`, the reader this one was cloned from, reduced to the
+    /// part its copies use.
+    original: Arc<OriginalStream>,
+    /// Java's `original == this`.
+    is_original: bool,
     merging: bool,
     state: Mutex<BlockState>,
     /// The last [`PREFETCH_CACHE_SIZE`] blocks
@@ -2134,8 +2150,112 @@ pub struct Lucene90CompressingStoredFieldsReader {
     prefetched_block_id_cache_index: AtomicI32,
     /// Whether [`close`](StoredFieldsReader::close) has already run.
     ///
-    /// Equivalent to Lucene's `private boolean closed`.
+    /// Equivalent to Lucene's `private volatile boolean closed`; closing takes
+    /// `&mut self` here. The copies of the original read its flag in
+    /// [`LazyMergeStream::closed`].
     closed: bool,
+}
+
+/// The state of an original reader that its merge instances, and those of its
+/// clones, share: what opening the `.fdt` file again needs, and the input that
+/// merges read.
+///
+/// Divergence: Java's copies hold the original reader itself
+/// (`Lucene90CompressingStoredFieldsReader.original`) and call its
+/// `mergeInstanceFieldsStream()`. A Rust reader is owned by one caller and
+/// cannot hand out references to itself, so the fields that method uses live
+/// in this shared object.
+struct OriginalStream {
+    /// `directory`, to open the data file again for merge instances.
+    directory: Arc<dyn Directory>,
+    /// `fieldsStreamFN`.
+    fields_stream_fn: String,
+    /// `dataContext`, the context the data file was opened with.
+    data_context: Box<dyn IOContext>,
+    /// The original's `fieldsStream`.
+    fields_stream: Arc<Mutex<Box<dyn IndexInput>>>,
+    /// What Java's `synchronized (original)` guards. Taken before the lock of
+    /// `fields_stream`, never after.
+    lazy: Mutex<LazyMergeStream>,
+}
+
+/// The part of [`OriginalStream`] that opening and closing change.
+struct LazyMergeStream {
+    /// `mergeInstanceFieldsStream`: `None` until the first merge instance.
+    stream: Option<MergeStream>,
+    /// The original's `closed`.
+    closed: bool,
+}
+
+/// The input `mergeInstanceFieldsStream` refers to.
+enum MergeStream {
+    /// `fieldsStream` itself.
+    Open,
+    /// The data file, opened a second time for sequential reads.
+    Reopened(Box<dyn IndexInput>),
+}
+
+impl OriginalStream {
+    /// Clones the input for merge instances, opening the data file again if
+    /// needed.
+    ///
+    /// Equivalent to `mergeInstanceFieldsStream().clone()`. An open that fails
+    /// leaves no input behind, so the next merge instance tries again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::AlreadyClosed`] once the original reader is
+    /// closed, and the error of opening or cloning an input.
+    fn clone_merge_stream(&self) -> Result<Box<dyn IndexInput>> {
+        let mut lazy = self
+            .lazy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if lazy.closed {
+            return Err(fields_reader_is_closed());
+        }
+        let stream = match &mut lazy.stream {
+            Some(stream) => stream,
+            none => none.insert(self.open_merge_stream()?),
+        };
+        match stream {
+            MergeStream::Open => self.lock_fields_stream().clone_input(),
+            MergeStream::Reopened(input) => input.clone_input(),
+        }
+    }
+
+    /// The input that serves the context merge instances read with: the open
+    /// one when that is as good, else a new one.
+    fn open_merge_stream(&self) -> Result<MergeStream> {
+        // `mergeInstanceContext()`.
+        let context = crate::store::merge_io_context_without_info()
+            .with_hints(&crate::store::sequential_hints(self.data_context.as_ref()));
+        if self.lock_fields_stream().is_efficient_for(context.as_ref()) {
+            return Ok(MergeStream::Open);
+        }
+        match self
+            .directory
+            .open_input(&self.fields_stream_fn, context.as_ref())
+        {
+            Ok(input) => Ok(MergeStream::Reopened(input)),
+            // an open reader outlives its files, so read through the input it
+            // already holds
+            Err(e) if crate::store::is_missing_file(&e) => Ok(MergeStream::Open),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn lock_fields_stream(&self) -> std::sync::MutexGuard<'_, Box<dyn IndexInput>> {
+        self.fields_stream
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The `AlreadyClosedException` of
+/// `Lucene90CompressingStoredFieldsReader.ensureOpen()`.
+fn fields_reader_is_closed() -> LuceneError {
+    LuceneError::already_closed("this FieldsReader is closed".to_string())
 }
 
 /// Number of block ids the reader remembers having prefetched.
@@ -2505,7 +2625,7 @@ impl SerializedDocument {
 
 impl Lucene90CompressingStoredFieldsReader {
     fn new(
-        directory: &dyn Directory,
+        directory: &Arc<dyn Directory>,
         segment_info: &SegmentInfo,
         segment_suffix: &str,
         field_infos: &FieldInfos,
@@ -2516,6 +2636,12 @@ impl Lucene90CompressingStoredFieldsReader {
         let segment = segment_info.name.clone();
         let id = segment_info.id();
         let num_docs = segment_info.max_doc()?;
+        let data_context = io_context.with_hints(&[
+            crate::store::FileTypeHint::Data.shared(),
+            crate::store::DataAccessHint::Random.shared(),
+            crate::store::NoReuseHint.shared(),
+        ]);
+        let fields_file = segment_file_name(&segment, segment_suffix, FIELDS_EXTENSION);
 
         // `fieldsStream`, the fields index and `metaIn`, held as soon as each
         // is opened; when the `try` block fails,
@@ -2525,19 +2651,8 @@ impl Lucene90CompressingStoredFieldsReader {
         let mut index_reader: Option<FieldsIndexReader> = None;
         let mut meta_in: Option<Box<crate::store::BufferedChecksumIndexInput>> = None;
         let opened = (|| -> Result<_> {
-            let fields_file = segment_file_name(&segment, segment_suffix, FIELDS_EXTENSION);
-            let fields_stream = fields_stream.insert(
-                directory.open_input(
-                    &fields_file,
-                    /* withHints, `Lucene90CompressingStoredFieldsReader.java:146` */
-                    io_context
-                        .with_hints(&[
-                            crate::store::FileTypeHint::Data.shared(),
-                            crate::store::DataAccessHint::Random.shared(),
-                        ])
-                        .as_ref(),
-                )?,
-            );
+            let fields_stream =
+                fields_stream.insert(directory.open_input(&fields_file, data_context.as_ref())?);
             let version = check_index_header(
                 fields_stream.as_mut(),
                 format_name,
@@ -2566,7 +2681,7 @@ impl Lucene90CompressingStoredFieldsReader {
             let chunk_size = meta_in.read_v_int()? as usize;
 
             let index_reader = index_reader.insert(FieldsIndexReader::new(
-                directory,
+                directory.as_ref(),
                 &segment,
                 segment_suffix,
                 INDEX_EXTENSION,
@@ -2665,6 +2780,7 @@ impl Lucene90CompressingStoredFieldsReader {
             }
         };
         let expect = "INVARIANT: the constructor opened the fields stream and index";
+        let fields_stream = Arc::new(Mutex::new(fields_stream.expect(expect)));
 
         Ok(Self {
             version,
@@ -2678,7 +2794,18 @@ impl Lucene90CompressingStoredFieldsReader {
             num_chunks,
             num_dirty_chunks,
             num_dirty_docs,
-            fields_stream: Mutex::new(fields_stream.expect(expect)),
+            original: Arc::new(OriginalStream {
+                directory: Arc::clone(directory),
+                fields_stream_fn: fields_file,
+                data_context,
+                fields_stream: Arc::clone(&fields_stream),
+                lazy: Mutex::new(LazyMergeStream {
+                    stream: None,
+                    closed: false,
+                }),
+            }),
+            is_original: true,
+            fields_stream,
             merging: false,
             state: Mutex::new(BlockState::new()),
             prefetched_block_id_cache: Mutex::new([-1; PREFETCH_CACHE_SIZE]),
@@ -2768,83 +2895,61 @@ impl StoredFieldsReader for Lucene90CompressingStoredFieldsReader {
     /// `clone()`).
     fn clone_reader(&self) -> Result<Box<dyn StoredFieldsReader>> {
         self.ensure_open()?;
-        Ok(Box::new(Self {
-            version: self.version,
-            field_infos: self.field_infos.clone(),
-            index_reader: self.index_reader.clone_index()?,
-            max_pointer: self.max_pointer,
-            chunk_size: self.chunk_size,
-            compression_mode: Arc::clone(&self.compression_mode),
-            decompressor: Mutex::new(ChunkDecompressor::new(&self.compression_mode)),
-            num_docs: self.num_docs,
-            num_chunks: self.num_chunks,
-            num_dirty_chunks: self.num_dirty_chunks,
-            num_dirty_docs: self.num_dirty_docs,
-            fields_stream: Mutex::new(
-                self.fields_stream
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone_input()?,
-            ),
-            merging: false,
-            state: Mutex::new(BlockState::new()),
-            prefetched_block_id_cache: Mutex::new([-1; PREFETCH_CACHE_SIZE]),
-            prefetched_block_id_cache_index: AtomicI32::new(0),
-            closed: false,
-        }))
+        Ok(Box::new(self.copy(false, self.fields_stream()?)?))
     }
 
-    /// Java guards this with the same unchecked `ensureOpen()` as
-    /// [`clone_reader`](StoredFieldsReader::clone_reader).
+    /// Returns a merging copy that reads the `.fdt` file sequentially, through
+    /// the original reader's merge input.
+    ///
+    /// Equivalent to `Lucene90CompressingStoredFieldsReader.getMergeInstance()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::AlreadyClosed`] when this reader or its
+    /// original is closed, and the error of opening the file again.
     fn get_merge_instance(&self) -> Result<Box<dyn StoredFieldsReader>> {
         self.ensure_open()?;
-        Ok(Box::new(Self {
-            version: self.version,
-            field_infos: self.field_infos.clone(),
-            index_reader: self.index_reader.clone_index()?,
-            max_pointer: self.max_pointer,
-            chunk_size: self.chunk_size,
-            compression_mode: Arc::clone(&self.compression_mode),
-            decompressor: Mutex::new(ChunkDecompressor::new(&self.compression_mode)),
-            num_docs: self.num_docs,
-            num_chunks: self.num_chunks,
-            num_dirty_chunks: self.num_dirty_chunks,
-            num_dirty_docs: self.num_dirty_docs,
-            fields_stream: Mutex::new(
-                self.fields_stream
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone_input()?,
-            ),
-            merging: true,
-            state: Mutex::new(BlockState::new()),
-            prefetched_block_id_cache: Mutex::new([-1; PREFETCH_CACHE_SIZE]),
-            prefetched_block_id_cache_index: AtomicI32::new(0),
-            closed: false,
-        }))
+        Ok(Box::new(
+            self.copy(true, self.original.clone_merge_stream()?)?,
+        ))
     }
 
-    /// Closes the fields index and the `.fdt` stream, once.
+    /// Closes the fields index, the `.fdt` stream and, for the original
+    /// reader, the merge input when that is a second stream.
     ///
-    /// Equivalent to `Lucene90CompressingStoredFieldsReader.close()`: both are
-    /// closed even when the first fails, the first failure is the one reported,
-    /// and the reader is only marked closed once the close succeeded — so a
-    /// failed close can be retried, exactly as Java's `if (!closed)` allows.
+    /// Equivalent to `Lucene90CompressingStoredFieldsReader.close()`: the reader
+    /// is marked closed first, so it closes its inputs once even when closing
+    /// one fails; every input is closed whatever the others do, and the first
+    /// failure is the one reported.
     fn close(&mut self) -> Result<()> {
         if self.closed {
             return Ok(());
+        }
+        self.closed = true;
+        let mut merge = None;
+        if self.is_original {
+            let mut lazy = self
+                .original
+                .lazy
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            lazy.closed = true;
+            if let Some(MergeStream::Reopened(input)) = lazy.stream.take() {
+                merge = Some(input);
+            }
         }
         IOUtils::close([
             IOUtils::closeable(|| self.index_reader.close()),
             IOUtils::closeable(|| {
                 self.fields_stream
-                    .get_mut()
+                    .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .close()
             }),
-        ])?;
-        self.closed = true;
-        Ok(())
+            merge
+                .as_mut()
+                .and_then(|input| IOUtils::closeable(move || input.close())),
+        ])
     }
 
     fn as_any(&self) -> Option<&dyn std::any::Any> {
@@ -2894,6 +2999,35 @@ impl Lucene90CompressingStoredFieldsReader {
         self.num_docs
     }
 
+    /// Copies this reader over `fields_stream`, with block state of its own.
+    ///
+    /// Equivalent to the private constructor
+    /// `Lucene90CompressingStoredFieldsReader(Lucene90CompressingStoredFieldsReader,
+    /// boolean, IndexInput)`, "used by clone".
+    fn copy(&self, merging: bool, fields_stream: Box<dyn IndexInput>) -> Result<Self> {
+        Ok(Self {
+            version: self.version,
+            field_infos: self.field_infos.clone(),
+            index_reader: self.index_reader.clone_index()?,
+            max_pointer: self.max_pointer,
+            chunk_size: self.chunk_size,
+            compression_mode: Arc::clone(&self.compression_mode),
+            decompressor: Mutex::new(ChunkDecompressor::new(&self.compression_mode)),
+            num_docs: self.num_docs,
+            num_chunks: self.num_chunks,
+            num_dirty_chunks: self.num_dirty_chunks,
+            num_dirty_docs: self.num_dirty_docs,
+            fields_stream: Arc::new(Mutex::new(fields_stream)),
+            original: Arc::clone(&self.original),
+            is_original: false,
+            merging,
+            state: Mutex::new(BlockState::new()),
+            prefetched_block_id_cache: Mutex::new([-1; PREFETCH_CACHE_SIZE]),
+            prefetched_block_id_cache_index: AtomicI32::new(0),
+            closed: false,
+        })
+    }
+
     /// Fails when this reader has already been closed.
     ///
     /// Equivalent to the private
@@ -2901,9 +3035,7 @@ impl Lucene90CompressingStoredFieldsReader {
     /// message.
     fn ensure_open(&self) -> Result<()> {
         if self.closed {
-            return Err(LuceneError::already_closed(
-                "this FieldsReader is closed".to_string(),
-            ));
+            return Err(fields_reader_is_closed());
         }
         Ok(())
     }
@@ -3333,7 +3465,7 @@ impl StoredFieldsFormat for Lucene90CompressingStoredFieldsFormat {
 
     fn fields_reader(
         &self,
-        directory: &dyn Directory,
+        directory: &Arc<dyn Directory>,
         segment_info: &SegmentInfo,
         field_infos: &FieldInfos,
         context: &dyn IOContext,
@@ -3493,7 +3625,7 @@ impl StoredFieldsFormat for Lucene90StoredFieldsFormat {
 
     fn fields_reader(
         &self,
-        directory: &dyn Directory,
+        directory: &Arc<dyn Directory>,
         segment_info: &SegmentInfo,
         field_infos: &FieldInfos,
         context: &dyn IOContext,
@@ -3791,12 +3923,7 @@ mod tests {
         }
 
         let reader = format
-            .fields_reader(
-                dir.as_ref(),
-                &segment_info,
-                &field_infos,
-                &*DEFAULT_IO_CONTEXT,
-            )
+            .fields_reader(&dir, &segment_info, &field_infos, &*DEFAULT_IO_CONTEXT)
             .unwrap();
 
         let mut v0 = CollectingVisitor::default();
@@ -3933,12 +4060,7 @@ mod tests {
         }
 
         let reader = format
-            .fields_reader(
-                dir.as_ref(),
-                &segment_info,
-                &field_infos,
-                &*DEFAULT_IO_CONTEXT,
-            )
+            .fields_reader(&dir, &segment_info, &field_infos, &*DEFAULT_IO_CONTEXT)
             .unwrap();
         for (doc_id, expected) in values.iter().enumerate() {
             let mut visitor = CollectingVisitor::default();
@@ -4056,12 +4178,7 @@ mod tests {
             writer.close().unwrap();
         }
         let reader = format
-            .fields_reader(
-                dir.as_ref(),
-                &segment_info,
-                &field_infos,
-                &*DEFAULT_IO_CONTEXT,
-            )
+            .fields_reader(&dir, &segment_info, &field_infos, &*DEFAULT_IO_CONTEXT)
             .unwrap();
         let mut visitor = StreamingVisitor::default();
         reader.document(0, &mut visitor).unwrap();
@@ -4192,7 +4309,7 @@ mod tests {
             "best_speed".to_string(),
         );
         let error = match Lucene90StoredFieldsFormat::new().fields_reader(
-            dir.as_ref(),
+            &dir,
             &segment_info,
             &make_field_infos(),
             &*DEFAULT_IO_CONTEXT,
@@ -4244,12 +4361,7 @@ mod tests {
         );
 
         let reader = format
-            .fields_reader(
-                data_dir.as_ref(),
-                &detached,
-                &field_infos,
-                &*DEFAULT_IO_CONTEXT,
-            )
+            .fields_reader(&data_dir, &detached, &field_infos, &*DEFAULT_IO_CONTEXT)
             .expect("the reader must read from the directory it is given");
         let mut visitor = CollectingVisitor::default();
         reader.document(0, &mut visitor).unwrap();
@@ -4340,12 +4452,7 @@ mod tests {
         }
 
         let reader = format
-            .fields_reader(
-                corrupt.as_ref(),
-                &segment_info,
-                &field_infos,
-                &*DEFAULT_IO_CONTEXT,
-            )
+            .fields_reader(&corrupt, &segment_info, &field_infos, &*DEFAULT_IO_CONTEXT)
             .unwrap();
 
         let mut messages = Vec::new();
@@ -4638,12 +4745,7 @@ mod tests {
 
             for merging in [false, true] {
                 let base = format
-                    .fields_reader(
-                        dir.as_ref(),
-                        &segment_info,
-                        &field_infos,
-                        &*DEFAULT_IO_CONTEXT,
-                    )
+                    .fields_reader(&dir, &segment_info, &field_infos, &*DEFAULT_IO_CONTEXT)
                     .unwrap();
                 let reader = if merging {
                     base.get_merge_instance().unwrap()
@@ -4988,7 +5090,7 @@ mod tests {
     ) -> Box<dyn StoredFieldsReader> {
         merge_test_format()
             .fields_reader(
-                dir.as_ref(),
+                &dir,
                 segment_info,
                 &make_field_infos(),
                 &*DEFAULT_IO_CONTEXT,
@@ -5005,7 +5107,7 @@ mod tests {
         segment_info: &SegmentInfo,
     ) -> Lucene90CompressingStoredFieldsReader {
         Lucene90CompressingStoredFieldsReader::new(
-            dir.as_ref(),
+            dir,
             segment_info,
             "",
             &make_field_infos(),
@@ -5953,13 +6055,13 @@ mod tests {
         let per_block = MERGE_TEST_DOCS_PER_CHUNK as i32;
         // Seventeen full blocks and a last partial one.
         let source = write_merge_source(&dir, "_p", 0, 17 * per_block + 1);
-        let mut reader = concrete_merge_source(&dir, &source);
+        let reader = concrete_merge_source(&dir, &source);
         let requests = Arc::new(Mutex::new(Vec::new()));
         let inner = reader.fields_stream.lock().unwrap().clone_input().unwrap();
-        reader.fields_stream = Mutex::new(Box::new(PrefetchRecordingInput {
+        *reader.fields_stream.lock().unwrap() = Box::new(PrefetchRecordingInput {
             inner,
             requests: Arc::clone(&requests),
-        }));
+        });
 
         let index = reader.index_reader();
         let block = |b: i64| {
@@ -6091,7 +6193,7 @@ mod close_family_tests {
         writer.close().unwrap();
         let before = log.closed().len();
         log.fail_open("_0.fdx");
-        format.fields_reader(&*dir, &info, &fis, ctx).unwrap_err();
+        format.fields_reader(&dir, &info, &fis, ctx).unwrap_err();
         assert_eq!(log.closed()[before..], ["_0.fdt", "_0.fdm"]);
     }
 
@@ -6109,7 +6211,7 @@ mod close_family_tests {
         let mut writer = format.fields_writer(&dir, &info, ctx).unwrap();
         writer.finish(0).unwrap();
         writer.close().unwrap();
-        let mut reader = format.fields_reader(&*dir, &info, &fis, ctx).unwrap();
+        let mut reader = format.fields_reader(&dir, &info, &fis, ctx).unwrap();
         let before = log.closed().len();
         reader.close().unwrap();
         assert_eq!(log.closed()[before..], ["_0.fdx", "_0.fdt"]);
@@ -6135,7 +6237,7 @@ mod close_family_tests {
         // name's length.
         rewrite_file(&tracking, "_0.fdx", |bytes| bytes[5] ^= 1);
         let before = log.closed().len();
-        let error = format.fields_reader(&*dir, &info, &fis, ctx).unwrap_err();
+        let error = format.fields_reader(&dir, &info, &fis, ctx).unwrap_err();
         assert!(
             matches!(
                 &error.kind,

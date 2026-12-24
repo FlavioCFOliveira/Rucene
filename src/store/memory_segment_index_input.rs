@@ -513,39 +513,6 @@ impl MemorySegmentIndexInput {
         advice(&advised)
     }
 
-    /// Re-advises the whole file for the read pattern `context` implies.
-    ///
-    /// Equivalent to `IndexInput.updateIOContext(IOContext)` as
-    /// `MemorySegmentIndexInput` implemented it up to Lucene 10.5.0. Lucene
-    /// 10.6.1 fixes the advice of a mapping when it is opened and removed this
-    /// override; it stays here only for its last caller,
-    /// `Lucene99FlatVectorsReader`. It does not change what
-    /// [`is_efficient_for`](IndexInput::is_efficient_for) answers.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LuceneErrorKind::AlreadyClosed`] if the input has been closed, or
-    /// [`LuceneErrorKind::Io`] if the advice call fails.
-    pub fn update_io_context(&self, context: &dyn IOContext) -> Result<()> {
-        self.update_read_advice((self.to_read_advice)(context))
-    }
-
-    /// Equivalent to `MemorySegmentIndexInput.updateReadAdvice(ReadAdvice)`.
-    fn update_read_advice(&self, read_advice: ReadAdvice) -> Result<()> {
-        let Some(native) = native_access::get_implementation() else {
-            return Ok(());
-        };
-        let mut offset = 0i64;
-        for segment in &self.segments {
-            let byte_size = segment.byte_size();
-            self.advise(offset, byte_size, |slice| {
-                native.madvise(slice, read_advice)
-            })?;
-            offset += byte_size;
-        }
-        Ok(())
-    }
-
     /// Creates a slice and advises the kernel about how `context` says it will
     /// be read.
     ///
@@ -1060,16 +1027,6 @@ impl IndexInput for MemorySegmentIndexInput {
     /// A memory-mapped input is a `MemorySegmentAccessInput`.
     fn as_memory_segment_access_input(&self) -> Option<&dyn MemorySegmentAccessInput> {
         Some(self)
-    }
-
-    /// Re-advises the kernel for the access pattern `context` describes.
-    ///
-    /// Equivalent to `MemorySegmentIndexInput.updateIOContext(IOContext)` of
-    /// Lucene 10.5.0, which 10.6.1 removed; kept for its last caller,
-    /// `Lucene99FlatVectorsReader.getMergeInstance` and `finishMerge`, which
-    /// reach it through a plain `IndexInput`.
-    fn update_io_context(&self, context: &dyn IOContext) -> Result<()> {
-        MemorySegmentIndexInput::update_io_context(self, context)
     }
 
     /// Whether the advice this input was opened or sliced with suits

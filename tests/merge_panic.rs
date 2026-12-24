@@ -76,7 +76,7 @@ impl StoredFieldsFormat for PanickingOnMerge {
 
     fn fields_reader(
         &self,
-        directory: &dyn Directory,
+        directory: &Arc<dyn Directory>,
         segment_info: &SegmentInfo,
         field_infos: &FieldInfos,
         context: &dyn IOContext,

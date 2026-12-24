@@ -828,7 +828,7 @@ pub(crate) mod tests {
 
         fn fields_reader(
             &self,
-            _directory: &dyn crate::store::Directory,
+            _directory: &std::sync::Arc<dyn crate::store::Directory>,
             _segment_info: &SegmentInfo,
             _field_infos: &FieldInfos,
             _context: &dyn crate::store::IOContext,
@@ -1533,12 +1533,12 @@ pub(crate) mod tests {
 
     /// A read state over `dir` for cross-module codec tests.
     pub(crate) fn read_state<'a>(
-        dir: &'a dyn crate::store::Directory,
+        dir: &std::sync::Arc<dyn crate::store::Directory>,
         info: &'a SegmentInfo,
         field_infos: &'a crate::index::FieldInfos,
     ) -> crate::codecs::state::SegmentReadState<'a> {
         crate::codecs::state::SegmentReadState::new(
-            dir,
+            std::sync::Arc::clone(dir),
             info,
             field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,

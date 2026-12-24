@@ -1340,7 +1340,7 @@ mod tests {
         );
         let si = segment_info(&dir, "_0", 1);
         let infos = FieldInfos::new(Vec::new()).unwrap();
-        let state = SegmentReadState::new(dir.as_ref(), &si, &infos, &*DEFAULT_IO_CONTEXT);
+        let state = SegmentReadState::new(dir.clone(), &si, &infos, &*DEFAULT_IO_CONTEXT);
         SimpleTextDocValuesReader::new(&state, "dat").unwrap()
     }
 
@@ -1404,7 +1404,7 @@ mod tests {
             );
             let si = segment_info(&dir, "_0", 1);
             let infos = FieldInfos::new(Vec::new()).unwrap();
-            let state = SegmentReadState::new(dir.as_ref(), &si, &infos, &*DEFAULT_IO_CONTEXT);
+            let state = SegmentReadState::new(dir.clone(), &si, &infos, &*DEFAULT_IO_CONTEXT);
             SimpleTextDocValuesReader::new(&state, "dat").unwrap()
         };
         let reader = open("0,", "12");

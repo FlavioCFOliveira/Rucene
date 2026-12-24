@@ -737,7 +737,7 @@ mod tests {
 
         fn fields_reader(
             &self,
-            _directory: &dyn Directory,
+            _directory: &Arc<dyn Directory>,
             _segment_info: &SegmentInfo,
             _field_infos: &FieldInfos,
             _context: &dyn IOContext,
@@ -900,12 +900,7 @@ mod tests {
         let field_infos = FieldInfos::new(infos).expect("field infos");
         let reader = lucene_codec()
             .stored_fields_format()
-            .fields_reader(
-                directory.as_ref(),
-                &flushed,
-                &field_infos,
-                &*DEFAULT_IO_CONTEXT,
-            )
+            .fields_reader(&directory, &flushed, &field_infos, &*DEFAULT_IO_CONTEXT)
             .expect("fields reader");
 
         (0..max_doc)

@@ -148,6 +148,11 @@ pub const SOURCE_FLUSH: &str = "flush";
 pub struct SharedDirectory(pub Arc<dyn Directory>);
 
 impl Directory for SharedDirectory {
+    /// The shared directory's answer: this adapter only shares it.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        self.0.as_any()
+    }
+
     fn list_all(&self) -> Result<Vec<String>> {
         self.0.list_all()
     }
@@ -179,6 +184,18 @@ impl Directory for SharedDirectory {
 
     fn sync_metadata(&self) -> Result<()> {
         self.0.sync_metadata()
+    }
+
+    /// The shared directory makes the copy in its own way: it stands for that
+    /// directory itself.
+    fn copy_from(
+        &self,
+        from: &dyn Directory,
+        src: &str,
+        dest: &str,
+        context: &dyn IOContext,
+    ) -> Result<()> {
+        self.0.copy_from(from, src, dest, context)
     }
 
     fn rename(&self, source: &str, dest: &str) -> Result<()> {

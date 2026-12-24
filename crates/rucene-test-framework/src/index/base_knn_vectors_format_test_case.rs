@@ -547,17 +547,104 @@ impl KnnVectorsFormat for SharedKnnFormat {
     }
 }
 
-/// `getNumVectors(reader, fieldInfo)` (`static`).
+/// `getNumVectors(reader, fieldInfo)` (`protected static`).
 pub fn get_num_vectors(reader: &dyn KnnVectorsReader, field_info: &FieldInfo) -> Result<i32> {
+    reader.get_vector_count(field_info)
+}
+
+/// The suite's `addRandomVectorField(doc, fieldName, encoding, dimension,
+/// similarityFunction)` (`private` in Java; public here, as the cases that call
+/// it may live in another module).
+pub fn add_random_vector_field(
+    doc: &mut Document,
+    field_name: &str,
+    encoding: VectorEncoding,
+    dimension: i32,
+    similarity_function: VectorSimilarityFunction,
+) -> Result<()> {
+    match encoding {
+        VectorEncoding::BYTE => doc.add(KnnByteVectorField::new(
+            field_name.to_string(),
+            &random_vector8(dimension),
+            similarity_function,
+        )?),
+        VectorEncoding::FLOAT32 => doc.add(KnnFloatVectorField::new(
+            field_name.to_string(),
+            &random_normalized_vector(dimension),
+            similarity_function,
+        )?),
+    }
+    Ok(())
+}
+
+/// `assertVectorCountMatchesVectorValuesSize(leafReader)` (`protected`): the
+/// vector count of every vector field, asked of the reader and of the reader of
+/// the field's own format, is the size of its vector values. A leaf that is not
+/// a codec reader is not checked.
+pub fn assert_vector_count_matches_vector_values_size(
+    leaf_reader: &Arc<dyn LeafReader>,
+) -> Result<()> {
+    let Some(codec_reader) = Arc::clone(leaf_reader).as_codec_reader() else {
+        return Ok(());
+    };
+    let vectors_reader = codec_reader.get_vector_reader()?;
+    for field_info in codec_reader.get_field_infos().iter() {
+        if field_info.vector_dimension <= 0 {
+            continue;
+        }
+        let vectors_reader = vectors_reader
+            .as_deref()
+            .expect("a segment with vector fields has a vectors reader");
+        let expected = i64::from(count_vectors_from_values(leaf_reader.as_ref(), field_info)?);
+        Assert::assert_equals_msg(
+            Some(&format!(
+                "wrapper vector count for field={}",
+                field_info.name
+            )),
+            expected,
+            i64::from(vectors_reader.get_vector_count(field_info)?),
+        );
+        Assert::assert_equals_msg(
+            Some(&format!(
+                "format vector count for field={}",
+                field_info.name
+            )),
+            expected,
+            i64::from(
+                get_field_vector_reader(vectors_reader, field_info).get_vector_count(field_info)?,
+            ),
+        );
+    }
+    Ok(())
+}
+
+/// `getFieldVectorReader(vectorsReader, fieldInfo)` (`private static`): the
+/// field's own reader when `vectors_reader` picks one per field, else
+/// `vectors_reader`.
+fn get_field_vector_reader<'a>(
+    vectors_reader: &'a dyn KnnVectorsReader,
+    field_info: &FieldInfo,
+) -> &'a dyn KnnVectorsReader {
+    match vectors_reader
+        .as_any()
+        .and_then(|a| a.downcast_ref::<rucene::codecs::per_field::KnnFieldsReader>())
+    {
+        Some(fields_reader) => fields_reader
+            .get_field_reader(&field_info.name)
+            .expect("the field has a reader"),
+        None => vectors_reader,
+    }
+}
+
+/// `countVectorsFromValues(leafReader, fieldInfo)` (`private static`).
+fn count_vectors_from_values(leaf_reader: &dyn LeafReader, field_info: &FieldInfo) -> Result<i32> {
     Ok(match field_info.vector_encoding {
-        VectorEncoding::BYTE => reader
+        VectorEncoding::BYTE => leaf_reader
             .get_byte_vector_values(&field_info.name)?
-            .expect("the field has byte vectors")
-            .size(),
-        VectorEncoding::FLOAT32 => reader
+            .map_or(0, |values| values.size()),
+        VectorEncoding::FLOAT32 => leaf_reader
             .get_float_vector_values(&field_info.name)?
-            .expect("the field has float vectors")
-            .size(),
+            .map_or(0, |values| values.size()),
     })
 }
 

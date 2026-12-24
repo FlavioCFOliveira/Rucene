@@ -3697,7 +3697,6 @@ mod tests {
     #[test]
     fn segment_terms_enum_clones_the_terms_input_lazily() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
-        let dir_ref: &dyn Directory = &*dir;
         let segment_info = test_segment_info("_0", 10);
         let field_infos = FieldInfos::new(vec![indexed_body_field()]).expect("valid field infos");
         {
@@ -3722,7 +3721,7 @@ mod tests {
         }
 
         let read_state = SegmentReadState::new(
-            dir_ref,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -3758,7 +3757,6 @@ mod tests {
     #[test]
     fn segment_terms_enum_lends_its_own_term_buffer() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
-        let dir_ref: &dyn Directory = &*dir;
         let segment_info = test_segment_info("_0", 10);
         let field_infos = FieldInfos::new(vec![indexed_body_field()]).expect("valid field infos");
         {
@@ -3782,7 +3780,7 @@ mod tests {
             writer.close().expect("close should succeed");
         }
         let read_state = SegmentReadState::new(
-            dir_ref,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -3859,7 +3857,7 @@ mod tests {
             writer.close().expect("close should succeed");
         }
         let read_state = SegmentReadState::new(
-            &*dir,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -3961,7 +3959,7 @@ mod tests {
             writer.close().expect("close should succeed");
         }
         let read_state = SegmentReadState::new(
-            &*dir,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -4091,7 +4089,7 @@ mod tests {
             writer.close().expect("close should succeed");
         }
         let read_state = SegmentReadState::new(
-            &**dir,
+            dir.clone(),
             segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -4234,7 +4232,7 @@ mod close_family_tests {
         write_empty_terms(&dir, &info, &fis);
         let before = log.closed().len();
         let producer = Lucene104PostingsFormat::new()
-            .fields_producer(&read_state(&*dir, &info, &fis))
+            .fields_producer(&read_state(&dir, &info, &fis))
             .unwrap();
         producer.close().unwrap();
         let closed: Vec<String> = log.closed()[before..]
@@ -4257,7 +4255,7 @@ mod close_family_tests {
         write_empty_terms(&dir, &info, &fis);
         let before = log.closed().len();
         let producer = Lucene104PostingsFormat::new()
-            .fields_producer(&read_state(&*dir, &info, &fis))
+            .fields_producer(&read_state(&dir, &info, &fis))
             .unwrap();
         let merge_instance = producer.get_merge_instance().unwrap();
         producer.close().unwrap();
@@ -4284,7 +4282,7 @@ mod close_family_tests {
         write_empty_terms(&dir, &info, &fis);
         let before = log.closed().len();
         let producer = Lucene104PostingsFormat::new()
-            .fields_producer(&read_state(&*dir, &info, &fis))
+            .fields_producer(&read_state(&dir, &info, &fis))
             .unwrap();
         producer.close().unwrap();
         drop(producer);
@@ -4310,7 +4308,7 @@ mod close_family_tests {
         // `retrieveChecksum(termsIn, termsLength)`, after everything is open.
         rewrite_file(&tracking, "_0.tim", |bytes| bytes.push(0));
         let Err(error) =
-            Lucene104PostingsFormat::new().fields_producer(&read_state(&*dir, &info, &fis))
+            Lucene104PostingsFormat::new().fields_producer(&read_state(&dir, &info, &fis))
         else {
             panic!("a .tim longer than recorded is refused");
         };

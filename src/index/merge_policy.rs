@@ -5319,22 +5319,23 @@ impl TemporalMergePolicy {
         let context = &*crate::store::READONCE_IO_CONTEXT;
 
         let mut compound_dir = if si.get_use_compound_file() {
-            Some(
+            Some(Arc::<dyn crate::codecs::CompoundDirectory>::from(
                 codec
                     .compound_format()
                     .get_compound_reader(&si.directory, si)?,
-            )
+            ))
         } else {
             None
         };
         let range = (|| -> crate::error::Result<Option<SegmentDateRange>> {
-            let reader_dir: &dyn crate::store::Directory = match compound_dir.as_deref() {
-                Some(compound) => compound,
-                None => si.directory.as_ref(),
+            let reader_dir: Arc<dyn crate::store::Directory> = match compound_dir.as_ref() {
+                Some(compound) => Arc::clone(compound) as Arc<dyn crate::store::Directory>,
+                None => Arc::clone(&si.directory),
             };
-            let field_infos = codec
-                .field_infos_format()
-                .read(reader_dir, si, "", context)?;
+            let field_infos =
+                codec
+                    .field_infos_format()
+                    .read(reader_dir.as_ref(), si, "", context)?;
             // Validate that the temporal field exists and is a point field.
             let Some(field_info) = field_infos.field_info(&self.temporal_field) else {
                 return Ok(None);

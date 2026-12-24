@@ -66,7 +66,7 @@ pub struct SegmentCoreReaders {
     term_vectors_reader_orig: RwLock<Option<Box<dyn TermVectorsReader>>>,
     points_reader: RwLock<Option<Arc<dyn PointsReader>>>,
     knn_vectors_reader: RwLock<Option<Arc<dyn KnnVectorsReader>>>,
-    cfs_reader: RwLock<Option<Box<dyn CompoundDirectory>>>,
+    cfs_reader: RwLock<Option<Arc<dyn CompoundDirectory>>>,
     segment: String,
     core_field_infos: FieldInfos,
     ref_count: AtomicI32,
@@ -96,7 +96,6 @@ impl SegmentCoreReaders {
         si: &SegmentCommitInfo,
         context: &dyn IOContext,
     ) -> Result<Self> {
-        let dir: &dyn Directory = shared_dir.as_ref();
         let codec = si
             .info
             .codec()
@@ -105,14 +104,14 @@ impl SegmentCoreReaders {
         // `catch (EOFException | FileNotFoundException e)` and `catch
         // (NoSuchFileException e)` around the whole body, the compound reader
         // included (`SegmentCoreReaders.java:81-146`).
-        let wrap = |error: LuceneError| Self::wrap_missing_file_error(dir, error);
-        let cfs_reader: Option<Box<dyn CompoundDirectory>> = if si.info.get_use_compound_file() {
-            Some(
+        let wrap = |error: LuceneError| Self::wrap_missing_file_error(shared_dir.as_ref(), error);
+        let cfs_reader: Option<Arc<dyn CompoundDirectory>> = if si.info.get_use_compound_file() {
+            Some(Arc::from(
                 codec
                     .compound_format()
                     .get_compound_reader(shared_dir, &si.info)
                     .map_err(wrap)?,
-            )
+            ))
         } else {
             None
         };
@@ -133,22 +132,15 @@ impl SegmentCoreReaders {
         };
 
         let result: Result<()> = (|| {
-            let cfs_dir_guard = core
-                .cfs_reader
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let cfs_dir: &dyn Directory = if let Some(cfs) = cfs_dir_guard.as_ref() {
-                cfs.as_ref()
-            } else {
-                dir
-            };
+            let cfs_dir = core.cfs_dir(shared_dir);
 
-            core.core_field_infos = codec
-                .field_infos_format()
-                .read(cfs_dir, &si.info, "", context)?;
+            core.core_field_infos =
+                codec
+                    .field_infos_format()
+                    .read(cfs_dir.as_ref(), &si.info, "", context)?;
 
             let segment_read_state = crate::codecs::state::SegmentReadState::new(
-                cfs_dir,
+                Arc::clone(&cfs_dir),
                 &si.info,
                 &core.core_field_infos,
                 context,
@@ -179,7 +171,7 @@ impl SegmentCoreReaders {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 Some(codec.stored_fields_format().fields_reader(
-                    cfs_dir,
+                    &cfs_dir,
                     &si.info,
                     &core.core_field_infos,
                     context,
@@ -191,7 +183,7 @@ impl SegmentCoreReaders {
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
                     Some(codec.term_vectors_format().vectors_reader(
-                        cfs_dir,
+                        cfs_dir.as_ref(),
                         &si.info,
                         &core.core_field_infos,
                         context,
@@ -218,7 +210,6 @@ impl SegmentCoreReaders {
                 ));
             }
 
-            drop(cfs_dir_guard);
             Ok(())
         })();
 
@@ -230,6 +221,25 @@ impl SegmentCoreReaders {
         }
         result.map_err(wrap)?;
         Ok(core)
+    }
+
+    /// The directory the core files are read from: the compound reader when the
+    /// segment uses one, `dir` otherwise (`cfsDir`, `SegmentCoreReaders.java`
+    /// and `SegmentReader.initDocValuesProducer`).
+    ///
+    /// It is shared, so that a reader may keep it, as Java's readers keep the
+    /// reference they get. Closing the core closes the compound reader in
+    /// place, whoever still holds it.
+    fn cfs_dir(&self, dir: &Arc<dyn Directory>) -> Arc<dyn Directory> {
+        match self
+            .cfs_reader
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            Some(cfs) => Arc::clone(cfs) as Arc<dyn Directory>,
+            None => Arc::clone(dir),
+        }
     }
 
     /// The `catch` clauses of the constructor (`SegmentCoreReaders.java:
@@ -353,7 +363,7 @@ impl SegmentCoreReaders {
                 close_lock(&self.term_vectors_reader_orig, |reader| reader.close())
             }),
             IOUtils::closeable(|| close_lock(&self.fields_reader_orig, |reader| reader.close())),
-            IOUtils::closeable(|| close_lock(&self.cfs_reader, |reader| reader.close())),
+            IOUtils::closeable(|| close_lock_shared(&self.cfs_reader, |reader| reader.close())),
             IOUtils::closeable(|| {
                 close_lock_shared(&self.norms_producer, |producer| producer.close())
             }),
@@ -509,7 +519,7 @@ impl SegmentDocValues {
         &self,
         gen: i64,
         si: &SegmentCommitInfo,
-        dir: &dyn Directory,
+        dir: &Arc<dyn Directory>,
         infos: &FieldInfos,
     ) -> Result<Arc<dyn DocValuesProducer>> {
         let _monitor = self
@@ -553,22 +563,22 @@ impl SegmentDocValues {
     fn new_doc_values_producer(
         &self,
         si: &SegmentCommitInfo,
-        dir: &dyn Directory,
+        dir: &Arc<dyn Directory>,
         gen: i64,
         infos: &FieldInfos,
     ) -> Result<Arc<RefCount<Arc<SharedDocValuesProducer>>>> {
-        let (dv_dir, segment_suffix): (&dyn Directory, String) = if gen == -1 {
+        let (dv_dir, segment_suffix) = if gen == -1 {
             (dir, String::new())
         } else {
             // Gen'd files are written outside the compound file, so use the
             // segment info's own directory.
-            (&*si.info.directory, radix36(gen))
+            (&si.info.directory, radix36(gen))
         };
 
         // The read state lists only the fields relevant to this generation;
         // its context is `IOContext.DEFAULT` (`SegmentDocValues.java:48-49`).
         let state = crate::codecs::state::SegmentReadState::with_suffix(
-            dv_dir,
+            Arc::clone(dv_dir),
             &si.info,
             infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -737,7 +747,7 @@ pub struct SegmentDocValuesProducer {
 /// read and fill.
 struct ProducerOpener<'a> {
     si: &'a SegmentCommitInfo,
-    dir: &'a dyn Directory,
+    dir: &'a Arc<dyn Directory>,
     core_infos: &'a FieldInfos,
     seg_doc_values: &'a Arc<SegmentDocValues>,
     /// The producers opened for this reader, keyed by generation, so each
@@ -821,7 +831,7 @@ impl SegmentDocValuesProducer {
     /// opened before it are released.
     pub fn new(
         si: &SegmentCommitInfo,
-        dir: &dyn Directory,
+        dir: &Arc<dyn Directory>,
         core_infos: &FieldInfos,
         all_infos: &FieldInfos,
         seg_doc_values: &Arc<SegmentDocValues>,
@@ -1313,7 +1323,6 @@ impl SegmentReader {
         let max_doc = segment_info.info.max_doc()?;
         let si = segment_info.java_clone(); // `this.si = si.clone()` (`SegmentReader.java:83`)
         let original_si = segment_info;
-        let dir: &dyn Directory = &*original_si.info.directory;
 
         // `si.info.getIndexSort()`, `null` for a segment without an index
         // sort (`SegmentReader.java:85-90`).
@@ -1347,7 +1356,7 @@ impl SegmentReader {
                         .codec()
                         .ok_or_else(crate::error::LuceneError::null_pointer)?;
                     Some(SharedBits::new(codec.live_docs_format().read_live_docs(
-                        dir,
+                        original_si_for_closure.info.directory.as_ref(),
                         &original_si_for_closure,
                         &*READONCE_IO_CONTEXT,
                     )?))
@@ -1367,24 +1376,15 @@ impl SegmentReader {
                     live_docs.as_ref()
                 ));
 
-                let cfs_dir_guard = core_readers
-                    .cfs_reader
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let cfs_dir: &dyn Directory = if let Some(cfs) = cfs_dir_guard.as_ref() {
-                    cfs.as_ref()
-                } else {
-                    dir
-                };
+                let cfs_dir = core_readers.cfs_dir(&original_si_for_closure.info.directory);
 
                 let (doc_values_producer, doc_values_gens) = Self::init_doc_values_producer(
                     &original_si_for_closure,
-                    cfs_dir,
+                    &cfs_dir,
                     &core_readers,
                     &field_infos,
                     &seg_doc_values,
                 )?;
-                drop(cfs_dir_guard);
 
                 // The two helpers are anonymous inner classes in Java, whose
                 // `addClosedListener` calls this reader's `ensureOpen()`
@@ -1510,25 +1510,15 @@ impl SegmentReader {
                     &*READONCE_IO_CONTEXT,
                 )?;
 
-                let dir: &dyn Directory = &*original_si_for_closure.info.directory;
-                let cfs_dir_guard = core_readers
-                    .cfs_reader
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let cfs_dir: &dyn Directory = if let Some(cfs) = cfs_dir_guard.as_ref() {
-                    cfs.as_ref()
-                } else {
-                    dir
-                };
+                let cfs_dir = core_readers.cfs_dir(&original_si_for_closure.info.directory);
 
                 let (doc_values_producer, doc_values_gens) = Self::init_doc_values_producer(
                     &original_si_for_closure,
-                    cfs_dir,
+                    &cfs_dir,
                     &core_readers,
                     &field_infos,
                     &seg_doc_values,
                 )?;
-                drop(cfs_dir_guard);
 
                 // The two helpers are anonymous inner classes in Java, whose
                 // `addClosedListener` calls this reader's `ensureOpen()`
@@ -1592,7 +1582,7 @@ impl SegmentReader {
     #[allow(clippy::type_complexity)]
     fn init_doc_values_producer(
         si: &SegmentCommitInfo,
-        dir: &dyn Directory,
+        dir: &Arc<dyn Directory>,
         core: &SegmentCoreReaders,
         field_infos: &FieldInfos,
         seg_doc_values: &Arc<SegmentDocValues>,
@@ -1757,6 +1747,35 @@ impl SegmentReader {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(guard.as_ref().map(Arc::clone))
+    }
+}
+
+impl SegmentReader {
+    /// `hasFloatVectors(field) ? values : null` of
+    /// `CodecReader.getFloatVectorValues`, where `values` reads them from the
+    /// segment's vectors reader.
+    fn float_vector_values(
+        &self,
+        field: &str,
+        values: impl FnOnce(&dyn KnnVectorsReader) -> Result<Option<Box<dyn FloatVectorValues>>>,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        self.ensure_open()?;
+        // false if the field does not exist or does not index float vectors
+        let has_float_vectors = self.field_infos.field_info(field).is_some_and(|fi| {
+            fi.vector_dimension != 0 && fi.vector_encoding == VectorEncoding::FLOAT32
+        });
+        if !has_float_vectors {
+            return Ok(None);
+        }
+        let guard = self
+            .core_readers
+            .knn_vectors_reader
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.as_ref() {
+            Some(reader) => values(reader.as_ref()),
+            None => Ok(None),
+        }
     }
 }
 
@@ -1969,24 +1988,18 @@ impl LeafReader for SegmentReader {
     }
 
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>> {
-        self.ensure_open()?;
-        let fi = self.field_infos.field_info(field);
-        if fi.is_none()
-            || fi.unwrap().vector_dimension == 0
-            || fi.unwrap().vector_encoding != VectorEncoding::FLOAT32
-        {
-            return Ok(None);
-        }
-        let guard = self
-            .core_readers
-            .knn_vectors_reader
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(reader) = guard.as_ref() {
-            reader.get_float_vector_values(field)
-        } else {
-            Ok(None)
-        }
+        self.float_vector_values(field, |reader| reader.get_float_vector_values(field))
+    }
+
+    /// `CodecReader.getFloatVectorValues(String, DataAccessHint)`, `final`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        self.float_vector_values(field, |reader| {
+            reader.get_float_vector_values_with_access(field, access)
+        })
     }
 
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
@@ -3058,7 +3071,7 @@ mod tests {
             }))
         }
 
-        fn finish_merge(&mut self) -> Result<()> {
+        fn finish_merge(&self) -> Result<()> {
             self.inner.finish_merge()
         }
 
@@ -3339,7 +3352,7 @@ mod tests {
 
         fn fields_reader(
             &self,
-            directory: &dyn Directory,
+            directory: &Arc<dyn Directory>,
             segment_info: &SegmentInfo,
             field_infos: &FieldInfos,
             context: &dyn IOContext,

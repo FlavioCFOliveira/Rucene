@@ -1569,6 +1569,20 @@ impl KnnVectorsReader for KnnFieldsReader {
         }
     }
 
+    /// Equivalent to
+    /// `PerFieldKnnVectorsFormat.FieldsReader.getFloatVectorValues(String, DataAccessHint)`;
+    /// see [`get_float_vector_values`](Self::get_float_vector_values).
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        match self.get_field_reader(field) {
+            Some(reader) => reader.get_float_vector_values_with_access(field, access),
+            None => Ok(None),
+        }
+    }
+
     /// Equivalent to `PerFieldKnnVectorsFormat.FieldsReader.getByteVectorValues(String)`
     /// (`PerFieldKnnVectorsFormat.java:295-303`); see
     /// [`get_float_vector_values`](Self::get_float_vector_values).
@@ -1641,11 +1655,29 @@ impl KnnVectorsReader for KnnFieldsReader {
         }))
     }
 
-    fn finish_merge(&mut self) -> Result<()> {
-        for (_, reader) in self.formats.iter_mut() {
+    /// Finishes the merge of every field's reader.
+    ///
+    /// Equivalent to `PerFieldKnnVectorsFormat.FieldsReader.finishMerge()`,
+    /// which visits the readers field by field; a merge instance holds one
+    /// reader per field here too.
+    fn finish_merge(&self) -> Result<()> {
+        for reader in self.formats.values() {
             reader.finish_merge()?;
         }
         Ok(())
+    }
+
+    /// Equivalent to
+    /// `PerFieldKnnVectorsFormat.FieldsReader.getVectorCount(FieldInfo)`.
+    fn get_vector_count(&self, field_info: &FieldInfo) -> Result<i32> {
+        let reader = self
+            .fields
+            .get(field_info.number)
+            .and_then(|suffix| self.formats.get(suffix))
+            .ok_or_else(|| {
+                LuceneError::illegal_argument(format!("field=\"{}\" not found", field_info.name))
+            })?;
+        reader.get_vector_count(field_info)
     }
 
     /// Equivalent to `PerFieldKnnVectorsFormat.FieldsReader.getOffHeapByteSize`
@@ -1846,15 +1878,15 @@ mod tests {
     fn read_state() -> SegmentReadState<'static> {
         use crate::store::DEFAULT_IO_CONTEXT;
 
-        let dir = crate::store::ByteBuffersDirectory::default();
-        let dir_ref: &'static dyn crate::store::Directory = Box::leak(Box::new(dir));
+        let dir: Arc<dyn crate::store::Directory> =
+            Arc::new(crate::store::ByteBuffersDirectory::default());
         let segment_info: &'static SegmentInfo = Box::leak(Box::new(
             crate::codecs::tests::test_segment_info("test", 10),
         ));
         let field_infos: &'static FieldInfos = Box::leak(Box::new(FieldInfos::default()));
         let context: &'static dyn crate::store::IOContext = &*DEFAULT_IO_CONTEXT;
 
-        SegmentReadState::new(dir_ref, segment_info, field_infos, context)
+        SegmentReadState::new(dir, segment_info, field_infos, context)
     }
 
     #[derive(Debug, Default, Clone)]
@@ -2300,7 +2332,7 @@ mod tests {
         let expected = ["a", "\u{10000}", "\u{1D400}", "\u{E000}", "\u{FFFD}"];
         assert_eq!(*seen.lock().unwrap(), expected);
 
-        let state = crate::codecs::tests::read_state(&*dir, &info, &field_infos);
+        let state = crate::codecs::tests::read_state(&dir, &info, &field_infos);
         let reader = FieldsReader::new(&state).unwrap();
         assert_eq!(reader.iterator().collect::<Vec<_>>(), expected);
         assert_eq!(reader.size(), 5);
@@ -2921,14 +2953,14 @@ mod close_family_tests {
     fn knn_reader_skips_a_vector_field_without_format_attribute() {
         use crate::store::DEFAULT_IO_CONTEXT;
 
-        let dir = crate::store::ByteBuffersDirectory::default();
+        let dir = Arc::new(crate::store::ByteBuffersDirectory::default());
         let info = crate::codecs::tests::test_segment_info("_0", 1);
         let mut fi = crate::index::FieldInfo::new("v", 0);
         fi.vector_dimension = 3;
         fi.vector_encoding = crate::index::VectorEncoding::FLOAT32;
         assert!(fi.has_vector_values());
         let fis = crate::index::FieldInfos::new(vec![fi]).unwrap();
-        let state = SegmentReadState::new(&dir, &info, &fis, &*DEFAULT_IO_CONTEXT);
+        let state = SegmentReadState::new(dir.clone(), &info, &fis, &*DEFAULT_IO_CONTEXT);
         let reader = KnnFieldsReader::new(&state).unwrap();
         assert!(reader.formats.is_empty());
         assert!(!reader.fields.contains_key(0));
@@ -2945,12 +2977,12 @@ mod close_family_tests {
     fn doc_values_reader_skips_a_field_without_format_attribute() {
         use crate::store::DEFAULT_IO_CONTEXT;
 
-        let dir = crate::store::ByteBuffersDirectory::default();
+        let dir = Arc::new(crate::store::ByteBuffersDirectory::default());
         let info = crate::codecs::tests::test_segment_info("_0", 1);
         let mut fi = crate::index::FieldInfo::new("dv", 0);
         fi.doc_values_type = DocValuesType::NUMERIC;
         let fis = crate::index::FieldInfos::new(vec![fi]).unwrap();
-        let state = SegmentReadState::new(&dir, &info, &fis, &*DEFAULT_IO_CONTEXT);
+        let state = SegmentReadState::new(dir.clone(), &info, &fis, &*DEFAULT_IO_CONTEXT);
         let reader = DvFieldsReader::new(&state).unwrap();
         assert!(reader.formats.is_empty());
         assert!(!reader.fields.contains_key(&0));
@@ -2961,7 +2993,7 @@ mod close_family_tests {
         fi.doc_values_type = DocValuesType::NUMERIC;
         fi.put_attribute(PER_FIELD_DOC_VALUES_FORMAT_KEY, "Lucene90");
         let fis = crate::index::FieldInfos::new(vec![fi]).unwrap();
-        let state = SegmentReadState::new(&dir, &info, &fis, &*DEFAULT_IO_CONTEXT);
+        let state = SegmentReadState::new(dir.clone(), &info, &fis, &*DEFAULT_IO_CONTEXT);
         let error = DvFieldsReader::new(&state).unwrap_err();
         assert!(
             matches!(

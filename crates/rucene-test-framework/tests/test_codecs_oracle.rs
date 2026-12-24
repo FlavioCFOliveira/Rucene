@@ -1873,8 +1873,13 @@ fn ram_only_other_instance_reads_no_postings() {
     let field_infos = rucene::index::FieldInfos::default();
     let context = &*rucene::store::DEFAULT_IO_CONTEXT;
     // The per-field suffix of the format's first (only) instance.
-    let state =
-        SegmentReadState::with_suffix(&*dir, &si, &field_infos, context, "RAMOnly_0".to_string());
+    let state = SegmentReadState::with_suffix(
+        dir.clone(),
+        &si,
+        &field_infos,
+        context,
+        "RAMOnly_0".to_string(),
+    );
     let producer = RAMOnlyPostingsFormat::new()
         .fields_producer(&state)
         .unwrap();

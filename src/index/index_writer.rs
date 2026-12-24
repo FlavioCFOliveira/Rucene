@@ -4923,50 +4923,59 @@ impl IndexWriter {
             intra_merge_executor,
             Some(merge.clone()),
         )?;
-        let merged_max_doc = merger
-            .merge_state
-            .segment_info
-            .as_ref()
-            .expect("INVARIANT: the merge state holds the merged segment's info")
-            .max_doc()?;
-        if let Some(info) = merge.info().as_mut() {
-            Arc::make_mut(&mut info.info).set_max_doc(merged_max_doc)?;
-            // `merge.info.setSoftDelCount(Math.toIntExact(softDeleteCount.get()))`
-            // (`IndexWriter.java:5375`).
-            info.set_soft_del_count(crate::error::to_int_exact(soft_delete_count)?)?;
-        }
-        merge.check_aborted()?;
+        // `finally { merger.cleanupMerge(); }`, whatever the merge did.
+        let (doc_maps, should_merge) = crate::util::IOUtils::try_finally(
+            &mut merger,
+            |merger| {
+                let merged_max_doc = merger
+                    .merge_state
+                    .segment_info
+                    .as_ref()
+                    .expect("INVARIANT: the merge state holds the merged segment's info")
+                    .max_doc()?;
+                if let Some(info) = merge.info().as_mut() {
+                    Arc::make_mut(&mut info.info).set_max_doc(merged_max_doc)?;
+                    // `merge.info.setSoftDelCount(Math.toIntExact(softDeleteCount.get()))`
+                    // (`IndexWriter.java:5375`).
+                    info.set_soft_del_count(crate::error::to_int_exact(soft_delete_count)?)?;
+                }
+                merge.check_aborted()?;
 
-        // When the readers were reordered, `SegmentMerger` saw a single merged
-        // view, so its doc map has to be composed with the per-reader maps.
-        let doc_maps = match reorder_doc_maps {
-            None => merger.merge_state.doc_maps.clone(),
-            Some(reorder_doc_maps) => {
-                debug_assert_eq!(
-                    merger.merge_state.doc_maps.len(),
-                    1,
-                    "Got {} docMaps, but expected 1",
-                    merger.merge_state.doc_maps.len()
-                );
-                let compaction_doc_map = Arc::clone(&merger.merge_state.doc_maps[0]);
-                reorder_doc_maps
-                    .into_iter()
-                    .map(|reorder_doc_map| {
-                        let compaction_doc_map = Arc::clone(&compaction_doc_map);
-                        Arc::new(move |doc_id: i32| compaction_doc_map(reorder_doc_map(doc_id)))
-                            as crate::index::merge::DocMap
-                    })
-                    .collect()
-            }
-        };
+                // When the readers were reordered, `SegmentMerger` saw a single merged
+                // view, so its doc map has to be composed with the per-reader maps.
+                let doc_maps = match reorder_doc_maps {
+                    None => merger.merge_state.doc_maps.clone(),
+                    Some(reorder_doc_maps) => {
+                        debug_assert_eq!(
+                            merger.merge_state.doc_maps.len(),
+                            1,
+                            "Got {} docMaps, but expected 1",
+                            merger.merge_state.doc_maps.len()
+                        );
+                        let compaction_doc_map = Arc::clone(&merger.merge_state.doc_maps[0]);
+                        reorder_doc_maps
+                            .into_iter()
+                            .map(|reorder_doc_map| {
+                                let compaction_doc_map = Arc::clone(&compaction_doc_map);
+                                Arc::new(move |doc_id: i32| {
+                                    compaction_doc_map(reorder_doc_map(doc_id))
+                                }) as crate::index::merge::DocMap
+                            })
+                            .collect()
+                    }
+                };
 
-        merge.set_merge_start_ns(crate::index::merge_scheduler::now_ns());
+                merge.set_merge_start_ns(crate::index::merge_scheduler::now_ns());
 
-        // This is where all the work happens.
-        let should_merge = merger.should_merge()?;
-        if should_merge {
-            merger.merge()?;
-        }
+                // This is where all the work happens.
+                let should_merge = merger.should_merge()?;
+                if should_merge {
+                    merger.merge()?;
+                }
+                Ok((doc_maps, should_merge))
+            },
+            |merger| merger.cleanup_merge(),
+        )?;
 
         // What the message below reports of `mergeState.mergeFieldInfos`
         // (`IndexWriter.java:5428-5437`), taken before the merger hands its
@@ -5400,25 +5409,37 @@ impl IndexWriter {
             Some(merge.clone()),
         )?;
 
-        if !merger.should_merge()? {
+        let merged = crate::util::IOUtils::try_finally(
+            &mut merger,
+            |merger| {
+                if !merger.should_merge()? {
+                    return Ok(false);
+                }
+
+                merge.check_aborted()?;
+                // `synchronized (this) { runningAddIndexesMerges.add(merger); }`.
+                self.state()?.running_add_indexes_merges += 1;
+                merge.set_merge_start_ns(crate::index::merge_scheduler::now_ns());
+                crate::util::IOUtils::try_finally(
+                    merger,
+                    // Merge 'em.
+                    |merger| merger.merge(),
+                    // `synchronized (this) { runningAddIndexesMerges.remove(merger);
+                    // notifyAll(); }`.
+                    |_| {
+                        let mut state = self.state()?;
+                        state.running_add_indexes_merges -= 1;
+                        self.state_changed.notify_all();
+                        Ok(())
+                    },
+                )?;
+                Ok(true)
+            },
+            |merger| merger.cleanup_merge(),
+        )?;
+        if !merged {
             return Ok(());
         }
-
-        merge.check_aborted()?;
-        // `synchronized (this) { runningAddIndexesMerges.add(merger); }`
-        // (`IndexWriter.java:3573-3575`).
-        self.state()?.running_add_indexes_merges += 1;
-        merge.set_merge_start_ns(crate::index::merge_scheduler::now_ns());
-        // Merge 'em.
-        let merged = merger.merge();
-        // `finally { synchronized (this) { runningAddIndexesMerges.remove(merger);
-        // notifyAll(); } }` (`IndexWriter.java:3579-3584`).
-        {
-            let mut state = self.state()?;
-            state.running_add_indexes_merges -= 1;
-            self.state_changed.notify_all();
-        }
-        merged?;
 
         let merged_info = merger.into_segment_info();
         merge.set_merge_info(SegmentCommitInfo::new(
@@ -6983,6 +7004,11 @@ impl IndexWriter {
 struct SharedDirectory(Arc<dyn Directory>);
 
 impl Directory for SharedDirectory {
+    /// The shared directory's answer: this adapter only shares it.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        self.0.as_any()
+    }
+
     fn list_all(&self) -> Result<Vec<String>> {
         self.0.list_all()
     }
@@ -7014,6 +7040,18 @@ impl Directory for SharedDirectory {
 
     fn sync_metadata(&self) -> Result<()> {
         self.0.sync_metadata()
+    }
+
+    /// The shared directory makes the copy in its own way: it stands for that
+    /// directory itself.
+    fn copy_from(
+        &self,
+        from: &dyn Directory,
+        src: &str,
+        dest: &str,
+        context: &dyn IOContext,
+    ) -> Result<()> {
+        self.0.copy_from(from, src, dest, context)
     }
 
     fn rename(&self, source: &str, dest: &str) -> Result<()> {
@@ -8356,8 +8394,12 @@ impl IndexWriter {
     ///
     /// Propagates whatever writing the updates or the checkpoint raises.
     pub fn write_some_doc_values_updates(&self) -> Result<()> {
-        let Ok(_write_doc_values) = self.write_doc_values_lock.try_lock() else {
-            return Ok(());
+        let _write_doc_values = match self.write_doc_values_lock.try_lock() {
+            Ok(guard) => guard,
+            // A Java lock is released, not poisoned, by a thread that throws
+            // while it holds it; the lock guards no data.
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
         };
         let ram_buffer_size_mb = self.config.ram_buffer_size_mb();
         // If the reader pool is > 50% of our IW buffer, then write the updates.
