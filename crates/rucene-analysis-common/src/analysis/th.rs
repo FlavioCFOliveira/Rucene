@@ -18,5 +18,12 @@
 //! The Java package `org.apache.lucene.analysis.th`: analyzer for Thai.
 
 pub mod thai_analyzer;
+pub mod thai_char_filter;
+pub mod thai_char_filter_factory;
+pub mod thai_normalization_filter;
+pub mod thai_normalization_filter_factory;
+pub mod thai_normalizer;
+pub mod thai_repeat_filter;
+pub mod thai_repeat_filter_factory;
 pub mod thai_tokenizer;
 pub mod thai_tokenizer_factory;

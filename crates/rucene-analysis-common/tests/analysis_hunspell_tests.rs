@@ -1345,7 +1345,7 @@ fn process_suggestible_words(
         })?;
 
     let mut cached = HashSet::new();
-    SuggestibleEntryCache::build_cache(&dictionary.words)?.process_suggestible_words(
+    SuggestibleEntryCache::build_cache(&dictionary.words, &noop())?.process_suggestible_words(
         min_length,
         max_length,
         &mut |e| {
@@ -2276,7 +2276,7 @@ fn check_spell_checker_expectations_with(
     let suggester = Suggester::new(Arc::clone(&dictionary));
     suggesters.push((
         "caching".to_string(),
-        suggester.with_suggestible_entry_cache()?,
+        suggester.with_suggestible_entry_cache(),
     ));
     suggesters.insert(0, ("default".to_string(), suggester));
     if dictionary.compound_rules.is_none()
@@ -3004,7 +3004,7 @@ fn ad_test_dictionaries_load_successfully() -> Result<()> {
         let r: Result<()> = (|| {
             let dic = Arc::new(all_dictionaries_load_dictionary(aff)?);
             Hunspell::new(Arc::clone(&dic)).spell("aaaa")?;
-            let suggester = Suggester::new(Arc::clone(&dic)).with_suggestible_entry_cache()?;
+            let suggester = Suggester::new(Arc::clone(&dic)).with_suggestible_entry_cache();
             match suggester.suggest_with_timeout("aaaaaaaaaa", SUGGEST_TIME_LIMIT, noop()) {
                 Ok(_) => {}
                 Err(e) if SuggestionTimeoutException::of(&e).is_some() => {}
@@ -3273,7 +3273,7 @@ fn check_suggestion_performance(code: &str, word_count: usize) -> Result<()> {
     let dictionary = perf_load_dictionary(code)?;
     let base = Suggester::new(Arc::clone(&dictionary));
     let optimized = base
-        .with_suggestible_entry_cache()?
+        .with_suggestible_entry_cache()
         .with_fragment_checker(fragment_checker(&dictionary, code)?);
     let speller = Hunspell::with_policy(
         Arc::clone(&dictionary),

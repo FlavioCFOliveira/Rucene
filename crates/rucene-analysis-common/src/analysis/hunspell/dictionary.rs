@@ -1219,9 +1219,12 @@ impl Dictionary {
         usize::from(self.affix_data(affix, AFFIX_CONDITION) >> 1)
     }
 
-    /// Equivalent to `unescapeEntry(String)`.
-    fn unescape_entry(entry: &[u16]) -> Vec<u16> {
-        let mut sb = Vec::with_capacity(entry.len() + 1);
+    /// Writes the unescaped `entry` into `sb`, replacing its content.
+    ///
+    /// Equivalent to `unescapeEntry(String, StringBuilder)`, which also copies
+    /// `sb` into the `String` it returns; here `sb` is the result.
+    fn unescape_entry(entry: &[u16], sb: &mut Vec<u16>) {
+        sb.clear();
         let end = morph_boundary(entry);
         let mut i = 0;
         while i < end {
@@ -1244,7 +1247,6 @@ impl Dictionary {
                 }
             }
         }
-        sb
     }
 
     /// Equivalent to `mergeDictionaries(List<InputStream>, CharsetDecoder,
@@ -1256,20 +1258,27 @@ impl Dictionary {
         acc: &mut dyn EntryAccumulator,
     ) -> Result<()> {
         let mut sb: Vec<u16> = Vec::new();
+        // the unescaped line, in a buffer of its own: Java's `sb` serves both
+        // uses, since its `unescapeEntry` returns a copy
+        let mut unescaped: Vec<u16> = Vec::new();
         for dictionary in dictionaries {
             let mut lines =
                 BufferedReader::new(InputStreamReader::with_decoder(dictionary, decoder.clone()));
             lines.read_line()?; // first line is number of entries (approximately, sometimes)
 
-            while let Some(line) = lines.read_line()? {
+            while let Some(raw_line) = lines.read_line()? {
                 // wild and unpredictable code comment rules
-                if line.is_empty() || line[0] == u16::from(b'#') || line[0] == u16::from(b'\t') {
+                if raw_line.is_empty()
+                    || raw_line[0] == u16::from(b'#')
+                    || raw_line[0] == u16::from(b'\t')
+                {
                     continue;
                 }
-                let line = Self::unescape_entry(&line);
+                Self::unescape_entry(&raw_line, &mut unescaped);
+                let line = unescaped.as_slice();
                 // if we haven't seen any custom morphological data, try to parse one
                 if !self.has_custom_morph_data {
-                    if let Some(morph_start) = index_of_unit(&line, MORPH_SEPARATOR, 0) {
+                    if let Some(morph_start) = index_of_unit(line, MORPH_SEPARATOR, 0) {
                         let data = &line[morph_start + 1..];
                         self.has_custom_morph_data = self
                             .split_morph_data(data)?
@@ -1278,7 +1287,7 @@ impl Dictionary {
                     }
                 }
 
-                self.write_normalized_word_entry(&mut sb, &line, acc)?;
+                self.write_normalized_word_entry(&mut sb, line, acc)?;
             }
         }
         Ok(())
@@ -1694,7 +1703,12 @@ impl Dictionary {
     }
 
     /// Equivalent to `needsInputCleaning(CharSequence)`.
-    pub(crate) fn needs_input_cleaning(&self, input: &[u16]) -> bool {
+    ///
+    /// Java's member is package-private, reached by the same package's tests;
+    /// Rust's integration tests are another crate, so the port makes it public
+    /// (hidden from the documentation).
+    #[doc(hidden)]
+    pub fn needs_input_cleaning(&self, input: &[u16]) -> bool {
         if self.may_need_input_cleaning() {
             for &ch in input {
                 if self
@@ -1705,7 +1719,7 @@ impl Dictionary {
                     || self
                         .iconv
                         .as_ref()
-                        .is_some_and(|iconv| iconv.might_replace_char(ch))
+                        .is_some_and(|iconv| iconv.might_end_key(ch))
                 {
                     return true;
                 }
@@ -1723,7 +1737,12 @@ impl Dictionary {
     /// # Errors
     ///
     /// What applying the `ICONV` table raises.
-    pub(crate) fn clean_input(&self, input: &[u16], reuse: &mut Vec<u16>) -> Result<()> {
+    ///
+    /// Java's member is package-private, reached by the same package's tests;
+    /// Rust's integration tests are another crate, so the port makes it public
+    /// (hidden from the documentation).
+    #[doc(hidden)]
+    pub fn clean_input(&self, input: &[u16], reuse: &mut Vec<u16>) -> Result<()> {
         reuse.clear();
 
         for &ch in input {

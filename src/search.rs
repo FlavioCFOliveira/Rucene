@@ -227,7 +227,7 @@ pub use similarities::{
     LMDirichletSimilarity, LMJelinekMercerSimilarity, LMSimilarity, LMStats, Lambda, LambdaDF,
     LambdaTTF, MultiSimilarity, NoNormalization, Normalization, NormalizationH1, NormalizationH2,
     NormalizationH3, NormalizationZ, PerFieldSimilarityWrapper, RawTFSimilarity, SimScorer,
-    Similarity, SimilarityBase, TFIDFSimilarity, TermStatistics,
+    Similarity, SimilarityBase, StableTflSimilarity, TFIDFSimilarity, TermStatistics,
 };
 pub use sloppy_phrase_matcher::SloppyPhraseMatcher;
 pub use sort::{

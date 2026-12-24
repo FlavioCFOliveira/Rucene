@@ -65,7 +65,7 @@ use rucene::store::{
     ByteBuffersDirectory, Directory, LockFactory, NoLockFactory, DEFAULT_IO_CONTEXT,
 };
 use rucene::util::attribute::AttributeImpl;
-use rucene::util::automaton::case_folding;
+use rucene::util::automaton::case_expansion;
 use rucene::util::java_collections::JavaHashMap;
 use rucene::util::BytesRef;
 use rucene_codecs::blocktreeords::BlockTreeOrdsPostingsFormat;
@@ -603,8 +603,8 @@ impl TestUtil {
         for c in str.chars() {
             let code_point = c as i32;
             let mapped = match Self::next_int(random, 0, 2) {
-                0 => case_folding::to_upper_case(code_point),
-                1 => case_folding::to_lower_case(code_point),
+                0 => case_expansion::to_upper_case(code_point),
+                1 => case_expansion::to_lower_case(code_point),
                 // leave intact
                 _ => code_point,
             };

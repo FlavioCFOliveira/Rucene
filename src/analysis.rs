@@ -9,6 +9,7 @@
 
 pub mod automaton_conversion;
 pub mod caching_token_filter;
+pub mod case_folding_filter;
 pub mod char_array_map;
 pub mod char_array_set;
 pub mod character_utils;
@@ -33,6 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub use caching_token_filter::CachingTokenFilter;
+pub use case_folding_filter::{new_case_folding_filter, CaseFoldingFilter, CaseFoldingFilterLogic};
 pub use char_array_map::CharArrayMap;
 pub use char_array_set::CharArraySet;
 pub use character_utils::{

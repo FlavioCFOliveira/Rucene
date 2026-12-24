@@ -36,8 +36,9 @@ use crate::util::{Accountable, RamUsageEstimator};
 pub struct AutomatonQuery {
     field: String,
     rewrite_method: Arc<dyn RewriteMethod>,
-    /// The automaton to match index terms against.
-    automaton: Automaton,
+    /// The automaton to match index terms against, shared with [`Self::compiled`]
+    /// when that one retains it.
+    automaton: Arc<Automaton>,
     /// **Divergence from Lucene 10.5.0.** Java stores the `CompiledAutomaton`
     /// in a plain field. This port's [`CompiledAutomaton`] may hold an
     /// [`NFARunAutomaton`](crate::util::automaton::NFARunAutomaton), whose
@@ -58,10 +59,16 @@ pub struct AutomatonQuery {
     ram_bytes_used: i64,
 }
 
-/// The shallow size of an [`AutomatonQuery`], standing in for Java's
-/// `RamUsageEstimator.shallowSizeOfInstance(AutomatonQuery.class)`.
-const BASE_RAM_BYTES: i64 =
-    6 * RamUsageEstimator::NUM_BYTES_OBJECT_REF + RamUsageEstimator::NUM_BYTES_OBJECT_HEADER + 8;
+/// Java's `RamUsageEstimator.shallowSizeOfInstance(AutomatonQuery.class)`: an
+/// object header, the references `field`, `rewriteMethod`, `automaton`,
+/// `compiled` and `term`, the `boolean` `automatonIsBinary` and the `long`
+/// `ramBytesUsed`.
+const BASE_RAM_BYTES: i64 = RamUsageEstimator::align_object_size(
+    RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
+        + 5 * RamUsageEstimator::NUM_BYTES_OBJECT_REF
+        + 1
+        + 8,
+);
 
 impl AutomatonQuery {
     /// Creates a query from an [`Automaton`], with
@@ -74,7 +81,7 @@ impl AutomatonQuery {
     /// # Errors
     ///
     /// Propagates the error raised while compiling the automaton.
-    pub fn new(term: Term, automaton: Automaton) -> Result<Self> {
+    pub fn new(term: Term, automaton: impl Into<Arc<Automaton>>) -> Result<Self> {
         Self::with_binary(term, automaton, false)
     }
 
@@ -88,7 +95,11 @@ impl AutomatonQuery {
     /// # Errors
     ///
     /// Propagates the error raised while compiling the automaton.
-    pub fn with_binary(term: Term, automaton: Automaton, is_binary: bool) -> Result<Self> {
+    pub fn with_binary(
+        term: Term,
+        automaton: impl Into<Arc<Automaton>>,
+        is_binary: bool,
+    ) -> Result<Self> {
         Self::with_rewrite_method(term, automaton, is_binary, constant_score_blended_rewrite())
     }
 
@@ -102,7 +113,7 @@ impl AutomatonQuery {
     /// Propagates the error raised while compiling the automaton.
     pub fn with_rewrite_method(
         term: Term,
-        automaton: Automaton,
+        automaton: impl Into<Arc<Automaton>>,
         is_binary: bool,
         rewrite_method: Arc<dyn RewriteMethod>,
     ) -> Result<Self> {
@@ -113,30 +124,22 @@ impl AutomatonQuery {
             .field_opt()
             .ok_or_else(|| LuceneError::null_pointer_with_message("field must not be null"))?
             .to_string();
-        let compiled = Arc::new(Mutex::new(CompiledAutomaton::new(
-            automaton.clone(),
-            false,
-            true,
-            is_binary,
-        )?));
-        // Java sums `term.ramBytesUsed()`, `automaton.ramBytesUsed()` and
-        // `compiled.ramBytesUsed()`. Neither `Term`, `Automaton` nor
-        // `CompiledAutomaton` reports its heap usage in this port, so the two
-        // automata are estimated from their state and transition counts and the
-        // term from its bytes. The figure is only ever an estimate, used for
-        // cache accounting.
-        let automaton_bytes = RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
-            + 4 * i64::from(automaton.get_num_states())
-            + 12 * i64::from(automaton.get_num_transitions_total());
-        let term_bytes = RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
-            + field.len() as i64
-            + term.bytes().length as i64;
-        let ram_bytes_used = BASE_RAM_BYTES + term_bytes + 2 * automaton_bytes;
+        let automaton = automaton.into();
+        let compiled = CompiledAutomaton::new(Arc::clone(&automaton), false, true, is_binary)?;
+        // `compiled` may already reference the same `Automaton` instance; only
+        // count its bytes once.
+        let automaton_bytes = if compiled.shares_automaton(&automaton) {
+            0
+        } else {
+            automaton.ram_bytes_used()
+        };
+        let ram_bytes_used =
+            BASE_RAM_BYTES + term.ram_bytes_used() + automaton_bytes + compiled.ram_bytes_used();
         Ok(Self {
             field,
             rewrite_method,
             automaton,
-            compiled,
+            compiled: Arc::new(Mutex::new(compiled)),
             term,
             automaton_is_binary: is_binary,
             ram_bytes_used,
@@ -146,7 +149,7 @@ impl AutomatonQuery {
     /// Returns the automaton used to create this query.
     ///
     /// Equivalent to `AutomatonQuery.getAutomaton()`.
-    pub fn get_automaton(&self) -> &Automaton {
+    pub fn get_automaton(&self) -> &Arc<Automaton> {
         &self.automaton
     }
 

@@ -10,6 +10,7 @@
 
 use crate::analysis::CharReader;
 use crate::error::{LuceneError, Result};
+use crate::util::UnicodeUtil;
 
 /// A reusable character buffer used with [`fill`].
 ///
@@ -86,7 +87,7 @@ pub fn new_character_buffer(buffer_size: usize) -> Result<CharacterBuffer> {
 /// i)`, Unicode's *simple* lowercase mapping, one code point for one, so
 /// U+0130 becomes `i` and U+1E9E becomes U+00DF; a lone surrogate is a code
 /// point of its own (it maps to itself). The mapping is
-/// [`case_folding::to_lower_case`](crate::util::automaton::case_folding::to_lower_case),
+/// [`case_expansion::to_lower_case`](crate::util::automaton::case_expansion::to_lower_case),
 /// generated from the JDK.
 // PERF (rmp #691, F22-5-1): forced inline into `LowerCaseFilter`'s per-token
 // step, as the JIT inlines `CharacterUtils.toLowerCase`.
@@ -105,8 +106,35 @@ pub fn to_lower_case(buffer: &mut [u16], offset: usize, limit: usize) {
             continue;
         }
         let lower =
-            crate::util::automaton::case_folding::to_lower_case(code_point_at(buffer, i, limit));
+            crate::util::automaton::case_expansion::to_lower_case(code_point_at(buffer, i, limit));
         i += put_code_point(lower, buffer, i);
+    }
+}
+
+/// Applies Unicode simple case folding to each code point in the UTF-16 units
+/// `buffer[offset..limit]`, in place.
+///
+/// Equivalent to `CharacterUtils.simpleCaseFold(char[], int, int)` (Lucene
+/// 10.6.0): ASCII units are folded directly; from the first other unit on,
+/// every code point goes through [`UnicodeUtil::fold_case`]. A lone surrogate
+/// is a code point of its own, which folds to itself.
+#[inline]
+pub fn simple_case_fold(buffer: &mut [u16], offset: usize, limit: usize) {
+    debug_assert!(buffer.len() >= limit);
+    debug_assert!(offset <= buffer.len());
+    let mut i = offset;
+    while i < limit {
+        let unit = buffer[i];
+        if unit > 127 {
+            // non-ASCII: switch to full Unicode path from here onward
+            while i < limit {
+                let folded = UnicodeUtil::fold_case(code_point_at(buffer, i, limit));
+                i += put_code_point(folded, buffer, i);
+            }
+            return;
+        }
+        buffer[i] = u16::from((unit as u8).to_ascii_lowercase());
+        i += 1;
     }
 }
 
@@ -122,7 +150,7 @@ pub fn to_upper_case(buffer: &mut [u16], offset: usize, limit: usize) {
     let mut i = offset;
     while i < limit {
         let upper =
-            crate::util::automaton::case_folding::to_upper_case(code_point_at(buffer, i, limit));
+            crate::util::automaton::case_expansion::to_upper_case(code_point_at(buffer, i, limit));
         i += put_code_point(upper, buffer, i);
     }
 }

@@ -50,6 +50,7 @@ pub mod refs;
 pub mod resource_loader;
 pub mod ring_buffer;
 pub mod selector;
+mod simple_case_folding;
 pub mod sloppy_math;
 pub mod small_float;
 pub mod sorter;
@@ -141,7 +142,7 @@ pub use attribute::{
 };
 pub use automaton::{
     automata, operations, Automata, Automaton, AutomatonBuilder, AutomatonProvider, AutomatonType,
-    ByteRunAutomaton, ByteRunnable, CaseFolding, CharacterRunAutomaton, CompiledAutomaton,
+    ByteRunAutomaton, ByteRunnable, CaseExpansion, CharacterRunAutomaton, CompiledAutomaton,
     DeterminizeResult, FiniteStringsIterator, FrozenIntSet, IntSet, Lev1ParametricDescription,
     Lev1TParametricDescription, Lev2ParametricDescription, Lev2TParametricDescription,
     LevenshteinAutomata, LimitedFiniteStringsIterator, NFARunAutomaton, Operations,

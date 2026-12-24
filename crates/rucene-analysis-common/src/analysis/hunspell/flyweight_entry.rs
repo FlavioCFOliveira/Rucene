@@ -22,11 +22,6 @@ use super::dictionary::Dictionary;
 
 /// Java's `CharSequence`, as the package reads one: a length and the unit at
 /// an index.
-///
-/// Java's member is package-private, reached by the same package's tests;
-/// Rust's integration tests are another crate, so the port makes it public
-/// (hidden from the documentation).
-#[doc(hidden)]
 pub trait CharSequence {
     /// Equivalent to `length()`.
     fn length(&self) -> usize;
@@ -58,11 +53,6 @@ impl CharSequence for Vec<u16> {
 /// What [`FlyweightEntry::lower_case_root`] returns: the root's units, or a
 /// view folding each unit of the root with `Dictionary.caseFold` as it is
 /// read (the anonymous `CharSequence` of `WordStorage.MyFlyweightEntry`).
-///
-/// Java's member is package-private, reached by the same package's tests;
-/// Rust's integration tests are another crate, so the port makes it public
-/// (hidden from the documentation).
-#[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 pub enum LowerCaseRoot<'a> {
     /// A root already lower-cased.
@@ -95,26 +85,29 @@ impl CharSequence for LowerCaseRoot<'_> {
     }
 }
 
-/// A mutable entry object used when enumerating the dictionary internally.
+/// A mutable entry object used when enumerating dictionary entries.
 ///
 /// Equivalent to `org.apache.lucene.analysis.hunspell.FlyweightEntry`. The
 /// root and the forms are returned as the active parts of Java's `CharsRef`
 /// and `IntsRef`, which the enumeration reuses.
-///
-/// Java's member is package-private, reached by the same package's tests;
-/// Rust's integration tests are another crate, so the port makes it public
-/// (hidden from the documentation).
-#[doc(hidden)]
 pub trait FlyweightEntry {
+    /// Whether this entry's root is title-cased.
+    ///
     /// Equivalent to `hasTitleCase()`.
     fn has_title_case(&self) -> bool;
 
+    /// The dictionary root.
+    ///
     /// Equivalent to `root()`.
     fn root(&self) -> &[u16];
 
+    /// The lower-case dictionary root.
+    ///
     /// Equivalent to `lowerCaseRoot()`.
     fn lower_case_root(&self) -> LowerCaseRoot<'_>;
 
+    /// Encoded form data for this entry.
+    ///
     /// Equivalent to `forms()`.
     fn forms(&mut self) -> &[i32];
 }

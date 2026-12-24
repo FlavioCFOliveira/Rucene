@@ -16,6 +16,15 @@
 //! write a segment; the query-time half is what the ranking models in this
 //! module exist for.
 //!
+//! # The ranking models
+//!
+//! [`BM25Similarity`], the default; [`ClassicSimilarity`] over
+//! [`TFIDFSimilarity`]; [`BooleanSimilarity`]; [`RawTFSimilarity`];
+//! [`StableTflSimilarity`], experimental, which reads no collection statistics;
+//! the [`SimilarityBase`] descendants [`DFRSimilarity`], [`IBSimilarity`],
+//! [`DFISimilarity`], [`Axiomatic`] and [`LMSimilarity`]; and
+//! [`MultiSimilarity`] and [`PerFieldSimilarityWrapper`], which combine others.
+//!
 //! # Abstract classes, `final` methods, and how they map to traits
 //!
 //! The package is a set of small abstract-class hierarchies. Each becomes a
@@ -88,6 +97,7 @@ pub mod normalization;
 pub mod per_field_similarity_wrapper;
 pub mod raw_tf_similarity;
 pub mod similarity_base;
+pub mod stable_tfl_similarity;
 pub mod statistics;
 pub mod tfidf_similarity;
 
@@ -126,6 +136,7 @@ pub use similarity_base::{
     basic_sim_scorer, fill_basic_stats, log2, similarity_base_scorer, BasicSimScorer,
     SimilarityBase,
 };
+pub use stable_tfl_similarity::StableTflSimilarity;
 pub use statistics::{CollectionStatistics, TermStatistics};
 pub use tfidf_similarity::{
     new_tfidf_scorer, tfidf_scorer, ClassicSimilarity, TFIDFScorer, TFIDFSimilarity,
@@ -277,8 +288,8 @@ pub trait Similarity: Send + Sync + Debug {
     /// always correct but repeats, per scored document, the work Java does
     /// once per weight. Every similarity of this crate overrides it to build
     /// its scorer once, as `scorer` does: [`BM25Similarity`],
-    /// [`BooleanSimilarity`] and [`RawTFSimilarity`] return the scorer
-    /// `scorer` builds, which borrows nothing; the [`TFIDFSimilarity`] and
+    /// [`BooleanSimilarity`], [`RawTFSimilarity`] and [`StableTflSimilarity`]
+    /// return the scorer `scorer` builds, which borrows nothing; the [`TFIDFSimilarity`] and
     /// [`SimilarityBase`] descendants build theirs around the shared
     /// similarity (`SimilarityRef`); [`MultiSimilarity`] sums its
     /// sub-similarities' owned scorers. The default remains for similarities

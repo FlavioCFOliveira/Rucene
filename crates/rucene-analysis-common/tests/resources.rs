@@ -38,9 +38,9 @@ use rucene_analysis_common::resources::{
     class_loader_resources, get_resource, get_resource_as_stream,
 };
 
-/// Every resource file of `lucene-analysis-common` 10.5.0 outside
+/// Every resource file of `lucene-analysis-common` 10.6.1 outside
 /// `META-INF/services`, with its SHA-1 (`sha1sum` of
-/// `lucene/analysis/common/src/resources/` at `releases/lucene/10.5.0`).
+/// `lucene/analysis/common/src/resources/` at `releases/lucene/10.6.1`).
 const LUCENE_SHA1: [(&str, &str); 43] = [
     (
         "org/apache/lucene/analysis/ar/stopwords.txt",
@@ -208,7 +208,7 @@ const LUCENE_SHA1: [(&str, &str); 43] = [
     ),
     (
         "org/apache/lucene/analysis/th/stopwords.txt",
-        "04bc1cda20438031564712ba41f1764b75685ecb",
+        "0002dda0f542203bca9c7c435978d2a54ea54ca0",
     ),
     (
         "org/apache/lucene/analysis/tr/stopwords.txt",

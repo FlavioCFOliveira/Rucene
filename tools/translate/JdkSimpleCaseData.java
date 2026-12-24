@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Regenerates the simple case-mapping tables of src/util/automaton/case_folding.rs
+// Regenerates the simple case-mapping tables of src/util/automaton/case_expansion.rs
 // (SIMPLE_UPPERCASE and SIMPLE_LOWERCASE) from the running JDK, which must be
 // JDK 25: every code point c of 0..0x10FFFF for which Character.toUpperCase(int)
 // (resp. toLowerCase(int)) returns a different code point, paired with that code
@@ -24,7 +24,7 @@
 // layout of the tables this replaces. Deterministic: rerunning it on its own
 // output changes nothing. Usage (see tools/translate/README.md):
 //
-//   java tools/translate/JdkSimpleCaseData.java src/util/automaton/case_folding.rs
+//   java tools/translate/JdkSimpleCaseData.java src/util/automaton/case_expansion.rs
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;

@@ -164,12 +164,12 @@ enum Element {
 
 /// `Character.toUpperCase(int)`, the simple mapping.
 fn upper(c: i32) -> i32 {
-    rucene::util::automaton::case_folding::to_upper_case(c)
+    rucene::util::automaton::case_expansion::to_upper_case(c)
 }
 
 /// `Character.toLowerCase(int)`, the simple mapping.
 fn lower(c: i32) -> i32 {
-    rucene::util::automaton::case_folding::to_lower_case(c)
+    rucene::util::automaton::case_expansion::to_lower_case(c)
 }
 
 /// Whether a Java string holding `units` has the `LATIN1` coder (compact

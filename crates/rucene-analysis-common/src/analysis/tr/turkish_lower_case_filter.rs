@@ -21,7 +21,7 @@
 use rucene::analysis::{CharTermAttribute, TokenFilter, TokenFilterLogic, TokenStream};
 use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
-use rucene::util::automaton::case_folding;
+use rucene::util::automaton::case_expansion;
 
 use crate::jdk::character::{char_count, code_point_at, get_type, NON_SPACING_MARK};
 
@@ -136,7 +136,7 @@ impl TokenFilterLogic for TurkishLowerCaseFilterLogic {
                     }
                 }
 
-                i += to_chars(case_folding::to_lower_case(ch), &mut buffer, i);
+                i += to_chars(case_expansion::to_lower_case(ch), &mut buffer, i);
             }
 
             let chars: &[u16] = &buffer[..length];

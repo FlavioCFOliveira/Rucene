@@ -20,12 +20,13 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use rucene::error::{LuceneError, LuceneErrorKind, Result};
 
 use super::dictionary::{Dictionary, FLAG_UNSET};
+use super::dictionary_suggester::DictionarySuggester;
 use super::fragment_checker::{everything_possible, FragmentChecker};
 use super::generating_suggester::GeneratingSuggester;
 use super::hunspell::{CheckCanceled, Hunspell};
@@ -96,19 +97,46 @@ impl SuggestionSet {
 ///    can be used.
 ///
 /// Equivalent to `org.apache.lucene.analysis.hunspell.Suggester`.
-#[derive(Clone)]
 pub struct Suggester {
     dictionary: Arc<Dictionary>,
-    suggestible_cache: Option<Arc<SuggestibleEntryCache>>,
+    /// The volatile `suggestibleCache`: empty until the first suggestion that
+    /// needs it has built it.
+    suggestible_cache: OnceLock<Arc<SuggestibleEntryCache>>,
+    /// The monitor of `synchronized (this)`, held while the cache is built.
+    build_lock: Mutex<()>,
+    use_suggestible_entry_cache: bool,
     fragment_checker: Arc<dyn FragmentChecker>,
     proceed_past_rep: bool,
+    /// The custom suggester; `None` for the default, which calls
+    /// [`GeneratingSuggester`] on the words' UTF-16 units directly.
+    suggester: Option<Arc<dyn DictionarySuggester>>,
+}
+
+impl Clone for Suggester {
+    /// A copy with every setting, and the cache if it is already built.
+    fn clone(&self) -> Self {
+        Self {
+            dictionary: Arc::clone(&self.dictionary),
+            suggestible_cache: self.suggestible_cache.clone(),
+            build_lock: Mutex::new(()),
+            use_suggestible_entry_cache: self.use_suggestible_entry_cache,
+            fragment_checker: Arc::clone(&self.fragment_checker),
+            proceed_past_rep: self.proceed_past_rep,
+            suggester: self.suggester.clone(),
+        }
+    }
 }
 
 impl std::fmt::Debug for Suggester {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Suggester")
-            .field("suggestible_cache", &self.suggestible_cache.is_some())
+            .field("suggestible_cache", &self.suggestible_cache.get().is_some())
+            .field(
+                "use_suggestible_entry_cache",
+                &self.use_suggestible_entry_cache,
+            )
             .field("proceed_past_rep", &self.proceed_past_rep)
+            .field("custom_suggester", &self.suggester.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -116,22 +144,14 @@ impl std::fmt::Debug for Suggester {
 impl Suggester {
     /// Equivalent to `Suggester(Dictionary)`.
     pub fn new(dictionary: Arc<Dictionary>) -> Self {
-        Self::with_all(dictionary, None, everything_possible(), false)
-    }
-
-    /// Equivalent to the private `Suggester(Dictionary,
-    /// SuggestibleEntryCache, FragmentChecker, boolean)`.
-    fn with_all(
-        dictionary: Arc<Dictionary>,
-        suggestible_cache: Option<Arc<SuggestibleEntryCache>>,
-        checker: Arc<dyn FragmentChecker>,
-        proceed_past_rep: bool,
-    ) -> Self {
         Self {
             dictionary,
-            suggestible_cache,
-            fragment_checker: checker,
-            proceed_past_rep,
+            suggestible_cache: OnceLock::new(),
+            build_lock: Mutex::new(()),
+            use_suggestible_entry_cache: false,
+            fragment_checker: everything_possible(),
+            proceed_past_rep: false,
+            suggester: None,
         }
     }
 
@@ -141,19 +161,19 @@ impl Suggester {
     /// fast-to-iterate plain words instead of highly compressed prefix
     /// trees.
     ///
+    /// The first suggestion that needs the cache builds it, under a lock, and
+    /// runs its `check_canceled` before each entry. A build that fails leaves
+    /// no cache, and the next suggestion that needs it tries again. A
+    /// dictionary entry longer than 32767 units is reported there too, by an
+    /// `UnsupportedOperationException` from the `suggest_*` method.
+    ///
     /// Equivalent to `withSuggestibleEntryCache()`.
-    ///
-    /// # Errors
-    ///
-    /// `UnsupportedOperationException` for an entry longer than 32767 units.
-    pub fn with_suggestible_entry_cache(&self) -> Result<Suggester> {
-        let cache = SuggestibleEntryCache::build_cache(&self.dictionary.words)?;
-        Ok(Self::with_all(
-            Arc::clone(&self.dictionary),
-            Some(Arc::new(cache)),
-            Arc::clone(&self.fragment_checker),
-            self.proceed_past_rep,
-        ))
+    pub fn with_suggestible_entry_cache(&self) -> Suggester {
+        Self {
+            suggestible_cache: OnceLock::new(),
+            use_suggestible_entry_cache: true,
+            ..self.clone()
+        }
     }
 
     /// Returns a copy of this suggester instance with [`FragmentChecker`]
@@ -162,12 +182,10 @@ impl Suggester {
     ///
     /// Equivalent to `withFragmentChecker(FragmentChecker)`.
     pub fn with_fragment_checker(&self, checker: Arc<dyn FragmentChecker>) -> Suggester {
-        Self::with_all(
-            Arc::clone(&self.dictionary),
-            self.suggestible_cache.clone(),
-            checker,
-            self.proceed_past_rep,
-        )
+        Self {
+            fragment_checker: checker,
+            ..self.clone()
+        }
     }
 
     /// Returns a copy of this suggester instance that doesn't stop after
@@ -178,12 +196,26 @@ impl Suggester {
     ///
     /// Equivalent to `proceedPastRep()`.
     pub fn proceed_past_rep(&self) -> Suggester {
-        Self::with_all(
-            Arc::clone(&self.dictionary),
-            self.suggestible_cache.clone(),
-            Arc::clone(&self.fragment_checker),
-            true,
-        )
+        Self {
+            proceed_past_rep: true,
+            ..self.clone()
+        }
+    }
+
+    /// Returns a copy of this suggester instance that uses a custom
+    /// [`DictionarySuggester`] instead of the default one, which scans the
+    /// whole dictionary for entries and affixed forms similar to the word.
+    ///
+    /// Equivalent to `withDictionarySuggester(DictionarySuggester)` (Lucene
+    /// 10.6.0).
+    pub fn with_dictionary_suggester(
+        &self,
+        dictionary_suggester: Arc<dyn DictionarySuggester>,
+    ) -> Suggester {
+        Self {
+            suggester: Some(dictionary_suggester),
+            ..self.clone()
+        }
     }
 
     /// Compute suggestions for the given misspelled word; `check_canceled`
@@ -297,10 +329,27 @@ impl Suggester {
         .suggest()?;
 
         if !has_good_suggestions && self.dictionary.max_n_gram_suggestions > 0 {
+            let cache = self.get_suggestible_entry_cache(&check_canceled)?;
             let previous = lock(&suggestions).to_vec();
-            let generated =
-                GeneratingSuggester::new(&suggestion_speller, self.suggestible_cache.as_deref())
-                    .suggest(&self.dictionary.to_lower_case(&word), word_case, &previous)?;
+            let lower_case = self.dictionary.to_lower_case(&word);
+            let generated = match &self.suggester {
+                None => GeneratingSuggester::new(&suggestion_speller, cache).suggest(
+                    &lower_case,
+                    word_case,
+                    &previous,
+                )?,
+                Some(suggester) => suggester
+                    .suggest(
+                        &suggestion_speller,
+                        cache,
+                        &to_rust_string(&lower_case),
+                        word_case,
+                        &previous,
+                    )?
+                    .iter()
+                    .map(|raw| units(raw))
+                    .collect(),
+            };
             for raw in generated {
                 let suggestion = Suggestion::new(raw, &word, word_case, &suggestion_speller)?;
                 lock(&suggestions).add(suggestion);
@@ -323,6 +372,28 @@ impl Suggester {
         }
         let suggestions = lock(&suggestions).to_vec();
         Ok(postprocess(&suggestions))
+    }
+
+    /// The cache, built by the first caller that needs it, or `None` when it
+    /// was not requested.
+    ///
+    /// Equivalent to the private `getSuggestibleEntryCache(Runnable)`.
+    fn get_suggestible_entry_cache(
+        &self,
+        check_canceled: &CheckCanceled,
+    ) -> Result<Option<&SuggestibleEntryCache>> {
+        if self.use_suggestible_entry_cache && self.suggestible_cache.get().is_none() {
+            let _monitor = self
+                .build_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self.suggestible_cache.get().is_none() {
+                let cache =
+                    SuggestibleEntryCache::build_cache(&self.dictionary.words, check_canceled)?;
+                self.suggestible_cache.get_or_init(|| Arc::new(cache));
+            }
+        }
+        Ok(self.suggestible_cache.get().map(Arc::as_ref))
     }
 
     /// Equivalent to `modifyChunksBetweenDashes(String, Hunspell, Runnable)`.
@@ -360,9 +431,7 @@ impl Suggester {
 
 /// Locks the shared suggestion set.
 fn lock(suggestions: &Mutex<SuggestionSet>) -> std::sync::MutexGuard<'_, SuggestionSet> {
-    suggestions
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    suggestions.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Equivalent to `handleCustomTimeoutException(Runnable,

@@ -271,6 +271,7 @@ pub static TEST_RESOURCES: &[(&str, &[u8])] = &[
     test_resource!(
         "org/apache/lucene/analysis/synonym/word2vec/word2vec-corrupted-vector-dimension-model.zip"
     ),
+    test_resource!("org/apache/lucene/analysis/th/customThaiDictionary.txt"),
     test_resource!("org/apache/lucene/analysis/util/frenchArticles.txt"),
     test_resource!("org/apache/lucene/analysis/snowball/languages.txt"),
     test_resource!("org/apache/lucene/analysis/charfilter/htmlStripReaderTest.html"),

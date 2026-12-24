@@ -8,7 +8,7 @@ use randomizedtesting::jdk::reflect::{Class, Method};
 use randomizedtesting::junit::Assert;
 use rucene::analysis::factories::AbstractAnalysisFactory;
 use rucene::error::Result;
-use rucene::util::automaton::case_folding;
+use rucene::util::automaton::case_expansion;
 use rucene::util::automaton::{
     Automata, ByteRunAutomaton, ByteRunnable, CharacterRunAutomaton, Operations, RegExp,
     DEFAULT_DETERMINIZE_WORK_LIMIT,
@@ -332,7 +332,7 @@ fn check_random_expression(this: &Fields, doc_value: &str) -> String {
         7 => {
             // OR with uppercase chars eg [aA] (many of these sorts of expression in the wild..
             for ch in replacement_part.chars() {
-                let upper = char::from_u32(case_folding::to_upper_case(ch as i32) as u32)
+                let upper = char::from_u32(case_expansion::to_upper_case(ch as i32) as u32)
                     .expect("a BMP character");
                 result.push_str(&format!("[{ch}{upper}]"));
             }
@@ -367,9 +367,9 @@ fn check_random_expression(this: &Fields, doc_value: &str) -> String {
             for ch in replacement_part.chars() {
                 let p = ch as i32;
                 let switched_p = if is_lower_case(p) {
-                    case_folding::to_upper_case(p)
+                    case_expansion::to_upper_case(p)
                 } else {
-                    case_folding::to_lower_case(p)
+                    case_expansion::to_lower_case(p)
                 };
                 switched_case.push(char::from_u32(switched_p as u32).expect("a code point"));
                 if p != switched_p {

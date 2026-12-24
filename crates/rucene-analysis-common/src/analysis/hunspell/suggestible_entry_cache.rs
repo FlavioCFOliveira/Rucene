@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use rucene::error::{LuceneError, Result};
 
 use super::flyweight_entry::{CharSequence, FlyweightEntry, LowerCaseRoot};
+use super::hunspell::CheckCanceled;
 use super::word_case::WordCase;
 use super::word_storage::WordStorage;
 
@@ -35,11 +36,6 @@ const TITLE_CASE: i16 = WordCase::Title.ordinal();
 /// stored in plain contiguous arrays with no compression.
 ///
 /// Equivalent to `org.apache.lucene.analysis.hunspell.SuggestibleEntryCache`.
-///
-/// Java's member is package-private, reached by the same package's tests;
-/// Rust's integration tests are another crate, so the port makes it public
-/// (hidden from the documentation).
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct SuggestibleEntryCache {
     sections: Vec<Option<Section>>,
@@ -62,20 +58,23 @@ impl SuggestibleEntryCache {
         Self { sections }
     }
 
-    /// Equivalent to `buildCache(WordStorage)`.
+    /// Equivalent to `buildCache(WordStorage, Runnable)`: `check_canceled` runs
+    /// before each entry.
     ///
     /// # Errors
     ///
+    /// What `check_canceled` raises, and
     /// `UnsupportedOperationException` for an entry longer than 32767 units.
     ///
     /// Java's member is package-private, reached by the same package's tests;
     /// Rust's integration tests are another crate, so the port makes it public
     /// (hidden from the documentation).
     #[doc(hidden)]
-    pub fn build_cache(storage: &WordStorage) -> Result<Self> {
+    pub fn build_cache(storage: &WordStorage, check_canceled: &CheckCanceled) -> Result<Self> {
         let mut builders: HashMap<usize, SectionBuilder> = HashMap::new();
         let mut max_length = 0;
         storage.process_suggestible_words(1, i32::MAX, &mut |entry: &mut dyn FlyweightEntry| {
+            check_canceled()?;
             let root_length = entry.root().len();
             if root_length > i16::MAX as usize {
                 return Err(too_long_entry());
@@ -90,16 +89,15 @@ impl SuggestibleEntryCache {
         Ok(Self::new(builders, max_length))
     }
 
+    /// Calls the processor for every cached dictionary entry with length
+    /// between `min_length` and `max_length`, both ends inclusive. The callback
+    /// entry is reused and may not be saved for later.
+    ///
     /// Equivalent to `processSuggestibleWords(int, int, Consumer)`.
     ///
     /// # Errors
     ///
     /// What the processor raises, which stops the enumeration.
-    ///
-    /// Java's member is package-private, reached by the same package's tests;
-    /// Rust's integration tests are another crate, so the port makes it public
-    /// (hidden from the documentation).
-    #[doc(hidden)]
     pub fn process_suggestible_words(
         &self,
         min_length: i32,

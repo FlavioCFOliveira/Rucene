@@ -8,6 +8,13 @@ the committed file, and rerunning it must leave that file unchanged.
   `ASCIIFoldingFilter.foldToASCII` into the `match` between the `GENERATED`
   markers of `crates/rucene-analysis-common/src/analysis/miscellaneous/ascii_folding_filter.rs`,
   then runs `rustfmt`. Rerun: `python3 tools/translate/ascii_folding_filter.py [/tmp/lucene1050]`.
+* `simple_case_folding.py` — translates the `switch` of `SimpleCaseFolding.fold` (Lucene 10.6.1,
+  `lucene/core/src/java/org/apache/lucene/util/SimpleCaseFolding.java`) into the wholly generated
+  `src/util/simple_case_folding.rs`, whose default case is the simple lowercase mapping of the JDK 25
+  tables (`JdkSimpleCaseData.java` below), then formats it with `rustfmt`. It fails, naming the line,
+  on any other construct, and checks the number of cases against the class javadoc. Rerun:
+  `python3 tools/translate/simple_case_folding.py [/tmp/lucene1061]` (`--check` compares instead of
+  writing).
 * `kstem_data.py` — translates `KStemData1.java`…`KStemData8.java` into
   `crates/rucene-analysis-common/src/analysis/en/kstem_data{1..8}.rs` (Java layout, the modules
   are `#[rustfmt::skip]`) and the string tables of `KStemmer.java` into the region between the
@@ -75,12 +82,12 @@ the committed file, and rerunning it must leave that file unchanged.
     crates/rucene-analysis-common/src/jdk/charset_multibyte.bin
   ```
 * `JdkSimpleCaseData.java` — rewrites, in place, the simple case-mapping tables `SIMPLE_UPPERCASE`
-  and `SIMPLE_LOWERCASE` of `src/util/automaton/case_folding.rs`: every code point whose
+  and `SIMPLE_LOWERCASE` of `src/util/automaton/case_expansion.rs`: every code point whose
   `Character.toUpperCase(int)` / `toLowerCase(int)` differs from it, on JDK 25 (Unicode 16.0; it
   refuses another JDK). Deterministic; a rerun on its output changes nothing. Rerun with JDK 25:
 
   ```sh
-  java tools/translate/JdkSimpleCaseData.java src/util/automaton/case_folding.rs
+  java tools/translate/JdkSimpleCaseData.java src/util/automaton/case_expansion.rs
   ```
 * `JdkDateParseData.java` — writes `crates/rucene-analysis-common/src/jdk/date_parse_data.bin`
   (zlib), the JDK locale data `SimpleDateFormat` parsing reads: the CLDR resolution metadata

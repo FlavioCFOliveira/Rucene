@@ -1,7 +1,7 @@
 //! Port of `org.apache.lucene.util.automaton.NFARunAutomaton`.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::internal::hppc::BitMixer;
 use crate::util::{Accountable, RamUsageEstimator};
@@ -144,7 +144,8 @@ struct Inner {
 ///   array length stands in for.
 #[derive(Debug)]
 pub struct NFARunAutomaton {
-    automaton: Automaton,
+    /// Shared with whoever built this one, as the Java reference is.
+    automaton: Arc<Automaton>,
     points: Vec<i32>,
     alphabet_size: i32,
     /// Map from char number to class.
@@ -156,7 +157,7 @@ impl Clone for NFARunAutomaton {
     fn clone(&self) -> Self {
         let inner = self.inner();
         Self {
-            automaton: self.automaton.clone(),
+            automaton: Arc::clone(&self.automaton),
             points: self.points.clone(),
             alphabet_size: self.alphabet_size,
             classmap: self.classmap.clone(),
@@ -195,12 +196,13 @@ impl NFARunAutomaton {
     ///
     /// The incoming automaton should be an NFA; for a DFA please use
     /// [`RunAutomaton`](super::run_automaton::RunAutomaton) for better efficiency.
-    pub fn from_automaton(automaton: Automaton) -> Self {
+    pub fn from_automaton(automaton: impl Into<Arc<Automaton>>) -> Self {
         Self::new(automaton, MAX_CODE_POINT + 1)
     }
 
     /// Constructor with an explicit alphabet size.
-    pub fn new(automaton: Automaton, alphabet_size: i32) -> Self {
+    pub fn new(automaton: impl Into<Arc<Automaton>>, alphabet_size: i32) -> Self {
+        let automaton = automaton.into();
         let points = automaton.get_start_points();
 
         // Set alphabet table for optimal run performance.
@@ -236,7 +238,7 @@ impl NFARunAutomaton {
     }
 
     /// Returns the source automaton this NFA runs.
-    pub fn automaton(&self) -> &Automaton {
+    pub fn automaton(&self) -> &Arc<Automaton> {
         &self.automaton
     }
 

@@ -144,6 +144,10 @@ impl CompoundWordTokenFilterBaseSubclass for HyphenationCompoundWordTokenFilterS
 /// "Donaudampfschiff" even when you only enter "schiff". It uses a
 /// hyphenation grammar and a word dictionary to achieve this.
 ///
+/// Each extracted subword has the token type
+/// [`TOKEN_TYPE_SUBWORD`](super::compound_word_token_filter_base::TOKEN_TYPE_SUBWORD);
+/// the compound word keeps its own type.
+///
 /// Equivalent to `org.apache.lucene.analysis.compound.HyphenationCompoundWordTokenFilter`;
 /// its constructors are the `new_hyphenation_compound_word_token_filter*`
 /// functions of this module, its static methods [`get_hyphenation_tree`] and

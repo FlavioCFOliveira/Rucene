@@ -38,6 +38,7 @@ use rucene::util::{CharsRef, FixedBitSet, IntsRef};
 pub struct ConvTable {
     fst: Option<FST<CharSequenceOutputs>>,
     first_char_hashes: FixedBitSet,
+    last_char_hashes: FixedBitSet,
     modulo: usize,
 }
 
@@ -56,13 +57,15 @@ impl ConvTable {
     /// (hidden from the documentation).
     #[doc(hidden)]
     pub fn new(mappings: &BTreeMap<Vec<u16>, Vec<u16>>) -> Result<Self> {
-        let modulo = 256usize.max(java_highest_one_bit(mappings.len()) << 1);
+        let modulo = 4096usize.max(java_highest_one_bit(mappings.len()) << 1);
         let mut first_char_hashes = FixedBitSet::new(modulo);
+        let mut last_char_hashes = FixedBitSet::new(modulo);
         let outputs = CharSequenceOutputs::get_singleton();
         let mut fst_compiler = FSTCompilerBuilder::new(InputType::Byte2, outputs).build()?;
         for (key, value) in mappings {
             debug_assert!(!key.is_empty());
             first_char_hashes.set(usize::from(key[0]) % modulo);
+            last_char_hashes.set(usize::from(key[key.len() - 1]) % modulo);
             let scratch_ints = IntsRef::new(key.iter().map(|&c| i32::from(c)).collect());
             fst_compiler.add(&scratch_ints, CharsRef::from_chars(value.clone()))?;
         }
@@ -71,6 +74,7 @@ impl ConvTable {
         Ok(Self {
             fst,
             first_char_hashes,
+            last_char_hashes,
             modulo,
         })
     }
@@ -140,6 +144,17 @@ impl ConvTable {
     /// Equivalent to `mightReplaceChar(char)`.
     pub(crate) fn might_replace_char(&self, c: u16) -> bool {
         self.first_char_hashes.get(usize::from(c) % self.modulo)
+    }
+
+    /// Text changed by [`apply_mappings`](Self::apply_mappings) contains a
+    /// whole key, so it contains a unit for which this returns true. Keys often
+    /// start with a common letter (e.g. a letter followed by a combining
+    /// accent), so their last unit is a much more selective filter than
+    /// [`might_replace_char`](Self::might_replace_char).
+    ///
+    /// Equivalent to `mightEndKey(char)` (Lucene 10.6.1).
+    pub(crate) fn might_end_key(&self, c: u16) -> bool {
+        self.last_char_hashes.get(usize::from(c) % self.modulo)
     }
 }
 

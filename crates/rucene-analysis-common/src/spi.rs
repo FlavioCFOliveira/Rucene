@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 
-//! The `META-INF/services` files of `lucene-analysis-common` 10.5.0: the
+//! The `META-INF/services` files of `lucene-analysis-common` 10.6.1: the
 //! module's factory registry.
 //!
-//! Java finds the module's 130 analysis factories because
+//! Java finds the module's 134 analysis factories because
 //! `lucene-analysis-common.jar` carries
 //! `META-INF/services/org.apache.lucene.analysis.{CharFilterFactory,TokenFilterFactory,TokenizerFactory}`,
 //! which `AnalysisSPILoader` reads through `java.util.ServiceLoader` from the
@@ -83,6 +83,7 @@ use crate::analysis::commongrams::common_grams_filter_factory::CommonGramsFilter
 use crate::analysis::commongrams::common_grams_query_filter_factory::CommonGramsQueryFilterFactory;
 use crate::analysis::compound::dictionary_compound_word_token_filter_factory::DictionaryCompoundWordTokenFilterFactory;
 use crate::analysis::compound::hyphenation_compound_word_token_filter_factory::HyphenationCompoundWordTokenFilterFactory;
+use crate::analysis::core::case_folding_filter_factory::CaseFoldingFilterFactory;
 use crate::analysis::core::decimal_digit_filter_factory::DecimalDigitFilterFactory;
 use crate::analysis::core::flatten_graph_filter_factory::FlattenGraphFilterFactory;
 use crate::analysis::core::keyword_analyzer::KeywordAnalyzer;
@@ -234,6 +235,9 @@ use crate::analysis::te::telugu_analyzer::TeluguAnalyzer;
 use crate::analysis::te::telugu_normalization_filter_factory::TeluguNormalizationFilterFactory;
 use crate::analysis::te::telugu_stem_filter_factory::TeluguStemFilterFactory;
 use crate::analysis::th::thai_analyzer::ThaiAnalyzer;
+use crate::analysis::th::thai_char_filter_factory::ThaiCharFilterFactory;
+use crate::analysis::th::thai_normalization_filter_factory::ThaiNormalizationFilterFactory;
+use crate::analysis::th::thai_repeat_filter_factory::ThaiRepeatFilterFactory;
 use crate::analysis::th::thai_tokenizer_factory::ThaiTokenizerFactory;
 use crate::analysis::tr::apostrophe_filter_factory::ApostropheFilterFactory;
 use crate::analysis::tr::turkish_analyzer::TurkishAnalyzer;
@@ -312,6 +316,7 @@ fn services() -> Vec<ServiceProvider> {
         char_filter(CJKWidthCharFilterFactory::class()),
         char_filter(PersianCharFilterFactory::class()),
         char_filter(PatternReplaceCharFilterFactory::class()),
+        char_filter(ThaiCharFilterFactory::class()),
         // META-INF/services/org.apache.lucene.analysis.TokenFilterFactory
         token_filter(ApostropheFilterFactory::class()),
         token_filter(ArabicNormalizationFilterFactory::class()),
@@ -330,6 +335,7 @@ fn services() -> Vec<ServiceProvider> {
         token_filter(CommonGramsQueryFilterFactory::class()),
         token_filter(DictionaryCompoundWordTokenFilterFactory::class()),
         token_filter(HyphenationCompoundWordTokenFilterFactory::class()),
+        token_filter(CaseFoldingFilterFactory::class()),
         token_filter(DecimalDigitFilterFactory::class()),
         token_filter(LowerCaseFilterFactory::class()),
         token_filter(StopFilterFactory::class()),
@@ -423,6 +429,8 @@ fn services() -> Vec<ServiceProvider> {
         token_filter(FlattenGraphFilterFactory::class()),
         token_filter(TeluguNormalizationFilterFactory::class()),
         token_filter(TeluguStemFilterFactory::class()),
+        token_filter(ThaiNormalizationFilterFactory::class()),
+        token_filter(ThaiRepeatFilterFactory::class()),
         token_filter(TurkishLowerCaseFilterFactory::class()),
         token_filter(ElisionFilterFactory::class()),
         // META-INF/services/org.apache.lucene.analysis.TokenizerFactory

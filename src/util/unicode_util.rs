@@ -108,6 +108,16 @@ const fn build_utf8_code_length() -> [i32; 256] {
 }
 
 impl UnicodeUtil {
+    /// Applies Unicode simple case folding to a single code point.
+    ///
+    /// Equivalent to `UnicodeUtil.foldCase(int)` (Lucene 10.6.0): the Greek
+    /// final sigma, the long s and the micro sign fold to the letter they are
+    /// variants of, which lowercasing leaves apart; U+0130 folds to itself.
+    #[inline]
+    pub fn fold_case(codepoint: i32) -> i32 {
+        crate::util::simple_case_folding::fold(codepoint)
+    }
+
     /// Encodes `source[offset..offset + length]` (UTF-16 code units) as UTF-8
     /// into `out`, returning the number of bytes written.
     ///

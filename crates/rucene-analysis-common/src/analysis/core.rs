@@ -17,6 +17,7 @@
 
 //! The Java package `org.apache.lucene.analysis.core`.
 
+pub mod case_folding_filter_factory;
 pub mod decimal_digit_filter;
 pub mod decimal_digit_filter_factory;
 pub mod flatten_graph_filter;

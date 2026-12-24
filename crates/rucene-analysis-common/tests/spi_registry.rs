@@ -374,7 +374,7 @@ fn an_invalid_name_fails_the_reload_and_changes_nothing() {
 }
 
 /// The registry, stubs left out, equals Lucene 10.5.0's: the same names
-/// (130 factories of the module plus `lucene-core`'s `standard` tokenizer),
+/// (134 factories of the module plus `lucene-core`'s `standard` tokenizer),
 /// each resolved to the same class.
 #[test]
 fn the_registry_matches_lucene() {
@@ -382,7 +382,7 @@ fn the_registry_matches_lucene() {
     let (ok, stdout, stderr) = run_java(&["--spi"]);
     assert!(ok, "AnalysisOracle --spi failed:\n{}", java_errors(&stderr));
     let java: BTreeSet<String> = stdout.lines().map(str::to_string).collect();
-    assert_eq!(java.len(), 5 + 14 + 112, "Lucene lists every factory");
+    assert_eq!(java.len(), 6 + 14 + 115, "Lucene lists every factory");
 
     let mut rust = BTreeSet::new();
     for name in available_char_filters() {

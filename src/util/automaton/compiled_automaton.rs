@@ -57,8 +57,9 @@ pub struct CompiledAutomaton {
 
     /// Transitions indexed by state number for traversal. The state numbering is
     /// consistent with [`CompiledAutomaton::run_automaton`]. Only valid for
-    /// [`AutomatonType::Normal`].
-    pub automaton: Option<Automaton>,
+    /// [`AutomatonType::Normal`]. This is the automaton the run automaton
+    /// holds; see [`CompiledAutomaton::shares_automaton`].
+    pub automaton: Option<Arc<Automaton>>,
 
     /// Matcher run directly on an NFA; it determinizes the state on demand and
     /// caches it. Note that this field and [`CompiledAutomaton::run_automaton`] are
@@ -91,7 +92,7 @@ impl CompiledAutomaton {
     /// # Errors
     ///
     /// Returns an error if the automaton could not be compiled.
-    pub fn from_automaton(automaton: Automaton) -> Result<Self> {
+    pub fn from_automaton(automaton: impl Into<Arc<Automaton>>) -> Result<Self> {
         Self::new(automaton, false, true, false)
     }
 
@@ -134,14 +135,24 @@ impl CompiledAutomaton {
     /// Returns an error if determinizing the byte automaton exceeds the work limit,
     /// or if the singleton term cannot be decoded.
     pub fn new(
-        mut automaton: Automaton,
+        automaton: impl Into<Arc<Automaton>>,
+        finite: bool,
+        simplify: bool,
+        is_binary: bool,
+    ) -> Result<Self> {
+        Self::from_shared(automaton.into(), finite, simplify, is_binary)
+    }
+
+    fn from_shared(
+        mut automaton: Arc<Automaton>,
         finite: bool,
         simplify: bool,
         is_binary: bool,
     ) -> Result<Self> {
         if automaton.get_num_states() == 0 {
-            automaton = Automaton::new();
-            automaton.create_state();
+            let mut one_state = Automaton::new();
+            one_state.create_state();
+            automaton = Arc::new(one_state);
         }
 
         // simplify requires a DFA
@@ -207,15 +218,15 @@ impl CompiledAutomaton {
             }
         }
 
-        let mut binary = if is_binary {
+        let binary = if is_binary {
             // Caller already built the binary automaton themselves, e.g. PrefixQuery
             // does this since it can be provided with a binary (not necessarily
             // UTF-8!) term:
-            automaton.clone()
+            Arc::clone(&automaton)
         } else {
             // Incoming automaton is unicode, and we must convert to UTF-8 to match
             // what's in the index:
-            UTF32ToUTF8::new().convert(&automaton)
+            Arc::new(UTF32ToUTF8::new().convert(&automaton))
         };
 
         // compute a common suffix for infinite DFAs, this is an optimization for
@@ -248,10 +259,10 @@ impl CompiledAutomaton {
         } else {
             // We already had a DFA (or errored out); according to Mike, UTF32toUTF8
             // won't "blow up".
-            binary = Operations::determinize(&binary, i32::MAX)?;
+            let binary = Operations::determinize_shared(binary, i32::MAX)?;
             let run_automaton = ByteRunAutomaton::new(binary, true)?;
 
-            let automaton = run_automaton.automaton().clone();
+            let automaton = Arc::clone(run_automaton.automaton());
 
             // TODO (Lucene): this is a bit fragile because if the automaton is not
             // minimized there could be more than one sink state, but auto-prefix will
@@ -269,6 +280,29 @@ impl CompiledAutomaton {
                 nfa_run_automaton: None,
             })
         }
+    }
+
+    /// Returns `true` if this compiled automaton internally holds the given
+    /// [`Automaton`] instance.
+    ///
+    /// Equivalent to `CompiledAutomaton.sharesAutomaton(Automaton)`, whose
+    /// `==` compares references: so does this, by [`Arc::ptr_eq`], and an equal
+    /// automaton in another allocation answers `false`. The answer is `true`
+    /// only for an [`AutomatonType::Normal`] built without a UTF-8 conversion
+    /// (typically with `is_binary` set) from an automaton that was already
+    /// deterministic: it is then retained as [`CompiledAutomaton::automaton`].
+    /// It is `false` for [`AutomatonType::None`], [`AutomatonType::All`] and
+    /// [`AutomatonType::Single`], which keep no reference, and for a non-binary
+    /// construction, where the internal automaton is a distinct UTF-8
+    /// conversion of the input.
+    ///
+    /// Useful for callers that keep their own reference to the same automaton
+    /// and want to avoid counting it twice in their own
+    /// [`Accountable::ram_bytes_used`].
+    pub fn shares_automaton(&self, a: &Arc<Automaton>) -> bool {
+        self.automaton
+            .as_ref()
+            .is_some_and(|automaton| Arc::ptr_eq(a, automaton))
     }
 
     fn ints_ref_to_utf8_bytes_ref(ints: &IntsRef) -> Result<BytesRef> {
@@ -463,7 +497,7 @@ impl CompiledAutomaton {
             None => self
                 .automaton
                 .as_ref()
-                .map(|a| a as &dyn TransitionAccessor),
+                .map(|a| &**a as &dyn TransitionAccessor),
             Some(nfa) => Some(&**nfa as &dyn TransitionAccessor),
         }
     }

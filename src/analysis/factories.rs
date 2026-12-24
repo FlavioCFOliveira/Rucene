@@ -12,7 +12,7 @@ use crate::analysis::{
 };
 use crate::error::{LuceneError, LuceneErrorKind, Result};
 use crate::util::attribute::AttributeFactory;
-use crate::util::automaton::case_folding;
+use crate::util::automaton::case_expansion;
 use crate::util::extra::Version;
 use crate::util::java_collections::JavaHashSet;
 use crate::util::resource_loader::{ClassLoader, ClassLoaderUtils, ResourceLoaderAware};
@@ -800,10 +800,11 @@ pub fn java_equals_ignore_case(a: &str, b: &str) -> bool {
                 if x == y {
                     continue;
                 }
-                let upper_x = case_folding::to_upper_case(x as i32);
-                let upper_y = case_folding::to_upper_case(y as i32);
+                let upper_x = case_expansion::to_upper_case(x as i32);
+                let upper_y = case_expansion::to_upper_case(y as i32);
                 if upper_x == upper_y
-                    || case_folding::to_lower_case(upper_x) == case_folding::to_lower_case(upper_y)
+                    || case_expansion::to_lower_case(upper_x)
+                        == case_expansion::to_lower_case(upper_y)
                 {
                     continue;
                 }

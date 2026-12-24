@@ -25,6 +25,7 @@ use crate::search::scorer_supplier::ScorerSupplier;
 use crate::search::weight::Weight;
 use crate::util::{
     Accountable, ArrayUtil, ByteArrayComparator, BytesRef, BytesRefIterator, DocIdSetBuilder,
+    RamUsageEstimator, SizedObject,
 };
 
 /// Renders a packed point value.
@@ -94,13 +95,17 @@ pub struct PointInSetQuery {
 impl PointInSetQuery {
     /// The shallow size of the query, which the RAM estimate starts from.
     ///
-    /// Equivalent to `PointInSetQuery.BASE_RAM_BYTES`.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java measures the instance with
-    /// `RamUsageEstimator.shallowSizeOfInstance`; Rust has no such reflection,
-    /// so the constant is the size of this struct. Only the estimate reported
-    /// by [`Accountable::ram_bytes_used`] differs.
-    pub const BASE_RAM_BYTES: i64 = std::mem::size_of::<PointInSetQuery>() as i64;
+    /// Equivalent to `PointInSetQuery.BASE_RAM_BYTES`, which is
+    /// `RamUsageEstimator.shallowSizeOfInstance(PointInSetQuery.class)`: an
+    /// object header, the references `sortedPackedPoints`, `field`,
+    /// `lowerPoint` and `upperPoint`, the `int`s `sortedPackedPointsHashCode`,
+    /// `numDims` and `bytesPerDim`, and the `long` `ramBytesUsed`.
+    pub const BASE_RAM_BYTES: i64 = RamUsageEstimator::align_object_size(
+        RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
+            + 4 * RamUsageEstimator::NUM_BYTES_OBJECT_REF
+            + 3 * 4
+            + 8,
+    );
 
     /// Expert: creates a query matching any of the given packed points.
     ///
@@ -141,7 +146,6 @@ impl PointInSetQuery {
         let mut builder = PrefixCodedTermsBuilder::new();
         let mut previous: Option<BytesRef> = None;
         let mut lower_point: Option<Vec<u8>> = None;
-        let mut content_bytes: i64 = 0;
         while let Some(current) = packed_points.next()? {
             if current.length != point_len {
                 return Err(LuceneError::illegal_argument(format!(
@@ -165,7 +169,6 @@ impl PointInSetQuery {
                 },
             }
             builder.add_bytes(field, &current)?;
-            content_bytes += current.length as i64;
             previous = Some(BytesRef::deep_copy_of(&current));
         }
         let upper_point = previous.as_ref().map(|max| max.slice().to_vec());
@@ -174,10 +177,21 @@ impl PointInSetQuery {
         // (`PointInSetQuery.java:129`).
         let sorted_packed_points_hash_code = sorted_packed_points.hash_code();
 
+        let size_of_array = |point: &Option<Vec<u8>>| {
+            RamUsageEstimator::size_of_object(point.as_deref().map(SizedObject::ByteArray))
+        };
+        let ram_bytes_used = Self::BASE_RAM_BYTES
+            + RamUsageEstimator::size_of_object(Some(SizedObject::String(field)))
+            + RamUsageEstimator::size_of_object(Some(SizedObject::Accountable(
+                &*sorted_packed_points,
+            )))
+            + size_of_array(&lower_point)
+            + size_of_array(&upper_point);
+
         Ok(Self {
             sorted_packed_points,
             sorted_packed_points_hash_code,
-            ram_bytes_used: Self::BASE_RAM_BYTES + field.len() as i64 + content_bytes,
+            ram_bytes_used,
             field: field.to_string(),
             num_dims,
             bytes_per_dim,

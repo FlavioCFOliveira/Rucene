@@ -227,7 +227,7 @@ The crate `crates/rucene-analysis-common` ports Lucene 10.5.0
 `lucene/analysis/common`: the analyzers, tokenizers, token filters and char
 filters for many languages (the per-language packages, Snowball, hunspell,
 compound words and hyphenation, synonyms, n-grams, shingles, patterns,
-`CustomAnalyzer`, collation, and the rest), with the module's 130 SPI
+`CustomAnalyzer`, collation, and the rest), with the module's 134 SPI
 factories. Its module tree mirrors the Java packages:
 `org.apache.lucene.analysis.*` under `analysis` (the Java package
 `analysis.in` is `analysis::r#in`, `in` being a Rust keyword),
