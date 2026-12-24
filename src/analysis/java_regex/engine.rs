@@ -479,11 +479,10 @@ impl<'a> Builder<'a> {
                 Assertion::Bound { both, unicode } => Op::Bound { both, unicode },
                 Assertion::GraphemeBound => Op::GraphemeBound,
             },
-            Node::Empty
-            | Node::Sequence(_)
-            | Node::Alternation(_)
-            | Node::Group(..)
-            | Node::Repeat { .. } => {
+            // `Pattern.atom()` makes a slice of no character where a quantifier
+            // follows no atom (`a*{2}`, `{2}`).
+            Node::Empty => Op::Units(Box::default()),
+            Node::Sequence(_) | Node::Alternation(_) | Node::Group(..) | Node::Repeat { .. } => {
                 unreachable!("INVARIANT: the parser repeats and sequences atoms and groups only")
             }
         };
