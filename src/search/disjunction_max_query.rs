@@ -12,7 +12,6 @@ use crate::index::LeafReaderContext;
 use crate::search::boolean_clause::Occur;
 use crate::search::boolean_query::Builder as BooleanQueryBuilder;
 use crate::search::bulk_scorer::{BulkScorer, DefaultBulkScorer};
-use crate::search::constant_score_weight::java_float_to_string;
 use crate::search::disjunction_max_bulk_scorer::DisjunctionMaxBulkScorer;
 use crate::search::disjunction_max_scorer::DisjunctionMaxScorer;
 use crate::search::index_searcher::IndexSearcher;
@@ -29,6 +28,7 @@ use crate::search::weight::Weight;
 use crate::search::Multiset;
 
 use crate::search::abstract_multi_term_query_constant_score_wrapper::BOOLEAN_REWRITE_TERM_COUNT_THRESHOLD;
+use crate::util::java_fmt::float_to_string;
 
 /// A query that generates the union of the documents produced by its
 /// subqueries, and that scores each document with the maximum score any
@@ -341,7 +341,7 @@ impl Weight for DisjunctionMaxWeight {
             } else {
                 format!(
                     "max plus {} times others of:",
-                    java_float_to_string(self.tie_breaker_multiplier)
+                    float_to_string(self.tie_breaker_multiplier)
                 )
             };
             Ok(Explanation::matched(score, desc, subs_on_match))
@@ -461,7 +461,7 @@ impl Query for DisjunctionMaxQuery {
             })
             .collect();
         let suffix = if self.tie_breaker_multiplier != 0.0 {
-            format!("~{}", java_float_to_string(self.tie_breaker_multiplier))
+            format!("~{}", float_to_string(self.tie_breaker_multiplier))
         } else {
             String::new()
         };

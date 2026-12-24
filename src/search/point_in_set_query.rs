@@ -98,12 +98,13 @@ impl PointInSetQuery {
     /// Equivalent to `PointInSetQuery.BASE_RAM_BYTES`, which is
     /// `RamUsageEstimator.shallowSizeOfInstance(PointInSetQuery.class)`: an
     /// object header, the references `sortedPackedPoints`, `field`,
-    /// `lowerPoint` and `upperPoint`, the `int`s `sortedPackedPointsHashCode`,
-    /// `numDims` and `bytesPerDim`, and the `long` `ramBytesUsed`.
+    /// `lowerPoint` and `upperPoint`, the `int`s `Query.CLASS_NAME_HASH`,
+    /// `sortedPackedPointsHashCode`, `numDims` and `bytesPerDim`, and the
+    /// `long` `ramBytesUsed`.
     pub const BASE_RAM_BYTES: i64 = RamUsageEstimator::align_object_size(
         RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
             + 4 * RamUsageEstimator::NUM_BYTES_OBJECT_REF
-            + 3 * 4
+            + 4 * 4
             + 8,
     );
 
@@ -783,5 +784,15 @@ impl Query for PointInSetQuery {
         31i32
             .wrapping_mul(hash)
             .wrapping_add(self.bytes_per_dim as i32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// `RamUsageEstimator.shallowSizeOfInstance(PointInSetQuery.class)`, as
+    /// Lucene 10.6.1 prints it.
+    #[test]
+    fn base_ram_bytes_is_the_java_shallow_size() {
+        assert_eq!(super::PointInSetQuery::BASE_RAM_BYTES, 56);
     }
 }

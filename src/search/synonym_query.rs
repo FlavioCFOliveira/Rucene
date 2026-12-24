@@ -15,7 +15,6 @@ use crate::index::{
 use crate::search::boolean_clause::Occur;
 use crate::search::boolean_query::Builder as BooleanQueryBuilder;
 use crate::search::constant_score_scorer::ConstantScoreScorer;
-use crate::search::constant_score_weight::java_float_to_string;
 use crate::search::disi_wrapper::DisiWrapper;
 use crate::search::disjunction_disi_approximation::DisjunctionDISIApproximation;
 use crate::search::disjunction_matches_iterator::from_terms;
@@ -40,6 +39,7 @@ use crate::search::term_query::TermQuery;
 use crate::search::term_scorer::TermScorer;
 use crate::search::two_phase_iterator::TwoPhaseIterator;
 use crate::search::weight::Weight;
+use crate::util::java_fmt::float_to_string;
 use crate::util::BytesRef;
 
 /// A term of a [`SynonymQuery`] and the boost applied to its document
@@ -219,7 +219,7 @@ impl Query for SynonymQuery {
             builder.push_str(&term_query.to_query_string(field));
             if t.boost != 1.0 {
                 builder.push('^');
-                builder.push_str(&java_float_to_string(t.boost));
+                builder.push_str(&float_to_string(t.boost));
             }
         }
         builder.push(')');
