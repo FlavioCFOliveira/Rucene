@@ -35,16 +35,20 @@ use rucene::search::boolean_query::Builder as BooleanQueryBuilder;
 use rucene::search::regexp_query::RegexpQuery;
 use rucene_queryparser::classic::multi_field_query_parser::MultiFieldQueryParser;
 use rucene_queryparser::classic::query_parser::{Operator, QueryParserOps};
-use rucene_queryparser::classic::query_parser_base::{QueryParserBaseOps, AND_OPERATOR};
+use rucene_queryparser::classic::query_parser_base::{
+    escape, QueryParserBaseOps, AND_OPERATOR, OR_OPERATOR,
+};
 use rucene_test_framework::analysis::mock_analyzer::MockAnalyzer;
 use rucene_test_framework::analysis::mock_synonym_filter::MockSynonymFilter;
-use rucene_test_framework::analysis::mock_tokenizer::WHITESPACE;
+use rucene_test_framework::analysis::mock_token_filter::ENGLISH_STOPSET;
+use rucene_test_framework::analysis::mock_tokenizer::{SIMPLE, WHITESPACE};
 use rucene_test_framework::analysis::{components, shared, sink};
 use rucene_test_framework::util::LuceneTestCase;
 
 use crate::qp_support::core_support::{class, random, test};
 use crate::qp_support::query_parser_test_base::{
-    mock_analyzer_default, mock_tokenizer, qp_test_analyzer, FnAnalyzer,
+    mock_analyzer, mock_analyzer_default, mock_analyzer_filter, mock_tokenizer, qp_test_analyzer,
+    FnAnalyzer,
 };
 use crate::qp_support::search_support::term;
 use crate::qp_support::{assert_query_eq, assert_str_eq, expect_throws, jdk_default_hooks, to_s};
@@ -65,6 +69,18 @@ pub fn class_def() -> Arc<Class> {
         test("testStopWordSearching", test_stop_word_searching),
         test("testSimpleRegex", test_simple_regex),
         test("testSynonyms", test_synonyms),
+        test(
+            "testDefaultOperatorAppliesAcrossAnalyzerSplitTermPositions",
+            test_default_operator_applies_across_analyzer_split_term_positions,
+        ),
+        test(
+            "testDefaultOperatorAppliesAcrossAnalyzerSplitTermPositionsWithBoost",
+            test_default_operator_applies_across_analyzer_split_term_positions_with_boost,
+        ),
+        test(
+            "testDefaultOperatorAppliesStopwordNextToTerm",
+            test_default_operator_applies_stopword_next_to_term,
+        ),
     ]);
     class(
         "org.apache.lucene.queryparser.classic.TestMultiFieldQueryParser",
@@ -512,5 +528,68 @@ fn test_synonyms() -> Result<()> {
     parser.set_split_on_whitespace(true)?;
     let q = parser.parse("guinea pig")?;
     assert_str_eq("(b:guinea t:guinea) (b:pig t:pig)", &to_s(&*q));
+    Ok(())
+}
+
+/// When several terms reach a single `getFieldQuery(null, text, quoted)`
+/// call because the *analyzer* alone splits the text into more than one
+/// token (no real whitespace at the grammar level), the default operator must
+/// still be honored between those term positions.
+fn test_default_operator_applies_across_analyzer_split_term_positions() -> Result<()> {
+    let mut parser = MultiFieldQueryParser::new(
+        strings(&["field1", "field2"]),
+        Some(mock_analyzer(&SIMPLE, true)),
+    )?;
+
+    let query_text = escape("foo-bar");
+
+    parser.set_default_operator(OR_OPERATOR);
+    assert_str_eq(
+        "(field1:foo field2:foo) (field1:bar field2:bar)",
+        &to_s(&*parser.parse(&query_text)?),
+    );
+
+    parser.set_default_operator(AND_OPERATOR);
+    assert_str_eq(
+        "+(field1:foo field2:foo) +(field1:bar field2:bar)",
+        &to_s(&*parser.parse(&query_text)?),
+    );
+    Ok(())
+}
+
+/// Same scenario with a per-field boost, to confirm the boost survives
+/// inside each group.
+fn test_default_operator_applies_across_analyzer_split_term_positions_with_boost() -> Result<()> {
+    let mut parser = MultiFieldQueryParser::with_boosts(
+        strings(&["field1", "field2"]),
+        Some(mock_analyzer(&SIMPLE, true)),
+        Some(HashMap::from([("field1".to_string(), 2.0f32)])),
+    )?;
+
+    let query_text = escape("foo-bar");
+
+    parser.set_default_operator(AND_OPERATOR);
+    assert_str_eq(
+        "+((field1:foo)^2.0 field2:foo) +((field1:bar)^2.0 field2:bar)",
+        &to_s(&*parser.parse(&query_text)?),
+    );
+    Ok(())
+}
+
+fn test_default_operator_applies_stopword_next_to_term() -> Result<()> {
+    let mut parser = MultiFieldQueryParser::new(
+        strings(&["field1", "field2"]),
+        Some(mock_analyzer_filter(&WHITESPACE, true, &ENGLISH_STOPSET)),
+    )?;
+    parser.set_default_operator(AND_OPERATOR);
+
+    let expected = "+(field1:foo field2:foo) +(field1:bar field2:bar)";
+
+    // Baseline
+    assert_str_eq(expected, &to_s(&*parser.parse("+foo bar")?));
+
+    // The issue: "the" is dropped by the analyzer, so "bar the" reaches
+    // getFieldQuery as one chunk that analyzes to a single term.
+    assert_str_eq(expected, &to_s(&*parser.parse("+foo bar the")?));
     Ok(())
 }

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! The parser parity of the classic family (rmp #475, #484): Lucene 10.5.0's
+//! The parser parity of the classic family (rmp #475, #484): Lucene 10.6.1's
 //! and Rucene's `classic.QueryParser`, `MultiFieldQueryParser`,
 //! `ComplexPhraseQueryParser` and `ExtendableQueryParser` parse a seeded
 //! corpus of query strings (fixed edge cases, date ranges, complex phrases,
@@ -38,6 +38,10 @@
 //!   parsers, fuzzy prefix lengths.
 //! * `extendable_query_parser_matches_lucene`: three extension delimiters,
 //!   with the `ExtensionStub` of Lucene's tests registered.
+//! * `runs_of_words_match_lucene`: runs of adjacent words, mixed with
+//!   operators, boosts, phrases, wildcards, words the analyzer splits and
+//!   words it drops, under both default operators, with the single-field and
+//!   the multi-field parser (rmp #716).
 //! * `parsers_without_default_field_match_lucene`: complex-phrase and
 //!   extendable parsers whose default field is `null` (the NPEs of E6).
 //!
@@ -49,6 +53,7 @@ mod query_oracle;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use query_oracle::jvm_fixture::LUCENE_10_6_1;
 use query_oracle::{compare, corpus, expr, lit, ParseOracle, Registry, Value};
 use randomizedtesting::jdk::random::{JdkRandom, Random};
 use rucene::analysis::standard::StandardAnalyzer;
@@ -425,6 +430,14 @@ fn registry() -> Registry {
     r
 }
 
+/// The oracle of this file: the classic family follows Lucene 10.6.1, whose
+/// grammar and multi-field parser group a run of words as one clause.
+fn new_oracle() -> ParseOracle {
+    let mut oracle = ParseOracle::new(registry());
+    oracle.lucene(LUCENE_10_6_1);
+    oracle
+}
+
 fn standard_analyzer() -> String {
     expr("new", &[STANDARD])
 }
@@ -488,7 +501,7 @@ fn bind_parser(oracle: &mut ParseOracle, name: &str) {
 }
 
 fn oracle() -> (ParseOracle, Vec<String>) {
-    let mut oracle = ParseOracle::new(registry());
+    let mut oracle = new_oracle();
     bind_parser(&mut oracle, "or");
     bind_parser(&mut oracle, "and");
     oracle.run(&call(
@@ -555,7 +568,7 @@ fn classic_query_parser_matches_lucene() {
         "the corpus must parse and fail in both directions"
     );
     if let Err(diff) = compare(&java, &rust) {
-        panic!("parser parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("parser parity with Lucene 10.6.1 fails:\n{diff}");
     }
 
     // Positive control: a changed toString() fails at its query string.
@@ -805,13 +818,13 @@ fn assert_parity(oracle: &ParseOracle, what: &str, min_records: usize) {
         "{what}: the corpus must parse and fail"
     );
     if let Err(diff) = compare(&java, &rust) {
-        panic!("{what}: parser parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("{what}: parser parity with Lucene 10.6.1 fails:\n{diff}");
     }
 }
 
 fn randomized_shard(shard: i64) {
     let mut random = JdkRandom::new(SEED ^ (shard * 0x9E37_79B9));
-    let mut oracle = ParseOracle::new(registry());
+    let mut oracle = new_oracle();
     let mut names = Vec::new();
     for c in 0..3 {
         let name = format!("c{c}");
@@ -873,10 +886,129 @@ fn occur_array(items: &[&str]) -> String {
     expr("array", &args)
 }
 
+/// The query strings of `runs_of_words_match_lucene`: fixed forms, then 400
+/// seeded sequences of 1 to 6 clauses.
+fn word_runs() -> Vec<String> {
+    let mut inputs: Vec<String> = [
+        "one two",
+        "one two three",
+        "+one two three",
+        "one two +three",
+        "one +two three four",
+        "-one two three",
+        "one two -three",
+        "one two AND three",
+        "one two OR three four",
+        "one two NOT three four",
+        "one two three^2",
+        "one two \"three four\"",
+        "\"one two\" three four",
+        "one two thr*",
+        "one two th?ee four",
+        "foo-bar",
+        "foo-bar baz",
+        "baz foo-bar",
+        "+foo-bar baz",
+        "foo-bar^3 wi-fi",
+        "+one two the",
+        "+one the two",
+        "+one the",
+        "the of and",
+        "+the of",
+        "one the",
+        "the one",
+        "(one two) three four",
+        "(one two three)^2 +four",
+        "+(one two) -(three four)",
+        "title:one two three",
+        "one two title:three four",
+        "title:(one two) three",
+        "title:foo-bar one",
+        "hello \\!",
+        "hel\\* \\!",
+        "one two three)",
+        "(one two",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    const WORDS: [&str; 16] = [
+        "one",
+        "two",
+        "three",
+        "four",
+        "foo-bar",
+        "wi-fi",
+        "a.b",
+        "the",
+        "of",
+        "to",
+        "one^2",
+        "two^0.5",
+        "\"one two\"",
+        "\"the one\"~2",
+        "on*",
+        "t?o",
+    ];
+    let mut random = JdkRandom::new(SEED ^ 0x716);
+    for _ in 0..400 {
+        let mut s = String::new();
+        for i in 0..1 + random.next_int_bound(6) {
+            if i > 0 {
+                s.push_str(pick(
+                    &mut random,
+                    &[" ", " ", " ", " ", " AND ", " OR ", " NOT "],
+                ));
+            }
+            s.push_str(pick(&mut random, &["", "", "", "", "+", "-", "title:"]));
+            s.push_str(pick(&mut random, &WORDS));
+        }
+        inputs.push(s);
+    }
+    inputs
+}
+
+#[test]
+fn runs_of_words_match_lucene() {
+    let mut oracle = new_oracle();
+    oracle.bind("boosts", &expr("new", &[HASH_MAP]));
+    oracle.run(&call("put", "$boosts", &[&lit("title"), "f:2.0"]));
+    let fields = string_array(&["title", "body"]);
+    let ctors = [
+        expr("new", &[QP, &lit("body"), &stop_analyzer()]),
+        expr("new", &[MFQP, &fields, &stop_analyzer()]),
+        expr("new", &[MFQP, &fields, &stop_analyzer(), "$boosts"]),
+    ];
+    let mut names = Vec::new();
+    for (c, ctor) in ctors.iter().enumerate() {
+        for (op, suffix) in [("OR", "or"), ("AND", "and")] {
+            for split in [false, true] {
+                let name = format!("w{c}{suffix}{split}");
+                oracle.bind(&name, ctor);
+                let var = format!("${name}");
+                oracle.run(&call(
+                    "setDefaultOperator",
+                    &var,
+                    &[&expr("field", &[OPERATOR, op])],
+                ));
+                oracle.run(&call(
+                    "setSplitOnWhitespace",
+                    &var,
+                    &[&format!("z:{split}")],
+                ));
+                names.push(name);
+            }
+        }
+    }
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let n = parse_all(&mut oracle, &refs, &word_runs(), Some("body"));
+    assert_parity(&oracle, "runs of words", n);
+}
+
 #[test]
 fn multi_field_query_parser_matches_lucene() {
     let mut random = JdkRandom::new(SEED ^ 0x4D46);
-    let mut oracle = ParseOracle::new(registry());
+    let mut oracle = new_oracle();
     oracle.bind("an", &stop_analyzer());
     oracle.bind("boosts", &expr("new", &[HASH_MAP]));
     oracle.run(&call("put", "$boosts", &[&lit("title"), "f:5.0"]));
@@ -991,7 +1123,7 @@ fn complex_phrase_inputs() -> Vec<String> {
 #[test]
 fn complex_phrase_query_parser_matches_lucene() {
     let mut random = JdkRandom::new(SEED ^ 0x4350);
-    let mut oracle = ParseOracle::new(registry());
+    let mut oracle = new_oracle();
     for (c, in_order) in [(0, true), (1, false), (2, true)] {
         let name = format!("p{c}");
         let analyzer = analyzer_of(&mut random);
@@ -1055,7 +1187,7 @@ fn extension_inputs() -> Vec<String> {
 #[test]
 fn extendable_query_parser_matches_lucene() {
     let mut random = JdkRandom::new(SEED ^ 0x4551);
-    let mut oracle = ParseOracle::new(registry());
+    let mut oracle = new_oracle();
     let ext = static_call(ORACLE, "termExtension", &[]);
     let mut names = Vec::new();
     for (k, delimiter) in ["c:003a", "c:002d", "c:007c"].iter().enumerate() {
@@ -1103,7 +1235,7 @@ fn extendable_query_parser_matches_lucene() {
 
 #[test]
 fn parsers_without_default_field_match_lucene() {
-    let mut oracle = ParseOracle::new(registry());
+    let mut oracle = new_oracle();
     oracle.bind("cp", &expr("new", &[CPQP, "null", &standard_analyzer()]));
     oracle.bind("ex", &expr("new", &[EQP, "null", &standard_analyzer()]));
     oracle.bind("ext", &expr("new", &[EXTENSIONS, "c:003a"]));

@@ -2,9 +2,10 @@
 //! `lucene/core/src/test/org/apache/lucene/search/similarities/` that
 //! declare test methods of their own: `TestAxiomaticSimilarity`,
 //! `TestBM25Similarity`, `TestBooleanSimilarity`, `TestClassicSimilarity`,
-//! `TestRawTFSimilarity`, `TestSimilarity2` and `TestSimilarityBase`.
+//! `TestDistributionSPL`, `TestRawTFSimilarity`, `TestSimilarity2`,
+//! `TestSimilarityBase` and `TestStableTflSimilarity`.
 //!
-//! The four `BaseSimilarityTestCase` subclasses among them are bound here
+//! The six `BaseSimilarityTestCase` subclasses among them are bound here
 //! once, with their own methods and the inherited ones; the subclasses
 //! without methods of their own stay bound in `base_similarity_suites.rs`.
 
@@ -12,7 +13,7 @@ use std::fmt::Display;
 use std::sync::{Arc, Mutex};
 
 use randomizedtesting::jdk::random::Random;
-use randomizedtesting::jdk::reflect::{Class, Constructor, Method};
+use randomizedtesting::jdk::reflect::{modifier, Class, Constructor, Method};
 use randomizedtesting::junit::Assert;
 use rucene::document::{Document, FieldType, Store, StringField, TextField};
 use rucene::error::Result;
@@ -25,18 +26,19 @@ use rucene::search::boolean_query::Builder as BooleanQueryBuilder;
 use rucene::search::index_searcher::IndexSearcher;
 use rucene::search::phrase_query::PhraseQuery;
 use rucene::search::similarities::{
-    basic_sim_scorer, log2, new_tfidf_scorer, AfterEffect, AfterEffectB, AfterEffectL,
-    AxiomaticF1EXP, AxiomaticF1LOG, AxiomaticF2EXP, AxiomaticF2LOG, AxiomaticF3EXP, AxiomaticF3LOG,
-    BM25Similarity, BasicModel, BasicModelG, BasicModelIF, BasicModelIn, BasicModelIne, BasicStats,
-    BooleanSimilarity, ClassicSimilarity, CollectionStatistics, DFISimilarity, DFRSimilarity,
-    Distribution, DistributionLL, DistributionSPL, Explanation, IBSimilarity, Independence,
-    IndependenceChiSquared, IndependenceSaturated, IndependenceStandardized, LMDirichletSimilarity,
-    LMJelinekMercerSimilarity, Lambda, LambdaDF, LambdaTTF, NoNormalization, Normalization,
-    NormalizationH1, NormalizationH2, NormalizationH3, NormalizationZ, RawTFSimilarity, Similarity,
-    SimilarityBase, TermStatistics,
+    basic_sim_scorer, log2, new_tfidf_scorer, stable_tfl_similarity, AfterEffect, AfterEffectB,
+    AfterEffectL, AxiomaticF1EXP, AxiomaticF1LOG, AxiomaticF2EXP, AxiomaticF2LOG, AxiomaticF3EXP,
+    AxiomaticF3LOG, BM25Similarity, BasicModel, BasicModelG, BasicModelIF, BasicModelIn,
+    BasicModelIne, BasicStats, BooleanSimilarity, ClassicSimilarity, CollectionStatistics,
+    DFISimilarity, DFRSimilarity, Distribution, DistributionLL, DistributionSPL, Explanation,
+    IBSimilarity, Independence, IndependenceChiSquared, IndependenceSaturated,
+    IndependenceStandardized, LMDirichletSimilarity, LMJelinekMercerSimilarity, Lambda, LambdaDF,
+    LambdaTTF, NoNormalization, Normalization, NormalizationH1, NormalizationH2, NormalizationH3,
+    NormalizationZ, RawTFSimilarity, Similarity, SimilarityBase, StableTflSimilarity,
+    TermStatistics,
 };
 use rucene::search::{BoostQuery, DisjunctionMaxQuery, Query};
-use rucene::util::{BytesRef, Version};
+use rucene::util::{BytesRef, SmallFloat, Version};
 use rucene_test_framework::index::random_index_writer::RandomIndexWriter;
 use rucene_test_framework::search::similarities::base_similarity_test_case::{
     self, BaseSimilarityTestCase, SimilarityTestInstance,
@@ -46,7 +48,9 @@ use rucene_test_framework::util::lucene_test_case::TestDirectory;
 use rucene_test_framework::util::{LuceneTestCase, TestUtil};
 
 use crate::core_search::support::{fixture_class, ftest, object_to_string, set_up, tear_down, tq};
-use crate::core_support::{assert_equals, assert_equals_msg, class, iae_message, random, test};
+use crate::core_support::{
+    assert_equals, assert_equals_msg, class, iae_message, random, test, unchecked,
+};
 
 const MIN_VALUE: f32 = f32::from_bits(1);
 const INT_MAX: f32 = i32::MAX as f32;
@@ -84,8 +88,18 @@ fn sim_class(
     make: fn(&dyn Random) -> Result<Arc<dyn Similarity>>,
     methods: Vec<Method>,
 ) -> Arc<Class> {
+    sim_subclass(name, &base_similarity_test_case::class(), make, methods)
+}
+
+/// `public class name extends parent` with `methods`.
+fn sim_subclass(
+    name: &str,
+    parent: &Arc<Class>,
+    make: fn(&dyn Random) -> Result<Arc<dyn Similarity>>,
+    methods: Vec<Method>,
+) -> Arc<Class> {
     let mut builder = Class::builder(name)
-        .extends(&base_similarity_test_case::class())
+        .extends(parent)
         .constructor(Constructor::no_args(move || {
             SimilarityTestInstance::new(SimilarityBinding { make })
         }));
@@ -213,6 +227,357 @@ fn test_illegal_b() -> Result<()> {
     Assert::assert_true(expected.contains("illegal b value"));
     let expected = iae_message(|| BM25Similarity::with_parameters(1.2, f32::NAN));
     Assert::assert_true(expected.contains("illegal b value"));
+    Ok(())
+}
+
+// -----------------------------------------------------------------------------
+// TestDistributionSPL
+// -----------------------------------------------------------------------------
+
+/// The normalization hyper-parameters `c`, `z` and `mu` and the
+/// normalization of `DistributionTestCase`.
+fn draw_normalization(random: &dyn Random) -> Result<Box<dyn Normalization>> {
+    // normalization hyper-parameter c
+    let c = match random.next_int_bound(4) {
+        // minimum value
+        0 => 0.0,
+        // tiny value
+        1 => MIN_VALUE,
+        // maximum value
+        // we just limit the test to "reasonable" c values but don't enforce this anywhere.
+        2 => INT_MAX,
+        // random value
+        _ => INT_MAX * random.next_float(),
+    };
+    // normalization hyper-parameter z
+    let z = match random.next_int_bound(3) {
+        // minimum value
+        0 => MIN_VALUE,
+        // maximum value
+        1 => 0.5f32.next_down(),
+        // random value
+        _ => {
+            let zcand = random.next_float() / 2.0;
+            if zcand == 0.0 {
+                zcand.next_up()
+            } else {
+                zcand
+            }
+        }
+    };
+    // normalization hyper-parameter mu
+    let mu = match random.next_int_bound(4) {
+        // minimum value
+        0 => 0.0,
+        // tiny value
+        1 => MIN_VALUE,
+        // maximum value
+        // we just limit the test to "reasonable" mu values but don't enforce this anywhere.
+        2 => INT_MAX,
+        // random value
+        _ => INT_MAX * random.next_float(),
+    };
+    Ok(match random.next_int_bound(5) {
+        0 => Box::new(NoNormalization::new()),
+        1 => Box::new(NormalizationH1::with_c(c)?),
+        2 => Box::new(NormalizationH2::with_c(c)?),
+        3 => Box::new(NormalizationH3::with_mu(mu)?),
+        _ => Box::new(NormalizationZ::with_z(z)?),
+    })
+}
+
+/// `DistributionTestCase.getSimilarity` over `TestDistributionSPL`'s
+/// `getDistribution()`.
+fn distribution_spl(random: &dyn Random) -> Result<Arc<dyn Similarity>> {
+    let lambda: Box<dyn Lambda> = if random.next_boolean() {
+        Box::new(LambdaDF::new())
+    } else {
+        Box::new(LambdaTTF::new())
+    };
+    let normalization = draw_normalization(random)?;
+    Ok(Arc::new(IBSimilarity::new(
+        Box::new(DistributionSPL::new()),
+        lambda,
+        normalization,
+    )))
+}
+
+/// `TestDistributionSPL`, a subclass of the abstract `DistributionTestCase`.
+pub fn distribution_spl_class_def() -> Arc<Class> {
+    let distribution_test_case =
+        Class::builder("org.apache.lucene.search.similarities.DistributionTestCase")
+            .modifiers(modifier::PUBLIC | modifier::ABSTRACT)
+            .extends(&base_similarity_test_case::class())
+            .build();
+    sim_subclass(
+        "org.apache.lucene.search.similarities.TestDistributionSPL",
+        &distribution_test_case,
+        distribution_spl,
+        vec![sim_method("testNoNegativeScores", test_no_negative_scores)],
+    )
+}
+
+/// `DistributionSPL` never returns negative scores, even for extreme inputs.
+fn test_no_negative_scores() -> Result<()> {
+    let dist = DistributionSPL::new();
+    let mut stats = BasicStats::new("field", 1.0);
+    stats.set_number_of_documents(100);
+    stats.set_doc_freq(50);
+    stats.set_total_term_freq(500);
+    stats.set_number_of_field_tokens(5000);
+    stats.set_avg_field_length(50.0);
+
+    // Lambda values extremely close to 1, which can cause floating-point
+    // rounding artifacts that produce -0.0 without the clamping fix.
+    for lambda in [
+        0.99,
+        0.999,
+        0.9999,
+        0.99999,
+        0.999999,
+        1.0f64.next_down(),
+        1.0f64.next_up(),
+        1.001,
+        1.01,
+        1.1,
+    ] {
+        for tfn in [1e-10, 1e-5, 0.1, 1.0, 10.0, 1e6, 1e10, 1e15] {
+            let score = dist.score(&stats, tfn, lambda);
+            Assert::assert_true_msg(
+                &format!(
+                    "score must be non-negative for lambda={lambda}, tfn={tfn}, but got {score}"
+                ),
+                score >= 0.0,
+            );
+        }
+    }
+    Ok(())
+}
+
+// -----------------------------------------------------------------------------
+// TestStableTflSimilarity
+// -----------------------------------------------------------------------------
+
+/// `TestStableTflSimilarity.getSimilarity`.
+fn stable_tfl(random: &dyn Random) -> Result<Arc<dyn Similarity>> {
+    let parameter = || match random.next_int_bound(4) {
+        // minimum value
+        0 => 0.0,
+        // tiny value
+        1 => MIN_VALUE,
+        // maximum value
+        2 => INT_MAX,
+        // random value
+        _ => INT_MAX * random.next_float(),
+    };
+    // term frequency saturation parameter k1
+    let k1 = parameter();
+    // term length decay parameter c [0 .. infinity)
+    let c = parameter();
+    Ok(Arc::new(StableTflSimilarity::with_parameters(k1, c)?))
+}
+
+/// `TestStableTflSimilarity`.
+pub fn stable_tfl_class_def() -> Arc<Class> {
+    sim_class(
+        "org.apache.lucene.search.similarities.TestStableTflSimilarity",
+        stable_tfl,
+        vec![
+            sim_method("testIllegalK1", test_tfl_illegal_k1),
+            sim_method("testIllegalC", test_tfl_illegal_c),
+            sim_method("testValidParameters", test_tfl_valid_parameters),
+            sim_method("testToString", test_tfl_to_string),
+            sim_method("testExplain", test_tfl_explain),
+            sim_method("testMultiTermExplain", test_tfl_multi_term_explain),
+            sim_method(
+                "testNonUtf8TermFallsBackToDefaultLength",
+                test_tfl_non_utf8_term_falls_back_to_default_length,
+            ),
+            sim_method(
+                "testScoreIndependentOfCorpusStats",
+                test_tfl_score_independent_of_corpus_stats,
+            ),
+            sim_method(
+                "testMultiTermScoreIsSumOfSingleTermScores",
+                test_tfl_multi_term_score_is_sum_of_single_term_scores,
+            ),
+        ],
+    )
+}
+
+fn test_tfl_illegal_k1() -> Result<()> {
+    for k1 in [f32::INFINITY, -1.0, f32::NAN] {
+        let expected = iae_message(|| StableTflSimilarity::with_parameters(k1, 0.917));
+        Assert::assert_true(expected.contains("illegal k1 value"));
+    }
+    Ok(())
+}
+
+fn test_tfl_illegal_c() -> Result<()> {
+    for c in [f32::INFINITY, -1.0, f32::NAN] {
+        let expected = iae_message(|| StableTflSimilarity::with_parameters(1.2, c));
+        Assert::assert_true(expected.contains("illegal c value"));
+    }
+    Ok(())
+}
+
+fn test_tfl_valid_parameters() -> Result<()> {
+    // boundary values: zero is allowed for both parameters
+    let sim = StableTflSimilarity::with_parameters(0.0, 0.0)?;
+    assert_equals(&0.0, &sim.k1());
+    assert_equals(&0.0, &sim.c());
+
+    // typical values are returned as set
+    let sim = StableTflSimilarity::with_parameters(1.5, 0.9)?;
+    assert_equals(&1.5, &sim.k1());
+    assert_equals(&0.9, &sim.c());
+
+    // the no-arg constructor uses the documented defaults
+    let defaults = StableTflSimilarity::new();
+    assert_equals(&stable_tfl_similarity::DEFAULT_K1, &defaults.k1());
+    assert_equals(&stable_tfl_similarity::DEFAULT_C, &defaults.c());
+    Ok(())
+}
+
+fn test_tfl_to_string() -> Result<()> {
+    let sim = StableTflSimilarity::new();
+    assert_equals(
+        "StableTflSimilarity(k1=1.2, c=0.917)",
+        &sim.to_java_string(),
+    );
+    Ok(())
+}
+
+/// `new CollectionStatistics("field", 4, 4, 3003, 2000)`.
+fn tfl_field_stats() -> Result<CollectionStatistics> {
+    CollectionStatistics::new("field", 4, 4, 3003, 2000)
+}
+
+/// `new TermStatistics(new BytesRef(text), 3, 3)`.
+fn tfl_term_stats(text: &str) -> Result<TermStatistics> {
+    TermStatistics::new(BytesRef::from_char_sequence(text), 3, 3)
+}
+
+/// `SmallFloat.intToByte4(1000)`.
+fn tfl_norm() -> i64 {
+    i64::from(unchecked(SmallFloat::int_to_byte4(1000)) as i8)
+}
+
+/// The canonical scoring example: term rarity is derived from the term length
+/// and the document length rather than from corpus statistics.
+fn test_tfl_explain() -> Result<()> {
+    let similarity = StableTflSimilarity::new();
+    let scorer = similarity.scorer(
+        1.0,
+        &tfl_field_stats()?,
+        &[tfl_term_stats("photosynthesis")?],
+    );
+
+    let norm = tfl_norm();
+    let score = scorer.score(1.0, norm);
+    assert_equals(&1.3955811, &score);
+
+    let explain = scorer.explain(&Explanation::matched(1, "freq", vec![]), norm);
+    assert_equals(&score, &explain.value().float_value());
+
+    let explain_string = "1.3955811 = score(freq=1), computed as boost * tr * tf from:
+  1.0 = boost
+  0.45454544 = tf, computed as freq / (freq + k1) from:
+    1 = freq
+    1.2 = k1, term saturation parameter
+  3.0702786 = tr, term rarity, computed as log(1 + (1 - p + 0.05) / (p + 0.05)) from:
+    0.001049047818598714 = p, probability that the term appears in the doc, \
+computed as 1 - (1 - m * 2 ^ (-c * tl)) ^ dl from:
+      0.00781 = m, multiplicative constant to term match probability
+      0.917 = c, decaying constant for term length
+      14.0 = tl, term length
+      984.0 = dl, document length
+";
+    assert_equals(explain_string, &explain.to_string());
+    Ok(())
+}
+
+/// Multi-term queries sum the term rarity of each query term.
+fn test_tfl_multi_term_explain() -> Result<()> {
+    let similarity = StableTflSimilarity::new();
+    let scorer = similarity.scorer(
+        1.0,
+        &tfl_field_stats()?,
+        &[
+            tfl_term_stats("photosynthesis")?,
+            tfl_term_stats("chlorophyll")?,
+        ],
+    );
+
+    let norm = tfl_norm();
+    let explain = scorer.explain(&Explanation::matched(1, "freq", vec![]), norm);
+    // the combined term rarity must be the sum of the individual per-term rarities
+    Assert::assert_true(
+        explain
+            .to_string()
+            .contains("tr, term rarity, computed as the sum of:"),
+    );
+    assert_equals(&scorer.score(1.0, norm), &explain.value().float_value());
+    Ok(())
+}
+
+/// A term that is not valid UTF-8 falls back to the default term length of 5
+/// code points instead of throwing.
+fn test_tfl_non_utf8_term_falls_back_to_default_length() -> Result<()> {
+    let similarity = StableTflSimilarity::new();
+    let field_stats = tfl_field_stats()?;
+    let norm = tfl_norm();
+
+    // 0xFF is never a valid UTF-8 leading byte
+    let invalid_utf8 = TermStatistics::new(BytesRef::new(vec![0xFF, 0xFF]), 3, 3)?;
+    let invalid_scorer = similarity.scorer(1.0, &field_stats, &[invalid_utf8]);
+
+    // "hello" has exactly 5 code points, the default term length for undecodable terms
+    let five_char_scorer = similarity.scorer(1.0, &field_stats, &[tfl_term_stats("hello")?]);
+
+    assert_equals(
+        &five_char_scorer.score(1.0, norm),
+        &invalid_scorer.score(1.0, norm),
+    );
+    Ok(())
+}
+
+/// Scores depend only on term length and document length, never on corpus
+/// statistics.
+fn test_tfl_score_independent_of_corpus_stats() -> Result<()> {
+    let similarity = StableTflSimilarity::new();
+    let term = BytesRef::from_char_sequence("photosynthesis");
+    let norm = tfl_norm();
+
+    let sparse = similarity.scorer(
+        1.0,
+        &tfl_field_stats()?,
+        &[TermStatistics::new(term.clone(), 1, 1)?],
+    );
+    let dense = similarity.scorer(
+        1.0,
+        &CollectionStatistics::new("field", 1_000_000, 999_999, 123_456_789, 99_999_999)?,
+        &[TermStatistics::new(term, 999_999, 12_345_678)?],
+    );
+
+    assert_equals(&sparse.score(1.0, norm), &dense.score(1.0, norm));
+    Ok(())
+}
+
+/// A multi-term scorer's score equals the sum of the corresponding single-term
+/// scores (modulo `float` summation order).
+fn test_tfl_multi_term_score_is_sum_of_single_term_scores() -> Result<()> {
+    let similarity = StableTflSimilarity::new();
+    let field_stats = tfl_field_stats()?;
+    let term1 = tfl_term_stats("photosynthesis")?;
+    let term2 = tfl_term_stats("chlorophyll")?;
+    let norm = tfl_norm();
+    let score =
+        |terms: &[TermStatistics]| similarity.scorer(1.0, &field_stats, terms).score(2.0, norm);
+
+    let combined = score(&[term1.clone(), term2.clone()]);
+    let sum = score(&[term1]) + score(&[term2]);
+    Assert::assert_equals_float_msg(None, sum, combined, 1e-6);
     Ok(())
 }
 

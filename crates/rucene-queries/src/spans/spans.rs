@@ -669,3 +669,109 @@ impl TwoPhaseIterator for SharedSpansTwoPhase {
             .conjunction_matches(two_phase)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recording_iterator::{
+        assert_iterator_forwards, assert_two_phase_forwards, Calls, RecordingIterator,
+        RecordingTwoPhase,
+    };
+
+    /// Spans over a [`RecordingIterator`] and a [`RecordingTwoPhase`].
+    struct RecordingSpans {
+        iterator: RecordingIterator,
+        two_phase: Option<RecordingTwoPhase>,
+    }
+
+    impl DocIdSetIterator for RecordingSpans {
+        fn doc_id(&self) -> i32 {
+            self.iterator.doc_id()
+        }
+
+        fn next_doc(&mut self) -> Result<i32> {
+            self.iterator.next_doc()
+        }
+
+        fn advance(&mut self, target: i32) -> Result<i32> {
+            self.iterator.advance(target)
+        }
+
+        fn cost(&self) -> i64 {
+            self.iterator.cost()
+        }
+
+        fn into_bit_set(
+            &mut self,
+            up_to: i32,
+            bit_set: &mut FixedBitSet,
+            offset: i32,
+        ) -> Result<()> {
+            self.iterator.into_bit_set(up_to, bit_set, offset)
+        }
+
+        fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+            self.iterator.into_array(up_to, docs)
+        }
+
+        fn doc_id_run_end(&mut self) -> Result<i32> {
+            self.iterator.doc_id_run_end()
+        }
+    }
+
+    impl Spans for RecordingSpans {
+        fn next_start_position(&mut self) -> Result<i32> {
+            Ok(NO_MORE_POSITIONS)
+        }
+
+        fn start_position(&self) -> i32 {
+            -1
+        }
+
+        fn end_position(&self) -> i32 {
+            -1
+        }
+
+        fn width(&self) -> i32 {
+            0
+        }
+
+        fn collect(&mut self, _collector: &mut dyn SpanCollector) -> Result<()> {
+            Ok(())
+        }
+
+        fn positions_cost(&self) -> f32 {
+            1.0
+        }
+
+        fn as_two_phase_iterator(&mut self) -> Option<&mut dyn TwoPhaseIterator> {
+            self.two_phase
+                .as_mut()
+                .map(|t| t as &mut dyn TwoPhaseIterator)
+        }
+
+        fn as_two_phase_iterator_ref(&self) -> Option<&dyn TwoPhaseIterator> {
+            self.two_phase.as_ref().map(|t| t as &dyn TwoPhaseIterator)
+        }
+    }
+
+    /// The bulk methods reach the shared spans through every handle on them.
+    #[test]
+    fn shared_spans_forward_the_bulk_methods() {
+        let calls = Calls::default();
+        let mut shared = SharedSpans::new(Box::new(RecordingSpans {
+            iterator: RecordingIterator::new("spans", &calls),
+            two_phase: Some(RecordingTwoPhase::new(&calls)),
+        }));
+        assert_iterator_forwards(&mut shared, "spans", &calls);
+        let mut two_phase = shared.two_phase_view().expect("a two-phase view");
+        assert_two_phase_forwards(&mut two_phase, &calls);
+        assert_iterator_forwards(
+            &mut two_phase.approximation_handle(),
+            "approximation",
+            &calls,
+        );
+        let view = Spans::as_two_phase_iterator(&mut shared).expect("a two-phase view");
+        assert_two_phase_forwards(view, &calls);
+    }
+}

@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::error::{LuceneError, Result};
-use crate::util::{ArrayUtil, BytesRef, UnicodeUtil};
+use crate::util::{java_math, ArrayUtil, BytesRef, UnicodeUtil};
 
 use super::similarity_base::{length_table, norm_length};
 use super::{
@@ -163,10 +163,15 @@ impl StableTflSimilarity {
 /// `doc_length`: `1 - (1 - m * 2 ^ (-c * termLength)) ^ docLength`.
 ///
 /// `-c * termLength` is a `float` product; the rest is computed in `double`, as
-/// in Java.
+/// in Java. The powers are [`java_math::pow`] and not the `f64::powf` of the
+/// other similarities: the platform's `pow` can differ from Java's in the last
+/// bit, which shows in the text of the explanation.
 fn match_probability(c: f32, term_length: f32, doc_length: f32) -> f64 {
     let exponent = f64::from(-c * term_length);
-    1.0 - (1.0 - f64::from(M) * 2f64.powf(exponent)).powf(f64::from(doc_length))
+    1.0 - java_math::pow(
+        1.0 - f64::from(M) * java_math::pow(2.0, exponent),
+        f64::from(doc_length),
+    )
 }
 
 /// `(float) Math.log(1 + (1 - p + 0.05D) / (p + 0.05D))`: with
@@ -411,5 +416,47 @@ impl fmt::Display for StableTflSimilarity {
             java_fmt::float_to_string(self.k1),
             java_fmt::float_to_string(self.c)
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both bulk scorers, through both of their entry points, give the bits of
+    /// the single scores, for growing and shrinking batches.
+    #[test]
+    fn bulk_scores_equal_single_scores() {
+        let stats = CollectionStatistics::new("field", 4, 4, 3003, 2000).unwrap();
+        let terms = ["photosynthesis", "a"]
+            .map(|t| TermStatistics::new(BytesRef::from_char_sequence(t), 3, 3).unwrap());
+        for (k1, c) in [(DEFAULT_K1, DEFAULT_C), (0.0, 0.0), (0.3, 5.0)] {
+            let similarity = StableTflSimilarity::with_parameters(k1, c).unwrap();
+            let scorer = similarity.scorer(2.5, &stats, &terms);
+            let mut bulk = [
+                scorer.as_bulk_sim_scorer(),
+                scorer.owned_bulk_sim_scorer().unwrap(),
+            ];
+            for size in [0, 1, 7, 64, 1000, 3] {
+                let freqs: Vec<f32> = (0..size).map(|i| (i % 37 + 1) as f32).collect();
+                let norms: Vec<i64> = (0..size).map(|i| i64::from(i as u8 as i8)).collect();
+                let expected: Vec<u32> = freqs
+                    .iter()
+                    .zip(&norms)
+                    .map(|(&freq, &norm)| scorer.score(freq, norm).to_bits())
+                    .collect();
+                let bits = |scores: &[f32]| -> Vec<u32> {
+                    scores.iter().map(|score| score.to_bits()).collect()
+                };
+                for bulk in &mut bulk {
+                    let mut scores = vec![0.0; size];
+                    bulk.score(size, &freqs, &norms, &mut scores);
+                    assert_eq!(expected, bits(&scores));
+                    let mut in_place = freqs.clone();
+                    bulk.score_in_place(size, &mut in_place, &norms);
+                    assert_eq!(expected, bits(&in_place));
+                }
+            }
+        }
     }
 }

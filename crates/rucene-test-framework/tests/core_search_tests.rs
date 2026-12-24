@@ -212,6 +212,16 @@ fn test_classic_similarity() {
 }
 
 #[test]
+fn test_distribution_spl() {
+    run(similarities::distribution_spl_class_def);
+}
+
+#[test]
+fn test_stable_tfl_similarity() {
+    run(similarities::stable_tfl_class_def);
+}
+
+#[test]
 fn test_raw_tf_similarity() {
     run(similarities::raw_tf_class_def);
 }

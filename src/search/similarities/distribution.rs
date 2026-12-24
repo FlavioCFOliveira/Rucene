@@ -154,3 +154,32 @@ impl fmt::Display for DistributionSPL {
         f.write_str("SPL")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn score(tfn: f64, lambda: f64) -> f64 {
+        DistributionSPL::new().score(&BasicStats::new("field", 1.0), tfn, lambda)
+    }
+
+    /// The inputs whose fraction rounds to exactly `1`: the negated logarithm
+    /// is `-0.0`, which `Math.max(0.0, …)` turns into `0.0`.
+    #[test]
+    fn spl_score_is_never_negative_zero() {
+        for (tfn, lambda) in [(1e-20, 0.5), (1.0, 1.0f64.next_down())] {
+            let score = score(tfn, lambda);
+            assert_eq!(
+                0.0f64.to_bits(),
+                score.to_bits(),
+                "tfn={tfn} lambda={lambda}"
+            );
+        }
+    }
+
+    #[test]
+    fn spl_score_of_nan_is_nan() {
+        assert!(score(f64::NAN, 0.5).is_nan());
+        assert!(score(1.0, f64::NAN).is_nan());
+    }
+}

@@ -70,6 +70,10 @@ pub fn methods() -> Vec<Method> {
             "testIntoBitSetWhenExhausted",
             test_into_bit_set_when_exhausted,
         ),
+        own_test(
+            "testRamBytesUsedFullBlocks",
+            test_ram_bytes_used_full_blocks,
+        ),
     ]
 }
 
@@ -302,4 +306,16 @@ fn test_into_bit_set_when_exhausted() -> Result<()> {
     Assert::assert_equals(NO_MORE_DOCS, it.doc_id());
     Assert::assert_true(bit_set.scan_is_empty());
     Ok(())
+}
+
+fn test_ram_bytes_used_full_blocks() -> Result<()> {
+    let random = LuceneTestCase::random();
+    let block_size = 1 << 16;
+    let max_doc = block_size * random.next_int_range(1, 5) + random.next_int_bound(block_size);
+    let mut bs = JavaBitSet::with_capacity(max_doc as usize);
+    bs.set_range(0, max_doc as usize);
+    TestRoaringDocIdSet.assert_ram_bytes_used(&bs, max_doc)?;
+    // all blocks but the one holding the missing doc remain full
+    bs.clear(random.next_int_bound(max_doc) as usize);
+    TestRoaringDocIdSet.assert_ram_bytes_used(&bs, max_doc)
 }

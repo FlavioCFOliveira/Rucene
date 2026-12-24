@@ -28,3 +28,6 @@ pub mod intervals;
 pub mod mlt;
 pub mod payloads;
 pub mod spans;
+
+#[cfg(test)]
+mod recording_iterator;

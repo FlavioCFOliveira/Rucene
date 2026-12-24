@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test classes of Lucene 10.5.0
+//! Port of the test classes of Lucene 10.6.1
 //! `lucene/queryparser/src/test/org/apache/lucene/queryparser/{classic,complexPhrase,ext}/`
 //! that rmp task #484 lists, each run as a suite by the ported runner:
 //! `TestComplexPhraseQuery`, `TestExtendableQueryParser`, `TestExtensions`,
@@ -32,6 +32,8 @@ mod qp_support;
 mod classic {
     pub mod test_multi_analyzer;
     pub mod test_multi_field_query_parser;
+    pub mod test_multi_field_query_parser_boost_and_operator;
+    pub mod test_multi_field_query_parser_overrides;
     pub mod test_multi_phrase_query_parsing;
     pub mod test_query_parser;
 }
@@ -71,6 +73,12 @@ fn test_multi_analyzer() {
 #[test]
 fn test_multi_field_query_parser() {
     run(classic::test_multi_field_query_parser::class_def);
+}
+
+/// `TestMultiFieldQueryParserBoostAndOperator`, new in Lucene 10.6.1.
+#[test]
+fn test_multi_field_query_parser_boost_and_operator() {
+    run(classic::test_multi_field_query_parser_boost_and_operator::class_def);
 }
 
 #[test]

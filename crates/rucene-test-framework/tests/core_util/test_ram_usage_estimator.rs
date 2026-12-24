@@ -38,8 +38,10 @@ pub fn class_def() -> Arc<Class> {
             test("testSanity", test_sanity),
             test("testStaticOverloads", test_static_overloads),
             test("testStrings", test_strings),
+            test("testBoxedPrimitives", test_boxed_primitives),
             test("testBytesRefHash", test_bytes_ref_hash),
             test("testMap", test_map),
+            test("testAccountable", test_accountable),
             test("testCollection", test_collection),
             test("testQuery", test_query),
             test("testReferenceSize", test_reference_size),
@@ -190,6 +192,58 @@ fn test_strings() -> Result<()> {
         &STRINGS.iter().map(|s| Some(*s)).collect::<Vec<_>>(),
     );
     assert_equals(&actual, &estimated);
+    Ok(())
+}
+
+/// `testBoxedPrimitives`: each boxed object is a header and one primitive
+/// field, which `RamUsageTester` walks as any other object.
+fn test_boxed_primitives() -> Result<()> {
+    let values: [(&'static str, i64, SizedObject<'_>); 8] = [
+        ("java.lang.Boolean", 1, SizedObject::Boolean(true)),
+        ("java.lang.Byte", 1, SizedObject::Byte(1)),
+        (
+            "java.lang.Character",
+            2,
+            SizedObject::Character(b'c'.into()),
+        ),
+        ("java.lang.Short", 2, SizedObject::Short(1)),
+        ("java.lang.Integer", 4, SizedObject::Integer(1)),
+        ("java.lang.Float", 4, SizedObject::Float(1.0)),
+        ("java.lang.Long", 8, SizedObject::Long(1)),
+        ("java.lang.Double", 8, SizedObject::Double(1.0)),
+    ];
+    for (class_name, value_bytes, value) in values {
+        let boxed = JavaNode::new(
+            class_name,
+            NodeShape::Object {
+                aligned_shallow_size: aligned_shallow_instance_size(&[value_bytes]),
+                fields: Vec::new(),
+            },
+        );
+        assert_equals_msg(
+            Some(class_name),
+            &ram_used(&*boxed),
+            &RamUsageEstimator::size_of_object(Some(value)),
+        );
+    }
+    Ok(())
+}
+
+/// `DummyAccountable`.
+struct DummyAccountable;
+
+impl Accountable for DummyAccountable {
+    fn ram_bytes_used(&self) -> i64 {
+        1
+    }
+}
+
+fn test_accountable() -> Result<()> {
+    assert_equals(&0, &RamUsageEstimator::size_of_accountable(None));
+    assert_equals(
+        &1,
+        &RamUsageEstimator::size_of_accountable(Some(&DummyAccountable)),
+    );
     Ok(())
 }
 

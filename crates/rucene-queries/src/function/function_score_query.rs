@@ -888,3 +888,70 @@ impl DoubleValuesSource for QueryBoostValuesSource {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recording_iterator::{
+        assert_iterator_forwards, assert_two_phase_forwards, Calls, RecordingIterator,
+        RecordingTwoPhase,
+    };
+
+    /// A scorer over a [`RecordingIterator`] and a [`RecordingTwoPhase`].
+    struct RecordingScorer {
+        iterator: RecordingIterator,
+        two_phase: RecordingTwoPhase,
+    }
+
+    impl Scorable for RecordingScorer {
+        fn score(&mut self) -> Result<f32> {
+            Ok(1.0)
+        }
+    }
+
+    impl Scorer for RecordingScorer {
+        fn doc_id(&self) -> i32 {
+            self.iterator.doc_id()
+        }
+
+        fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
+            &mut self.iterator
+        }
+
+        fn two_phase_iterator(&mut self) -> Option<&mut dyn TwoPhaseIterator> {
+            Some(&mut self.two_phase)
+        }
+
+        fn get_max_score(&mut self, _up_to: i32) -> Result<f32> {
+            Ok(1.0)
+        }
+    }
+
+    struct NoValues;
+
+    impl DoubleValues for NoValues {
+        fn double_value(&mut self) -> Result<f64> {
+            Ok(1.0)
+        }
+
+        fn advance_exact(&mut self, _doc: i32) -> Result<bool> {
+            Ok(true)
+        }
+    }
+
+    /// The function scorer's iterator and two-phase view give the bulk calls
+    /// to those of the scorer it wraps.
+    #[test]
+    fn the_function_scorer_forwards_the_bulk_methods() {
+        let calls = Calls::default();
+        let inner: Box<dyn Scorer> = Box::new(RecordingScorer {
+            iterator: RecordingIterator::new("scorer", &calls),
+            two_phase: RecordingTwoPhase::new(&calls),
+        });
+        let mut scorer =
+            FunctionScoreScorer::new(Rc::new(RefCell::new(inner)), Box::new(NoValues), 1.0);
+        assert_iterator_forwards(scorer.iterator(), "scorer", &calls);
+        let two_phase = scorer.two_phase_iterator().expect("a two-phase view");
+        assert_two_phase_forwards(two_phase, &calls);
+    }
+}

@@ -261,3 +261,89 @@ impl IntervalIterator for SharedIntervalIterator {
         self.0.borrow().interval_to_string()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recording_iterator::{assert_iterator_forwards, Calls, RecordingIterator};
+
+    /// Intervals over a [`RecordingIterator`].
+    struct RecordingIntervals {
+        iterator: RecordingIterator,
+    }
+
+    impl DocIdSetIterator for RecordingIntervals {
+        fn doc_id(&self) -> i32 {
+            self.iterator.doc_id()
+        }
+
+        fn next_doc(&mut self) -> Result<i32> {
+            self.iterator.next_doc()
+        }
+
+        fn advance(&mut self, target: i32) -> Result<i32> {
+            self.iterator.advance(target)
+        }
+
+        fn cost(&self) -> i64 {
+            self.iterator.cost()
+        }
+
+        fn into_bit_set(
+            &mut self,
+            up_to: i32,
+            bit_set: &mut FixedBitSet,
+            offset: i32,
+        ) -> Result<()> {
+            self.iterator.into_bit_set(up_to, bit_set, offset)
+        }
+
+        fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+            self.iterator.into_array(up_to, docs)
+        }
+
+        fn doc_id_run_end(&mut self) -> Result<i32> {
+            self.iterator.doc_id_run_end()
+        }
+    }
+
+    impl IntervalIterator for RecordingIntervals {
+        fn start(&self) -> i32 {
+            -1
+        }
+
+        fn end(&self) -> i32 {
+            -1
+        }
+
+        fn gaps(&self) -> i32 {
+            0
+        }
+
+        fn next_interval(&mut self) -> Result<i32> {
+            Ok(NO_MORE_INTERVALS)
+        }
+
+        fn match_cost(&self) -> f32 {
+            1.0
+        }
+    }
+
+    /// The bulk methods reach the shared iterator through the handle and the
+    /// box inside it.
+    #[test]
+    fn shared_intervals_forward_the_bulk_methods() {
+        let calls = Calls::default();
+        let intervals = || {
+            Box::new(RecordingIntervals {
+                iterator: RecordingIterator::new("intervals", &calls),
+            })
+        };
+        assert_iterator_forwards(&mut BoxedIntervalIterator(intervals()), "intervals", &calls);
+        assert_iterator_forwards(
+            &mut SharedIntervalIterator::new(intervals()),
+            "intervals",
+            &calls,
+        );
+    }
+}

@@ -98,6 +98,16 @@ pub fn class_def() -> Arc<Class> {
                 "testGetPathAndOrdinalsRandomMultithreading",
                 test_get_path_and_ordinals_random_multithreading,
             ),
+            test(
+                "testGetBulkOrdinalsAllCached",
+                test_get_bulk_ordinals_all_cached,
+            ),
+            // Not in Java's class: some ordinals cached, some not, and labels
+            // the taxonomy does not have.
+            test(
+                "getBulkOrdinalsPartlyCached",
+                test_get_bulk_ordinals_partly_cached,
+            ),
         ],
     )
 }
@@ -885,4 +895,47 @@ fn test_get_path_and_ordinals_random_multithreading() -> Result<()> {
 
     r1.close()?;
     src.close()
+}
+
+fn test_get_bulk_ordinals_all_cached() -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let taxo_writer = DirectoryTaxonomyWriter::new(dir.as_directory())?;
+    let labels = [label(&["a"])?, label(&["b"])?];
+    let ords = vec![
+        taxo_writer.add_category(&labels[0])?,
+        taxo_writer.add_category(&labels[1])?,
+    ];
+    taxo_writer.close()?;
+
+    let taxo_reader = DirectoryTaxonomyReader::open(dir.as_directory())?;
+    // fills the ordinal cache
+    taxo_reader.get_bulk_ordinals(&labels)?;
+    // all ordinals are cached now, so the lookup must not touch the index reader at all
+    taxo_reader.get_internal_index_reader()?.close()?;
+    assert_eq!(ords, taxo_reader.get_bulk_ordinals(&labels)?);
+
+    taxo_reader.close()?;
+    dir.close()
+}
+
+fn test_get_bulk_ordinals_partly_cached() -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let taxo_writer = DirectoryTaxonomyWriter::new(dir.as_directory())?;
+    let (a, b) = (label(&["a"])?, label(&["b", "c"])?);
+    let ord_a = taxo_writer.add_category(&a)?;
+    let ord_b = taxo_writer.add_category(&b)?;
+    taxo_writer.close()?;
+
+    let unknown = label(&["unknown"])?;
+    let taxo_reader = DirectoryTaxonomyReader::open(dir.as_directory())?;
+    Assert::assert_equals(ord_a, taxo_reader.get_ordinal(&a)?); // caches `a` alone
+    let labels = [unknown.clone(), b, a, unknown];
+    for _ in 0..2 {
+        assert_eq!(
+            vec![INVALID_ORDINAL, ord_b, ord_a, INVALID_ORDINAL],
+            taxo_reader.get_bulk_ordinals(&labels)?
+        );
+    }
+    taxo_reader.close()?;
+    dir.close()
 }
