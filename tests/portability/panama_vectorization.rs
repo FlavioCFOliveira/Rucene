@@ -904,6 +904,10 @@ fn run_java_on(
          PanamaVectorizationFixture.java",
     );
     let mut cmd = Command::new("java");
+    // The JIT compiles in the foreground: a background compilation that ends
+    // between the last two passes, on a loaded machine, changes the results
+    // of Lucene's vector kernels, and the fixture then refuses its own run.
+    cmd.arg("-Xbatch");
     if config.vector {
         cmd.arg("--add-modules").arg("jdk.incubator.vector");
     }
