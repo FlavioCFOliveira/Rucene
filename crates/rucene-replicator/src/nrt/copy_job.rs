@@ -15,7 +15,7 @@ use super::monitor::{Monitor, MonitorGuard};
 use super::node::bytes_to_string;
 use super::replica_node::ReplicaNode;
 use crate::jdk::{
-    catch_throwable, collection_to_string, java_assert, java_to_string, throwable,
+    catch_throwable, collection_to_string, java_assert, java_to_string, rethrow_always, throwable,
     ConcurrentHashMap, Field,
 };
 
@@ -65,8 +65,8 @@ pub struct CopyJobCore {
     /// `CopyJob.reason` (`CopyJob.java:52`).
     pub reason: String,
     /// `CopyJob.toCopy` (`CopyJob.java:54`): the files still to copy, in
-    /// order.
-    pub to_copy: Field<Vec<(String, Arc<FileMetaData>)>>,
+    /// order; the metadata is `None` for `null`.
+    pub to_copy: Field<Vec<(String, Option<Arc<FileMetaData>>)>>,
     /// `CopyJob.totBytes` (`CopyJob.java:56`).
     pub tot_bytes: Field<i64>,
     /// `CopyJob.totBytesCopied` (`CopyJob.java:58`).
@@ -256,10 +256,7 @@ pub trait CopyJob: Send + Sync + 'static {
 pub fn init<J: CopyJob + ?Sized>(job: &J) -> Result<()> {
     let core = job.copy_job_core();
     // Exceptions in here are bad:
-    let to_copy = catch_throwable(|| {
-        let files = core.files.as_ref().ok_or_else(LuceneError::null_pointer);
-        core.dest()?.get_files_to_copy(files?)
-    });
+    let to_copy = catch_throwable(|| core.dest()?.get_files_to_copy(core.files.as_deref()));
     match to_copy {
         Ok(to_copy) => {
             core.to_copy.set(to_copy);
@@ -271,7 +268,7 @@ pub fn init<J: CopyJob + ?Sized>(job: &J) -> Result<()> {
             Err(LuceneError::corrupt_index_with_cause(
                 "exception while checking local files",
                 "n/a",
-                t.duplicate(),
+                t,
             ))
         }
     }
@@ -282,7 +279,8 @@ pub fn init<J: CopyJob + ?Sized>(job: &J) -> Result<()> {
 ///
 /// # Errors
 ///
-/// What the transfer raises, after this job was cancelled with it.
+/// What the transfer raises, after this job was cancelled with it; a checked
+/// exception that is not an `IOException` is wrapped in a `RuntimeException`.
 pub fn transfer_and_cancel<J: CopyJob + ?Sized>(this: &J, prev_job: &dyn CopyJob) -> Result<()> {
     let _this = this.synchronized();
     let _prev_job = prev_job.synchronized();
@@ -293,11 +291,9 @@ pub fn transfer_and_cancel<J: CopyJob + ?Sized>(this: &J, prev_job: &dyn CopyJob
     ));
     if let Err(t) = catch_throwable(|| transfer_and_cancel_locked(this, prev_job, &*dest)) {
         dest.message("xfer: exc during transferAndCancel");
-        this.cancel(
-            "exc during transferAndCancel",
-            Some(Arc::new(t.duplicate())),
-        )?;
-        return Err(t);
+        let t = Arc::new(t);
+        this.cancel("exc during transferAndCancel", Some(Arc::clone(&t)))?;
+        return Err(rethrow_always(t));
     }
     Ok(())
 }
@@ -341,7 +337,7 @@ fn transfer_and_cancel_locked<J: CopyJob + ?Sized>(
         if let Some(prev_tmp_file_name) = prev_tmp_file_name {
             // This fileName is common to both jobs, and the old job already
             // finished copying it (to a temp file), so we keep it:
-            let file_length = meta_data.length();
+            let file_length = meta_data.ok_or_else(LuceneError::null_pointer)?.length();
             bytes_already_copied = bytes_already_copied.wrapping_add(file_length);
             dest.message(&format!(
                 "xfer: carry over already-copied file {file_name} ({prev_tmp_file_name}, \

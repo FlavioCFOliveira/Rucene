@@ -199,6 +199,7 @@ pub fn write_files_meta_data(out: &mut dyn DataOutput, files: &FileMetaDataMap) 
     for (file_name, fmd) in files.iter() {
         out.write_string(file_name)?;
 
+        let fmd = fmd.as_ref().ok_or_else(LuceneError::null_pointer)?;
         out.write_v_long(fmd.length())?;
         out.write_v_long(fmd.checksum())?;
         out.write_v_int(fmd.header().len() as i32)?;
@@ -239,7 +240,9 @@ pub fn read_files_meta_data(r#in: &mut dyn DataInput) -> Result<FileMetaDataMap>
         let footer = read_byte_array(r#in)?;
         files.insert(
             file_name,
-            Arc::new(FileMetaData::new(header, footer, length, checksum)),
+            Some(Arc::new(FileMetaData::new(
+                header, footer, length, checksum,
+            ))),
         );
     }
     Ok(Arc::new(files))

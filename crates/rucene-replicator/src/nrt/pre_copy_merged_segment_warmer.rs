@@ -13,7 +13,7 @@ use rucene::util::nano_time;
 
 use super::file_meta_data::FileMetaData;
 use super::primary_node::PrimaryNode;
-use crate::jdk::{assertion_error, java_assert};
+use crate::jdk::{class_cast_exception, class_name_in, java_assert};
 
 // TODO: or ... replica node can do merging locally?  tricky to keep things in
 // sync, when one node merges more slowly than others...
@@ -64,11 +64,6 @@ impl MergedSegmentWarmer for PreCopyMergedSegmentWarmer {
 
     /// Equivalent to `warm(LeafReader)`
     /// (`PreCopyMergedSegmentWarmer.java:46`).
-    ///
-    /// **Divergence from Lucene 10.6.1.** `assert metaData != null` is checked
-    /// in every build. With assertions disabled Java puts the `null` in the
-    /// map and fails later, where a replica's connection writes it; the map
-    /// here has no `null` value.
     fn warm(&self, reader: &Arc<dyn LeafReader>) -> Result<()> {
         let primary = self
             .primary
@@ -79,19 +74,16 @@ impl MergedSegmentWarmer for PreCopyMergedSegmentWarmer {
         let info = reader
             .as_segment_reader()
             .ok_or_else(|| {
-                LuceneError::unchecked(
-                    "java.lang.ClassCastException",
-                    format!(
-                        "{reader} cannot be cast to class org.apache.lucene.index.SegmentReader"
-                    ),
+                class_cast_exception(
+                    class_name_in(&reader.to_string()),
+                    "org.apache.lucene.index.SegmentReader",
                 )
             })?
             .get_segment_info();
-        let mut files_meta_data: JavaHashMap<Arc<FileMetaData>> = JavaHashMap::new();
+        let mut files_meta_data: JavaHashMap<Option<Arc<FileMetaData>>> = JavaHashMap::new();
         for file_name in info.files_ordered()?.iter() {
-            let meta_data = primary
-                .read_local_file_meta_data(file_name)?
-                .ok_or_else(|| assertion_error(""))?;
+            let meta_data = primary.read_local_file_meta_data(file_name)?;
+            java_assert!(meta_data.is_some());
             java_assert!(!files_meta_data.contains_key(file_name));
             files_meta_data.insert(file_name.to_string(), meta_data);
         }

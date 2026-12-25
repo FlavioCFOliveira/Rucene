@@ -28,8 +28,8 @@ use super::monitor::Synchronized;
 use super::node::{Node, NodeCore, PRIMARY_GEN_KEY, VERSION_KEY};
 use super::pre_copy_merged_segment_warmer::PreCopyMergedSegmentWarmer;
 use crate::jdk::{
-    assertion_error, catch_throwable, collection_to_string, java_assert, print_stack_trace,
-    runtime_exception, try_finally, Field,
+    assertion_error, catch_throwable, class_cast_exception, class_name_in, collection_to_string,
+    java_assert, print_stack_trace, runtime_exception, try_finally, Field,
 };
 
 /// The fields of the abstract class `PrimaryNode` (`PrimaryNode.java:52-72`).
@@ -440,10 +440,6 @@ fn ensure_open<N: PrimaryNode + ?Sized>(this: &N, allow_closing: bool) -> Result
 ///
 /// Equivalent to the private `setCurrentInfos(Set<String>)`
 /// (`PrimaryNode.java:268`).
-///
-/// **Divergence from Lucene 10.6.1.** `assert metaData != null` is checked in
-/// every build. With assertions disabled Java puts the `null` in the map; the
-/// map here has no `null` value.
 fn set_current_infos<N: PrimaryNode + ?Sized>(
     this: &N,
     completed_merge_files: Arc<JavaHashSet>,
@@ -463,12 +459,9 @@ fn set_current_infos<N: PrimaryNode + ?Sized>(
                 .downcast_ref::<StandardDirectoryReader>()
                 .map(|reader| reader.segment_infos().clone())
                 .ok_or_else(|| {
-                    LuceneError::unchecked(
-                        "java.lang.ClassCastException",
-                        format!(
-                            "{reader} cannot be cast to class \
-                             org.apache.lucene.index.StandardDirectoryReader"
-                        ),
+                    class_cast_exception(
+                        class_name_in(&reader.to_string()),
+                        "org.apache.lucene.index.StandardDirectoryReader",
                     )
                 })
         },
@@ -506,14 +499,16 @@ fn set_current_infos<N: PrimaryNode + ?Sized>(
     let infos_bytes = tmp_index_output.to_array_copy()?;
     tmp_index_output.close()?;
 
-    let mut files_meta_data: JavaHashMap<Arc<FileMetaData>> = JavaHashMap::new();
+    let mut files_meta_data: JavaHashMap<Option<Arc<FileMetaData>>> = JavaHashMap::new();
     for info in snapshot.iter() {
         for file_name in info.files_ordered()?.iter() {
             // NOTE: we hold a refCount on this infos, so this file better
             // exist:
-            let meta_data = this.read_local_file_meta_data(file_name)?.ok_or_else(|| {
-                assertion_error(format!("file \"{file_name}\" is missing metadata"))
-            })?;
+            let meta_data = this.read_local_file_meta_data(file_name)?;
+            java_assert!(
+                meta_data.is_some(),
+                "file \"{file_name}\" is missing metadata"
+            );
             java_assert!(!files_meta_data.contains_key(file_name));
             files_meta_data.insert(file_name.to_string(), meta_data);
         }
@@ -546,14 +541,20 @@ fn set_current_infos<N: PrimaryNode + ?Sized>(
 /// (`PrimaryNode.java:339`).
 fn wait_for_all_remotes_to_close<N: PrimaryNode + ?Sized>(this: &N) -> Result<()> {
     let guard = this.synchronized();
-    if this.get_remote_close_timeout_ms() == 0 {
+    // Java reads the field here, not `getRemoteCloseTimeoutMs()`.
+    let remote_close_timeout_ms = || {
+        this.primary_core()
+            .remote_close_timeout_ms
+            .load(Ordering::Relaxed)
+    };
+    if remote_close_timeout_ms() == 0 {
         return Ok(());
     }
     let wait_start_ns = nano_time();
     // Wait for replicas to finish or crash or timeout:
-    while this.get_remote_close_timeout_ms() < 0
+    while remote_close_timeout_ms() < 0
         || nano_time().wrapping_sub(wait_start_ns) / 1_000_000
-            < i64::from(this.get_remote_close_timeout_ms())
+            < i64::from(remote_close_timeout_ms())
     {
         let count = this.primary_core().copying_count.load(Ordering::SeqCst);
         if count == 0 {

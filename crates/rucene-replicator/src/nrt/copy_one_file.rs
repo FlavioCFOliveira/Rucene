@@ -57,13 +57,14 @@ impl CopyOneFile {
     ///
     /// # Errors
     ///
-    /// Propagates what creating the temporary file raises, and the
+    /// Java's `NullPointerException` when `meta_data` is `null`, once the
+    /// temporary file is created; propagates what creating it raises, and the
     /// `IllegalStateException` of [`ReplicaNode::start_copy_file`].
     pub fn new(
         input: SharedDataInput,
         dest: &Arc<dyn ReplicaNode>,
         name: &str,
-        meta_data: Arc<FileMetaData>,
+        meta_data: Option<Arc<FileMetaData>>,
         buffer: Arc<Mutex<Vec<u8>>>,
     ) -> Result<Self> {
         // TODO: pass correct IOCtx, e.g. seg total size
@@ -72,6 +73,7 @@ impl CopyOneFile {
 
         // last 8 bytes are checksum, which we write ourselves after copying
         // all bytes and confirming checksum:
+        let meta_data = meta_data.ok_or_else(LuceneError::null_pointer)?;
         let bytes_to_copy = meta_data.length().wrapping_sub(8);
 
         if dest.is_verbose_files() {

@@ -1,25 +1,28 @@
 //! Port of `org.apache.lucene.replicator.nrt.CopyState`.
 
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use rucene::index::SharedSegmentInfos;
-use rucene::util::java_collections::JavaHashSet;
+use rucene::util::java_collections::{java_string_hash_code, JavaHashSet};
 
-use super::file_meta_data::FileMetaDataMap;
+use super::file_meta_data::{long_hash_code, FileMetaDataMap};
+use crate::jdk::identity_hash_code;
 
 /// Holds incRef'd file level details for one point-in-time segment infos on
 /// the primary node.
 ///
 /// Equivalent to the record `CopyState` (`CopyState.java:31`), whose map and
 /// set are unmodifiable views: here they are shared and never handed out for
-/// change.
+/// change. Its equality is the one Java gives a record: the map and the set by
+/// their contents, `infosBytes` and `infos` by identity.
 #[derive(Debug, Clone)]
 pub struct CopyState {
     files: FileMetaDataMap,
     version: i64,
     gen: i64,
-    infos_bytes: Vec<u8>,
+    infos_bytes: Arc<Vec<u8>>,
     completed_merge_files: Arc<JavaHashSet>,
     primary_gen: i64,
     infos: Option<SharedSegmentInfos>,
@@ -33,7 +36,7 @@ impl CopyState {
         files: FileMetaDataMap,
         version: i64,
         gen: i64,
-        infos_bytes: Vec<u8>,
+        infos_bytes: impl Into<Arc<Vec<u8>>>,
         completed_merge_files: Arc<JavaHashSet>,
         primary_gen: i64,
         infos: Option<SharedSegmentInfos>,
@@ -42,7 +45,7 @@ impl CopyState {
             files,
             version,
             gen,
-            infos_bytes,
+            infos_bytes: infos_bytes.into(),
             completed_merge_files,
             primary_gen,
             infos,
@@ -83,6 +86,54 @@ impl CopyState {
     /// (`CopyState.java:38`).
     pub fn infos(&self) -> Option<&SharedSegmentInfos> {
         self.infos.as_ref()
+    }
+}
+
+impl PartialEq for CopyState {
+    /// Equivalent to the record's `equals(Object)`.
+    fn eq(&self, other: &Self) -> bool {
+        self.files == other.files
+            && self.version == other.version
+            && self.gen == other.gen
+            && Arc::ptr_eq(&self.infos_bytes, &other.infos_bytes)
+            && self.completed_merge_files == other.completed_merge_files
+            && self.primary_gen == other.primary_gen
+            && match (&self.infos, &other.infos) {
+                (Some(infos), Some(other)) => SharedSegmentInfos::ptr_eq(infos, other),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for CopyState {}
+
+impl Hash for CopyState {
+    /// The combination `FileMetaData::hash_code` uses, over
+    /// `AbstractMap.hashCode()` and `AbstractSet.hashCode()` for the files.
+    /// `infos` only adds whether it is `null`: its address is not public, and
+    /// equal states still have equal hashes.
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let files = self.files.iter().fold(0i32, |sum, (name, meta_data)| {
+            let value = meta_data.as_ref().map_or(0, |value| value.hash_code());
+            sum.wrapping_add(java_string_hash_code(name) ^ value)
+        });
+        let completed_merge_files = self.completed_merge_files.iter().fold(0i32, |sum, name| {
+            sum.wrapping_add(java_string_hash_code(name))
+        });
+        let hash = [
+            long_hash_code(self.version),
+            long_hash_code(self.gen),
+            identity_hash_code(&self.infos_bytes),
+            completed_merge_files,
+            long_hash_code(self.primary_gen),
+            i32::from(self.infos.is_some()),
+        ]
+        .into_iter()
+        .fold(files, |hash, component| {
+            hash.wrapping_mul(31).wrapping_add(component)
+        });
+        state.write_i32(hash);
     }
 }
 

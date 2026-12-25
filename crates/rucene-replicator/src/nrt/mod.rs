@@ -63,3 +63,6 @@ pub use primary_node::{PrimaryNode, PrimaryNodeCore};
 pub use replica_file_deleter::ReplicaFileDeleter;
 pub use replica_node::{ReplicaNode, ReplicaNodeCore};
 pub use segment_infos_searcher_manager::SegmentInfosSearcherManager;
+
+#[cfg(test)]
+mod fidelity_tests;

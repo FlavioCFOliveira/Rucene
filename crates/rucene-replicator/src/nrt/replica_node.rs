@@ -32,8 +32,8 @@
 //! returned, as its contract asks.
 //!
 //! The locks of the port that Java does not have add no order of their own.
-//! Those of [`Field`] and of the wrapped collections last for one access. The
-//! one around the `FileDeleter` is taken only inside the `deleter` monitor.
+//! Those of [`Field`], of the wrapped collections and of the `FileDeleter`'s
+//! counts last for one access.
 //! Those of a `CopyOneFile`'s buffer, input and output are taken in that
 //! order, over calls to the input and the output only. Those of two shared
 //! `SegmentInfos` are never held at once.
@@ -66,7 +66,7 @@ use super::replica_file_deleter::ReplicaFileDeleter;
 use super::segment_infos_searcher_manager::SegmentInfosSearcherManager;
 use crate::jdk::{
     catch_throwable, collection_to_string, java_assert, java_message, java_to_string,
-    print_stack_trace, runtime_exception, try_finally, Field,
+    print_stack_trace, rethrow_always, runtime_exception, throw_shared, try_finally, Field,
 };
 
 /// The fields of the abstract class `ReplicaNode` (`ReplicaNode.java:63-86`,
@@ -209,7 +209,8 @@ pub trait ReplicaNode: Node {
     /// Java's `IllegalStateException` when the node was started before;
     /// otherwise propagates any failure, after printing its stack trace or,
     /// when the message starts with `replica cannot start`, closing the
-    /// directory.
+    /// directory. A checked exception that is not an `IOException` is wrapped
+    /// in a `RuntimeException`.
     fn start(&self, cur_primary_gen: i64) -> Result<()> {
         start(self, cur_primary_gen)
     }
@@ -345,21 +346,25 @@ pub trait ReplicaNode: Node {
 
     /// Compares incoming per-file identity (id, checksum, header, footer)
     /// versus what we have locally and returns the subset of the incoming
-    /// files that need copying.
+    /// files that need copying. `files` is `None` for `null`, and so is the
+    /// metadata of a file the primary could not read.
     ///
     /// Equivalent to `getFilesToCopy(Map)` (`ReplicaNode.java:840`).
     ///
     /// # Errors
     ///
-    /// Propagates what reading the local files raises.
+    /// Java's `NullPointerException` when `files`, or the metadata of a file
+    /// that exists locally, is `null`; propagates what reading the local files
+    /// raises.
     fn get_files_to_copy(
         &self,
-        files: &JavaHashMap<Arc<FileMetaData>>,
-    ) -> Result<Vec<(String, Arc<FileMetaData>)>> {
+        files: Option<&JavaHashMap<Option<Arc<FileMetaData>>>>,
+    ) -> Result<Vec<(String, Option<Arc<FileMetaData>>)>> {
+        let files = files.ok_or_else(LuceneError::null_pointer)?;
         let mut to_copy = Vec::new();
         for (file_name, file_meta_data) in files.iter() {
-            if !file_is_identical(self, file_name, file_meta_data)? {
-                to_copy.push((file_name.clone(), Arc::clone(file_meta_data)));
+            if !file_is_identical(self, file_name, file_meta_data.as_deref())? {
+                to_copy.push((file_name.clone(), file_meta_data.clone()));
             }
         }
 
@@ -489,7 +494,7 @@ pub fn start<N: ReplicaNode + ?Sized>(this: &N, cur_primary_gen: i64) -> Result<
         } else {
             core.node.dir.close()?;
         }
-        return Err(t);
+        return Err(rethrow_always(Arc::new(t)));
     }
     Ok(())
 }
@@ -657,7 +662,8 @@ fn start_locked<N: ReplicaNode + ?Sized>(this: &N, cur_primary_gen: i64) -> Resu
                 // Success!
                 Ok(()) => break job,
                 Err(ioe) if ioe.is_io_exception() => {
-                    job.cancel("startup failed", Some(Arc::new(ioe.duplicate())))?;
+                    let ioe = Arc::new(ioe);
+                    job.cancel("startup failed", Some(Arc::clone(&ioe)))?;
                     if java_message(&ioe)
                         .ok_or_else(LuceneError::null_pointer)?
                         .contains("checksum mismatch after file copy")
@@ -668,7 +674,7 @@ fn start_locked<N: ReplicaNode + ?Sized>(this: &N, cur_primary_gen: i64) -> Resu
                             java_to_string(&ioe)
                         ));
                     } else {
-                        return Err(ioe);
+                        return Err(throw_shared(ioe));
                     }
                 }
                 Err(e) => return Err(e),
@@ -1161,7 +1167,14 @@ pub fn new_nrt_point<N: ReplicaNode + ?Sized>(
 
     core.cur_nrt_copy.set(Some(Arc::clone(&job)));
 
-    for file_name in job.get_file_names_to_copy() {
+    // From here on Java reads the field, not its local variable. Should it be
+    // `null`, the exception Java's `launch(null)` raises is raised here.
+    let cur_nrt_copy = || {
+        core.cur_nrt_copy
+            .get()
+            .ok_or_else(LuceneError::null_pointer)
+    };
+    for file_name in cur_nrt_copy()?.get_file_names_to_copy() {
         java_assert!(
             !core
                 .last_commit_files
@@ -1202,7 +1215,7 @@ pub fn new_nrt_point<N: ReplicaNode + ?Sized>(
 
     // Runs in the background jobs thread, maybe slowly/throttled, and calls
     // finishSync once it's done:
-    this.launch(Arc::clone(&job))?;
+    this.launch(cur_nrt_copy()?)?;
     Ok(core.cur_nrt_copy.get())
 }
 
@@ -1498,13 +1511,14 @@ pub fn create_temp_output<N: ReplicaNode + ?Sized>(
 fn file_is_identical<N: ReplicaNode + ?Sized>(
     this: &N,
     file_name: &str,
-    src_meta_data: &FileMetaData,
+    src_meta_data: Option<&FileMetaData>,
 ) -> Result<bool> {
     let Some(dest_meta_data) = this.read_local_file_meta_data(file_name)? else {
         // Something went wrong in reading the file (it's corrupt, truncated,
         // does not exist, etc.):
         return Ok(false);
     };
+    let src_meta_data = src_meta_data.ok_or_else(LuceneError::null_pointer)?;
 
     if dest_meta_data.header() != src_meta_data.header()
         || dest_meta_data.footer() != src_meta_data.footer()

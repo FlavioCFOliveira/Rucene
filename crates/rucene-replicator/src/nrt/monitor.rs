@@ -210,3 +210,148 @@ impl<C> Synchronized<C> {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Instant;
+
+    use rucene::util::InterruptHandle;
+
+    use super::*;
+
+    /// Far longer than any step of the test, and shorter than the waits that
+    /// must end before their timeout.
+    const LIMIT: Duration = Duration::from_secs(30);
+    const LONG_WAIT_MILLIS: u64 = 120_000;
+
+    /// The contract of the Java monitor (`Object.wait`, `Object.notify`, JLS
+    /// 17.1 and 17.2), which `std::sync::Mutex` and `Condvar` do not give:
+    /// reentrancy, a wait that releases every hold and restores it,
+    /// notification, timeout, interruption, and no poison after a panic.
+    #[test]
+    fn behaves_as_a_java_monitor() {
+        let monitor = &Monitor::new();
+        let holds = || monitor.ownership().holds;
+
+        // Reentrancy: the last guard to drop leaves the monitor.
+        std::thread::scope(|scope| {
+            let outer = monitor.synchronized();
+            let inner = monitor.synchronized();
+            assert_eq!(holds(), 2);
+            let (entered, entries) = channel();
+            scope.spawn(move || {
+                assert!(!monitor.holds_lock(), "another thread holds it");
+                let _guard = monitor.synchronized();
+                assert!(monitor.holds_lock());
+                entered.send(()).unwrap();
+            });
+            let blocked = || {
+                assert!(monitor.holds_lock());
+                assert_eq!(
+                    entries.recv_timeout(Duration::from_millis(50)),
+                    Err(RecvTimeoutError::Timeout),
+                    "a held monitor admits no other thread"
+                );
+            };
+            blocked();
+            drop(inner);
+            blocked();
+            drop(outer);
+            entries.recv_timeout(LIMIT).expect("the monitor was left");
+        });
+        assert!(!monitor.holds_lock());
+
+        // Notification: the wait releases both holds, or this thread could not
+        // enter, ends before its timeout, and restores them.
+        for notify in [MonitorGuard::notify, MonitorGuard::notify_all] {
+            let notified = &AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let (holding, held) = channel();
+                let waiter = scope.spawn(move || {
+                    let _outer = monitor.synchronized();
+                    let inner = monitor.synchronized();
+                    holding.send(()).unwrap();
+                    let start = Instant::now();
+                    while !notified.load(Ordering::SeqCst) {
+                        inner.wait_millis(LONG_WAIT_MILLIS).unwrap();
+                    }
+                    assert!(monitor.holds_lock());
+                    assert_eq!(monitor.ownership().holds, 2);
+                    start.elapsed()
+                });
+                held.recv_timeout(LIMIT).unwrap();
+                // Repeated: `wait_interruptibly` may miss one notification,
+                // its declared divergence.
+                while !waiter.is_finished() {
+                    let guard = monitor.synchronized();
+                    notified.store(true, Ordering::SeqCst);
+                    notify(&guard);
+                    drop(guard);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert!(waiter.join().unwrap() < LIMIT, "woken, not timed out");
+            });
+            assert_eq!(holds(), 0);
+        }
+
+        // Timeout.
+        {
+            let _outer = monitor.synchronized();
+            let inner = monitor.synchronized();
+            let start = Instant::now();
+            inner.wait_millis(20).unwrap();
+            assert!(start.elapsed() >= Duration::from_millis(20));
+            assert!(monitor.holds_lock());
+            assert_eq!(holds(), 2);
+        }
+
+        // Interruption, before and during the wait: the holds are restored and
+        // the interrupt status is cleared.
+        std::thread::scope(|scope| {
+            let (holding, held) = channel();
+            let waiter = scope.spawn(move || {
+                let _outer = monitor.synchronized();
+                let inner = monitor.synchronized();
+                let start = Instant::now();
+                let interrupted = |outcome: Result<(), InterruptedException>| {
+                    assert!(outcome.is_err());
+                    assert!(!InterruptHandle::interrupted(), "the status is cleared");
+                    assert!(monitor.holds_lock());
+                    assert_eq!(monitor.ownership().holds, 2);
+                };
+                InterruptHandle::current().interrupt();
+                interrupted(inner.wait_millis(LONG_WAIT_MILLIS));
+                holding.send(InterruptHandle::current()).unwrap();
+                interrupted(inner.wait_millis(LONG_WAIT_MILLIS));
+                start.elapsed()
+            });
+            let handle = held.recv_timeout(LIMIT).unwrap();
+            // Entered only once the other thread waits.
+            drop(monitor.synchronized());
+            handle.interrupt();
+            assert!(waiter.join().unwrap() < LIMIT, "interrupted, not timed out");
+        });
+        assert_eq!(holds(), 0);
+
+        // A panic releases every hold and poisons neither the monitor nor the
+        // collection a `Synchronized` wraps.
+        let collection = &Synchronized::new(vec![1]);
+        let panicked = std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    let _outer = monitor.synchronized();
+                    let _inner = monitor.synchronized();
+                    collection.with(|_| panic!("expected by the test"));
+                })
+                .join()
+        });
+        assert!(panicked.is_err());
+        assert_eq!(holds(), 0);
+        let guard = monitor.synchronized();
+        assert!(monitor.holds_lock());
+        drop(guard);
+        assert_eq!(collection.with(|elements| elements.len()), 1);
+    }
+}

@@ -151,6 +151,7 @@ impl SimpleCopyJob {
             }
 
             for (file_name, meta_data) in &to_copy {
+                let meta_data = meta_data.as_ref().ok_or_else(LuceneError::null_pointer)?;
                 core.tot_bytes
                     .with(|tot_bytes| *tot_bytes += meta_data.length());
                 c.out.write_byte(0)?;
@@ -210,6 +211,7 @@ impl SimpleCopyJob {
 
                 self.iter.set(Some(next + 1));
                 let len = self.read_v_long()?;
+                let meta_data = meta_data.ok_or_else(LuceneError::null_pointer)?;
                 if len != meta_data.length() {
                     return Err(Self::wrong_length(&file_name, &meta_data, len));
                 }
@@ -217,7 +219,7 @@ impl SimpleCopyJob {
                     Arc::clone(&self.input),
                     &core.dest()?,
                     &file_name,
-                    meta_data,
+                    Some(meta_data),
                     Arc::clone(&self.copy_buffer),
                 )?);
                 core.current.set(Some(Arc::clone(&current)));

@@ -36,7 +36,27 @@ pub const VERSION_KEY: &str = "__version";
 /// [`nano_time`].
 ///
 /// Equivalent to the public static `Node.globalStartNS` (`Node.java:78`).
-pub static GLOBAL_START_NS: AtomicI64 = AtomicI64::new(0);
+pub static GLOBAL_START_NS: GlobalStartNs = GlobalStartNs(AtomicI64::new(0));
+
+/// The type of [`GLOBAL_START_NS`]. The first access to a static of a Java class
+/// initializes the class, which assigns `Node.localStartNS`; so does the first
+/// access to this one.
+#[derive(Debug)]
+pub struct GlobalStartNs(AtomicI64);
+
+impl GlobalStartNs {
+    /// Reads `Node.globalStartNS`.
+    pub fn load(&self, order: Ordering) -> i64 {
+        LazyLock::force(&LOCAL_START_NS);
+        self.0.load(order)
+    }
+
+    /// Assigns `Node.globalStartNS`.
+    pub fn store(&self, start_ns: i64, order: Ordering) {
+        LazyLock::force(&LOCAL_START_NS);
+        self.0.store(start_ns, order);
+    }
+}
 
 /// When this node was started.
 static LOCAL_START_NS: LazyLock<i64> = LazyLock::new(nano_time);
@@ -85,7 +105,7 @@ impl NodeCore {
     /// Equivalent to `Node(int, Directory, SearcherFactory, PrintStream)`
     /// (`Node.java:94`); `primary` says which of the two subclasses the node
     /// is.
-    pub(crate) fn new(
+    pub fn new(
         id: i32,
         dir: Arc<dyn Directory>,
         searcher_factory: Option<Arc<dyn SearcherFactory>>,
@@ -230,9 +250,11 @@ pub trait Node: Send + Sync + 'static {
     /// Propagates every other error of reading the file.
     fn read_local_file_meta_data(&self, file_name: &str) -> Result<Option<Arc<FileMetaData>>> {
         let core = self.node_core();
+        // Java reads the field here, not `isVerboseFiles()`.
+        let verbose_files = || core.verbose_files.load(Ordering::Relaxed);
         // We may already have this file cached from the last NRT point:
         let cached = core.last_file_meta_data.get();
-        if let Some(result) = cached.and_then(|cache| cache.get(file_name).cloned()) {
+        if let Some(result) = cached.and_then(|cache| cache.get(file_name).cloned().flatten()) {
             return Ok(Some(result));
         }
 
@@ -248,7 +270,7 @@ pub trait Node: Send + Sync + 'static {
                         // un-fsync'd file.  On init we try to delete such
                         // unreferenced files, but virus checker can block
                         // that, leaving this bad file.
-                        if self.is_verbose_files() {
+                        if verbose_files() {
                             self.message(&format!(
                                 "file {file_name}: will copy [existing file is corrupt]"
                             ));
@@ -257,7 +279,7 @@ pub trait Node: Send + Sync + 'static {
                     }
                     Err(e) => return Err(e),
                 };
-                if self.is_verbose_files() {
+                if verbose_files() {
                     self.message(&format!(
                         "file {file_name} has length={}",
                         bytes_to_string(meta_data.length())
@@ -277,7 +299,7 @@ pub trait Node: Send + Sync + 'static {
         })();
         match result {
             Err(e) if is_missing_file(&e) => {
-                if self.is_verbose_files() {
+                if verbose_files() {
                     self.message(&format!(
                         "file {file_name}: will copy [file does not exist]"
                     ));

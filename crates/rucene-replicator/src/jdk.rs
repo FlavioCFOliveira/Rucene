@@ -103,6 +103,83 @@ pub fn throwable() -> Arc<LuceneError> {
     ))
 }
 
+/// The exception behind a shared reference, to be thrown: Java throws the
+/// object others keep a reference to, and a [`LuceneError`] is thrown by
+/// value. It is the object itself when no other reference is left.
+pub fn throw_shared(t: Arc<LuceneError>) -> LuceneError {
+    Arc::try_unwrap(t).unwrap_or_else(|t| t.duplicate())
+}
+
+/// The exception `throw IOUtils.rethrowAlways(t)` throws (`IOUtils.java:446`):
+/// `t` when it is an `IOException`, a `RuntimeException` or an `Error`, and
+/// `new RuntimeException(t)` for any other, checked, throwable.
+pub fn rethrow_always(t: Arc<LuceneError>) -> LuceneError {
+    /// The checked classes of the JDK that are not an `IOException`. The kinds
+    /// that carry no class name stand for exceptions of the first three sorts.
+    const CHECKED: &[&str] = &[
+        "java.lang.Exception",
+        "java.lang.Throwable",
+        "java.lang.InterruptedException",
+        "java.lang.CloneNotSupportedException",
+        "java.lang.ReflectiveOperationException",
+        "java.lang.ClassNotFoundException",
+        "java.lang.IllegalAccessException",
+        "java.lang.InstantiationException",
+        "java.lang.NoSuchFieldException",
+        "java.lang.NoSuchMethodException",
+        "java.lang.reflect.InvocationTargetException",
+        "java.net.URISyntaxException",
+        "java.text.ParseException",
+        "java.util.concurrent.BrokenBarrierException",
+        "java.util.concurrent.ExecutionException",
+        "java.util.concurrent.TimeoutException",
+        "java.util.zip.DataFormatException",
+    ];
+    let checked = match t.kind() {
+        LuceneErrorKind::Unchecked { class, .. } => CHECKED.contains(class),
+        LuceneErrorKind::Throwable(throwable) => CHECKED.contains(&throwable.java_class()),
+        _ => false,
+    };
+    if checked {
+        runtime_exception(t)
+    } else {
+        throw_shared(t)
+    }
+}
+
+/// The `ClassCastException` the JVM raises when an object of class `from` is
+/// cast to `to`, both binary names. Its text places them in the unnamed module
+/// of the application class loader, where a class path puts Lucene.
+pub fn class_cast_exception(from: &str, to: &str) -> LuceneError {
+    LuceneError::unchecked(
+        "java.lang.ClassCastException",
+        format!(
+            "class {from} cannot be cast to class {to} \
+             ({from} and {to} are in unnamed module of loader 'app')"
+        ),
+    )
+}
+
+/// `getClass().getName()` of the object that prints as `text`, for
+/// [`class_cast_exception`]: `Object.toString()` prints the class before an
+/// `@`.
+///
+/// **Divergence from Lucene 10.6.1.** Rust has no run-time class to name: an
+/// object whose `toString()` does not show its class gives that text in the
+/// class's place.
+pub fn class_name_in(text: &str) -> &str {
+    match text.rsplit_once('@') {
+        Some((class, hash)) if u64::from_str_radix(hash, 16).is_ok() => class,
+        _ => text,
+    }
+}
+
+/// The hash code of an object that inherits `Object.hashCode()`, for which the
+/// port substitutes the object's address.
+pub fn identity_hash_code<T: ?Sized>(object: &Arc<T>) -> i32 {
+    Arc::as_ptr(object).cast::<()>() as usize as i32
+}
+
 /// Runs `body`; a panic that leaves it becomes the error it stands for.
 ///
 /// Equivalent to the `try` of `try { … } catch (Throwable t)`: a panic
