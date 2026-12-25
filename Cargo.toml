@@ -34,6 +34,7 @@ categories = ["database-implementations", "data-structures", "algorithms"]
 # `icu4j` ports the ICU4J 77.1 classes Lucene 10.6.1 `lucene/analysis/icu`
 # reaches, with the ICU data they load (user decisions on rmp #640,
 # 2026-11-23: whole files, all statically reachable data embedded).
+# `rucene-replicator` ports lucene/replicator (sprint 24).
 [workspace]
 members = [
     "crates/rucene-codecs",
@@ -57,6 +58,7 @@ members = [
     "crates/nekohtml",
     "crates/icu4j",
     "crates/rucene-analysis-icu",
+    "crates/rucene-replicator",
 ]
 
 [features]
