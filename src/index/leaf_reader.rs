@@ -206,6 +206,21 @@ pub trait LeafReader: AsIndexReader + Send + Sync + Debug + Display + 'static {
         None
     }
 
+    /// Returns this shared reader as a shared
+    /// [`SegmentReader`](crate::index::segment_reader::SegmentReader), when it
+    /// is one: the owned counterpart of
+    /// [`as_segment_reader`](Self::as_segment_reader).
+    ///
+    /// Equivalent to the cast `(SegmentReader) leafReader`, as
+    /// `StandardDirectoryReader.open` applies it to each old reader
+    /// (`StandardDirectoryReader.java:247-261`); `None` is where Java throws
+    /// `ClassCastException`.
+    fn into_segment_reader(
+        self: Arc<Self>,
+    ) -> Option<Arc<crate::index::segment_reader::SegmentReader>> {
+        None
+    }
+
     /// Returns this reader as a
     /// [`ParallelLeafReader`](crate::index::parallel_reader::ParallelLeafReader),
     /// when it is one: `reader instanceof ParallelLeafReader`, answered as

@@ -2455,6 +2455,65 @@ impl ArrayUtil {
 }
 
 // ---------------------------------------------------------------------------
+// System.nanoTime()
+// ---------------------------------------------------------------------------
+
+/// The current value of the monotonic clock, in nanoseconds: only the
+/// difference of two values has a meaning.
+///
+/// Equivalent to `System.nanoTime()`, which HotSpot on Linux reads from
+/// `CLOCK_MONOTONIC`. That clock is one for the host, so a value of one
+/// process can be subtracted from a value of another, as the nodes of
+/// `lucene/replicator` do with `Node.globalStartNS` (`Node.java:77`).
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "emscripten",
+        target_os = "espidf",
+        target_os = "fuchsia",
+        target_os = "horizon",
+        target_os = "redox",
+        target_os = "vita",
+        target_os = "wasi"
+    ))
+))]
+pub fn nano_time() -> i64 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    // Java's `long` arithmetic (`jlong(tp.tv_sec) * NANOSECS_PER_SEC +
+    // jlong(tp.tv_nsec)`) wraps.
+    #[allow(clippy::unnecessary_cast)]
+    (now.tv_sec as i64)
+        .wrapping_mul(1_000_000_000)
+        .wrapping_add(now.tv_nsec as i64)
+}
+
+/// The current value of the monotonic clock, in nanoseconds: only the
+/// difference of two values has a meaning.
+///
+/// Equivalent to `System.nanoTime()`.
+///
+/// **Divergence from Lucene 10.6.1 (the JDK).** On this target the value
+/// counts from the first call in the process, because the standard library
+/// exposes no origin: values of two processes cannot be compared.
+#[cfg(not(all(
+    unix,
+    not(any(
+        target_os = "emscripten",
+        target_os = "espidf",
+        target_os = "fuchsia",
+        target_os = "horizon",
+        target_os = "redox",
+        target_os = "vita",
+        target_os = "wasi"
+    ))
+)))]
+pub fn nano_time() -> i64 {
+    static ORIGIN: std::sync::LazyLock<std::time::Instant> =
+        std::sync::LazyLock::new(std::time::Instant::now);
+    i64::try_from(ORIGIN.elapsed().as_nanos()).unwrap_or(i64::MAX)
+}
+
+// ---------------------------------------------------------------------------
 // IOUtils
 // ---------------------------------------------------------------------------
 

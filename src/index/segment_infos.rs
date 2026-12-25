@@ -21,7 +21,7 @@
 use std::collections::HashSet;
 use std::fmt::{self, Debug, Formatter};
 use std::io;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use crate::codecs::codec_util;
 use crate::error::{LuceneError, LuceneErrorKind, Result};
@@ -1538,6 +1538,130 @@ impl SegmentInfos {
             index_created_version_major: self.index_created_version_major,
             pending_commit: self.pending_commit,
         }
+    }
+}
+
+/// The `SegmentInfos` object several holders reference at once.
+///
+/// Java hands one `SegmentInfos` around by reference: the caller of
+/// `StandardDirectoryReader.open(Directory, SegmentInfos, List, Comparator,
+/// ExecutorService)` keeps the object the reader stores
+/// (`StandardDirectoryReader.java:46,62`), and what it changes later —
+/// `setUserData`, `commit`, `updateGeneration`, as `ReplicaNode.commit` does
+/// (`ReplicaNode.java:376-384`) — is what the open reader sees. This handle is
+/// that reference: [`Clone`] copies the reference, not the infos, and
+/// [`ptr_eq`](Self::ptr_eq) is Java's `==`.
+///
+/// Java leaves the object unsynchronised; here a lock guards it. Every method
+/// holds the lock only for its own read or update.
+#[derive(Clone)]
+pub struct SharedSegmentInfos {
+    infos: Arc<Mutex<SegmentInfos>>,
+}
+
+impl SharedSegmentInfos {
+    /// Puts `infos` behind a new handle.
+    pub fn new(infos: SegmentInfos) -> Self {
+        Self {
+            infos: Arc::new(Mutex::new(infos)),
+        }
+    }
+
+    /// Whether `a` and `b` are one object: Java's `a == b`.
+    pub fn ptr_eq(a: &Self, b: &Self) -> bool {
+        Arc::ptr_eq(&a.infos, &b.infos)
+    }
+
+    /// Locks the infos for a read or an update.
+    ///
+    /// Do not call a writer or a reader over this object, and do not lock
+    /// another handle, while the guard lives: a handle may be the same object
+    /// as another, and the lock is not reentrant. Take a
+    /// [`snapshot`](Self::snapshot) for that.
+    pub fn lock(&self) -> MutexGuard<'_, SegmentInfos> {
+        self.infos.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The infos as they are now, holding the very same
+    /// [`SegmentCommitInfo`]s ([`SegmentInfos::shallow_copy`]).
+    pub fn snapshot(&self) -> SegmentInfos {
+        self.lock().shallow_copy()
+    }
+
+    /// [`SegmentInfos::version`]: `getVersion()`.
+    pub fn version(&self) -> i64 {
+        self.lock().version()
+    }
+
+    /// [`SegmentInfos::generation`]: `getGeneration()`.
+    pub fn generation(&self) -> i64 {
+        self.lock().generation()
+    }
+
+    /// [`SegmentInfos::segments_file_name`]: `getSegmentsFileName()`.
+    pub fn segments_file_name(&self) -> Option<String> {
+        self.lock().segments_file_name()
+    }
+
+    /// [`SegmentInfos::set_user_data`]: `setUserData(Map, boolean)`.
+    pub fn set_user_data(&self, data: JavaStringMap, do_increment_version: bool) {
+        self.lock().set_user_data(data, do_increment_version);
+    }
+
+    /// [`SegmentInfos::update_generation`]: `updateGeneration(SegmentInfos)`
+    /// (`SegmentInfos.java:747-750`).
+    ///
+    /// `other` may be this same object (`ReplicaNode.java:384`), so the two
+    /// locks are never held at once: the generations are read under `other`'s
+    /// and written under this one's.
+    pub fn update_generation(&self, other: &Self) {
+        let (last_generation, generation) = {
+            let other = other.lock();
+            (other.last_generation, other.generation)
+        };
+        let mut infos = self.lock();
+        infos.last_generation = last_generation;
+        infos.generation = generation;
+    }
+
+    /// [`SegmentInfos::commit`]: `commit(Directory)`.
+    ///
+    /// The infos change while `segments_N` is written and synced, so the lock
+    /// is held for the whole call, which reaches only `directory`; a
+    /// concurrent reader of the infos waits for it.
+    ///
+    /// # Errors
+    ///
+    /// Propagates what [`SegmentInfos::commit`] raises.
+    pub fn commit(&self, directory: &dyn Directory) -> Result<String> {
+        self.lock().commit(directory)
+    }
+}
+
+impl From<SegmentInfos> for SharedSegmentInfos {
+    fn from(infos: SegmentInfos) -> Self {
+        Self::new(infos)
+    }
+}
+
+impl From<&SharedSegmentInfos> for SharedSegmentInfos {
+    fn from(infos: &SharedSegmentInfos) -> Self {
+        infos.clone()
+    }
+}
+
+impl Debug for SharedSegmentInfos {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SharedSegmentInfos")
+            .field(&*self.lock())
+            .finish()
+    }
+}
+
+impl std::fmt::Display for SharedSegmentInfos {
+    /// `SegmentInfos.toString()`.
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        std::fmt::Display::fmt(&*self.lock(), f)
     }
 }
 

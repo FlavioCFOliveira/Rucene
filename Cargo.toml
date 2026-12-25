@@ -124,8 +124,10 @@ fancy-regex = "0.19"
 # `fcntl_lock` in rustix 1.1.4 (`src/fs/fcntl.rs:93-101`), restricted to Unix;
 # `src/store.rs` (`channel_lock`) compiles the `fcntl` calls under the same
 # predicate and falls back to `File::try_lock` on every other target.
+# `rustix::time::clock_gettime` reads `CLOCK_MONOTONIC` for `util::nano_time`,
+# the clock of `System.nanoTime()`, under the same predicate.
 [target.'cfg(all(unix, not(any(target_os = "emscripten", target_os = "espidf", target_os = "fuchsia", target_os = "horizon", target_os = "redox", target_os = "vita", target_os = "wasi"))))'.dependencies]
-rustix = { version = "1.1.4", default-features = false, features = ["std", "fs"] }
+rustix = { version = "1.1.4", default-features = false, features = ["std", "fs", "time"] }
 
 # `mincore(2)` for `MemorySegment::is_loaded` (`src/store/memory_segment.rs`),
 # the query `MemorySegment.isLoaded()` makes on a mapped segment. Neither

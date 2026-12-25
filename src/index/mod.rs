@@ -136,7 +136,7 @@ pub use segment_info::{
     SegmentCommitInfo, SegmentInfo, SegmentOrder, SegmentReadState, SegmentWriteState,
     UNSET_MAX_DOC,
 };
-pub use segment_infos::SegmentInfos;
+pub use segment_infos::{SegmentInfos, SharedSegmentInfos};
 
 pub use freq_prox_terms_writer::{
     ByteSlicePool, ByteSliceReader, FreqProxFields, FreqProxPosting, FreqProxTermsWriter,

@@ -1400,7 +1400,7 @@ impl IndexWriter {
         commit: &dyn IndexCommit,
         directory_orig: &Arc<dyn Directory>,
     ) -> Result<(SegmentInfos, Vec<SegmentCommitInfo>)> {
-        let reader_infos = reader.segment_infos();
+        let reader_infos = reader.segment_infos().snapshot();
         let created_version_major = reader_infos.index_created_version_major();
         if created_version_major < Version::MIN_SUPPORTED_MAJOR {
             // Second line of defence in the case somebody tries to trick us.
@@ -10710,7 +10710,9 @@ impl IndexWriter {
             // We take the SIS from the reader which has already pruned away
             // fully deleted readers; this makes pulling the readers below after
             // the merge simpler since we can be safe that they are not closed.
-            let opening_segment_infos = Arc::new(Mutex::new(reader.segment_infos().clone()));
+            let opening_segment_infos = Arc::new(Mutex::new(SegmentInfos::clone(
+                &reader.segment_infos().lock(),
+            )));
             nrt.opening_segment_infos = Some(Arc::clone(&opening_segment_infos));
 
             let stop = Arc::clone(&nrt.stop_collecting_merged_readers);

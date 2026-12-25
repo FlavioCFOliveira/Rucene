@@ -90,7 +90,7 @@ fn fixture() -> Result<Fixture> {
     let directory = LuceneTestCase::new_directory();
     let field_numbers = build_index(&directory.as_directory())?;
     let reader = directory_reader::open(directory.as_directory())?;
-    let segment_infos = as_standard(&reader).segment_infos().clone();
+    let segment_infos = SegmentInfos::clone(&as_standard(&reader).segment_infos().lock());
     let pool = ReaderPool::new(
         directory.as_directory(),
         directory.as_directory(),

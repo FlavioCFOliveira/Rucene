@@ -18,6 +18,8 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::error::{LuceneError, LuceneErrorKind};
+
 /// The line separator `println` writes: `System.lineSeparator()` on the
 /// platforms this crate targets.
 pub const LINE_SEPARATOR: &str = "\n";
@@ -49,6 +51,45 @@ pub trait PrintStream: Send + Sync {
     ///
     /// Equivalent to `PrintStream.flush()`.
     fn flush(&self) {}
+}
+
+/// Prints `error` to `stream`: its `toString()`, then one `Caused by: ` line
+/// per cause.
+///
+/// Equivalent to `Throwable.printStackTrace(PrintStream)`.
+///
+/// **Divergence from Lucene 10.6.1.** Java also prints one `\tat` line per
+/// stack frame of the JVM; a Rust error carries no Java frames, so only the
+/// `Throwable.toString()` line and its `Caused by: ` lines are printed. Each
+/// text is the error's `Display`, which for some kinds states the kind in
+/// words (`illegal state: …`) where Java prints the class name.
+pub fn print_stack_trace(stream: &dyn PrintStream, error: &LuceneError) {
+    stream.println(&crate::util::concurrent::throwable_to_string(error));
+    // `LuceneErrorKind::Io` and the I/O error it holds are one `IOException`:
+    // that error is not its own cause.
+    let mut cause = match error.kind() {
+        LuceneErrorKind::Io(io) => std::error::Error::source(io),
+        _ => cause_of(error),
+    };
+    while let Some(current) = cause {
+        stream.println(&format!("Caused by: {current}"));
+        cause = cause_of(current);
+    }
+}
+
+/// `getCause()`: the source of `error`, or the cause a
+/// [`LuceneErrorKind::Throwable`] holds, which is not its source.
+fn cause_of<'a>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a (dyn std::error::Error + 'static)> {
+    if let Some(LuceneErrorKind::Throwable(throwable)) =
+        error.downcast_ref::<LuceneError>().map(LuceneError::kind)
+    {
+        return throwable
+            .get_cause()
+            .map(|cause| &**cause as &(dyn std::error::Error + 'static));
+    }
+    error.source()
 }
 
 /// A [`PrintStream`] over any [`Write`] sink.
