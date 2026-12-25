@@ -628,8 +628,10 @@ mod tests {
         let calls = AtomicI32::new(0);
         let fresh = Arc::clone(&next);
         let manager = manager(&current, &listener, move || {
-            assert!(calls.fetch_add(1, Ordering::SeqCst) > 0, "first refresh");
-            Ok(Some(Arc::clone(&fresh)))
+            let call = calls.fetch_add(1, Ordering::SeqCst);
+            assert!(call > 0, "first refresh");
+            // Never the reference passed in (`ReferenceManager.java:167`).
+            Ok((call == 1).then(|| Arc::clone(&fresh)))
         });
 
         assert!(catch_unwind(AssertUnwindSafe(|| manager.maybe_refresh())).is_err());
@@ -640,6 +642,7 @@ mod tests {
         assert_eq!((current.ref_count(), next.ref_count()), (0, 1));
         assert_eq!(*listener.refreshed.lock().unwrap(), [false, true]);
         manager.maybe_refresh_blocking().unwrap();
+        assert_eq!(*listener.refreshed.lock().unwrap(), [false, true, false]);
     }
 
     /// `maybeRefresh` returns `false` only while another thread refreshes.

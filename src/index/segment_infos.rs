@@ -1606,6 +1606,13 @@ impl SharedSegmentInfos {
         Arc::ptr_eq(&a.infos, &b.infos)
     }
 
+    /// `Object.hashCode()`, which `SegmentInfos` inherits; the port substitutes
+    /// the object's address. Two handles for which [`ptr_eq`](Self::ptr_eq)
+    /// holds have the same one.
+    pub fn identity_hash_code(&self) -> i32 {
+        Arc::as_ptr(&self.infos) as usize as i32
+    }
+
     /// Locks the infos for a read or an update.
     ///
     /// Do not call a writer or a reader over this object, and do not lock
@@ -1746,7 +1753,9 @@ impl Clone for SegmentInfos {
             last_generation: self.last_generation,
             counter: self.counter,
             version: self.version,
-            user_data: self.user_data.clone(),
+            // `new HashMap<>(userData)` (`SegmentInfos.java:770`): a new table,
+            // so the map may iterate, and be written, in another order.
+            user_data: JavaStringMap::Hash(self.user_data.to_java_hash_map()),
             // `sis.add(info.clone())` per segment (`SegmentInfos.java:711-717`).
             segments: self
                 .segments
@@ -1813,6 +1822,30 @@ mod tests {
     use crate::util::string_helper::StringHelper;
     use std::collections::HashSet;
     use std::sync::Arc;
+
+    /// `clone()` copies the user data with `new HashMap<>(userData)`
+    /// (`SegmentInfos.java:770`), whose iteration order `write` puts in the
+    /// file; another handle on the same infos keeps the order. The orders are
+    /// those Lucene 10.6.1 prints on JDK 25 for the infos of a commit with
+    /// these two entries: `readLatestCommit(dir).getUserData()` gives
+    /// `{__primaryGen=4, __version=12}` and its `clone()`
+    /// `{__version=12, __primaryGen=4}`.
+    #[test]
+    fn a_clone_iterates_the_user_data_as_a_new_hash_map() {
+        fn keys(infos: &SegmentInfos) -> Vec<&str> {
+            infos.user_data().iter().map(|(key, _)| &**key).collect()
+        }
+        let mut infos = SegmentInfos::new(10).unwrap();
+        let entries = [("__version", "12"), ("__primaryGen", "4")]
+            .map(|(key, value)| (key.to_string(), value.to_string()));
+        infos.set_user_data(JavaStringMap::from_read(entries.to_vec()), false);
+
+        assert_eq!(keys(&infos), ["__primaryGen", "__version"]);
+        assert_eq!(keys(&infos.shallow_copy()), ["__primaryGen", "__version"]);
+        let clone = infos.clone();
+        assert_eq!(keys(&clone), ["__version", "__primaryGen"]);
+        assert_eq!(keys(&clone.clone()), ["__version", "__primaryGen"]);
+    }
 
     /// Creates the empty file `name` in `dir`.
     fn touch(dir: &Arc<dyn Directory>, name: &str) {

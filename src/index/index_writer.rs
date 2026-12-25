@@ -1143,6 +1143,7 @@ impl IndexWriter {
         let commit_user_data: LiveCommitData = {
             let entries: Vec<(String, String)> = segment_infos
                 .user_data()
+                .to_java_hash_map()
                 .iter()
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
@@ -11992,6 +11993,26 @@ mod tests {
             infos.user_data().get("origin").map(String::as_str),
             Some("first")
         );
+    }
+
+    /// The live commit data of a new writer iterates as
+    /// `new HashMap<>(segmentInfos.getUserData()).entrySet()`
+    /// (`IndexWriter.java:1122`): Lucene 10.6.1 on JDK 25 prints
+    /// `[__version=12, __primaryGen=4]` here, where the commit itself reads
+    /// back as `{__primaryGen=4, __version=12}`.
+    #[test]
+    fn a_new_writer_lists_the_commit_user_data_in_hash_map_order() {
+        let _ = crate::codecs::register_codec("Lucene104", crate::codecs::Lucene104Codec::new());
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let data = [("__version", "12"), ("__primaryGen", "4")]
+            .map(|(key, value)| (key.to_string(), value.to_string()));
+        let first = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
+        first.set_live_commit_data(data.clone()).unwrap();
+        first.commit().unwrap();
+        first.close().unwrap();
+        let second = IndexWriter::new(dir, IndexWriterConfig::new()).unwrap();
+        assert_eq!(second.get_live_commit_data().unwrap(), data);
+        second.close().unwrap();
     }
 
     /// A flushed segment is described field by field on the `DWPT` component,

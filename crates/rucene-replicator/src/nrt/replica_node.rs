@@ -69,6 +69,9 @@ use crate::jdk::{
     print_stack_trace, rethrow_always, runtime_exception, throw_shared, try_finally, Field,
 };
 
+/// One of the closeables `IOUtils.close(Closeable...)` closes.
+type Close<'a> = Box<dyn FnOnce() -> Result<()> + 'a>;
+
 /// The fields of the abstract class `ReplicaNode` (`ReplicaNode.java:63-86`,
 /// `:347`, `:881`).
 pub struct ReplicaNodeCore {
@@ -546,11 +549,11 @@ fn start_locked<N: ReplicaNode + ?Sized>(this: &N, cur_primary_gen: i64) -> Resu
             });
 
             // Always protect the last commit:
-            deleter.inc_ref(&core.last_commit_files.get());
+            deleter.inc_ref(core.last_commit_files.get());
 
             core.last_nrt_files
                 .with(|files| files.extend(index_files.iter().map(|name| name.to_string())));
-            deleter.inc_ref(&core.last_nrt_files.get());
+            deleter.inc_ref(core.last_nrt_files.get());
             this.message(&format!(
                 "top: commitFiles={}",
                 core.last_commit_files_text()
@@ -702,7 +705,7 @@ fn start_locked<N: ReplicaNode + ?Sized>(this: &N, cur_primary_gen: i64) -> Resu
             "top: init: decRef lastNRTFiles={}",
             core.last_nrt_files_text()
         ));
-        deleter.dec_ref(&core.last_nrt_files.get())?;
+        deleter.dec_ref(core.last_nrt_files.get())?;
 
         core.last_nrt_files.with(|files| {
             files.clear();
@@ -888,7 +891,7 @@ pub fn commit<N: ReplicaNode + ?Sized>(this: &N) -> Result<()> {
         "top: commit decRef lastCommitFiles={}",
         core.last_commit_files_text()
     ));
-    deleter.dec_ref(&core.last_commit_files.get())?;
+    deleter.dec_ref(core.last_commit_files.get())?;
     core.last_commit_files.with(|files| {
         files.clear();
         files.extend(names.iter().map(|name| name.to_string()));
@@ -992,7 +995,7 @@ pub fn finish_nrt_copy<N: ReplicaNode + ?Sized>(
             "top: decRef lastNRTFiles={}",
             core.last_nrt_files_text()
         ));
-        deleter.dec_ref(&core.last_nrt_files.get())?;
+        deleter.dec_ref(core.last_nrt_files.get())?;
         core.last_nrt_files.with(|files| {
             files.clear();
             files.extend(new_files.keys().cloned());
@@ -1067,6 +1070,11 @@ impl OnceDone for FinishNrtCopy {
 
 /// The body of `ReplicaNode.newNRTPoint` (`ReplicaNode.java:536-662`), which an
 /// override calls as `super.newNRTPoint(newPrimaryGen, version)`.
+///
+/// **Divergence from Lucene 10.6.1.** Java ends with `launch(curNRTCopy)`, and
+/// an override of `launch` meets a `null` there when the field was cleared in
+/// between. [`ReplicaNode::launch`] takes a job that exists, so the
+/// `NullPointerException` is raised here, before `launch` is called.
 ///
 /// # Errors
 ///
@@ -1258,7 +1266,7 @@ pub fn close<N: ReplicaNode + ?Sized>(this: &N) -> Result<()> {
             "top: decRef lastNRTFiles={}",
             core.last_nrt_files_text()
         ));
-        deleter.dec_ref(&core.last_nrt_files.get())?;
+        deleter.dec_ref(core.last_nrt_files.get())?;
         core.last_nrt_files.with(JavaHashSet::clear);
 
         // NOTE: do not decRef these!
@@ -1275,8 +1283,8 @@ pub fn close<N: ReplicaNode + ?Sized>(this: &N) -> Result<()> {
 
         this.message("top: close dir");
         let write_file_lock = core.write_file_lock.get();
-        let closes: [Option<Box<dyn FnOnce() -> Result<()> + '_>>; 2] = [
-            write_file_lock.map(|lock| Box::new(|| lock.close()) as Box<dyn FnOnce() -> _>),
+        let closes: [Option<Close<'_>>; 2] = [
+            write_file_lock.map(|lock| Box::new(|| lock.close()) as Close<'_>),
             Some(Box::new(|| core.node.dir.close())),
         ];
         IOUtils::close(closes)?;

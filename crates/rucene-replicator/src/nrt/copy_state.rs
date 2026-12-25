@@ -111,8 +111,7 @@ impl Eq for CopyState {}
 impl Hash for CopyState {
     /// The combination `FileMetaData::hash_code` uses, over
     /// `AbstractMap.hashCode()` and `AbstractSet.hashCode()` for the files.
-    /// `infos` only adds whether it is `null`: its address is not public, and
-    /// equal states still have equal hashes.
+    /// `infosBytes` and `infos` add their identity hash code, 0 for `null`.
     fn hash<H: Hasher>(&self, state: &mut H) {
         let files = self.files.iter().fold(0i32, |sum, (name, meta_data)| {
             let value = meta_data.as_ref().map_or(0, |value| value.hash_code());
@@ -127,7 +126,9 @@ impl Hash for CopyState {
             identity_hash_code(&self.infos_bytes),
             completed_merge_files,
             long_hash_code(self.primary_gen),
-            i32::from(self.infos.is_some()),
+            self.infos
+                .as_ref()
+                .map_or(0, SharedSegmentInfos::identity_hash_code),
         ]
         .into_iter()
         .fold(files, |hash, component| {

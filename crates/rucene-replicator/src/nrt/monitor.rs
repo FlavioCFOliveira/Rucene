@@ -6,6 +6,15 @@
 //! `_transferAndCancel`), and wait on them. `std::sync::Mutex` is not
 //! reentrant and poisons on a panic; Java's monitor is reentrant and is
 //! released when an exception leaves the block.
+//!
+//! **Divergence from Lucene 10.6.1 (the JDK).** `Thread.interrupt()` wakes a
+//! thread in `Object.wait` at once. Here the wait is made of stretches of at
+//! most 10 ms, and the thread looks for an interruption after each, because an
+//! interrupter does not hold the monitor and its notification can be lost just
+//! before the wait begins (see [`wait_interruptibly`]). In that case the
+//! interruption arrives at most 10 ms late. A wait without a limit also returns
+//! after each stretch, as the spurious wake-up `Object.wait` allows: every
+//! caller re-checks its condition.
 
 use std::marker::PhantomData;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
