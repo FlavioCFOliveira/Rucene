@@ -24,7 +24,7 @@
 //! * [`ThreadGroup::enumerate`] (`ThreadGroup.enumerate(Thread[], true)`)
 //!   sees the threads started with [`Thread::start`] and the threads adopted
 //!   through [`Thread::start_context`]: as a Java `Thread` of the group, an
-//!   adopted thread is live while its body runs and leaves the live set when
+//!   adopted thread is live from its start and leaves the live set when
 //!   the body ends (`Threads.java:103-116` of randomizedtesting enumerates
 //!   the group's live threads), so a `rucene` thread left running counts as
 //!   leaked. A thread adopted on first use by [`Thread::current`] (one the
@@ -309,8 +309,8 @@ pub struct WeakThread(Weak<ThreadInner>);
 static NEXT_ID: AtomicI64 = AtomicI64::new(1);
 static NEXT_THREAD_NUM: AtomicI64 = AtomicI64::new(0);
 
-/// The threads started with [`Thread::start`] that have not terminated, in
-/// start order.
+/// The threads started with [`Thread::start`] or through
+/// [`Thread::start_context`] that have not terminated, in start order.
 static LIVE: Mutex<Vec<Thread>> = Mutex::new(Vec::new());
 
 /// `Thread.defaultUncaughtExceptionHandler`.
@@ -329,6 +329,16 @@ fn live_threads() -> Vec<Thread> {
 struct CurrentSlot(Thread);
 
 impl Drop for CurrentSlot {
+    fn drop(&mut self) {
+        self.0.terminate();
+    }
+}
+
+/// The thread a start context stands for: it terminates when the context is
+/// dropped, after its body or without having run.
+struct StartedThread(Thread);
+
+impl Drop for StartedThread {
     fn drop(&mut self) {
         self.0.terminate();
     }
@@ -411,10 +421,16 @@ impl Thread {
     /// where the runner's `RunnerThreadGroup` records it), and then ends the
     /// thread with the same payload.
     ///
-    /// The adopted thread is live — enumerated by [`ThreadGroup::enumerate`]
-    /// — while the body runs, and terminates when the body returns or
-    /// panics, as a Java thread of the group does. A thread that already has
-    /// a [`Thread`] handle keeps it, and its liveness is not changed.
+    /// The thread is live — enumerated by [`ThreadGroup::enumerate`] — from
+    /// this call on, as a Java thread is alive once `Thread.start()` has
+    /// returned, whether or not the system has scheduled it yet; it
+    /// terminates when the body returns or panics, or when the context is
+    /// dropped without running (a thread the system could not start). Call it
+    /// when starting the thread, not earlier. A thread that already has a
+    /// [`Thread`] handle keeps it, and its liveness is not changed.
+    ///
+    /// The name reaches this module with the OS thread, so it is empty until
+    /// the thread first runs.
     #[allow(clippy::type_complexity)]
     pub fn start_context() -> Box<dyn FnOnce(Box<dyn FnOnce() + Send>) + Send> {
         let context = Thread::start_context_scoped();
@@ -429,26 +445,36 @@ impl Thread {
         let group = creator
             .thread_group()
             .unwrap_or_else(|| Arc::clone(ThreadGroup::main()));
-        let daemon = creator.is_daemon();
+        let thread = Thread::create(String::new(), group, State::Runnable, None);
+        thread
+            .0
+            .daemon
+            .store(creator.is_daemon(), Ordering::Relaxed);
+        // Alive as soon as it is started, as `Thread.start()` makes it: the
+        // creator may enumerate its group before the thread first runs.
+        live().push(thread.clone());
+        let started = StartedThread(thread);
         move |body: Box<dyn FnOnce() + Send + '_>| {
             let adopted = CURRENT.with(|slot| {
                 let mut slot = slot.borrow_mut();
                 if slot.is_some() {
                     return None;
                 }
-                let name = std::thread::current()
-                    .name()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| {
-                        format!("Thread-{}", NEXT_THREAD_NUM.fetch_add(1, Ordering::Relaxed))
-                    });
-                let thread = Thread::create(name, group, State::Runnable, None);
-                thread.0.daemon.store(daemon, Ordering::Relaxed);
-                // Live while the body runs, as a started Java thread is.
-                live().push(thread.clone());
+                let thread = started.0.clone();
+                thread.set_name(
+                    std::thread::current()
+                        .name()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            format!("Thread-{}", NEXT_THREAD_NUM.fetch_add(1, Ordering::Relaxed))
+                        }),
+                );
                 *slot = Some(CurrentSlot(thread.clone()));
                 Some(thread)
             });
+            if adopted.is_none() {
+                started.0.terminate();
+            }
             // The body has ended: the thread leaves the live set.
             let end = |adopted: &Option<Thread>| {
                 if let Some(thread) = adopted {
@@ -1003,5 +1029,47 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    /// A thread started through [`Thread::start_context`] is alive once its
+    /// creator has started it, before the system runs it, as a Java thread is
+    /// once `Thread.start()` has returned; it leaves the live set when its
+    /// body ends, or when it could not be started (rmp #786).
+    #[test]
+    fn a_started_thread_is_live_before_it_runs() {
+        let group = ThreadGroup::new(ThreadGroup::main(), "start-context");
+        let of_group = Arc::clone(&group);
+        let creator = Thread::with_group(&group, "creator", move || {
+            let others = || -> Vec<Thread> {
+                let mut threads = of_group.enumerate();
+                threads.retain(|t| !t.is_current());
+                threads
+            };
+            let context = Thread::start_context();
+            let started = others();
+            assert_eq!(started.len(), 1);
+            assert!(started[0].is_alive());
+            let expected = started[0].clone();
+            std::thread::Builder::new()
+                .name("started".to_string())
+                .spawn(move || {
+                    context(Box::new(move || {
+                        assert!(expected.is_current());
+                        assert_eq!(expected.name(), "started");
+                    }))
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            assert!(!started[0].is_alive());
+            assert!(others().is_empty());
+
+            let never_run = Thread::start_context();
+            assert_eq!(others().len(), 1);
+            drop(never_run);
+            assert!(others().is_empty());
+        });
+        creator.start();
+        creator.join().unwrap();
     }
 }
