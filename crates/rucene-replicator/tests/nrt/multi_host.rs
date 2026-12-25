@@ -663,26 +663,31 @@ fn lucene_first(places: [usize; 3]) -> [Place; 3] {
 
 /// A replica is killed during a copy, then restarted: it syncs again.
 ///
-/// The kill may come after the copy: the temporary files of the copy, which
-/// get their final names together at its end, tell which. Then the replica
-/// is restarted all the same, and another copy is tried.
+/// The kill follows the replica's own report that it has created the first
+/// temporary file of the copy: before that, there is no copy to cut. All the
+/// files are still to be copied then, and the replica limits its rate to 20
+/// MB/s at most, so the size of the index gives the kill its time.
+///
+/// The kill may still come after the copy: the temporary files of the copy,
+/// which get their final names together at its end, tell which. Then the
+/// replica is restarted all the same, and a larger copy is tried.
 fn kill_replica_during_copy(cluster: &mut Cluster, places: [usize; 3]) -> Result<Group> {
     let mut group = cluster.start(&rucene(places))?;
     let mut killed_during_copy = false;
     for round in 1..=KILL_ROUNDS {
-        cluster.add_large_documents(&group.primary, 20 * round, 40_000)?;
+        cluster.add_large_documents(&group.primary, 60 * round, 40_000)?;
         let skip = group.replicas[0].output_len();
         let version = group.primary.process.flush(0)?;
-        // Printed by `SimpleCopyJob.start` (`SimpleCopyJob.java:101`).
-        group.replicas[0].wait_for_output(skip, "SimpleCopyJob.init: done start files count=")?;
+        // Printed by `CopyOneFile` once the file exists (`CopyOneFile.java:59`).
+        group.replicas[0].wait_for_output(skip, ": start copying to tmp file ")?;
         group.replicas[0].crash()?;
         let mut killed = group.replicas.remove(0);
-        killed_during_copy = cluster
-            .index_files(&killed)?
-            .keys()
-            .any(|name| name.ends_with(".tmp"));
+        let files = cluster.index_files(&killed)?;
+        let temporary = files.keys().filter(|name| name.ends_with(".tmp")).count();
+        killed_during_copy = temporary > 0;
         message(&format!(
-            "top: round {round}: killed during the copy: {killed_during_copy}"
+            "top: round {round}: killed during the copy: {killed_during_copy} \
+             ({temporary} temporary files left)"
         ));
 
         // The others go on without it.
