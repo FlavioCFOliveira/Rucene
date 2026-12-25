@@ -206,7 +206,11 @@ impl CountOneSegment {
         let mut view = unwrap_singleton_sorted(multi_values)?;
 
         let mut bits = match &self.hits {
-            Some(hits) => Some(hits.bits.iterator()?),
+            Some(hits) => Some(
+                hits.bits
+                    .iterator()?
+                    .ok_or_else(rucene::error::LuceneError::null_pointer)?,
+            ),
             None => None,
         };
         let live_docs = if self.hits.is_none() {

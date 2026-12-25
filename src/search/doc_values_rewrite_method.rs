@@ -373,11 +373,7 @@ impl ScorerSupplier for DocValuesScorerSupplier {
         // termsEnum)` (`DocValuesRewriteMethod.java:164-174`) walks the terms
         // enum into the ordinal set, then keeps the values for the documents;
         // the walk is done here, before the values leave the shared handle.
-        let ord_count = values
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_value_count()?;
-        let ordinal_set = build_ordinal_set(&mut *terms_enum, ord_count)?;
+        let ordinal_set = build_ordinal_set(&mut *terms_enum)?;
         drop(terms_enum);
         let values = Arc::try_unwrap(values)
             .map_err(|_| {

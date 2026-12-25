@@ -6,7 +6,7 @@
 
 ## 1. Purpose
 
-Provide Lucene's benchmarking framework, as Lucene 10.5.0 `lucene/benchmark` does: run indexing and search algorithms (`.alg` files) and report their statistics, and evaluate search quality on TREC topics and judgments.
+Provide Lucene's benchmarking framework, as Lucene 10.6.1 `lucene/benchmark` does: run indexing and search algorithms (`.alg` files) and report their statistics, and evaluate search quality on TREC topics and judgments.
 
 ## 2. Key classes / concepts ported
 
@@ -44,6 +44,6 @@ Run without arguments, every binary prints what the Java class prints on JDK 25:
 
 ## 5. Acceptance criteria
 
-- The 18 Lucene 10.5.0 test classes under `lucene/benchmark/src/test` (90 methods) are ported in `crates/rucene-benchmark/tests/`, with `conf/*.alg` and the test resources shipped as test resources, and pass (rmp #633).
+- The 18 Lucene 10.6.1 test classes under `lucene/benchmark/src/test` (90 methods) are ported in `crates/rucene-benchmark/tests/`, with `conf/*.alg` and the test resources shipped as test resources, and pass (rmp #633).
 - The benchmark Java oracle (`tests/benchmark_oracle.rs`, `BenchmarkOracle.java`) gives equal `Algorithm.toString()` for every `conf/*.alg`, `DemoHTMLParser` output, TREC and line-doc parsing, report text (timings masked) and root spellout.
 - `cargo build -p rucene-benchmark --bins` builds the five binaries; `tests/executables.rs` runs `benchmark` on `tests/resources/bin/line-docs.alg` (exit 0, algorithm and report text) and every binary without arguments (Java's output and exit status) (rmp #639).

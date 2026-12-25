@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestRules`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): `@Rule` with
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): `@Rule` with
 //! `MethodRule` and `TestRule`, as under JUnit.
 
 use std::sync::{Arc, LazyLock, Mutex};

@@ -28,7 +28,6 @@
 mod support;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::{Arc, Barrier};
 
 use icu4j::lang::u_script::UScript;
@@ -40,6 +39,7 @@ use rucene::analysis::factories::TokenizerFactory;
 use rucene::analysis::stop_filter::new_stop_filter;
 use rucene::analysis::{Analyzer, CharArraySet, StringCharReader, TokenStream};
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::ResourceLoaderAware;
 use rucene_analysis_common::analysis::cjk::cjk_bigram_filter::new_cjk_bigram_filter;
 use rucene_analysis_common::jdk::character_iterator::{CharacterIterator, DONE};
@@ -1017,8 +1017,8 @@ fn icu_tokenizer_cjk_class() -> Arc<Class> {
 // TestICUTokenizerFactory
 // -----------------------------------------------------------------------------
 
-/// `new HashMap<String, String>()` filled with `pairs`.
-fn args(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+/// `new JavaHashMap<String>()` filled with `pairs`.
+fn args(pairs: &[(&str, &str)]) -> JavaHashMap<String> {
     pairs
         .iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
@@ -1039,7 +1039,7 @@ fn informed_stream(mut factory: ICUTokenizerFactory, text: &str) -> Result<Box<d
 const RULEFILES: &str = "rulefiles";
 
 fn itf_test_mixed_text() -> Result<()> {
-    let factory = ICUTokenizerFactory::new(&mut HashMap::new())?;
+    let factory = ICUTokenizerFactory::new(&mut JavaHashMap::new())?;
     let mut stream = informed_stream(factory, "การที่ได้ต้องแสดงว่างานดี  This is a test ກວ່າດອກ")?;
     B::assert_token_stream_contents(
         &mut *stream,

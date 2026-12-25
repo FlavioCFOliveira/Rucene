@@ -20,10 +20,9 @@ use crate::search::sim_scorer_source::{SharedSimScorer, SharedSimScorerRef};
 /// Equivalent to the private
 /// `ExactPhraseMatcher.PostingsAndPosition` (`ExactPhraseMatcher.java:38-47`).
 /// Java's `postings` field references the enum the conjunction iterates; here
-/// it is the index of that enum in the [`PhraseConjunction`] that owns it.
+/// the [`PhraseConjunction`] owns the enums, in the order of these states.
 #[derive(Debug)]
 struct PostingsAndPosition {
-    postings: usize,
     offset: i32,
     freq: i32,
     up_to: i32,
@@ -93,9 +92,7 @@ impl ExactPhraseMatcher {
 
         let postings_and_positions = offsets
             .into_iter()
-            .enumerate()
-            .map(|(i, offset)| PostingsAndPosition {
-                postings: i,
+            .map(|offset| PostingsAndPosition {
                 offset,
                 freq: 0,
                 up_to: 0,
@@ -117,20 +114,37 @@ impl ExactPhraseMatcher {
     ///
     /// Equivalent to the private static
     /// `ExactPhraseMatcher.advancePosition(PostingsAndPosition, int)`.
-    #[inline]
+    #[inline(always)]
     fn advance_position(
         posting: &mut PostingsAndPosition,
-        arena: &mut [PhrasePostings],
+        postings: &mut PhrasePostings,
         target: i32,
     ) -> Result<bool> {
-        while posting.pos < target {
-            if posting.up_to == posting.freq {
-                return Ok(false);
-            }
-            posting.pos = arena[posting.postings].next_position()?;
-            posting.up_to += 1;
+        if posting.pos >= target {
+            return Ok(true);
         }
-        Ok(true)
+        if posting.up_to == posting.freq {
+            return Ok(false);
+        }
+        Self::read_position(posting, postings, target)?;
+        // Below `target`, every position was read.
+        Ok(posting.pos >= target)
+    }
+
+    /// Reads the next position, and then those after it up to the first on or
+    /// after `target` or to the last: the body of `advancePosition`'s loop, for
+    /// a `posting` that has a position left.
+    #[inline(always)]
+    fn read_position(
+        posting: &mut PostingsAndPosition,
+        postings: &mut PhrasePostings,
+        target: i32,
+    ) -> Result<()> {
+        let left = posting.freq.wrapping_sub(posting.up_to) as u32;
+        let (pos, read) = postings.advance_position(target, left)?;
+        posting.pos = pos;
+        posting.up_to = posting.up_to.wrapping_add(read as i32);
+        Ok(())
     }
 
     /// The postings the conjunction owns, in this matcher's term order.
@@ -141,6 +155,14 @@ impl ExactPhraseMatcher {
 }
 
 impl PhraseMatcher for ExactPhraseMatcher {
+    fn has_any(&self) -> bool {
+        true
+    }
+
+    fn into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        Some(self)
+    }
+
     fn approximation(&mut self) -> &mut dyn DocIdSetIterator {
         if self.use_impacts {
             &mut self.impacts_approximation
@@ -157,23 +179,46 @@ impl PhraseMatcher for ExactPhraseMatcher {
         }
     }
 
+    #[inline]
+    fn doc_id(&self) -> i32 {
+        self.impacts_approximation.inner_ref().doc_id()
+    }
+
+    #[inline]
+    fn next_approximation_doc(&mut self) -> Result<i32> {
+        if self.use_impacts {
+            self.impacts_approximation.next_doc()
+        } else {
+            self.impacts_approximation.inner().next_doc()
+        }
+    }
+
+    #[inline]
+    fn advance_approximation(&mut self, target: i32) -> Result<i32> {
+        if self.use_impacts {
+            self.impacts_approximation.advance(target)
+        } else {
+            self.impacts_approximation.inner().advance(target)
+        }
+    }
+
+    #[inline(always)]
     fn max_freq(&mut self) -> Result<f32> {
         // Load freqs eagerly so that `max_freq` can be called before
         // `reset_positions` in TOP_SCORES mode. `PhraseScorer` uses this to
         // short-circuit non-competitive documents before paying the cost of
         // `reset_positions` and `next_match`.
-        let arena = self.impacts_approximation.inner_ref().postings();
-        let mut min_freq = arena[self.postings[0].postings].freq()?;
-        self.postings[0].freq = min_freq;
-        for i in 1..self.postings.len() {
-            let f = arena[self.postings[i].postings].freq()?;
-            self.postings[i].freq = f;
-            min_freq = min_freq.min(f);
+        let arena = self.impacts_approximation.inner().postings_mut();
+        let mut min_freq = i32::MAX;
+        for (posting, postings) in self.postings.iter_mut().zip(arena) {
+            posting.freq = postings.freq_exclusive()?;
+            min_freq = min_freq.min(posting.freq);
         }
         self.freqs_loaded = true;
         Ok(min_freq as f32)
     }
 
+    #[inline(always)]
     fn reset_positions(&mut self) -> Result<()> {
         if self.freqs_loaded {
             // Freqs were already loaded by `max_freq`; only reset the position
@@ -185,9 +230,9 @@ impl PhraseMatcher for ExactPhraseMatcher {
             }
         } else {
             // Freqs not yet loaded; the original single-loop path.
-            let arena = self.impacts_approximation.inner_ref().postings();
-            for posting in &mut self.postings {
-                posting.freq = arena[posting.postings].freq()?;
+            let arena = self.impacts_approximation.inner().postings_mut();
+            for (posting, postings) in self.postings.iter_mut().zip(arena) {
+                posting.freq = postings.freq_exclusive()?;
                 posting.pos = -1;
                 posting.up_to = 0;
             }
@@ -195,41 +240,60 @@ impl PhraseMatcher for ExactPhraseMatcher {
         Ok(())
     }
 
+    /// PERF: compiled into the two loops that call it per document or per match
+    /// ([`PhraseMatcher::reset_and_match`], [`PhraseMatcher::sum_sloppy_weights`]),
+    /// as Java's JIT does, with one place that advances the lead: `nextPosition()`
+    /// is large.
+    #[inline(always)]
     fn next_match(&mut self) -> Result<bool> {
         let arena = self.impacts_approximation.inner().postings_mut();
-        {
-            let lead = &mut self.postings[0];
-            if lead.up_to < lead.freq {
-                lead.pos = arena[lead.postings].next_position()?;
-                lead.up_to += 1;
-            } else {
-                return Ok(false);
-            }
+        let (lead, others) = self
+            .postings
+            .split_first_mut()
+            .expect("INVARIANT: a phrase has at least two terms");
+        let (lead_postings, others_postings) = arena
+            .split_first_mut()
+            .expect("INVARIANT: a phrase has at least two terms");
+        // The lead moves by one position, and then only to a target.
+        let mut target = i32::MIN;
+        if lead.up_to >= lead.freq {
+            return Ok(false);
         }
         'advance_head: loop {
-            let phrase_pos = self.postings[0].pos - self.postings[0].offset;
-            for j in 1..self.postings.len() {
-                let expected_pos = phrase_pos + self.postings[j].offset;
+            Self::read_position(lead, lead_postings, target)?;
+            if lead.pos < target {
+                return Ok(false);
+            }
+            loop {
+                let phrase_pos = lead.pos - lead.offset;
+                let mut too_far = false;
+                for (posting, postings) in others.iter_mut().zip(others_postings.iter_mut()) {
+                    let expected_pos = phrase_pos + posting.offset;
 
-                // Advance up to the same position as the lead.
-                if !Self::advance_position(&mut self.postings[j], arena, expected_pos)? {
-                    break 'advance_head;
-                }
+                    // Advance up to the same position as the lead.
+                    if !Self::advance_position(posting, postings, expected_pos)? {
+                        return Ok(false);
+                    }
 
-                if self.postings[j].pos != expected_pos {
-                    // We advanced too far.
-                    let target =
-                        self.postings[j].pos - self.postings[j].offset + self.postings[0].offset;
-                    if Self::advance_position(&mut self.postings[0], arena, target)? {
-                        continue 'advance_head;
-                    } else {
-                        break 'advance_head;
+                    if posting.pos != expected_pos {
+                        // We advanced too far.
+                        target = posting.pos - posting.offset + lead.offset;
+                        too_far = true;
+                        break;
                     }
                 }
+                if !too_far {
+                    return Ok(true);
+                }
+                // `advancePosition(lead, target)`.
+                if lead.pos < target {
+                    if lead.up_to == lead.freq {
+                        return Ok(false);
+                    }
+                    continue 'advance_head;
+                }
             }
-            return Ok(true);
         }
-        Ok(false)
     }
 
     fn sloppy_weight(&self) -> f32 {
@@ -245,11 +309,11 @@ impl PhraseMatcher for ExactPhraseMatcher {
     }
 
     fn start_offset(&self) -> Result<i32> {
-        Ok(self.arena()[self.postings[0].postings].start_offset())
+        Ok(self.arena()[0].start_offset())
     }
 
     fn end_offset(&self) -> Result<i32> {
-        Ok(self.arena()[self.postings[self.postings.len() - 1].postings].end_offset())
+        Ok(self.arena()[self.postings.len() - 1].end_offset())
     }
 
     fn get_match_cost(&self) -> f32 {

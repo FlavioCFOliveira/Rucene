@@ -18,7 +18,6 @@
 //! Factory for `KeywordTokenizer`, ported from
 //! `org.apache.lucene.analysis.core.KeywordTokenizerFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -27,6 +26,7 @@ use rucene::analysis::factories::{
 use rucene::analysis::{Tokenizer, MAX_TOKEN_LENGTH_LIMIT};
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::AttributeFactory;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::keyword_tokenizer::{keyword_tokenizer_parts, DEFAULT_BUFFER_SIZE};
 use crate::spi::check_unknown_parameters;
@@ -70,7 +70,7 @@ impl KeywordTokenizerFactory {
     /// Returns what [`AbstractAnalysisFactory::new`] returns, and
     /// `IllegalArgumentException` for an invalid argument (with Java's
     /// messages) or a leftover one.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let max_token_len =
             AbstractAnalysisFactory::get_int(args, "maxTokenLen", DEFAULT_BUFFER_SIZE)?;
@@ -115,7 +115,7 @@ impl KeywordTokenizerFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenizerFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenizerFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

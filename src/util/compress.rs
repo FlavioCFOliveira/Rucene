@@ -750,6 +750,18 @@ impl Lz4 {
                     "offset 0 is invalid",
                 ))));
             }
+            if match_dec > d_off {
+                // The match would reference bytes before `dest[0]`, which this
+                // call never wrote (`LZ4.java`, `decompress`). `d_off` is the
+                // position in `dest`, so a preset dictionary placed before the
+                // output counts as available.
+                return Err(LuceneError::from(LuceneErrorKind::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "match offset {match_dec} is invalid, only {d_off} bytes are available"
+                    ),
+                ))));
+            }
 
             let mut match_len = token & 0x0F;
             if match_len == 0x0F {
@@ -764,11 +776,7 @@ impl Lz4 {
             match_len += LZ4_MIN_MATCH;
 
             let fixed_len = (match_len + 15) & !15;
-            if fixed_copies
-                && match_dec >= 16
-                && d_off >= match_dec
-                && d_off + fixed_len <= dest_end
-            {
+            if fixed_copies && match_dec >= 16 && d_off + fixed_len <= dest_end {
                 // Each 16-byte step reads `[src, src + 16)`, which ends at or
                 // before `dst` because the distance is at least 16.
                 let mut src = d_off - match_dec;
@@ -792,11 +800,14 @@ impl Lz4 {
                 // Overlap -> naive incremental copy: `dest[dOff] = dest[ref]`,
                 // whose right-hand side is read before the store is checked
                 // (JLS 15.26.1), each an `ArrayIndexOutOfBoundsException`.
-                let mut ref_pos = d_off as i64 - match_dec as i64;
+                let mut ref_pos = d_off - match_dec;
                 let match_end = d_off + match_len;
                 while d_off < match_end {
-                    if ref_pos < 0 || ref_pos as usize >= dest.len() {
-                        return Err(crate::store::array_index_out_of_bounds(ref_pos, dest.len()));
+                    if ref_pos >= dest.len() {
+                        return Err(crate::store::array_index_out_of_bounds(
+                            ref_pos as i64,
+                            dest.len(),
+                        ));
                     }
                     if d_off >= dest.len() {
                         return Err(crate::store::array_index_out_of_bounds(
@@ -804,30 +815,24 @@ impl Lz4 {
                             dest.len(),
                         ));
                     }
-                    dest[d_off] = dest[ref_pos as usize];
+                    dest[d_off] = dest[ref_pos];
                     ref_pos += 1;
                     d_off += 1;
                 }
             } else {
                 // No overlap -> `System.arraycopy(dest, dOff - matchDec, dest,
                 // dOff, fastLen)`, with its checks and messages.
-                let src_pos = d_off as i64 - match_dec as i64;
+                let src_pos = d_off - match_dec;
                 let aioobe = |message: String| {
                     Err(LuceneError::unchecked(
                         "java.lang.ArrayIndexOutOfBoundsException",
                         message,
                     ))
                 };
-                if src_pos < 0 {
-                    return aioobe(format!(
-                        "arraycopy: source index {src_pos} out of bounds for byte[{}]",
-                        dest.len()
-                    ));
-                }
-                if src_pos as usize + fast_len > dest.len() {
+                if src_pos + fast_len > dest.len() {
                     return aioobe(format!(
                         "arraycopy: last source index {} out of bounds for byte[{}]",
-                        src_pos as usize + fast_len,
+                        src_pos + fast_len,
                         dest.len()
                     ));
                 }
@@ -838,8 +843,7 @@ impl Lz4 {
                         dest.len()
                     ));
                 }
-                let src_start = src_pos as usize;
-                dest.copy_within(src_start..src_start + fast_len, d_off);
+                dest.copy_within(src_pos..src_pos + fast_len, d_off);
                 d_off += match_len;
             }
 
@@ -1450,6 +1454,40 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    /// A match offset that points before the bytes the caller made available
+    /// is refused with Java's message by both paths: with nothing before
+    /// `d_off`, and one byte past a dictionary placed there. The streams are
+    /// those of `TestDecompressLZ4.testDecompressOffsetBeyondOutput` and
+    /// `testDecompressOffsetBeyondOutputWithDictionary`.
+    #[test]
+    fn lz4_refuses_an_offset_before_the_available_bytes() {
+        for (offset, d_off, message) in [
+            (
+                8u8,
+                0usize,
+                "match offset 8 is invalid, only 0 bytes are available",
+            ),
+            (
+                5,
+                4,
+                "match offset 5 is invalid, only 4 bytes are available",
+            ),
+        ] {
+            let bytes = [0, offset, 0, 7 << 4, 0, 0, 0, 0, 0, 0, 0];
+            for lend in [true, false] {
+                let mut dest = vec![0u8; d_off + 18];
+                let mut input = WindowInput {
+                    bytes: &bytes,
+                    pos: 0,
+                    window_end: if lend { bytes.len() } else { 0 },
+                };
+                let error =
+                    Lz4::decompress_with(&mut input, 18, &mut dest, d_off, window_of).unwrap_err();
+                assert!(error.to_string().contains(message), "lend {lend}: {error}");
             }
         }
     }

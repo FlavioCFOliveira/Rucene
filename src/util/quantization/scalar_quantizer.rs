@@ -3,6 +3,7 @@
 use crate::error::{LuceneError, Result};
 use crate::index::vector_values::FloatVectorValues;
 use crate::index::VectorSimilarityFunction;
+use crate::internal::vectorization::default_vector_util_support::{java_math_max, java_math_min};
 use crate::search::doc_id_set_iterator::NO_MORE_DOCS;
 use crate::search::hit_queue::HitQueue;
 use crate::search::score_doc::ScoreDoc;
@@ -162,7 +163,8 @@ impl ScalarQuantizer {
         // With one or two values the quantiles are undefined: return the
         // minimum and the maximum.
         if arr.len() <= 2 {
-            arr.sort_by(f32::total_cmp);
+            // `Arrays.sort(float[])`: every `NaN` sorts last, whatever its sign.
+            arr.sort_by(|a, b| crate::util::java_float_compare(*a, *b));
             return [arr[0], arr[arr.len() - 1]];
         }
         let selector_index = (arr.len() as f32 * (1.0 - confidence_interval) / 2.0 + 0.5) as usize;
@@ -176,8 +178,8 @@ impl ScalarQuantizer {
         let mut min = f32::INFINITY;
         let mut max = f32::NEG_INFINITY;
         for &v in &arr[selector_index..arr.len() - selector_index] {
-            min = min.min(v);
-            max = max.max(v);
+            min = java_math_min(v, min);
+            max = java_math_max(v, max);
         }
         [min, max]
     }
@@ -291,8 +293,8 @@ impl ScalarQuantizer {
             let mut max = f32::NEG_INFINITY;
             while iterator.next_doc()? != NO_MORE_DOCS {
                 for v in float_vector_values.vector_value(iterator.index())? {
-                    min = min.min(v);
-                    max = max.max(v);
+                    min = java_math_min(min, v);
+                    max = java_math_max(max, v);
                 }
             }
             return Self::new(min, max, bits);
@@ -653,7 +655,7 @@ impl PivotOps for FloatSelector<'_> {
 
     fn compare_pivot(&mut self, j: usize) -> i32 {
         // Float.compare orders NaN above every number and -0.0 below 0.0.
-        match self.pivot.total_cmp(&self.arr[j]) {
+        match crate::util::java_float_compare(self.pivot, self.arr[j]) {
             std::cmp::Ordering::Less => -1,
             std::cmp::Ordering::Equal => 0,
             std::cmp::Ordering::Greater => 1,

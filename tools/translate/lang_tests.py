@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Translates the regular test classes of the per-language packages of
-Lucene 10.5.0 `lucene/analysis/common/src/test` (rmp #468-#471) into Rust
+Lucene 10.6.1 `lucene/analysis/common/src/test` (rmp #468-#471) into Rust
 test suites of `crates/rucene-analysis-common`.
 
 The test classes of these packages are short and regular: analyzer tests
@@ -40,7 +40,7 @@ import re
 import subprocess
 import sys
 
-LUCENE = os.environ.get("LUCENE_SRC", "/tmp/lucene1050")
+LUCENE = os.environ.get("LUCENE_SRC", "/tmp/lucene1061")
 TEST_ROOT = LUCENE + "/lucene/analysis/common/src/test/org/apache/lucene/analysis/"
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CRATE = REPO + "/crates/rucene-analysis-common"

@@ -611,13 +611,24 @@ impl Scorable for LongDistanceScorer {
             drop(tree);
             self.point_values.intersect(&mut visitor)?;
         }
-        self.iter.source = IteratorSource::Materialized(result.build()?.iterator()?);
+        self.iter.source = IteratorSource::Materialized(
+            result
+                .build()?
+                .iterator()?
+                .ok_or_else(LuceneError::null_pointer)?,
+        );
         self.update_skip_interval(true);
         Ok(())
     }
 }
 
 impl Scorer for LongDistanceScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.document.LongDistanceFeatureQuery$DistanceScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.iter.doc
     }
@@ -1049,12 +1060,23 @@ impl Scorable for LatLonPointDistanceScorer {
             drop(tree);
             self.point_values.intersect(&mut visitor)?;
         }
-        self.iter.source = IteratorSource::Materialized(result.build()?.iterator()?);
+        self.iter.source = IteratorSource::Materialized(
+            result
+                .build()?
+                .iterator()?
+                .ok_or_else(LuceneError::null_pointer)?,
+        );
         Ok(())
     }
 }
 
 impl Scorer for LatLonPointDistanceScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.document.LatLonPointDistanceFeatureQuery$DistanceScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.iter.doc
     }

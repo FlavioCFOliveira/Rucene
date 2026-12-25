@@ -1,4 +1,4 @@
-//! This crate ports Apache Lucene 10.5.0 `lucene/facet` to Rust: faceted search
+//! This crate ports Apache Lucene 10.6.1 `lucene/facet` to Rust: faceted search
 //! over taxonomy and sorted-set doc values, numeric ranges, range-on-range and
 //! facet sets, with drill-down and drill-sideways queries.
 //!

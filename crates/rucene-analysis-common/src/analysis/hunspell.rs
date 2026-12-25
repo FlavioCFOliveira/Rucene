@@ -27,6 +27,7 @@ pub mod conv_table;
 pub mod dict_entries;
 pub mod dict_entry;
 pub mod dictionary;
+pub mod dictionary_suggester;
 pub mod entry_suggestion;
 pub mod flag_enumerator;
 pub mod flyweight_entry;

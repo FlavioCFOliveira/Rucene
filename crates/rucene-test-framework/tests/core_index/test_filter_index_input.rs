@@ -144,6 +144,11 @@ const INDEX_INPUT_METHODS: &[(&str, &[&str], bool)] = &[
     ("randomAccessSlice", &["long", "long"], false),
     ("prefetch", &["long", "long"], false),
     (
+        "isEfficientFor",
+        &["org.apache.lucene.store.IOContext"],
+        false,
+    ),
+    (
         "updateIOContext",
         &["org.apache.lucene.store.IOContext"],
         false,

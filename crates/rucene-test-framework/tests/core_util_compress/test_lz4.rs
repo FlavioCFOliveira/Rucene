@@ -44,7 +44,17 @@ pub fn high_class_def() -> Arc<Class> {
 
 /// `TestDecompressLZ4`.
 pub fn decompress_class_def() -> Arc<Class> {
-    let methods: Vec<Method> = vec![test("testDecompressOffset0", test_decompress_offset0)];
+    let methods: Vec<Method> = vec![
+        test("testDecompressOffset0", test_decompress_offset0),
+        test(
+            "testDecompressOffsetBeyondOutput",
+            test_decompress_offset_beyond_output,
+        ),
+        test(
+            "testDecompressOffsetBeyondOutputWithDictionary",
+            test_decompress_offset_beyond_output_with_dictionary,
+        ),
+    ];
     class("org.apache.lucene.util.compress.TestDecompressLZ4", methods)
 }
 
@@ -69,5 +79,69 @@ fn test_decompress_offset0() -> Result<()> {
         Lz4::decompress(&mut ByteArrayDataInput::new(&input), len, &mut output, 0)
     });
     assert_equals(&Some("offset 0 is invalid"), &e.message());
+    Ok(())
+}
+
+/// `TestDecompressLZ4.testDecompressOffsetBeyondOutput`: a match offset must
+/// not point before the start of the output, otherwise the match would
+/// reference bytes that this call never decompressed.
+fn test_decompress_offset_beyond_output() -> Result<()> {
+    let input: [u8; 11] = [
+        0x0, // token: 0 literals, match length 4 (MIN_MATCH)
+        8,   // offset 8, which is greater than the 0 bytes decompressed so far
+        0,
+        7 << 4, // last literals: token
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let mut output = [0u8; 18];
+    let len = output.len();
+    let e = expect_throws("java.io.IOException", || {
+        Lz4::decompress(&mut ByteArrayDataInput::new(&input), len, &mut output, 0)
+    });
+    assert_equals(
+        &Some("match offset 8 is invalid, only 0 bytes are available"),
+        &e.message(),
+    );
+    Ok(())
+}
+
+/// `TestDecompressLZ4.testDecompressOffsetBeyondOutputWithDictionary`: with a
+/// preset dictionary the match offset may reach into the dictionary that the
+/// caller placed in `dest[dOff-dictLen:dOff]`, so the bound is `dOff`, not the
+/// number of bytes that this call decompressed.
+fn test_decompress_offset_beyond_output_with_dictionary() -> Result<()> {
+    let input: [u8; 11] = [
+        0x0, // token: 0 literals, match length 4 (MIN_MATCH)
+        5,   // offset 5, one byte past the 4-byte dictionary
+        0,
+        7 << 4, // last literals: token
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let mut output = [0u8; 22];
+    let dict_len = 4;
+    let e = expect_throws("java.io.IOException", || {
+        Lz4::decompress(
+            &mut ByteArrayDataInput::new(&input),
+            18,
+            &mut output,
+            dict_len,
+        )
+    });
+    assert_equals(
+        &Some("match offset 5 is invalid, only 4 bytes are available"),
+        &e.message(),
+    );
     Ok(())
 }

@@ -133,12 +133,16 @@ impl ConstantScoreWeightImpl for IntersectsRPTVerifyWeight {
         let Some(approx_doc_id_set) = &result.approx_doc_id_set else {
             return Ok(None);
         };
-        let approx_disi = approx_doc_id_set.iterator()?;
+        let Some(approx_disi) = approx_doc_id_set.iterator()? else {
+            return Ok(None);
+        };
         let exact_iterator = match &result.exact_doc_id_set {
             Some(exact_doc_id_set) => {
                 // If both sets are the same, there's nothing to verify; we needn't return a
                 // TwoPhaseIterator (Java builds a plain scorer here, then replaces it below)
-                Some(exact_doc_id_set.iterator()?)
+                let exact_iterator = exact_doc_id_set.iterator()?;
+                debug_assert!(exact_iterator.is_some());
+                exact_iterator
             }
             None => None,
         };
@@ -344,7 +348,11 @@ impl VisitorHooks for IntersectsDifferentiatingVisitor {
         } else {
             let mut approx_builder = self.approx_builder.take().expect("set by start()");
             if let Some(exact_doc_id_set) = &self.exact_doc_id_set {
-                approx_builder.add(&mut *exact_doc_id_set.iterator()?)?;
+                approx_builder.add(
+                    &mut *exact_doc_id_set
+                        .iterator()?
+                        .ok_or_else(LuceneError::null_pointer)?,
+                )?;
             }
             self.approx_doc_id_set = Some(Arc::from(approx_builder.build()?));
         }

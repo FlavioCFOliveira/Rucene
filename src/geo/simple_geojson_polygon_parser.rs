@@ -39,6 +39,7 @@
 use std::fmt;
 
 use crate::geo::geometry::Polygon;
+use crate::util::java_fmt::double_to_string;
 
 /// The exception a GeoJSON parse failure raises.
 ///
@@ -115,7 +116,7 @@ impl JsonValue {
             JsonValue::String(s) => s.clone(),
             // Java boxes every number as a Double, whose toString always shows
             // a decimal point.
-            JsonValue::Number(n) => format_java_double(*n),
+            JsonValue::Number(n) => double_to_string(*n),
             JsonValue::Boolean(b) => b.to_string(),
             JsonValue::Array(items) => {
                 let rendered: Vec<String> = items.iter().map(JsonValue::to_java_string).collect();
@@ -135,39 +136,6 @@ impl JsonValue {
             JsonValue::Array(_) => "class java.util.ArrayList",
             JsonValue::Null => "null",
         }
-    }
-}
-
-/// Formats a double the way `Double.toString` does for the values this parser
-/// produces: always with a decimal point, and never in Rust's shortest form
-/// when Java would print an exponent.
-fn format_java_double(value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".to_string();
-    }
-    if value.is_infinite() {
-        return if value > 0.0 {
-            "Infinity".to_string()
-        } else {
-            "-Infinity".to_string()
-        };
-    }
-    let magnitude = value.abs();
-    if magnitude != 0.0 && !(1e-3..1e7).contains(&magnitude) {
-        // Java switches to computerized scientific notation outside this range.
-        let mut s = format!("{:E}", value);
-        if let Some(pos) = s.find('E') {
-            let (mantissa, exponent) = s.split_at(pos);
-            if !mantissa.contains('.') {
-                s = format!("{mantissa}.0{exponent}");
-            }
-        }
-        return s;
-    }
-    if value == value.trunc() {
-        format!("{value:.1}")
-    } else {
-        format!("{value}")
     }
 }
 
@@ -717,4 +685,41 @@ fn join_path(path: &str, key: &str) -> String {
 /// JSON does not accept Unicode whitespace, so only these four characters skip.
 fn is_json_whitespace(ch: char) -> bool {
     ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SimpleGeoJSONPolygonParser;
+
+    /// The messages render a number as `Double.toString(double)`, also at
+    /// `Double.MIN_VALUE` and for subnormal values, where the shortest digits
+    /// alone give `5.0E-324`. The texts were printed by Lucene 10.6.1.
+    #[test]
+    fn messages_render_doubles_as_java_does() {
+        for text in ["4.9E-324", "1.0E-310", "2.0E-323"] {
+            let message = |json: &str| {
+                SimpleGeoJSONPolygonParser::new(json)
+                    .parse()
+                    .unwrap_err()
+                    .to_string()
+            };
+            let got = message(&format!("{{\"type\":{text}}}"));
+            let expected = format!(
+                "type should be a string, but got: {text} at character offset 8; \
+                 fragment leading to this:\n{{\"type\":{}",
+                &text[..1]
+            );
+            assert!(got.contains(&expected), "{got}");
+
+            let got = message(&format!(
+                "{{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[{text}]]]}}"
+            ));
+            let expected = format!(
+                "elements of coordinates array must [lat, lon] array, but got wrong element \
+                 count: [{text}] at character offset 53; fragment leading to this:\n\
+                 ...ype\":\"Polygon\",\"coordinates\":[[[0,0],[{text}]]]}}"
+            );
+            assert!(got.contains(&expected), "{got}");
+        }
+    }
 }

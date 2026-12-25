@@ -638,6 +638,25 @@ impl LocaleData {
             .flatten())
     }
 
+    /// The long name of the year `value` of a calendar of type
+    /// `calendar_type` (`元` for the first year of an era in Japanese),
+    /// `None` for Java's `null`: the name the calendar-name provider gives
+    /// that value.
+    pub(crate) fn year_name(
+        &self,
+        calendar_type: usize,
+        value: i32,
+        locale: &Locale,
+    ) -> Option<String> {
+        let combo = self.combos.iter().position(|&c| c == (YEAR, LONG_FORMAT))?;
+        let record = &self.name_records[self.class_of(locale).names[calendar_type]];
+        let names = self.sets[record[combo]].as_ref()?;
+        names
+            .iter()
+            .find(|(_, v)| *v == value)
+            .map(|(name, _)| String::from_utf16_lossy(name))
+    }
+
     /// The number record `NumberFormat.getNumberInstance(locale)` and
     /// `getIntegerInstance(locale)` build their format from: that of the
     /// region override unless `-u-nu-` is given, in the numbering system of

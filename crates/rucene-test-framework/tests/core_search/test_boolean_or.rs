@@ -294,7 +294,9 @@ fn scorer(matches: &[i32]) -> Result<Box<dyn Scorer>> {
     let mut matches = matches.to_vec();
     matches.push(NO_MORE_DOCS);
     let len = matches.len() - 1;
-    let it = IntArrayDocIdSet::new(matches, len)?.iterator()?;
+    let it = IntArrayDocIdSet::new(matches, len)?
+        .iterator()?
+        .expect("a non-null iterator");
     Ok(Box::new(MatchesScorer { it }))
 }
 

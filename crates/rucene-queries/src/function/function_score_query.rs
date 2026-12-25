@@ -51,6 +51,7 @@ use rucene::search::two_phase_iterator::TwoPhaseIterator;
 use rucene::search::weight::{DefaultScorerSupplier, Weight};
 use rucene::util::java_collections::java_float_hash_code;
 use rucene::util::java_fmt;
+use rucene::util::FixedBitSet;
 
 use crate::function::value_source::{
     java_float_compare, objects_equals_double, objects_equals_query, objects_hash, same_object,
@@ -374,6 +375,47 @@ impl DocIdSetIterator for SharedScorerIterator {
     fn cost(&self) -> i64 {
         self.scorer.borrow_mut().iterator().cost()
     }
+
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.scorer
+            .borrow_mut()
+            .iterator()
+            .into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.scorer.borrow_mut().iterator().into_array(up_to, docs)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.scorer.borrow_mut().iterator().doc_id_run_end()
+    }
+
+    /// `scorer.iterator()` answers for itself.
+    fn conjunction_parts(&mut self) -> rucene::search::conjunction_disi::ConjunctionParts {
+        rucene::search::conjunction_disi::ConjunctionParts::of_scorer_iterator(
+            &mut **self.scorer.borrow_mut(),
+        )
+    }
+
+    fn conjunction_part(
+        &mut self,
+        part: Option<usize>,
+        op: rucene::search::conjunction_disi::ConjunctionOp<'_>,
+    ) -> Result<i32> {
+        rucene::search::conjunction_disi::ConjunctionParts::move_scorer_iterator(
+            &mut **self.scorer.borrow_mut(),
+            part,
+            op,
+        )
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        rucene::search::conjunction_disi::ConjunctionParts::confirm_scorer_iterator(
+            &mut **self.scorer.borrow_mut(),
+            two_phase,
+        )
+    }
 }
 
 /// The approximation of `in.twoPhaseIterator()` of a [`SharedScorer`].
@@ -407,6 +449,34 @@ impl DocIdSetIterator for SharedScorerApproximation {
     fn cost(&self) -> i64 {
         self.with(|a| a.cost())
     }
+
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.with(|a| a.into_bit_set(up_to, bit_set, offset))
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.with(|a| a.into_array(up_to, docs))
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.with(|a| a.doc_id_run_end())
+    }
+
+    fn conjunction_parts(&mut self) -> rucene::search::conjunction_disi::ConjunctionParts {
+        self.with(|a| a.conjunction_parts())
+    }
+
+    fn conjunction_part(
+        &mut self,
+        part: Option<usize>,
+        op: rucene::search::conjunction_disi::ConjunctionOp<'_>,
+    ) -> Result<i32> {
+        self.with(|a| a.conjunction_part(part, op))
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        self.with(|a| a.conjunction_confirm(two_phase))
+    }
 }
 
 /// `in.twoPhaseIterator()` of a [`SharedScorer`].
@@ -438,6 +508,46 @@ impl TwoPhaseIterator for SharedScorerTwoPhase {
             .two_phase_iterator()
             .expect("INVARIANT: the wrapped scorer was observed to have a two-phase view")
             .match_cost()
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.scorer
+            .borrow_mut()
+            .two_phase_iterator()
+            .expect("INVARIANT: the wrapped scorer was observed to have a two-phase view")
+            .doc_id_run_end()
+    }
+
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.scorer
+            .borrow_mut()
+            .two_phase_iterator()
+            .expect("INVARIANT: the wrapped scorer was observed to have a two-phase view")
+            .into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn apply_mask(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.scorer
+            .borrow_mut()
+            .two_phase_iterator()
+            .expect("INVARIANT: the wrapped scorer was observed to have a two-phase view")
+            .apply_mask(up_to, bit_set, offset)
+    }
+
+    fn conjunction_two_phases(&self) -> Vec<f32> {
+        let mut scorer = self.scorer.borrow_mut();
+        scorer
+            .two_phase_iterator()
+            .expect("INVARIANT: the wrapped scorer was observed to have a two-phase view")
+            .conjunction_two_phases()
+    }
+
+    fn conjunction_matches(&mut self, two_phase: usize) -> Result<bool> {
+        let mut scorer = self.scorer.borrow_mut();
+        scorer
+            .two_phase_iterator()
+            .expect("INVARIANT: the wrapped scorer was observed to have a two-phase view")
+            .conjunction_matches(two_phase)
     }
 }
 
@@ -493,6 +603,12 @@ impl Scorable for FunctionScoreScorer {
 }
 
 impl Scorer for FunctionScoreScorer {
+    fn scorer_to_string(&self) -> String {
+        rucene::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.queries.function.FunctionScoreQuery$FunctionScoreWeight$1",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.in_.borrow().doc_id()
     }
@@ -770,5 +886,72 @@ impl DoubleValuesSource for QueryBoostValuesSource {
             format!("Matched boosting query {}", self.query.to_source_string()),
             Vec::new(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recording_iterator::{
+        assert_iterator_forwards, assert_two_phase_forwards, Calls, RecordingIterator,
+        RecordingTwoPhase,
+    };
+
+    /// A scorer over a [`RecordingIterator`] and a [`RecordingTwoPhase`].
+    struct RecordingScorer {
+        iterator: RecordingIterator,
+        two_phase: RecordingTwoPhase,
+    }
+
+    impl Scorable for RecordingScorer {
+        fn score(&mut self) -> Result<f32> {
+            Ok(1.0)
+        }
+    }
+
+    impl Scorer for RecordingScorer {
+        fn doc_id(&self) -> i32 {
+            self.iterator.doc_id()
+        }
+
+        fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
+            &mut self.iterator
+        }
+
+        fn two_phase_iterator(&mut self) -> Option<&mut dyn TwoPhaseIterator> {
+            Some(&mut self.two_phase)
+        }
+
+        fn get_max_score(&mut self, _up_to: i32) -> Result<f32> {
+            Ok(1.0)
+        }
+    }
+
+    struct NoValues;
+
+    impl DoubleValues for NoValues {
+        fn double_value(&mut self) -> Result<f64> {
+            Ok(1.0)
+        }
+
+        fn advance_exact(&mut self, _doc: i32) -> Result<bool> {
+            Ok(true)
+        }
+    }
+
+    /// The function scorer's iterator and two-phase view give the bulk calls
+    /// to those of the scorer it wraps.
+    #[test]
+    fn the_function_scorer_forwards_the_bulk_methods() {
+        let calls = Calls::default();
+        let inner: Box<dyn Scorer> = Box::new(RecordingScorer {
+            iterator: RecordingIterator::new("scorer", &calls),
+            two_phase: RecordingTwoPhase::new(&calls),
+        });
+        let mut scorer =
+            FunctionScoreScorer::new(Rc::new(RefCell::new(inner)), Box::new(NoValues), 1.0);
+        assert_iterator_forwards(scorer.iterator(), "scorer", &calls);
+        let two_phase = scorer.two_phase_iterator().expect("a two-phase view");
+        assert_two_phase_forwards(two_phase, &calls);
     }
 }

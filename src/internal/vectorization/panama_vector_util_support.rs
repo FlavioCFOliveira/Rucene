@@ -409,6 +409,41 @@ impl PanamaVectorUtilSupport {
         Ok(res)
     }
 
+    /// Unpacks a vector of two half-bytes per byte into one value per byte.
+    ///
+    /// Equivalent to `PanamaVectorUtilSupport.int4Unpack(byte[], byte[])`: the
+    /// whole `BYTE_SPECIES_FULL` registers first, each with a logical shift
+    /// for the high nibbles and a mask for the low ones, then a scalar tail.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::LuceneErrorKind::IllegalArgument`] when `unpacked` is
+    /// shorter than twice the length of `packed`.
+    pub fn int4_unpack(packed: &[u8], unpacked: &mut [u8]) -> Result<()> {
+        #[cfg(test)]
+        INT4_UNPACK_CALLS.with(|calls| calls.set(calls.get() + 1));
+        check_single_packed(unpacked, packed)?;
+        let len = packed.len();
+        // `BYTE_SPECIES_FULL.length()`: one byte lane per 8 bits of the
+        // preferred register.
+        let bound = loop_bound(len, vector_bitsize() as usize / 8);
+        let (high, low) = unpacked.split_at_mut(len);
+        // One loop per output, each over slices of equal length: the compiler
+        // turns both into whole-register operations.
+        for (h, &p) in high[..bound].iter_mut().zip(&packed[..bound]) {
+            *h = lshr4(p);
+        }
+        for (l, &p) in low[..bound].iter_mut().zip(&packed[..bound]) {
+            *l = p & 0x0F;
+        }
+        // scalar tail
+        for i in bound..len {
+            high[i] = packed[i] >> 4;
+            low[i] = packed[i] & 0x0F;
+        }
+        Ok(())
+    }
+
     /// Returns the dot product computed over unsigned half-bytes, one
     /// compressed.
     ///
@@ -1049,6 +1084,10 @@ impl VectorUtilSupport for PanamaVectorUtilSupport {
         Self::int4_dot_product_both_packed(a, b)
     }
 
+    fn int4_unpack(&self, packed: &[u8], unpacked: &mut [u8]) -> Result<()> {
+        Self::int4_unpack(packed, unpacked)
+    }
+
     fn uint8_dot_product(&self, a: &[u8], b: &[u8]) -> Result<i32> {
         Self::uint8_dot_product(a, b)
     }
@@ -1207,31 +1246,38 @@ impl VectorUtilSupport for PanamaVectorUtilSupport {
         min_score_inclusive: f64,
         up_to: usize,
     ) -> usize {
+        if !*HAS_FAST_COMPRESS_MASK_CAST {
+            // Only the scalar loop is left, which is the default support's.
+            return DefaultVectorUtilSupport.filter_by_score(
+                doc_buffer,
+                score_buffer,
+                min_score_inclusive,
+                up_to,
+            );
+        }
         let mut new_upto = 0usize;
         let mut i = 0usize;
-        if *HAS_FAST_COMPRESS_MASK_CAST {
-            // DOUBLE_SPECIES and INT_FOR_DOUBLE_SPECIES have the long lane count.
-            let lanes = PanamaVectorConstants::long_lanes();
-            let bound = loop_bound(up_to, lanes);
-            while i < bound {
-                // compress(mask): the selected lanes move down in order, the
-                // others become zero; intoArray then stores all the lanes.
-                let mut scores = [0.0f64; 32];
-                let mut docs = [0i32; 32];
-                let mut true_count = 0;
-                for k in 0..lanes {
-                    let score = score_buffer[i + k];
-                    if score >= min_score_inclusive {
-                        scores[true_count] = score;
-                        docs[true_count] = doc_buffer[i + k];
-                        true_count += 1;
-                    }
+        // DOUBLE_SPECIES and INT_FOR_DOUBLE_SPECIES have the long lane count.
+        let lanes = PanamaVectorConstants::long_lanes();
+        let bound = loop_bound(up_to, lanes);
+        while i < bound {
+            // compress(mask): the selected lanes move down in order, the
+            // others become zero; intoArray then stores all the lanes.
+            let mut scores = [0.0f64; 32];
+            let mut docs = [0i32; 32];
+            let mut true_count = 0;
+            for k in 0..lanes {
+                let score = score_buffer[i + k];
+                if score >= min_score_inclusive {
+                    scores[true_count] = score;
+                    docs[true_count] = doc_buffer[i + k];
+                    true_count += 1;
                 }
-                score_buffer[new_upto..new_upto + lanes].copy_from_slice(&scores[..lanes]);
-                doc_buffer[new_upto..new_upto + lanes].copy_from_slice(&docs[..lanes]);
-                new_upto += true_count;
-                i += lanes;
             }
+            score_buffer[new_upto..new_upto + lanes].copy_from_slice(&scores[..lanes]);
+            doc_buffer[new_upto..new_upto + lanes].copy_from_slice(&docs[..lanes]);
+            new_upto += true_count;
+            i += lanes;
         }
         while i < up_to {
             let doc = doc_buffer[i];
@@ -1248,8 +1294,42 @@ impl VectorUtilSupport for PanamaVectorUtilSupport {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// How often this thread ran `int4_unpack` of this implementation.
+    pub(crate) static INT4_UNPACK_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every byte value, and every packed length around the vector widths: the
+    /// high nibbles come first, then the low ones, whatever the destination
+    /// held, and what lies past them is left alone.
+    #[test]
+    fn int4_unpack_equals_the_scalar_one() {
+        let s = DefaultVectorUtilSupport::new();
+        let p = PanamaVectorUtilSupport::new();
+        let all: Vec<u8> = (0..=255).collect();
+        let packed = (0..=130)
+            .flat_map(|len| [0usize, 57, 126].map(|first| all[first..first + len].to_vec()));
+        for packed in packed.chain([all.clone()]) {
+            let mut vector = vec![0xAA; 2 * packed.len() + 3];
+            let mut scalar = vector.clone();
+            VectorUtilSupport::int4_unpack(&p, &packed, &mut vector).unwrap();
+            s.int4_unpack(&packed, &mut scalar).unwrap();
+            assert_eq!(vector, scalar, "packed length {}", packed.len());
+            let expected: Vec<u8> = packed
+                .iter()
+                .map(|b| b >> 4)
+                .chain(packed.iter().map(|b| b & 0x0F))
+                .chain([0xAA; 3])
+                .collect();
+            assert_eq!(vector, expected, "packed length {}", packed.len());
+        }
+        assert!(VectorUtilSupport::int4_unpack(&p, &[0; 4], &mut [0; 7]).is_err());
+        assert!(s.int4_unpack(&[0; 4], &mut [0; 7]).is_err());
+    }
 
     #[test]
     fn reduce_add_halves_the_lanes() {

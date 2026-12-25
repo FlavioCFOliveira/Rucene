@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.generators.RealisticUnicodeGenerator` (randomizedtesting
-//! 2.8.1).
+//! 2.9.2).
 
 use super::{RandomNumbers, StringGenerator};
 use crate::jdk::random::Random;

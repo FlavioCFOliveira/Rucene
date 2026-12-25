@@ -4,14 +4,14 @@
 //! a per-field centroid, with the corrections that let the compressed form be
 //! scored directly.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::codecs::codec_util::{check_index_header, retrieve_checksum};
 use crate::codecs::hnsw::flat_vectors::{
     DocsWithFieldSet, FlatFieldVectorWriter, FlatFieldVectorsWriter, FlatVectorsFormat,
-    FlatVectorsReader, FlatVectorsScorer, FlatVectorsWriter, SharedFlatFieldVectorsWriter,
+    FlatVectorsReader, FlatVectorsScorer, FlatVectorsWriter, MergeScorerData,
+    SharedFlatFieldVectorsWriter,
 };
 use crate::codecs::knn_vectors::{
     FieldVectorWriter, KnnFieldVectorsWriter, KnnVectorsFormat, KnnVectorsReader, KnnVectorsWriter,
@@ -25,20 +25,22 @@ use crate::codecs::lucene99::flat_vectors_format::{
 use crate::codecs::state::{OwnedSegmentWriteState, SegmentReadState, SegmentWriteState};
 use crate::error::{LuceneError, Result};
 use crate::index::index_sorter::SorterDocMap;
+use crate::index::vector_values::{list_index_out_of_bounds, VectorList};
 use crate::index::{
     segment_file_name, ByteVectorValues, DenseDocIndexIterator, DocIndexIterator, FieldInfo,
     FloatVectorValues, KnnVectorValues, MergeState, VectorEncoding, VectorSimilarityFunction,
 };
+use crate::internal::hppc::FloatArrayList;
 use crate::search::vector_scorer::OffHeapVectorScorer;
 use crate::search::NO_MORE_DOCS;
 use crate::store::SharedIndexInput;
-use crate::store::{IOContext, IndexInput, IndexOutput};
+use crate::store::{Directory, IOContext, IndexInput, IndexOutput};
 use crate::util::extra::LongValues;
 use crate::util::hnsw::scorer::{
     CloseableRandomVectorScorerSupplier, RandomVectorScorer, RandomVectorScorerSupplier,
     UpdateableRandomVectorScorer,
 };
-use crate::util::packed::DirectMonotonicReader;
+use crate::util::packed::{DirectMonotonicMeta, DirectMonotonicReader};
 use crate::util::quantization::{
     OptimizedScalarQuantizer, QuantizationResult, QuantizedByteVectorValues,
     QuantizedVectorsReader, ScalarEncoding, ScalarQuantizer,
@@ -74,6 +76,76 @@ pub const VECTOR_DATA_EXTENSION: &str = "veq";
 pub const DIRECT_MONOTONIC_BLOCK_SHIFT: i32 = 16;
 /// Largest vector dimension this format accepts.
 pub const MAX_DIMS: i32 = 1024;
+
+/// Writes the corrective terms that follow a quantized record. Index-side
+/// records and query-side records share this layout, so this is the one
+/// definition of it.
+///
+/// Equivalent to `Lucene104ScalarQuantizedVectorsFormat.writeCorrections`.
+fn write_corrections(output: &mut dyn IndexOutput, corrections: &QuantizationResult) -> Result<()> {
+    output.write_int(corrections.lower_interval.to_bits() as i32)?;
+    output.write_int(corrections.upper_interval.to_bits() as i32)?;
+    output.write_int(corrections.additional_correction.to_bits() as i32)?;
+    output.write_int(corrections.quantized_component_sum)
+}
+
+/// Packs a quantized query-side record from `scratch` into `dest` and writes it
+/// with its corrections. The writer and the reader produce query-side records
+/// through this function.
+///
+/// Equivalent to `Lucene104ScalarQuantizedVectorsFormat.writeQueryRecord`.
+fn write_query_record(
+    out: &mut dyn IndexOutput,
+    scratch: &[u8],
+    dest: &mut [u8],
+    corrections: &QuantizationResult,
+) -> Result<()> {
+    OptimizedScalarQuantizer::transpose_half_byte(scratch, dest);
+    out.write_bytes(dest, 0, dest.len())?;
+    write_corrections(out, corrections)
+}
+
+/// Returns the buffer an index-side record of `discrete_dims` quantized bytes
+/// is packed into: empty for the encodings whose record is the quantized bytes
+/// themselves, for which Java aliases the scratch array.
+fn index_record_buffer(encoding: ScalarEncoding, discrete_dims: usize) -> Vec<u8> {
+    match encoding {
+        ScalarEncoding::UnsignedByte | ScalarEncoding::SevenBit => Vec::new(),
+        ScalarEncoding::PackedNibble
+        | ScalarEncoding::SingleBitQueryNibble
+        | ScalarEncoding::DibitQueryNibble => {
+            vec![0u8; encoding.get_doc_packed_length(discrete_dims as i32).max(0) as usize]
+        }
+    }
+}
+
+/// Packs a quantized index-side record from `scratch` into `dest`, a buffer
+/// [`index_record_buffer`] sized, and returns the bytes to write.
+///
+/// `UNSIGNED_BYTE` and `SEVEN_BIT` write the quantized bytes as they are, so
+/// for them the answer is `scratch` itself and `dest` stays untouched, as when
+/// Java's callers pass the same array for both.
+///
+/// Equivalent to `Lucene104ScalarQuantizedVectorsWriter.packIndexRecord`.
+fn pack_index_record<'a>(
+    encoding: ScalarEncoding,
+    scratch: &'a [u8],
+    dest: &'a mut [u8],
+) -> Result<&'a [u8]> {
+    match encoding {
+        ScalarEncoding::PackedNibble => {
+            OffHeapScalarQuantizedVectorValues::pack_nibbles(scratch, dest)?;
+        }
+        ScalarEncoding::SingleBitQueryNibble => {
+            OptimizedScalarQuantizer::pack_as_binary(scratch, dest);
+        }
+        ScalarEncoding::DibitQueryNibble => {
+            OptimizedScalarQuantizer::transpose_dibit(scratch, dest);
+        }
+        ScalarEncoding::UnsignedByte | ScalarEncoding::SevenBit => return Ok(scratch),
+    }
+    Ok(dest)
+}
 
 /// One field's entry in the metadata file.
 ///
@@ -158,7 +230,15 @@ impl FieldEntry {
 /// `org.apache.lucene.codecs.lucene104.OffHeapScalarQuantizedVectorValues`.
 pub struct OffHeapScalarQuantizedVectorValues {
     entry: FieldEntry,
-    slice: Box<dyn IndexInput>,
+    /// The field's region of the data file, which every read seeks inside;
+    /// `None`, Java's `null`, for a field without vectors.
+    slice: Option<Box<dyn IndexInput>>,
+    /// The whole data file, which a sparse field's `copy()` builds its new
+    /// disi from; `None` when the field is dense or empty.
+    ///
+    /// Equivalent to `SparseOffHeapVectorValues.dataIn`
+    /// (`OffHeapScalarQuantizedVectorValues.java:348`).
+    data_in: Option<Arc<SharedIndexInput>>,
     /// The quantizer the vectors were compressed with, which is fixed by the
     /// field's similarity.
     ///
@@ -201,8 +281,8 @@ impl std::fmt::Debug for OffHeapScalarQuantizedVectorValues {
 }
 
 impl OffHeapScalarQuantizedVectorValues {
-    /// Opens the values of one field over `slice`, which must already be
-    /// positioned at the field's data.
+    /// Opens the values of one field over its region of `vector_data`, the
+    /// whole data file.
     ///
     /// Equivalent to `OffHeapScalarQuantizedVectorValues.load`.
     ///
@@ -214,36 +294,91 @@ impl OffHeapScalarQuantizedVectorValues {
     ///
     /// # Errors
     ///
-    /// Returns whatever reading the ordinal-to-document addresses raises.
-    pub fn load(entry: FieldEntry, slice: Box<dyn IndexInput>) -> Result<Self> {
-        // `OffHeapScalarQuantizedVectorValues.java:213`, after the empty case.
-        debug_assert!(entry.ord_to_doc.is_empty() || entry.centroid.is_some());
-        let ord_to_doc = if entry.ord_to_doc.is_empty() || entry.ord_to_doc.is_dense() {
-            None
-        } else {
-            Some(
-                entry
-                    .ord_to_doc
-                    .get_direct_monotonic_reader(slice.as_ref())?,
-            )
-        };
-        Self::load_with_ord_to_doc(entry, slice, ord_to_doc, false)
+    /// Returns whatever slicing the data file or reading the
+    /// ordinal-to-document addresses raises.
+    pub fn load(entry: FieldEntry, vector_data: &Arc<SharedIndexInput>) -> Result<Self> {
+        if entry.ord_to_doc.is_empty() {
+            return Self::load_with_ord_to_doc(entry, None, None, None, false);
+        }
+        debug_assert!(entry.centroid.is_some());
+        let data = vector_data.read();
+        let slice = data.slice(
+            "quantized-vector-data",
+            entry.vector_data_offset,
+            entry.vector_data_length,
+        )?;
+        if entry.ord_to_doc.is_dense() {
+            return Self::load_with_ord_to_doc(entry, Some(slice), None, None, false);
+        }
+        let ord_to_doc = entry.ord_to_doc.get_direct_monotonic_reader(&**data)?;
+        drop(data);
+        Self::load_with_ord_to_doc(
+            entry,
+            Some(slice),
+            Some(Arc::clone(vector_data)),
+            Some(ord_to_doc),
+            false,
+        )
     }
 
-    /// Opens the dense, query-side values an asymmetric encoding writes into a
-    /// temporary file at merge time: `size` vectors packed at the *query*
-    /// width, each followed by its corrections, starting at offset 0.
+    /// Creates dense off-heap scalar quantized vector values over `slice`:
+    /// `size` packed vectors, each followed by its corrections, starting at
+    /// offset 0, where the ordinal is the document id.
     ///
-    /// Equivalent to `new OffHeapScalarQuantizedVectorValues.DenseOffHeapVectorValues(true, …)`
-    /// (`Lucene104ScalarQuantizedVectorsReader.java:498-509`).
-    fn load_query_side(entry: &FieldEntry, size: i32, slice: Box<dyn IndexInput>) -> Result<Self> {
-        let mut query_entry = entry.clone();
-        query_entry.size = size;
-        query_entry.vector_data_offset = 0;
-        query_entry.ord_to_doc.size = size;
-        // A dense configuration: the ordinal is the document id.
-        query_entry.ord_to_doc.docs_with_field_offset = -1;
-        Self::load_with_ord_to_doc(query_entry, slice, None, true)
+    /// With `is_query_side`, the vectors are packed at the *query* width of an
+    /// asymmetric `encoding`: these are the values a merge stages in a
+    /// temporary file to score the vectors of the segment it is writing.
+    ///
+    /// Equivalent to `new OffHeapScalarQuantizedVectorValues.DenseOffHeapVectorValues(isQuerySide,
+    /// dimension, size, centroid, centroidDp, quantizer, encoding,
+    /// similarityFunction, vectorsScorer, slice)`. The quantizer is the one
+    /// `similarity_function` fixes, and the scorer is this format's only one,
+    /// so neither is a parameter.
+    ///
+    /// # Errors
+    ///
+    /// None today; the signature is that of the other constructors.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_dense(
+        is_query_side: bool,
+        dimension: i32,
+        size: i32,
+        centroid: Option<Vec<f32>>,
+        centroid_dp: f32,
+        encoding: ScalarEncoding,
+        similarity_function: VectorSimilarityFunction,
+        slice: Box<dyn IndexInput>,
+    ) -> Result<Self> {
+        let entry = FieldEntry {
+            similarity_function,
+            vector_encoding: VectorEncoding::FLOAT32,
+            dimension,
+            vector_data_offset: 0,
+            vector_data_length: slice.length(),
+            size,
+            scalar_encoding: encoding,
+            centroid,
+            centroid_dp,
+            // A dense configuration: the ordinal is the document id.
+            ord_to_doc: OrdToDocDISIReaderConfiguration {
+                size,
+                jump_table_entry_count: -1,
+                addresses_offset: 0,
+                addresses_length: 0,
+                docs_with_field_offset: -1,
+                docs_with_field_length: 0,
+                dense_rank_power: -1,
+                meta: Arc::new(DirectMonotonicMeta {
+                    block_shift: 0,
+                    num_blocks: 0,
+                    mins: Vec::new(),
+                    avgs: Vec::new(),
+                    offsets: Vec::new(),
+                    bpvs: Vec::new(),
+                }),
+            },
+        };
+        Self::load_with_ord_to_doc(entry, Some(slice), None, None, is_query_side)
     }
 
     /// As [`load`](Self::load), with the sparse ordinal-to-document reader
@@ -252,7 +387,8 @@ impl OffHeapScalarQuantizedVectorValues {
     /// (`OffHeapScalarQuantizedVectorValues.java:378`).
     fn load_with_ord_to_doc(
         entry: FieldEntry,
-        slice: Box<dyn IndexInput>,
+        slice: Option<Box<dyn IndexInput>>,
+        data_in: Option<Arc<SharedIndexInput>>,
         ord_to_doc: Option<Arc<DirectMonotonicReader>>,
         is_query_side: bool,
     ) -> Result<Self> {
@@ -260,9 +396,9 @@ impl OffHeapScalarQuantizedVectorValues {
         // The sparse and empty shapes are never query side
         // (`OffHeapScalarQuantizedVectorValues.java:374, 467`).
         debug_assert!(!is_query_side || entry.ord_to_doc.is_dense());
-        let disi = match ord_to_doc {
-            Some(_) => Some(Arc::new(Mutex::new(
-                entry.ord_to_doc.get_indexed_disi(slice.as_ref())?,
+        let disi = match &data_in {
+            Some(data_in) => Some(Arc::new(Mutex::new(
+                entry.ord_to_doc.get_indexed_disi(&**data_in.read())?,
             ))),
             None => None,
         };
@@ -278,6 +414,7 @@ impl OffHeapScalarQuantizedVectorValues {
         Ok(Self {
             entry,
             slice,
+            data_in,
             quantizer,
             ord_to_doc,
             disi,
@@ -304,10 +441,37 @@ impl OffHeapScalarQuantizedVectorValues {
         self.entry.centroid_dp
     }
 
-    /// Returns the corrections of the vector last read.
+    /// Returns the corrections of the vector at `ord`: those already read with
+    /// it, or the ones stored after its components.
+    ///
+    /// Equivalent to `OffHeapScalarQuantizedVectorValues.getCorrectiveTerms(int)`
+    /// (`OffHeapScalarQuantizedVectorValues.java:141-153`). As there, reading
+    /// the corrections of another ordinal replaces those of the vector held.
+    ///
+    /// # Errors
+    ///
+    /// The error of the read: past the end of the field's region for an
+    /// ordinal outside it.
     pub fn get_corrective_terms(&mut self, ord: i32) -> Result<QuantizationResult> {
-        self.ensure_loaded(ord)?;
+        if self.loaded_ord != ord {
+            let slice = self
+                .slice
+                .as_deref_mut()
+                .ok_or_else(LuceneError::null_pointer)?;
+            slice.seek(i64::from(ord) * self.byte_size as i64 + self.vector.len() as i64)?;
+            self.corrections = Self::read_corrections(slice)?;
+        }
         Ok(self.corrections)
+    }
+
+    /// Reads the three corrective floats and the component sum.
+    fn read_corrections(slice: &mut dyn IndexInput) -> Result<QuantizationResult> {
+        Ok(QuantizationResult {
+            lower_interval: f32::from_bits(slice.read_int()? as u32),
+            upper_interval: f32::from_bits(slice.read_int()? as u32),
+            additional_correction: f32::from_bits(slice.read_int()? as u32),
+            quantized_component_sum: slice.read_int()?,
+        })
     }
 
     /// Returns how the components are packed.
@@ -378,7 +542,11 @@ impl OffHeapScalarQuantizedVectorValues {
         }
         Self::load_with_ord_to_doc(
             self.entry.clone(),
-            self.slice.clone_input()?,
+            match &self.slice {
+                Some(slice) => Some(slice.clone_input()?),
+                None => None,
+            },
+            self.data_in.clone(),
             self.ord_to_doc.clone(),
             self.is_query_side,
         )
@@ -412,17 +580,13 @@ impl OffHeapScalarQuantizedVectorValues {
     ///
     /// # Errors
     ///
-    /// Never: that `unpacked` is exactly twice as long as `packed` is only
-    /// asserted, as in Java.
+    /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) when `unpacked` is not
+    /// exactly twice as long as `packed`.
     ///
-    /// Equivalent to `OffHeapScalarQuantizedVectorValues.unpackNibbles`.
+    /// Equivalent to `OffHeapScalarQuantizedVectorValues.unpackNibbles`, which
+    /// calls `VectorUtil.int4Unpack`.
     pub fn unpack_nibbles(packed: &[u8], unpacked: &mut [u8]) -> Result<()> {
-        debug_assert!(unpacked.len() == packed.len() * 2);
-        for i in 0..packed.len() {
-            unpacked[i] = (packed[i] >> 4) & 0x0F;
-            unpacked[packed.len() + i] = packed[i] & 0x0F;
-        }
-        Ok(())
+        vector_util::int4_unpack(packed, unpacked)
     }
 
     /// Reads the vector at `ord` and its corrections, unless already loaded.
@@ -434,30 +598,14 @@ impl OffHeapScalarQuantizedVectorValues {
         if self.loaded_ord == ord {
             return Ok(());
         }
-        // **Divergence from Lucene 10.5.0.** Java seeks inside a slice of the
-        // field's region, which raises its own `EOFException` for an ordinal
-        // outside the field; this view spans the whole data file, so the
-        // ordinal is checked against the field here instead of reading another
-        // field's bytes.
-        if ord < 0 || ord >= self.entry.size {
-            return Err(LuceneError::illegal_argument(format!(
-                "vector ordinal {ord} is out of range for {} vectors",
-                self.entry.size
-            )));
-        }
-        // Java slices the data file down to the field's region and then seeks
-        // `targetOrd * byteSize` inside it; this holds a view of the whole file
-        // instead, so the field's offset is added back here. Same byte.
-        let offset = self.entry.vector_data_offset + i64::from(ord) * self.byte_size as i64;
-        self.slice.seek(offset)?;
+        let slice = self
+            .slice
+            .as_deref_mut()
+            .ok_or_else(LuceneError::null_pointer)?;
+        slice.seek(i64::from(ord) * self.byte_size as i64)?;
         let len = self.vector.len();
-        self.slice.read_bytes(Some(&mut self.vector), 0, len)?;
-        self.corrections = QuantizationResult {
-            lower_interval: f32::from_bits(self.slice.read_int()? as u32),
-            upper_interval: f32::from_bits(self.slice.read_int()? as u32),
-            additional_correction: f32::from_bits(self.slice.read_int()? as u32),
-            quantized_component_sum: self.slice.read_int()?,
-        };
+        slice.read_bytes(Some(&mut self.vector), 0, len)?;
+        self.corrections = Self::read_corrections(slice)?;
         self.loaded_ord = ord;
         Ok(())
     }
@@ -569,7 +717,7 @@ impl QuantizedByteVectorValues for OffHeapScalarQuantizedVectorValues {
 /// class inherits from `HasIndexSlice`.
 impl HasIndexSlice for OffHeapScalarQuantizedVectorValues {
     fn get_slice(&self) -> Option<IndexSliceRef<'_>> {
-        Some(IndexSliceRef::Borrowed(self.slice.as_ref()))
+        self.slice.as_deref().map(IndexSliceRef::Borrowed)
     }
 }
 
@@ -910,10 +1058,7 @@ impl FloatVectorValues for OffHeapScalarQuantizedFloatVectorValues {
 /// Equivalent to
 /// `org.apache.lucene.codecs.lucene104.Lucene104ScalarQuantizedVectorScorer`.
 ///
-/// **Divergence from Lucene 10.5.0.** Two, both forced. First, Java's
-/// `VectorUtil` picks a vectorised inner loop through `VectorizationProvider`;
-/// this crate's `VectorUtil` is scalar-only (rmp #165), which yields the same
-/// scores. Second, the [`FlatVectorsScorer`] impl forwards all four methods to
+/// **Divergence from Lucene 10.6.1**, forced. The [`FlatVectorsScorer`] impl forwards all four methods to
 /// the non-quantized delegate, without the `instanceof
 /// QuantizedByteVectorValues` branch of
 /// `Lucene104ScalarQuantizedVectorScorer.java:47-101`, because a
@@ -1283,6 +1428,10 @@ impl KnnVectorValues for ScalarQuantizedVectorValues {
 impl FloatVectorValues for ScalarQuantizedVectorValues {
     fn vector_value(&self, ord: i32) -> Result<Vec<f32>> {
         self.raw.vector_value(ord)
+    }
+
+    fn vector_value_into(&self, ord: i32, dest: &mut [f32]) -> Result<()> {
+        self.raw.vector_value_into(ord, dest)
     }
 
     fn copy_float(&self) -> Result<Box<dyn FloatVectorValues>> {
@@ -1752,41 +1901,15 @@ impl Lucene104ScalarQuantizedVectorsReader {
     ///
     /// Equivalent to
     /// `Lucene104ScalarQuantizedVectorsReader(SegmentReadState, FlatVectorsReader, Lucene104ScalarQuantizedVectorScorer)`
-    /// (`Lucene104ScalarQuantizedVectorsReader.java:85-93`): quantized vectors
-    /// are accessed randomly from their node id in the HNSW graph, so the data
-    /// file is opened with `DataAccessHint.RANDOM`.
+    /// (`Lucene104ScalarQuantizedVectorsReader.java`): how the vectors are read
+    /// is up to whoever wraps this format, through the hints of the state's
+    /// context.
     pub fn new(
         state: &SegmentReadState<'_>,
         raw_vectors_reader: Box<dyn FlatVectorsReader>,
         scorer: Arc<Lucene104ScalarQuantizedVectorScorer>,
     ) -> Result<Self> {
-        Self::with_access_hint(
-            state,
-            raw_vectors_reader,
-            scorer,
-            Some(crate::store::DataAccessHint::Random),
-        )
-    }
-
-    /// Opens the reader of a segment with the `.veq` opened under
-    /// `FileTypeHint.DATA`, `FileDataHint.KNN_VECTORS` and `access_hint`, when
-    /// one is given.
-    ///
-    /// # Errors
-    ///
-    /// As [`new`](Self::new).
-    ///
-    /// Equivalent to `Lucene104ScalarQuantizedVectorsReader(SegmentReadState,
-    /// FlatVectorsReader, Lucene104ScalarQuantizedVectorScorer, DataAccessHint)`
-    /// (`Lucene104ScalarQuantizedVectorsReader.java:95-137`).
-    pub fn with_access_hint(
-        state: &SegmentReadState<'_>,
-        raw_vectors_reader: Box<dyn FlatVectorsReader>,
-        scorer: Arc<Lucene104ScalarQuantizedVectorScorer>,
-        access_hint: Option<crate::store::DataAccessHint>,
-    ) -> Result<Self> {
-        let raw_vectors_reader = raw_vectors_reader;
-        match Self::open(state, access_hint) {
+        match IOUtils::try_block(|| Self::open(state)) {
             Ok((fields, vector_data)) => Ok(Self {
                 fields,
                 vector_data: Arc::new(SharedIndexInput::new(vector_data)),
@@ -1802,7 +1925,7 @@ impl Lucene104ScalarQuantizedVectorsReader {
                 IOUtils::close_while_handling_exception([Some(|| {
                     IOUtils::close([Some(|| raw_vectors_reader.close())])
                 })])?;
-                Err(t)
+                Err(t.rethrow())
             }
         }
     }
@@ -1811,7 +1934,6 @@ impl Lucene104ScalarQuantizedVectorsReader {
     /// `.veq` input.
     fn open(
         state: &SegmentReadState<'_>,
-        access_hint: Option<crate::store::DataAccessHint>,
     ) -> Result<(
         std::collections::BTreeMap<String, FieldEntry>,
         Box<dyn IndexInput>,
@@ -1843,19 +1965,16 @@ impl Lucene104ScalarQuantizedVectorsReader {
         // The try-with-resources closes `meta` on every exit.
         let (version_meta, fields) = crate::store::close_after(meta.as_mut(), read)?;
 
-        let mut hints: Vec<Arc<dyn crate::store::FileOpenHint>> = vec![
-            Arc::new(crate::store::FileTypeHint::Data),
-            Arc::new(crate::store::FileDataHint::KnnVectors),
-        ];
-        if let Some(access_hint) = access_hint {
-            hints.push(Arc::new(access_hint));
-        }
         let vector_data = Self::open_data_input(
             state,
             version_meta,
             VECTOR_DATA_EXTENSION,
             VECTOR_DATA_CODEC_NAME,
-            state.context.with_hints(&hints).as_ref(),
+            // how these are read is up to whoever wraps this format
+            state
+                .context
+                .union(&crate::store::knn_vector_data_hints())
+                .as_ref(),
         )?;
         Ok((fields, vector_data))
     }
@@ -1898,34 +2017,75 @@ impl Lucene104ScalarQuantizedVectorsReader {
         )))
     }
 
-    /// Opens `entry`'s quantized vectors over a fresh view of the `.veq` file,
+    /// Opens `entry`'s quantized vectors over its region of the `.veq` file,
     /// carrying the sparse ordinal-to-document addresses when there are any.
     fn quantized_byte_vector_values(
         &self,
         entry: &FieldEntry,
     ) -> Result<OffHeapScalarQuantizedVectorValues> {
-        OffHeapScalarQuantizedVectorValues::load(entry.clone(), self.vector_data.clone_input()?)
+        OffHeapScalarQuantizedVectorValues::load(entry.clone(), &self.vector_data)
     }
 
-    /// Returns an independent view of this reader over the same files.
+    /// Returns a copy of this reader that reads raw vectors through the raw
+    /// reader's merge instance.
     ///
-    /// Java's `FlatVectorsReader.getMergeInstance()` answers `this`, because a
-    /// Java reader can be shared, and this reader does not override it
-    /// (`FlatVectorsReader.java:90-93`); here the merge instance is a clone
-    /// whose inputs are fresh, so two threads never seek the same handle. The
-    /// raw reader is cloned with
-    /// [`FlatVectorsReader::clone_flat_reader`], not asked for its merge
-    /// instance, because Java never calls the raw reader's `getMergeInstance`
-    /// on this path and so never re-advises the raw `.vec`.
-    fn clone_reader(&self) -> Result<Self> {
+    /// Equivalent to `Lucene104ScalarQuantizedVectorsReader.getMergeInstance()`.
+    /// The copy reads the quantized vectors through a clone of the input,
+    /// where Java's copy shares it, so that closing the copy never closes this
+    /// reader's input.
+    fn merge_instance(&self) -> Result<Self> {
         Ok(Self {
             fields: self.fields.clone(),
             vector_data: Arc::new(SharedIndexInput::new(self.vector_data.clone_input()?)),
-            raw_vectors_reader: self.raw_vectors_reader.clone_flat_reader()?,
+            raw_vectors_reader: self.raw_vectors_reader.get_merge_instance_flat()?,
             scorer: self.scorer.clone(),
         })
     }
 
+    /// The raw vectors of `field` paired with its quantized vectors.
+    ///
+    /// Equivalent to
+    /// `Lucene104ScalarQuantizedVectorsReader.withQuantized(String, IOSupplier)`.
+    /// When the delegate stored the raw vectors they are the ones handed back,
+    /// paired with the quantized values so that `scorer` runs off the
+    /// compressed form; when the delegate stored none, the dequantized view
+    /// stands in for them in the same pairing, so that `scorer` stays quantized
+    /// while `vector_value` and `rescorer` dequantize. Handing the dequantized
+    /// view out alone would score it as plain floats over the quantized slice.
+    /// A field this reader holds no entry for answers `None`, Java's `null`.
+    fn with_quantized(
+        &self,
+        field: &str,
+        raw_values: impl FnOnce() -> Result<Option<Box<dyn FloatVectorValues>>>,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        let Some(entry) = self.fields.get(field) else {
+            return Ok(None);
+        };
+        if entry.vector_encoding != VectorEncoding::FLOAT32 {
+            return Err(LuceneError::illegal_argument(format!(
+                "field=\"{field}\" is encoded as: {:?} expected: FLOAT32",
+                entry.vector_encoding
+            )));
+        }
+        // Java dereferences the delegate's answer without a `null` check
+        // (`Lucene104ScalarQuantizedVectorsReader.java:245-247`).
+        let raw = raw_values()?.ok_or_else(|| {
+            LuceneError::null_pointer_with_message(
+                "Cannot invoke \"org.apache.lucene.index.FloatVectorValues.size()\" because \
+                 \"rawFloatVectorValues\" is null",
+            )
+        })?;
+        let raw = if raw.size() == 0 {
+            // Full-precision vectors were dropped.
+            self.quantized_float_vector_values(field, entry)?
+        } else {
+            raw
+        };
+        Ok(Some(Box::new(ScalarQuantizedVectorValues::new(
+            raw,
+            Box::new(self.quantized_byte_vector_values(entry)?),
+        ))))
+    }
     /// Returns the float view of `field`'s quantized vectors, dequantizing on
     /// each read.
     ///
@@ -2147,7 +2307,8 @@ impl Lucene104ScalarQuantizedVectorsReader {
     /// For an asymmetric encoding, every vector is quantized a second time at
     /// the query width into a temporary `queries` file, and the supplier scores
     /// those query-side copies against the stored documents; closing the
-    /// supplier deletes the file.
+    /// supplier deletes the file. For a cosine field the vectors are normalised
+    /// first, as they were when the stored side was quantized.
     ///
     /// # Errors
     ///
@@ -2176,93 +2337,110 @@ impl Lucene104ScalarQuantizedVectorsReader {
             )?;
             return Ok(Some(Box::new(supplier)));
         }
-        let float_vector_values = self
+        let mut float_vector_values = self
             .get_float_vector_values(&field_info.name)?
             // A `null` `floatVectorValues`, dereferenced by
             // `writeBinarizedQueryData`: the JVM's `NullPointerException`.
             .ok_or_else(LuceneError::null_pointer)?;
+        if field_info.vector_similarity_function == VectorSimilarityFunction::COSINE {
+            // the index side of this segment was quantized from normalized
+            // vectors, the query side must be too
+            float_vector_values = Box::new(NormalizedFloatVectorValues::new(float_vector_values)?);
+        }
         let quantizer = OptimizedScalarQuantizer::new(field_info.vector_similarity_function);
-        let directory = Arc::clone(&segment_write_state.directory);
-        let mut temp_output = directory.create_temp_output(
+        let directory = &segment_write_state.directory;
+        // The quantized query vectors staged for the merge scorer. A graph
+        // build reads them by ordinal as it walks, so they are read at random.
+        let query_data_context = segment_write_state
+            .context
+            .with_hints(&crate::store::random_knn_vector_data_hints());
+        let temp_output = directory.create_temp_output(
             &segment_write_state.segment_info.name,
             "queries",
-            segment_write_state.context,
+            query_data_context.as_ref(),
         )?;
         let temp_name = temp_output.name().to_string();
-        let written = (|| -> Result<DocsWithFieldSet> {
-            let docs_with_field = Self::write_binarized_query_data(
-                &vector_values,
-                scalar_encoding,
-                temp_output.as_mut(),
-                float_vector_values.as_ref(),
-                &quantizer,
-            )?;
-            crate::codecs::codec_util::write_footer(temp_output.as_mut())?;
-            temp_output.close()?;
-            Ok(docs_with_field)
-        })();
-        let docs_with_field = match written {
-            Ok(docs) => docs,
-            Err(error) => {
-                let _ = temp_output.close();
-                let _ = directory.delete_file(&temp_name);
-                return Err(error);
-            }
-        };
-        drop(temp_output);
-        let quantized_score_data_input =
-            directory.open_input(&temp_name, segment_write_state.context)?;
-        // Java hands `quantizedScoreDataInput` itself to the values and closes
-        // it from the supplier's close action. The values here own their
-        // input, so they read through a clone and the close action keeps the
-        // original to close (`Lucene104ScalarQuantizedVectorsReader.java:
-        // 490-521`).
-        let mut quantized_score_data_input = Some(quantized_score_data_input);
-        let built = (|| -> Result<_> {
-            let values_input = quantized_score_data_input
-                .as_ref()
-                .expect("INVARIANT: opened above")
-                .clone_input()?;
-            let score_vector_values = OffHeapScalarQuantizedVectorValues::load_query_side(
-                fi,
-                docs_with_field.cardinality(),
-                values_input,
-            )?;
-            let total_vector_count = vector_values.size();
-            let scorer_supplier = AsymmetricQuantizedRandomVectorScorerSupplier::new(
-                score_vector_values,
-                vector_values,
+        let docs_with_field =
+            write_query_data(directory.as_ref(), temp_output, &temp_name, |output| {
+                let docs_with_field = Self::write_binarized_query_data(
+                    &vector_values,
+                    scalar_encoding,
+                    output,
+                    float_vector_values.as_ref(),
+                    &quantizer,
+                )?;
+                crate::codecs::codec_util::write_footer(output)?;
+                Ok(docs_with_field)
+            })?;
+        debug_assert!(docs_with_field.cardinality() == vector_values.size());
+        Self::merge_scorer_supplier(
+            field_info,
+            vector_values,
+            Arc::clone(directory),
+            query_data_context.as_ref(),
+            temp_name,
+        )
+        .map(Some)
+    }
+
+    /// Builds a supplier that scores the query-side records in
+    /// `query_data_name` against the segment's own `index_vectors`. The query
+    /// records use the layout written by
+    /// [`write_binarized_query_data`](Self::write_binarized_query_data).
+    ///
+    /// This function takes ownership of the file. The returned supplier deletes
+    /// it when closed, and this function deletes it if supplier construction
+    /// fails.
+    ///
+    /// Equivalent to `Lucene104ScalarQuantizedVectorsReader.mergeScorerSupplier`.
+    ///
+    /// # Errors
+    ///
+    /// Returns whatever opening the file or building the scorer raises.
+    fn merge_scorer_supplier(
+        field_info: &FieldInfo,
+        index_vectors: OffHeapScalarQuantizedVectorValues,
+        directory: Arc<dyn Directory>,
+        context: &dyn IOContext,
+        query_data_name: String,
+    ) -> Result<Box<dyn CloseableRandomVectorScorerSupplier>> {
+        let mut query_data: Option<Box<dyn IndexInput>> = None;
+        let size = index_vectors.size();
+        let open_query_data = |query_data: &mut Option<Box<dyn IndexInput>>| -> Result<_> {
+            let query_data = query_data.insert(directory.open_input(&query_data_name, context)?);
+            // Query-side and index-side data contain one record per field
+            // vector.
+            //
+            // Java hands the input itself to the values and closes it from the
+            // supplier's close action. The values here own their input, so they
+            // read through a clone and the close action keeps the original to
+            // close.
+            let query_vectors = OffHeapScalarQuantizedVectorValues::new_dense(
+                true,
+                field_info.vector_dimension,
+                size,
+                index_vectors.get_centroid().map(<[f32]>::to_vec),
+                index_vectors.get_centroid_dp(),
+                index_vectors.encoding(),
                 field_info.vector_similarity_function,
+                query_data.clone_input()?,
             )?;
-            Ok((scorer_supplier, total_vector_count))
-        })();
-        let (scorer_supplier, total_vector_count) = match built {
-            Ok(built) => built,
-            Err(t) => {
-                // `IOUtils.closeWhileSuppressingExceptions(t,
-                // quantizedScoreDataInput)`, then `throw t`
-                // (`Lucene104ScalarQuantizedVectorsReader.java:519-522`).
-                return Err(IOUtils::close_while_suppressing_exceptions(
-                    t,
-                    [quantized_score_data_input.map(|mut i| move || i.close())],
-                ));
-            }
+            AsymmetricQuantizedRandomVectorScorerSupplier::new(
+                query_vectors,
+                index_vectors,
+                field_info.vector_similarity_function,
+            )
         };
-        Ok(Some(Box::new(crate::util::hnsw::scorer::create(
+        let scorer_supplier = IOUtils::try_catch(&mut query_data, open_query_data, |query_data| {
+            close_and_delete_query_data(directory.as_ref(), query_data, &query_data_name)
+        })?;
+        Ok(Box::new(crate::util::hnsw::scorer::create(
             Box::new(scorer_supplier),
-            total_vector_count,
+            size,
             Box::new(move || {
-                // `Lucene104ScalarQuantizedVectorsReader.java:512-515`:
-                // `IOUtils.close(quantizedScoreDataInput)` first, whose
-                // exception propagates and skips the deletion; then
-                // `IOUtils.deleteFilesIgnoringExceptions` on the temp file.
-                IOUtils::close([quantized_score_data_input
-                    .take()
-                    .map(|mut i| move || i.close())])?;
-                let _ = directory.delete_file(&temp_name);
-                Ok(())
+                close_and_delete_query_data(directory.as_ref(), &mut query_data, &query_data_name)
             }),
-        ))))
+        )))
     }
 
     /// Quantizes every vector of a field a second time, at the *query* width,
@@ -2301,6 +2479,8 @@ impl Lucene104ScalarQuantizedVectorsReader {
         let mut quantization_scratch = vec![0u8; discretized_dims.max(0) as usize];
         let mut to_query =
             vec![0u8; encoding.get_query_packed_length(discretized_dims).max(0) as usize];
+        // Java reads into the values' own array, reused across calls.
+        let mut vector = vec![0f32; float_vector_values.dimension().max(0) as usize];
         let mut iterator = float_vector_values.iterator()?;
         loop {
             let doc_v = iterator.next_doc()?;
@@ -2308,7 +2488,7 @@ impl Lucene104ScalarQuantizedVectorsReader {
                 break;
             }
             // write index vector
-            let mut vector = float_vector_values.vector_value(iterator.index())?;
+            float_vector_values.vector_value_into(iterator.index(), &mut vector)?;
             let r = binary_quantizer.scalar_quantize(
                 &mut vector,
                 &mut quantization_scratch,
@@ -2316,16 +2496,64 @@ impl Lucene104ScalarQuantizedVectorsReader {
                 centroid,
             )?;
             docs_with_field.add(doc_v)?;
-            // pack and store the 4bit query vector
-            OptimizedScalarQuantizer::transpose_half_byte(&quantization_scratch, &mut to_query);
-            binarized_query_data.write_bytes(&to_query, 0, to_query.len())?;
-            binarized_query_data.write_int(r.lower_interval.to_bits() as i32)?;
-            binarized_query_data.write_int(r.upper_interval.to_bits() as i32)?;
-            binarized_query_data.write_int(r.additional_correction.to_bits() as i32)?;
-            binarized_query_data.write_int(r.quantized_component_sum)?;
+            write_query_record(
+                binarized_query_data,
+                &quantization_scratch,
+                &mut to_query,
+                &r,
+            )?;
         }
         Ok(docs_with_field)
     }
+}
+
+/// Writes a temporary file of query-side records with `write` and closes it,
+/// and deletes the file when either throws, an error or a panic.
+///
+/// Equivalent to the `try (IndexOutput ...) { ... } catch (Throwable t) {
+/// deleteFilesIgnoringExceptions; throw t; }` around both places that write
+/// such a file.
+fn write_query_data<T>(
+    directory: &dyn Directory,
+    mut output: Box<dyn IndexOutput>,
+    name: &str,
+    write: impl FnOnce(&mut dyn IndexOutput) -> Result<T>,
+) -> Result<T> {
+    IOUtils::try_catch(
+        &mut output,
+        |output| {
+            IOUtils::try_with_resource(
+                output,
+                |output| write(output.as_mut()),
+                |output| output.close(),
+            )
+        },
+        |_| {
+            IOUtils::delete_files_ignoring_exceptions_in(directory, [name]);
+            Ok(())
+        },
+    )
+}
+
+/// Closes the input of query-side records, when it was opened, and deletes its
+/// file whether or not that worked.
+///
+/// Equivalent to the `try { IOUtils.close(...) } finally {
+/// IOUtils.deleteFilesIgnoringExceptions(...) }` of
+/// `Lucene104ScalarQuantizedVectorsReader.mergeScorerSupplier`.
+fn close_and_delete_query_data(
+    directory: &dyn Directory,
+    query_data: &mut Option<Box<dyn IndexInput>>,
+    name: &str,
+) -> Result<()> {
+    IOUtils::try_finally(
+        query_data,
+        |query_data| IOUtils::close([query_data.take().map(|mut input| move || input.close())]),
+        |_| {
+            IOUtils::delete_files_ignoring_exceptions_in(directory, [name]);
+            Ok(())
+        },
+    )
 }
 
 /// Accounts for the field map and the delegate.
@@ -2356,42 +2584,27 @@ impl KnnVectorsReader for Lucene104ScalarQuantizedVectorsReader {
         Ok(())
     }
 
-    /// Returns the float vectors of `field`.
+    /// Returns the float vectors of `field`, paired with its quantized vectors.
     ///
-    /// Equivalent to `Lucene104ScalarQuantizedVectorsReader.getFloatVectorValues(String)`:
-    /// when the delegate stored the raw vectors they are the ones handed back,
-    /// paired with the quantized values so that `scorer` runs off the compressed
-    /// form; when the delegate stored none, the dequantized view stands in. A
-    /// field this reader holds no entry for answers `None`, Java's `null`
-    /// (`Lucene104ScalarQuantizedVectorsReader.java:230-234`).
+    /// Equivalent to
+    /// `Lucene104ScalarQuantizedVectorsReader.getFloatVectorValues(String)`.
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>> {
-        let Some(entry) = self.fields.get(field) else {
-            return Ok(None);
-        };
-        if entry.vector_encoding != VectorEncoding::FLOAT32 {
-            return Err(LuceneError::illegal_argument(format!(
-                "field=\"{field}\" is encoded as: {:?} expected: FLOAT32",
-                entry.vector_encoding
-            )));
-        }
-        // Java dereferences the delegate's answer without a `null` check
-        // (`Lucene104ScalarQuantizedVectorsReader.java:245-247`).
-        let raw = self
-            .raw_vectors_reader
-            .get_float_vector_values(field)?
-            .ok_or_else(|| {
-                LuceneError::null_pointer_with_message(
-                    "Cannot invoke \"org.apache.lucene.index.FloatVectorValues.size()\" because \
-                     \"rawFloatVectorValues\" is null",
-                )
-            })?;
-        if raw.size() == 0 {
-            return self.quantized_float_vector_values(field, entry).map(Some);
-        }
-        Ok(Some(Box::new(ScalarQuantizedVectorValues::new(
-            raw,
-            Box::new(self.quantized_byte_vector_values(entry)?),
-        ))))
+        self.with_quantized(field, || {
+            self.raw_vectors_reader.get_float_vector_values(field)
+        })
+    }
+
+    /// Equivalent to
+    /// `Lucene104ScalarQuantizedVectorsReader.getFloatVectorValues(String, DataAccessHint)`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        self.with_quantized(field, || {
+            self.raw_vectors_reader
+                .get_float_vector_values_with_access(field, access)
+        })
     }
 
     /// Byte-encoded fields are never quantized by this format, so the delegate
@@ -2465,7 +2678,25 @@ impl KnnVectorsReader for Lucene104ScalarQuantizedVectorsReader {
     }
 
     fn get_merge_instance(&self) -> Result<Box<dyn KnnVectorsReader>> {
-        Ok(Box::new(self.clone_reader()?))
+        Ok(Box::new(self.merge_instance()?))
+    }
+
+    /// Equivalent to `Lucene104ScalarQuantizedVectorsReader.finishMerge()`: the
+    /// raw reader's.
+    fn finish_merge(&self) -> Result<()> {
+        self.raw_vectors_reader.finish_merge()
+    }
+
+    /// Equivalent to
+    /// `Lucene104ScalarQuantizedVectorsReader.getVectorCount(FieldInfo)`.
+    fn get_vector_count(&self, field_info: &FieldInfo) -> Result<i32> {
+        match self.fields.get(&field_info.name) {
+            Some(entry) => Ok(entry.size),
+            None => {
+                debug_assert_eq!(field_info.vector_encoding, VectorEncoding::BYTE);
+                self.raw_vectors_reader.get_vector_count(field_info)
+            }
+        }
     }
 
     /// Closes the `.veq` input and the delegate.
@@ -2548,11 +2779,7 @@ impl FlatVectorsReader for Lucene104ScalarQuantizedVectorsReader {
     }
 
     fn get_merge_instance_flat(&self) -> Result<Box<dyn FlatVectorsReader>> {
-        Ok(Box::new(self.clone_reader()?))
-    }
-
-    fn clone_flat_reader(&self) -> Result<Box<dyn FlatVectorsReader>> {
-        Ok(Box::new(self.clone_reader()?))
+        Ok(Box::new(self.merge_instance()?))
     }
 
     /// This reader stores quantized vectors, so it answers with itself.
@@ -2735,9 +2962,14 @@ impl FlatVectorsFormat for Lucene104ScalarQuantizedVectorsFormat {
         state: &OwnedSegmentWriteState,
     ) -> Result<Box<dyn FlatVectorsWriter>> {
         let borrowed = state.borrow();
-        let raw = raw_vector_format().fields_writer_flat(state)?;
+        // The raw vectors are only read back to rescore.
+        let rescore_only = state.with_context(Arc::from(
+            state.context.union(&[crate::store::NoReuseHint.shared()]),
+        ));
+        let raw = raw_vector_format().fields_writer_flat(&rescore_only)?;
         Ok(Box::new(Lucene104ScalarQuantizedVectorsWriter::new(
             &borrowed,
+            Arc::clone(&state.context),
             Arc::clone(&state.info_stream),
             self.encoding,
             raw,
@@ -2748,7 +2980,9 @@ impl FlatVectorsFormat for Lucene104ScalarQuantizedVectorsFormat {
         &self,
         state: &SegmentReadState<'a>,
     ) -> Result<Box<dyn FlatVectorsReader>> {
-        let raw = raw_vector_format().fields_reader_flat(state)?;
+        // The raw vectors are only read back to rescore.
+        let context = state.context.union(&[crate::store::NoReuseHint.shared()]);
+        let raw = raw_vector_format().fields_reader_flat(&state.with_context(context.as_ref()))?;
         Ok(Box::new(Lucene104ScalarQuantizedVectorsReader::new(
             state,
             raw,
@@ -2931,7 +3165,7 @@ struct SqFieldWriter {
     /// normalise without recomputing them.
     ///
     /// Equivalent to Lucene's `FloatArrayList magnitudes`.
-    magnitudes: Vec<f32>,
+    magnitudes: FloatArrayList,
 }
 
 impl SqFieldWriter {
@@ -2946,7 +3180,7 @@ impl SqFieldWriter {
             finished: false,
             flat_field_vectors_writer,
             dimension_sums: vec![0f32; field_info.vector_dimension.max(0) as usize],
-            magnitudes: Vec::new(),
+            magnitudes: FloatArrayList::new(),
         }
     }
 
@@ -2957,6 +3191,40 @@ impl SqFieldWriter {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Reads vector `ord` of `vectors` into `vector`, divided by its magnitude
+    /// for a cosine field: what the quantizer consumes.
+    ///
+    /// Equivalent to `FieldWriter.normalizeVectors()`
+    /// (`Lucene104ScalarQuantizedVectorsWriter.java:512-520`) for one vector.
+    /// Java normalizes, and `scalarQuantize` then centers, the buffered array
+    /// in place, once the raw delegate has written it and nothing reads it
+    /// again; here the list is shared, so both work on `vector`, which one
+    /// flush reuses for every vector.
+    fn read_normalized(
+        &self,
+        vectors: &dyn VectorList<Vec<f32>>,
+        ord: i32,
+        vector: &mut Vec<f32>,
+    ) -> Result<()> {
+        vector.clear();
+        vector.extend_from_slice(&vectors.get(ord)?);
+        if self.field_info.vector_similarity_function == VectorSimilarityFunction::COSINE {
+            if ord < 0 || ord >= self.magnitudes.size() {
+                return Err(list_index_out_of_bounds(
+                    ord,
+                    self.magnitudes.size() as usize,
+                ));
+            }
+            let magnitude = self.magnitudes.get(ord);
+            for value in vector.iter_mut() {
+                // Java divides; multiplying by the reciprocal is a different
+                // float, which would show in the quantized bytes.
+                *value /= magnitude;
+            }
+        }
+        Ok(())
+    }
+
     /// The heap this field writer costs beyond the buffered vectors.
     ///
     /// Equivalent to `FieldWriter.quantizationOverheadBytesUsed()`, which
@@ -2965,7 +3233,7 @@ impl SqFieldWriter {
     /// twice.
     fn quantization_overhead_bytes_used(&self) -> i64 {
         FIELD_WRITER_SHALLOW_SIZE
-            + crate::util::RamUsageEstimator::shallow_size_of_array::<f32>(self.magnitudes.len())
+            + crate::util::Accountable::ram_bytes_used(&self.magnitudes)
             + crate::util::RamUsageEstimator::shallow_size_of_array::<f32>(
                 self.dimension_sums.len(),
             )
@@ -2983,14 +3251,21 @@ impl KnnFieldVectorsWriter<Vec<f32>> for SqFieldWriter {
     /// vector as it is. A value the delegate refuses leaves the sums untouched,
     /// as in Java.
     fn add_value(&mut self, doc_id: i32, vector_value: Vec<f32>) -> Result<()> {
-        self.flat_field_vectors_writer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .add_value(doc_id, vector_value.clone())?;
+        // PERF: the sums read the vector in the list that now holds it, so it
+        // is not copied for them.
+        let vectors = {
+            let mut flat = self
+                .flat_field_vectors_writer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            flat.add_value(doc_id, vector_value)?;
+            flat.vectors()
+        };
+        let vector_value = vectors.get(vectors.size() as i32 - 1)?;
         if self.field_info.vector_similarity_function == VectorSimilarityFunction::COSINE {
             let dp = vector_util::dot_product_f32(&vector_value, &vector_value)?;
             let divisor = dp.sqrt();
-            self.magnitudes.push(divisor);
+            self.magnitudes.add(divisor);
             for (i, &v) in vector_value.iter().enumerate() {
                 if let Some(slot) = self.dimension_sums.get_mut(i) {
                     *slot += v / divisor;
@@ -3023,29 +3298,15 @@ impl KnnFieldVectorsWriter<Vec<f32>> for SqFieldWriter {
 
 impl FlatFieldVectorsWriter<Vec<f32>> for SqFieldWriter {
     /// The raw delegate's vectors (`FieldWriter.getVectors()`,
-    /// `Lucene104ScalarQuantizedVectorsWriter.java:507-510`), copied out of
-    /// its lock; see [`FlatFieldVectorsWriter`].
-    fn vectors(&self) -> Cow<'_, [Vec<f32>]> {
-        Cow::Owned(self.flat().vectors().into_owned())
-    }
-
-    /// The raw delegate's vector count, read under its lock without copying
-    /// the vectors.
-    fn vector_count(&self) -> usize {
-        self.flat().vector_count()
-    }
-
-    /// The raw delegate's vector `ord`, read under its lock without copying
-    /// the other vectors.
-    fn vector_at(&self, ord: usize) -> Option<Vec<f32>> {
-        self.flat().vector_at(ord)
+    /// `Lucene104ScalarQuantizedVectorsWriter.java:507-510`).
+    fn vectors(&self) -> Arc<dyn VectorList<Vec<f32>>> {
+        self.flat().vectors()
     }
 
     /// The raw delegate's documents (`FieldWriter.getDocsWithFieldSet()`,
-    /// `Lucene104ScalarQuantizedVectorsWriter.java:522-525`), copied out of
-    /// its lock; see [`FlatFieldVectorsWriter`].
-    fn docs_with_field_set(&self) -> Cow<'_, DocsWithFieldSet> {
-        Cow::Owned(self.flat().docs_with_field_set().into_owned())
+    /// `Lucene104ScalarQuantizedVectorsWriter.java:522-525`).
+    fn docs_with_field_set(&self) -> Arc<DocsWithFieldSet> {
+        self.flat().docs_with_field_set()
     }
 
     /// Equivalent to `FieldWriter.finish()`
@@ -3097,7 +3358,12 @@ impl KnnVectorsFormat for Lucene104HnswScalarQuantizedVectorsFormat {
     }
 
     fn fields_reader<'a>(&self, state: &SegmentReadState<'a>) -> Result<Box<dyn KnnVectorsReader>> {
-        let flat_reader = self.flat.fields_reader_flat(state)?;
+        let context = state
+            .context
+            .with_hints(&crate::store::random_knn_vector_data_hints());
+        let flat_reader = self
+            .flat
+            .fields_reader_flat(&state.with_context(context.as_ref()))?;
         Ok(Box::new(
             crate::codecs::lucene99::hnsw_vectors_format::Lucene99HnswVectorsReader::new(
                 state,
@@ -3126,6 +3392,13 @@ pub struct Lucene104ScalarQuantizedVectorsWriter {
     /// The `infoStream` of Java's `segmentWriteState`, which `flush` reports
     /// the vector count on (`Lucene104ScalarQuantizedVectorsWriter.java:150-153`).
     info_stream: Arc<dyn crate::util::InfoStream>,
+    /// `segmentWriteState.directory`, which a merge stages its query-side
+    /// records in.
+    directory: Arc<dyn Directory>,
+    /// `segmentWriteState.segmentInfo.name`, the prefix of that file.
+    segment_name: String,
+    /// `segmentWriteState.context`, which that file is written and read with.
+    context: Arc<dyn IOContext>,
     /// Java's `List<FieldWriter> fields`: the float fields, each shared with
     /// whoever added it (`Lucene104ScalarQuantizedVectorsWriter.java:118-129`).
     fields: Vec<Arc<Mutex<SqFieldWriter>>>,
@@ -3157,10 +3430,11 @@ impl Lucene104ScalarQuantizedVectorsWriter {
     ///
     /// Equivalent to
     /// `Lucene104ScalarQuantizedVectorsWriter(SegmentWriteState, ScalarEncoding, FlatVectorsWriter, Lucene104ScalarQuantizedVectorScorer)`.
-    /// `info_stream` is the `infoStream` of Java's `segmentWriteState`,
+    /// `context` and `info_stream` are those of Java's `segmentWriteState`,
     /// which the borrowed `state` cannot lend beyond this call.
     pub fn new(
         state: &SegmentWriteState<'_>,
+        context: Arc<dyn IOContext>,
         info_stream: Arc<dyn crate::util::InfoStream>,
         encoding: ScalarEncoding,
         raw_vector_delegate: Box<dyn FlatVectorsWriter>,
@@ -3178,16 +3452,20 @@ impl Lucene104ScalarQuantizedVectorsWriter {
         let mut raw_vector_delegate = raw_vector_delegate;
         let mut meta_opt: Option<Box<dyn IndexOutput>> = None;
         let mut vector_data_opt: Option<Box<dyn IndexOutput>> = None;
-        let result = (|| -> Result<()> {
+        let result = IOUtils::try_block(|| -> Result<()> {
             let meta = meta_opt.insert(
                 state
                     .directory
                     .create_output(&meta_file_name, state.context)?,
             );
             let vector_data = vector_data_opt.insert(
-                state
-                    .directory
-                    .create_output(&vector_data_file_name, state.context)?,
+                state.directory.create_output(
+                    &vector_data_file_name,
+                    state
+                        .context
+                        .union(&crate::store::knn_vector_data_hints())
+                        .as_ref(),
+                )?,
             );
             crate::codecs::codec_util::write_index_header(
                 meta.as_mut(),
@@ -3204,7 +3482,7 @@ impl Lucene104ScalarQuantizedVectorsWriter {
                 &state.segment_suffix,
             )?;
             Ok(())
-        })();
+        });
         if let Err(t) = result {
             // `IOUtils.closeWhileHandlingException(this)`
             // (`Lucene104ScalarQuantizedVectorsWriter.java:112-115`), whose
@@ -3220,7 +3498,7 @@ impl Lucene104ScalarQuantizedVectorsWriter {
                     IOUtils::closeable(|| raw_vector_delegate.close()),
                 ])
             })])?;
-            return Err(t);
+            return Err(t.rethrow());
         }
         Ok(Self {
             encoding,
@@ -3228,6 +3506,9 @@ impl Lucene104ScalarQuantizedVectorsWriter {
             vector_data: vector_data_opt,
             raw_vector_delegate: Some(raw_vector_delegate),
             info_stream,
+            directory: Arc::clone(&state.directory),
+            segment_name: state.segment_info.name.clone(),
+            context,
             fields: Vec::new(),
             segment_max_doc: state.segment_info.max_doc().ok(),
             finished: false,
@@ -3250,9 +3531,7 @@ impl Lucene104ScalarQuantizedVectorsWriter {
     /// Returns whatever quantizing or writing raises.
     fn write_field(
         &mut self,
-        field_info: &FieldInfo,
-        vectors: &mut [Vec<f32>],
-        docs_with_field: &DocsWithFieldSet,
+        field_data: &SqFieldWriter,
         cluster_center: &[f32],
         max_doc: i32,
         quantizer: &OptimizedScalarQuantizer,
@@ -3260,23 +3539,24 @@ impl Lucene104ScalarQuantizedVectorsWriter {
         self.with_outputs(|writer, meta, vector_data| {
             let vector_data_offset =
                 vector_data.align_file_pointer(std::mem::size_of::<f32>() as i32)?;
-            writer.write_vectors(vectors, cluster_center, quantizer, vector_data)?;
+            writer.write_vectors(field_data, cluster_center, quantizer, vector_data)?;
             let vector_data_length = vector_data.file_pointer() - vector_data_offset;
             // Java: `!fieldData.getVectors().isEmpty() ? dotProduct(c, c) : 0`.
-            let centroid_dp = if vectors.is_empty() {
+            let centroid_dp = if field_data.vectors().size() == 0 {
                 0.0
             } else {
                 vector_util::dot_product_f32(cluster_center, cluster_center)?
             };
+            let docs_with_field = field_data.docs_with_field_set();
             writer.write_meta(
-                field_info,
+                &field_data.field_info,
                 max_doc,
                 vector_data_offset,
                 vector_data_length,
                 cluster_center,
                 centroid_dp,
                 docs_with_field.cardinality(),
-                docs_with_field,
+                &docs_with_field,
                 meta,
                 vector_data,
             )
@@ -3302,10 +3582,14 @@ impl Lucene104ScalarQuantizedVectorsWriter {
     ) -> Result<R> {
         match (self.meta.take(), self.vector_data.take()) {
             (Some(mut meta), Some(mut vector_data)) => {
-                let result = write(self, meta.as_mut(), vector_data.as_mut());
+                // They return to the writer after a panic too: Java's fields
+                // keep them for `close()`
+                // (`Lucene104ScalarQuantizedVectorsWriter.java:566-570`).
+                let result =
+                    IOUtils::try_block(|| write(self, meta.as_mut(), vector_data.as_mut()));
                 self.meta = Some(meta);
                 self.vector_data = Some(vector_data);
-                result
+                result.map_err(|t| t.rethrow())
             }
             // The outputs are only taken for the duration of `write`, which
             // cannot re-enter this method.
@@ -3326,9 +3610,9 @@ impl Lucene104ScalarQuantizedVectorsWriter {
     /// Equivalent to `Lucene104ScalarQuantizedVectorsWriter.writeVectors`. Each
     /// entry is the packed components, then the lower and upper interval, the
     /// additional correction, and the component sum.
-    pub fn write_vectors(
+    fn write_vectors(
         &self,
-        vectors: &mut [Vec<f32>],
+        field_data: &SqFieldWriter,
         cluster_center: &[f32],
         quantizer: &OptimizedScalarQuantizer,
         vector_data: &mut dyn crate::store::IndexOutput,
@@ -3337,37 +3621,16 @@ impl Lucene104ScalarQuantizedVectorsWriter {
         let bits = encoding.get_bits();
         let dimension = cluster_center.len() as i32;
         let mut scratch = vec![0u8; encoding.get_discrete_dimensions(dimension).max(0) as usize];
-        let mut packed = match encoding {
-            ScalarEncoding::UnsignedByte | ScalarEncoding::SevenBit => Vec::new(),
-            ScalarEncoding::PackedNibble
-            | ScalarEncoding::SingleBitQueryNibble
-            | ScalarEncoding::DibitQueryNibble => {
-                vec![0u8; encoding.get_doc_packed_length(scratch.len() as i32).max(0) as usize]
-            }
-        };
-        for vector in vectors.iter_mut() {
+        let mut packed = index_record_buffer(encoding, scratch.len());
+        let vectors = field_data.vectors();
+        let mut vector = Vec::with_capacity(dimension.max(0) as usize);
+        for ord in 0..vectors.size() {
+            field_data.read_normalized(&*vectors, ord as i32, &mut vector)?;
             let corrections =
-                quantizer.scalar_quantize(vector, &mut scratch, bits, cluster_center)?;
-            let written = match encoding {
-                ScalarEncoding::UnsignedByte | ScalarEncoding::SevenBit => &scratch[..],
-                ScalarEncoding::PackedNibble => {
-                    OffHeapScalarQuantizedVectorValues::pack_nibbles(&scratch, &mut packed)?;
-                    &packed[..]
-                }
-                ScalarEncoding::SingleBitQueryNibble => {
-                    OptimizedScalarQuantizer::pack_as_binary(&scratch, &mut packed);
-                    &packed[..]
-                }
-                ScalarEncoding::DibitQueryNibble => {
-                    OptimizedScalarQuantizer::transpose_dibit(&scratch, &mut packed);
-                    &packed[..]
-                }
-            };
+                quantizer.scalar_quantize(&mut vector, &mut scratch, bits, cluster_center)?;
+            let written = pack_index_record(encoding, &scratch, &mut packed)?;
             vector_data.write_bytes(written, 0, written.len())?;
-            vector_data.write_int(corrections.lower_interval.to_bits() as i32)?;
-            vector_data.write_int(corrections.upper_interval.to_bits() as i32)?;
-            vector_data.write_int(corrections.additional_correction.to_bits() as i32)?;
-            vector_data.write_int(corrections.quantized_component_sum)?;
+            write_corrections(vector_data, &corrections)?;
         }
         Ok(())
     }
@@ -3379,14 +3642,14 @@ impl Lucene104ScalarQuantizedVectorsWriter {
     ///
     /// # Errors
     ///
-    /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) when an entry of `ord_map` is
-    /// out of range, and whatever quantizing or writing raises.
+    /// Raises `IndexOutOfBoundsException` when an entry of `ord_map` is out of
+    /// range, and whatever quantizing or writing raises.
     ///
     /// Equivalent to
     /// `org.apache.lucene.codecs.lucene104.Lucene104ScalarQuantizedVectorsWriter#writeSortedVectors`.
-    pub fn write_sorted_vectors(
+    fn write_sorted_vectors(
         &self,
-        vectors: &mut [Vec<f32>],
+        field_data: &SqFieldWriter,
         cluster_center: &[f32],
         ord_map: &[i32],
         scalar_quantizer: &OptimizedScalarQuantizer,
@@ -3396,50 +3659,20 @@ impl Lucene104ScalarQuantizedVectorsWriter {
         let bits = encoding.get_bits();
         let dimension = cluster_center.len() as i32;
         let mut scratch = vec![0u8; encoding.get_discrete_dimensions(dimension).max(0) as usize];
-        let mut packed = match encoding {
-            ScalarEncoding::UnsignedByte | ScalarEncoding::SevenBit => Vec::new(),
-            ScalarEncoding::PackedNibble
-            | ScalarEncoding::SingleBitQueryNibble
-            | ScalarEncoding::DibitQueryNibble => {
-                vec![0u8; encoding.get_doc_packed_length(scratch.len() as i32).max(0) as usize]
-            }
-        };
-        let count = vectors.len();
+        let mut packed = index_record_buffer(encoding, scratch.len());
+        let vectors = field_data.vectors();
+        let mut vector = Vec::with_capacity(dimension.max(0) as usize);
         for &ordinal in ord_map {
-            let index = usize::try_from(ordinal).unwrap_or(usize::MAX);
-            // `vectors.get(ordinal)`: `List.get`'s `IndexOutOfBoundsException`,
-            // which this crate carries as `IllegalArgument`.
-            if index >= count {
-                return Err(LuceneError::illegal_argument(format!(
-                    "Index {ordinal} out of bounds for length {count}"
-                )));
-            }
+            field_data.read_normalized(&*vectors, ordinal, &mut vector)?;
             let corrections = scalar_quantizer.scalar_quantize(
-                &mut vectors[index],
+                &mut vector,
                 &mut scratch,
                 bits,
                 cluster_center,
             )?;
-            let written = match encoding {
-                ScalarEncoding::UnsignedByte | ScalarEncoding::SevenBit => &scratch[..],
-                ScalarEncoding::PackedNibble => {
-                    OffHeapScalarQuantizedVectorValues::pack_nibbles(&scratch, &mut packed)?;
-                    &packed[..]
-                }
-                ScalarEncoding::SingleBitQueryNibble => {
-                    OptimizedScalarQuantizer::pack_as_binary(&scratch, &mut packed);
-                    &packed[..]
-                }
-                ScalarEncoding::DibitQueryNibble => {
-                    OptimizedScalarQuantizer::transpose_dibit(&scratch, &mut packed);
-                    &packed[..]
-                }
-            };
+            let written = pack_index_record(encoding, &scratch, &mut packed)?;
             vector_data.write_bytes(written, 0, written.len())?;
-            vector_data.write_int(corrections.lower_interval.to_bits() as i32)?;
-            vector_data.write_int(corrections.upper_interval.to_bits() as i32)?;
-            vector_data.write_int(corrections.additional_correction.to_bits() as i32)?;
-            vector_data.write_int(corrections.quantized_component_sum)?;
+            write_corrections(vector_data, &corrections)?;
         }
         Ok(())
     }
@@ -3451,27 +3684,20 @@ impl Lucene104ScalarQuantizedVectorsWriter {
     ///
     /// Returns whatever mapping the ordinals, quantizing, or writing raises.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java reads the buffered vectors and
-    /// the document set from a `FieldWriter`, which this port does not have —
-    /// its writer takes both from the caller, exactly as
-    /// [`write_vectors`](Self::write_vectors) already does.
-    ///
     /// Equivalent to
     /// `org.apache.lucene.codecs.lucene104.Lucene104ScalarQuantizedVectorsWriter#writeSortingField`.
     #[allow(clippy::too_many_arguments)]
-    pub fn write_sorting_field(
+    fn write_sorting_field(
         &self,
-        vectors: &mut [Vec<f32>],
-        field: &FieldInfo,
+        field_data: &SqFieldWriter,
         max_doc: i32,
         sort_map: &SorterDocMap,
-        docs_with_field: &DocsWithFieldSet,
         cluster_center: &[f32],
         scalar_quantizer: &OptimizedScalarQuantizer,
         meta: &mut dyn IndexOutput,
         vector_data: &mut dyn IndexOutput,
     ) -> Result<()> {
-        let old_docs = docs_with_field_to_docs(docs_with_field)?;
+        let old_docs = docs_with_field_to_docs(&field_data.docs_with_field_set())?;
         let (_old_to_new, new_to_old) =
             crate::codecs::knn_vectors::map_old_ord_to_new_ord(&old_docs, sort_map)?;
         let new_docs_with_field = new_docs_with_field(&old_docs, sort_map)?;
@@ -3479,7 +3705,7 @@ impl Lucene104ScalarQuantizedVectorsWriter {
         let vector_data_offset =
             vector_data.align_file_pointer(std::mem::size_of::<f32>() as i32)?;
         self.write_sorted_vectors(
-            vectors,
+            field_data,
             cluster_center,
             &new_to_old,
             scalar_quantizer,
@@ -3488,7 +3714,7 @@ impl Lucene104ScalarQuantizedVectorsWriter {
         let vector_data_length = vector_data.file_pointer() - vector_data_offset;
         let centroid_dp = vector_util::dot_product_f32(cluster_center, cluster_center)?;
         self.write_meta(
-            field,
+            &field_data.field_info,
             max_doc,
             vector_data_offset,
             vector_data_length,
@@ -3577,13 +3803,10 @@ impl Lucene104ScalarQuantizedVectorsWriter {
             }
             let index = iterator.index();
             // write vector
-            let binary_value = quantized_byte_vector_values.vector_value(index)?.to_vec();
-            output.write_bytes(&binary_value, 0, binary_value.len())?;
+            let binary_value = quantized_byte_vector_values.vector_value(index)?;
+            output.write_bytes(binary_value, 0, binary_value.len())?;
             let corrections = quantized_byte_vector_values.get_corrective_terms(index)?;
-            output.write_int(corrections.lower_interval.to_bits() as i32)?;
-            output.write_int(corrections.upper_interval.to_bits() as i32)?;
-            output.write_int(corrections.additional_correction.to_bits() as i32)?;
-            output.write_int(corrections.quantized_component_sum)?;
+            write_corrections(output, &corrections)?;
             docs_with_field.add(doc_v)?;
         }
         Ok(docs_with_field)
@@ -3693,8 +3916,9 @@ impl Lucene104ScalarQuantizedVectorsWriter {
         }
     }
 
-    /// Computes the centroid of every vector of `field_info` across the
-    /// segments being merged, and returns how many vectors went into it.
+    /// Computes the centroid of every vector of `field_info` that a live
+    /// document carries across the segments being merged, and returns how many
+    /// vectors went into it.
     ///
     /// # Errors
     ///
@@ -3713,7 +3937,7 @@ impl Lucene104ScalarQuantizedVectorsWriter {
         // clear out the centroid
         centroid.fill(0.0);
         let mut count = 0i32;
-        for reader_opt in merge_state.knn_vectors_readers.iter() {
+        for (i, reader_opt) in merge_state.knn_vectors_readers.iter().enumerate() {
             let Some(knn_vectors_reader) = reader_opt else {
                 continue;
             };
@@ -3723,11 +3947,16 @@ impl Lucene104ScalarQuantizedVectorsWriter {
             else {
                 continue;
             };
+            let live_docs = merge_state.live_docs.get(i).and_then(Option::as_ref);
             let mut iterator = vector_values.iterator()?;
             loop {
                 let doc = iterator.next_doc()?;
                 if doc == NO_MORE_DOCS {
                     break;
+                }
+                // the merged segment holds only the live documents
+                if live_docs.is_some_and(|live_docs| !live_docs.get(doc as usize)) {
+                    continue;
                 }
                 count += 1;
                 let vector = vector_values.vector_value(iterator.index())?;
@@ -3770,29 +3999,17 @@ impl KnnVectorsWriter for Lucene104ScalarQuantizedVectorsWriter {
     /// normalised for a cosine field, the cluster centre is the mean of the
     /// running sums, l2-normalised for cosine, and the quantized vectors and
     /// their metadata are written.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java's `normalizeVectors()` divides
-    /// the delegate's own vectors in place; this port normalises a copy, read
-    /// out of the delegate's lock. Nothing reads the delegate's vectors after
-    /// this flush — the HNSW writer builds its graph before
-    /// ([`Lucene99HnswVectorsWriter`](crate::codecs::lucene99::hnsw_vectors_format::Lucene99HnswVectorsWriter)),
-    /// and Java's graph builder scores nothing at `finish` — so the bytes are
-    /// the same.
     fn flush(&mut self, max_doc: i32, sort_map: Option<&SorterDocMap>) -> Result<()> {
         self.delegate()?.flush(max_doc, sort_map)?;
-        let fields = std::mem::take(&mut self.fields);
-        for field in fields {
+        for index in 0..self.fields.len() {
+            let field = Arc::clone(&self.fields[index]);
             let mut field = field
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let similarity_function = field.field_info.vector_similarity_function;
-            // after raw vectors are written, normalize vectors for clustering
-            // and quantization
-            let mut vectors = field.vectors().into_owned();
-            if similarity_function == VectorSimilarityFunction::COSINE {
-                normalize_vectors(&mut vectors, &field.magnitudes);
-            }
-            let vector_count = vectors.len();
+            // The raw vectors are written; `read_normalized` normalizes each
+            // one as it is quantized.
+            let vector_count = field.vectors().size();
             let mut cluster_center = vec![0f32; field.dimension_sums.len()];
             if vector_count > 0 {
                 for (i, sum) in field.dimension_sums.iter().enumerate() {
@@ -3809,35 +4026,20 @@ impl KnnVectorsWriter for Lucene104ScalarQuantizedVectorsWriter {
                     &format!("Vectors' count:{vector_count}"),
                 );
             }
-            let docs_with_field = field.docs_with_field_set().into_owned();
             let quantizer = OptimizedScalarQuantizer::new(similarity_function);
-            let info = field.field_info.clone();
             match sort_map {
-                None => {
-                    self.write_field(
-                        &info,
-                        &mut vectors,
-                        &docs_with_field,
-                        &cluster_center,
+                None => self.write_field(&field, &cluster_center, max_doc, &quantizer)?,
+                Some(sort_map) => self.with_outputs(|writer, meta, vector_data| {
+                    writer.write_sorting_field(
+                        &field,
                         max_doc,
+                        sort_map,
+                        &cluster_center,
                         &quantizer,
-                    )?;
-                }
-                Some(sort_map) => {
-                    self.with_outputs(|writer, meta, vector_data| {
-                        writer.write_sorting_field(
-                            &mut vectors,
-                            &info,
-                            max_doc,
-                            sort_map,
-                            &docs_with_field,
-                            &cluster_center,
-                            &quantizer,
-                            meta,
-                            vector_data,
-                        )
-                    })?;
-                }
+                        meta,
+                        vector_data,
+                    )
+                })?,
             }
             field.finish()?;
         }
@@ -3892,6 +4094,9 @@ impl KnnVectorsWriter for Lucene104ScalarQuantizedVectorsWriter {
                 .as_mut()
                 .and_then(|writer| IOUtils::closeable(move || writer.close())),
         ])
+        // Query-side records are deliberately not released here: this writer is
+        // closed before the caller can open the reader a merge scorer needs, so
+        // every handle it handed out is pending.
     }
 
     /// Accounts for the delegate and this writer's quantization overhead.
@@ -3955,36 +4160,68 @@ impl FlatVectorsWriter for Lucene104ScalarQuantizedVectorsWriter {
         &*QUANTIZED_WRITER_SCORER
     }
 
-    /// Merges one field: the delegate writes the raw vectors, then the merged
-    /// centroid is computed and every merged vector is quantized against it.
+    /// Merges one field without preparing merge scorer data.
     ///
     /// Equivalent to
-    /// `Lucene104ScalarQuantizedVectorsWriter.mergeOneFlatVectorField(FieldInfo, MergeState)`
-    /// (`Lucene104ScalarQuantizedVectorsWriter.java:322-363`): the merged view
-    /// [`MergedVectorValues::merge_float_vector_values`] builds — every
-    /// surviving document, in merged order, under its merged document id — is
-    /// wrapped in [`NormalizedFloatVectorValues`] for cosine and in
-    /// [`QuantizedFloatVectorValues`], and streamed through
-    /// [`write_vector_data`](Lucene104ScalarQuantizedVectorsWriter::write_vector_data),
-    /// one vector quantized at a time.
+    /// `Lucene104ScalarQuantizedVectorsWriter.mergeOneFlatVectorField(FieldInfo, MergeState)`,
+    /// which passes the predicate `vectorCount -> false`.
     fn merge_one_flat_vector_field(
         &mut self,
         field_info: &FieldInfo,
         merge_state: &MergeState,
     ) -> Result<()> {
+        self.merge_one_flat_vector_field_impl(field_info, merge_state, &|_| false)
+            .map(|_| ())
+    }
+
+    /// Merges one field and, for an asymmetric encoding, prepares the
+    /// query-side records its graph needs in the same pass over the merged
+    /// vectors.
+    ///
+    /// HNSW merges call this method rather than
+    /// [`merge_one_flat_vector_field`](FlatVectorsWriter::merge_one_flat_vector_field).
+    ///
+    /// Equivalent to
+    /// `Lucene104ScalarQuantizedVectorsWriter.mergeOneFlatVectorFieldForMergeScorer`.
+    fn merge_one_flat_vector_field_for_merge_scorer(
+        &mut self,
+        field_info: &FieldInfo,
+        merge_state: &MergeState,
+        needs_merge_scorer: &dyn Fn(i32) -> bool,
+    ) -> Result<Option<Box<dyn MergeScorerData>>> {
+        self.merge_one_flat_vector_field_impl(field_info, merge_state, needs_merge_scorer)
+    }
+}
+
+impl Lucene104ScalarQuantizedVectorsWriter {
+    /// Merges one field: the delegate writes the raw vectors, then the merged
+    /// centroid is computed and every merged vector is quantized against it.
+    ///
+    /// Equivalent to the private
+    /// `Lucene104ScalarQuantizedVectorsWriter.mergeOneFlatVectorField(FieldInfo, MergeState, IntPredicate)`:
+    /// the merged view [`merged_float_vector_values`] builds is wrapped in
+    /// [`QuantizedFloatVectorValues`] and streamed through
+    /// [`write_vector_data`](Self::write_vector_data), one vector quantized at
+    /// a time; or, when `needs_merge_scorer` accepts the number of live vectors
+    /// and the encoding has query-side records, through
+    /// [`write_vector_and_query_data`](Self::write_vector_and_query_data).
+    fn merge_one_flat_vector_field_impl(
+        &mut self,
+        field_info: &FieldInfo,
+        merge_state: &MergeState,
+        needs_merge_scorer: &dyn Fn(i32) -> bool,
+    ) -> Result<Option<Box<dyn MergeScorerData>>> {
         // Don't need access to the random vectors, we can just use the merged
         self.delegate()?
             .merge_one_flat_vector_field(field_info, merge_state)?;
         if field_info.vector_encoding != VectorEncoding::FLOAT32 {
-            return Ok(());
+            return Ok(None);
         }
         let mut merged_centroid = vec![0f32; field_info.vector_dimension.max(0) as usize];
         let vector_count =
             Self::merge_and_recalculate_centroids(merge_state, field_info, &mut merged_centroid)?;
-        let centroid = merged_centroid;
-        // `Lucene104ScalarQuantizedVectorsWriter.java:333-336` reports on the
-        // write state's info stream, which `SegmentMerger` builds from the
-        // merge state's.
+        // Java reports on the write state's info stream, which `SegmentMerger`
+        // builds from the merge state's.
         if merge_state
             .info_stream
             .is_enabled(QUANTIZED_VECTOR_COMPONENT)
@@ -3994,44 +4231,231 @@ impl FlatVectorsWriter for Lucene104ScalarQuantizedVectorsWriter {
                 &format!("Vectors' count:{vector_count}"),
             );
         }
-        let mut float_vector_values =
-            MergedVectorValues::merge_float_vector_values(field_info, merge_state)?;
-        if field_info.vector_similarity_function == VectorSimilarityFunction::COSINE {
-            float_vector_values = Box::new(NormalizedFloatVectorValues::new(float_vector_values)?);
-        }
-        let mut quantized_vector_values = QuantizedFloatVectorValues::new(
-            float_vector_values,
-            OptimizedScalarQuantizer::new(field_info.vector_similarity_function),
-            self.encoding,
-            centroid.clone(),
-        )?;
-        let max_doc = self
-            .segment_max_doc
-            .ok_or_else(|| LuceneError::illegal_state("maxDoc isn't set yet".to_string()))?;
+        // Only asymmetric encodings have query-side records.
+        let prepare_query_data = self.encoding.is_asymmetric() && needs_merge_scorer(vector_count);
         self.with_outputs(|writer, meta, vector_data| {
             let vector_data_offset =
                 vector_data.align_file_pointer(std::mem::size_of::<f32>() as i32)?;
-            let docs_with_field =
-                Self::write_vector_data(vector_data, &mut quantized_vector_values)?;
-            let vector_data_length = vector_data.file_pointer() - vector_data_offset;
-            let centroid_dp = if docs_with_field.cardinality() > 0 {
-                vector_util::dot_product_f32(&centroid, &centroid)?
+            let (docs_with_field, mut merge_scorer_data) = if prepare_query_data {
+                let (docs, data) = writer.write_vector_and_query_data(
+                    field_info,
+                    merge_state,
+                    &merged_centroid,
+                    vector_data,
+                )?;
+                (docs, Some(data))
             } else {
-                0.0
+                let mut quantized_vector_values = QuantizedFloatVectorValues::new(
+                    merged_float_vector_values(field_info, merge_state)?,
+                    OptimizedScalarQuantizer::new(field_info.vector_similarity_function),
+                    writer.encoding,
+                    merged_centroid.clone(),
+                )?;
+                let docs = Self::write_vector_data(vector_data, &mut quantized_vector_values)?;
+                (docs, None)
             };
-            writer.write_meta(
-                field_info,
-                max_doc,
-                vector_data_offset,
-                vector_data_length,
-                &centroid,
-                centroid_dp,
-                docs_with_field.cardinality(),
-                &docs_with_field,
-                meta,
-                vector_data,
-            )
+            let write_meta = |_: &mut Option<PreparedQueryData>| -> Result<()> {
+                let vector_data_length = vector_data.file_pointer() - vector_data_offset;
+                let centroid_dp = if docs_with_field.cardinality() > 0 {
+                    vector_util::dot_product_f32(&merged_centroid, &merged_centroid)?
+                } else {
+                    0.0
+                };
+                let max_doc = writer.segment_max_doc.ok_or_else(|| {
+                    LuceneError::illegal_state("maxDoc isn't set yet".to_string())
+                })?;
+                writer.write_meta(
+                    field_info,
+                    max_doc,
+                    vector_data_offset,
+                    vector_data_length,
+                    &merged_centroid,
+                    centroid_dp,
+                    docs_with_field.cardinality(),
+                    &docs_with_field,
+                    meta,
+                    vector_data,
+                )
+            };
+            // The handle was never returned, so nobody else can release its
+            // records.
+            IOUtils::try_catch(&mut merge_scorer_data, write_meta, |data| {
+                data.as_mut().map_or(Ok(()), MergeScorerData::close)
+            })?;
+            Ok(merge_scorer_data.map(|data| Box::new(data) as Box<dyn MergeScorerData>))
         })
+    }
+
+    /// Writes merged index-side and query-side records in one pass. Index-side
+    /// records go to the quantized vector data file, while query-side records
+    /// go to a temporary file owned by the returned handle. Also returns the
+    /// documents that were written.
+    ///
+    /// [`OptimizedScalarQuantizer::multi_scalar_quantize`] centres each vector
+    /// once and quantizes it at both bit widths.
+    ///
+    /// Equivalent to `Lucene104ScalarQuantizedVectorsWriter.writeVectorAndQueryData`.
+    fn write_vector_and_query_data(
+        &self,
+        field_info: &FieldInfo,
+        merge_state: &MergeState,
+        centroid: &[f32],
+        vector_data: &mut dyn IndexOutput,
+    ) -> Result<(DocsWithFieldSet, PreparedQueryData)> {
+        let encoding = self.encoding;
+        debug_assert!(encoding.is_asymmetric());
+        let quantizer = OptimizedScalarQuantizer::new(field_info.vector_similarity_function);
+        let vector_values = merged_float_vector_values(field_info, merge_state)?;
+        let dimension = vector_values.try_dimension()?;
+        let discretized_dims = encoding.get_discrete_dimensions(dimension);
+        let mut index_quantized = vec![0u8; discretized_dims.max(0) as usize];
+        let mut query_quantized = vec![0u8; discretized_dims.max(0) as usize];
+        let mut index_packed = index_record_buffer(encoding, index_quantized.len());
+        let mut query_packed =
+            vec![0u8; encoding.get_query_packed_length(discretized_dims).max(0) as usize];
+        let bits = [encoding.get_bits(), encoding.get_query_bits()];
+        let mut docs_with_field = DocsWithFieldSet::new();
+        // The quantized query vectors staged for the merge scorer. A graph
+        // build reads them by ordinal as it walks, so they are read at random.
+        let query_data_context: Arc<dyn IOContext> = Arc::from(
+            self.context
+                .with_hints(&crate::store::random_knn_vector_data_hints()),
+        );
+        let query_data = self.directory.create_temp_output(
+            &self.segment_name,
+            "queries",
+            query_data_context.as_ref(),
+        )?;
+        let query_data_name = query_data.name().to_string();
+        // Java reads into the values' own array, reused across calls.
+        let mut vector = vec![0f32; dimension.max(0) as usize];
+        let write = |query_data: &mut dyn IndexOutput| -> Result<()> {
+            let mut iterator = vector_values.iterator()?;
+            loop {
+                let doc_v = iterator.next_doc()?;
+                if doc_v == NO_MORE_DOCS {
+                    break;
+                }
+                vector_values.vector_value_into(iterator.index(), &mut vector)?;
+                let corrections = quantizer.multi_scalar_quantize(
+                    &mut vector,
+                    &mut [&mut index_quantized, &mut query_quantized],
+                    &bits,
+                    centroid,
+                )?;
+                // the index side, packed as QuantizedFloatVectorValues packs it
+                let record = pack_index_record(encoding, &index_quantized, &mut index_packed)?;
+                vector_data.write_bytes(record, 0, record.len())?;
+                write_corrections(vector_data, &corrections[0])?;
+                write_query_record(
+                    query_data,
+                    &query_quantized,
+                    &mut query_packed,
+                    &corrections[1],
+                )?;
+                docs_with_field.add(doc_v)?;
+            }
+            crate::codecs::codec_util::write_footer(query_data)
+        };
+        write_query_data(self.directory.as_ref(), query_data, &query_data_name, write)?;
+        Ok((
+            docs_with_field,
+            PreparedQueryData {
+                directory: Arc::clone(&self.directory),
+                context: query_data_context,
+                field_info: field_info.clone(),
+                file_name: query_data_name,
+                spent: false,
+            },
+        ))
+    }
+}
+
+/// The merged float vectors of the field, as the quantizer sees them:
+/// normalized for cosine.
+///
+/// Equivalent to `Lucene104ScalarQuantizedVectorsWriter.mergedFloatVectorValues`:
+/// the view [`MergedVectorValues::merge_float_vector_values`] builds — every
+/// surviving document, in merged order, under its merged document id — wrapped
+/// in [`NormalizedFloatVectorValues`] for cosine.
+fn merged_float_vector_values(
+    field_info: &FieldInfo,
+    merge_state: &MergeState,
+) -> Result<Box<dyn FloatVectorValues>> {
+    let vector_values = MergedVectorValues::merge_float_vector_values(field_info, merge_state)?;
+    if field_info.vector_similarity_function == VectorSimilarityFunction::COSINE {
+        return Ok(Box::new(NormalizedFloatVectorValues::new(vector_values)?));
+    }
+    Ok(vector_values)
+}
+
+/// Owns one field's temporary query-side records until its graph scorer takes
+/// them over.
+///
+/// Equivalent to `Lucene104ScalarQuantizedVectorsWriter.PreparedQueryData`.
+struct PreparedQueryData {
+    directory: Arc<dyn Directory>,
+    context: Arc<dyn IOContext>,
+    field_info: FieldInfo,
+    file_name: String,
+    spent: bool,
+}
+
+impl PreparedQueryData {
+    fn delete_file(&self) {
+        IOUtils::delete_files_ignoring_exceptions_in(self.directory.as_ref(), [&self.file_name]);
+    }
+}
+
+impl MergeScorerData for PreparedQueryData {
+    fn scorer_supplier(
+        &mut self,
+        merged_reader: &dyn FlatVectorsReader,
+    ) -> Result<Option<Box<dyn CloseableRandomVectorScorerSupplier>>> {
+        if self.spent {
+            return Err(LuceneError::illegal_state(format!(
+                "already consumed or closed: {}",
+                self.file_name
+            )));
+        }
+        self.spent = true;
+        // `mergedReader instanceof Lucene104ScalarQuantizedVectorsReader`
+        let quantized_reader = merged_reader
+            .as_any()
+            .and_then(|any| any.downcast_ref::<Lucene104ScalarQuantizedVectorsReader>());
+        let index_vectors = IOUtils::try_catch(
+            self,
+            |data| match quantized_reader {
+                Some(reader) => reader.get_quantized_vector_values(&data.field_info.name),
+                None => Ok(None),
+            },
+            |data| {
+                data.delete_file();
+                Ok(())
+            },
+        )?;
+        let Some(index_vectors) = index_vectors else {
+            // not this format's reader
+            self.delete_file();
+            return Ok(None);
+        };
+        // `mergeScorerSupplier` takes ownership of the file.
+        Lucene104ScalarQuantizedVectorsReader::merge_scorer_supplier(
+            &self.field_info,
+            index_vectors,
+            Arc::clone(&self.directory),
+            self.context.as_ref(),
+            self.file_name.clone(),
+        )
+        .map(Some)
+    }
+
+    fn close(&mut self) -> Result<()> {
+        if !self.spent {
+            self.spent = true;
+            self.delete_file();
+        }
+        Ok(())
     }
 }
 
@@ -4087,19 +4511,7 @@ impl QuantizedFloatVectorValues {
                 .get_discrete_dimensions(delegate.try_dimension()?)
                 .max(0) as usize
         ];
-        let packed = match encoding {
-            ScalarEncoding::UnsignedByte | ScalarEncoding::SevenBit => Vec::new(),
-            ScalarEncoding::PackedNibble
-            | ScalarEncoding::SingleBitQueryNibble
-            | ScalarEncoding::DibitQueryNibble => {
-                vec![
-                    0u8;
-                    encoding
-                        .get_doc_packed_length(quantized.len() as i32)
-                        .max(0) as usize
-                ]
-            }
-        };
+        let packed = index_record_buffer(encoding, quantized.len());
         let centroid_dp = vector_util::dot_product_f32(&centroid, &centroid)?;
         Ok(Self {
             corrections: None,
@@ -4125,18 +4537,7 @@ impl QuantizedFloatVectorValues {
             self.encoding.get_bits(),
             &self.centroid,
         )?);
-        match self.encoding {
-            ScalarEncoding::PackedNibble => {
-                OffHeapScalarQuantizedVectorValues::pack_nibbles(&self.quantized, &mut self.packed)?
-            }
-            ScalarEncoding::SingleBitQueryNibble => {
-                OptimizedScalarQuantizer::pack_as_binary(&self.quantized, &mut self.packed)
-            }
-            ScalarEncoding::DibitQueryNibble => {
-                OptimizedScalarQuantizer::transpose_dibit(&self.quantized, &mut self.packed)
-            }
-            ScalarEncoding::UnsignedByte | ScalarEncoding::SevenBit => {}
-        }
+        pack_index_record(self.encoding, &self.quantized, &mut self.packed)?;
         Ok(())
     }
 }
@@ -4288,6 +4689,14 @@ impl FloatVectorValues for NormalizedFloatVectorValues {
         Ok(normalized_vector)
     }
 
+    /// Reads the wrapped vector straight into `dest`, Java's reused
+    /// `normalizedVector`, and normalises it there.
+    fn vector_value_into(&self, ord: i32, dest: &mut [f32]) -> Result<()> {
+        self.values.vector_value_into(ord, dest)?;
+        vector_util::l2normalize(dest, true)?;
+        Ok(())
+    }
+
     fn copy_float(&self) -> Result<Box<dyn FloatVectorValues>> {
         Ok(Box::new(Self::new(self.values.copy_float()?)?))
     }
@@ -4299,25 +4708,6 @@ static QUANTIZED_WRITER_SCORER: std::sync::LazyLock<Lucene104ScalarQuantizedVect
     std::sync::LazyLock::new(|| {
         Lucene104ScalarQuantizedVectorScorer::new(crate::codecs::hnsw::flat_vectors::FlatVectorScorerUtil::get_lucene99_flat_vectors_scorer())
     });
-
-/// Normalises every vector in place, dividing by the magnitude recorded when it
-/// was added.
-///
-/// Equivalent to `Lucene104ScalarQuantizedVectorsWriter.FieldWriter.normalizeVectors()`,
-/// which reuses the magnitudes instead of recomputing them.
-fn normalize_vectors(vectors: &mut [Vec<f32>], magnitudes: &[f32]) {
-    for (i, vector) in vectors.iter_mut().enumerate() {
-        let Some(&magnitude) = magnitudes.get(i) else {
-            continue;
-        };
-        for value in vector.iter_mut() {
-            // Java divides — `vector[j] /= magnitude` — and a multiply by the
-            // reciprocal is a different float, which would show up in the
-            // quantized bytes.
-            *value /= magnitude;
-        }
-    }
-}
 
 fn docs_with_field_to_docs(docs_with_field: &DocsWithFieldSet) -> Result<Vec<i32>> {
     let mut docs = Vec::with_capacity(docs_with_field.cardinality() as usize);
@@ -4457,7 +4847,7 @@ mod tests {
         writer.close().unwrap();
 
         let read_state =
-            SegmentReadState::new(directory.as_ref(), &info, &infos, &*DEFAULT_IO_CONTEXT);
+            SegmentReadState::new(directory.clone(), &info, &infos, &*DEFAULT_IO_CONTEXT);
         let raw = raw_vector_format().fields_reader_flat(&read_state).unwrap();
         let reader = Lucene104ScalarQuantizedVectorsReader::new(
             &read_state,
@@ -4532,7 +4922,7 @@ mod tests {
         writer.close().unwrap();
 
         let read_state =
-            SegmentReadState::new(directory.as_ref(), &info, &infos, &*DEFAULT_IO_CONTEXT);
+            SegmentReadState::new(directory.clone(), &info, &infos, &*DEFAULT_IO_CONTEXT);
         let raw = raw_vector_format().fields_reader_flat(&read_state).unwrap();
         let reader = Lucene104ScalarQuantizedVectorsReader::new(
             &read_state,
@@ -4544,6 +4934,266 @@ mod tests {
             .get_quantized_vector_values("v")
             .unwrap()
             .expect("the field has quantized vectors")
+    }
+
+    /// Writes a segment of one eight-dimensional field with `encoding` and
+    /// `similarity`, every document when `dense` and two of three otherwise,
+    /// and opens its reader twice: over its raw vectors, and over a raw reader
+    /// of the same field that holds none. Also returns the vectors, as the
+    /// field compares them: normalised for `COSINE`.
+    fn readers_with_and_without_raw_vectors(
+        encoding: ScalarEncoding,
+        similarity: VectorSimilarityFunction,
+        dense: bool,
+    ) -> ([Lucene104ScalarQuantizedVectorsReader; 2], Vec<Vec<f32>>) {
+        use crate::codecs::knn_vectors::FieldVectorWriter;
+        use crate::codecs::stub::BufferedUpdates;
+        use crate::index::{FieldInfos, SegmentInfo};
+        use crate::store::{ByteBuffersDirectory, Directory, DEFAULT_IO_CONTEXT};
+        use crate::util::Version;
+
+        let _ = crate::codecs::register_codec("Lucene104", crate::codecs::Lucene104Codec::new());
+        let directory: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let max_doc = 30;
+        let mut field_info = FieldInfo::new("v", 0);
+        field_info.vector_dimension = 8;
+        field_info.vector_encoding = VectorEncoding::FLOAT32;
+        field_info.vector_similarity_function = similarity;
+        let infos = FieldInfos::new(vec![field_info.clone()]).unwrap();
+        let segment = |name: &str| {
+            SegmentInfo::new(
+                Arc::clone(&directory),
+                Version::LATEST,
+                Some(Version::LATEST),
+                name.to_string(),
+                max_doc,
+                false,
+                false,
+                crate::codecs::default_codec().unwrap(),
+                HashMap::new(),
+                [7u8; 16],
+                HashMap::new(),
+                Default::default(),
+            )
+            .unwrap()
+        };
+        let (info, empty_info) = (segment("_v"), segment("_e"));
+        let mut expected = Vec::new();
+        for (info, format) in [
+            (
+                &info,
+                Box::new(Lucene104ScalarQuantizedVectorsFormat::with_encoding(
+                    encoding,
+                )) as Box<dyn FlatVectorsFormat>,
+            ),
+            (&empty_info, Box::new(raw_vector_format())),
+        ] {
+            let write_state = SegmentWriteState::new(
+                &crate::util::NoOutputInfoStream,
+                Arc::clone(&directory),
+                info,
+                &infos,
+                Box::leak(Box::new(BufferedUpdates::default())),
+                &*DEFAULT_IO_CONTEXT,
+            );
+            let mut writer = format
+                .fields_writer_flat(&crate::codecs::state::owned_state(&write_state))
+                .unwrap();
+            let FieldVectorWriter::Float(mut field_writer) =
+                KnnVectorsWriter::add_field(writer.as_mut(), &field_info).unwrap()
+            else {
+                panic!("a float field writer");
+            };
+            for doc in 0..max_doc {
+                if info.name == "_e" || (!dense && doc % 3 == 1) {
+                    continue;
+                }
+                let mut vector: Vec<f32> = (0..8)
+                    .map(|i| ((doc * 31 + i * 17) % 23) as f32 / 4.0 - 2.5)
+                    .collect();
+                if similarity == VectorSimilarityFunction::DOT_PRODUCT {
+                    vector_util::l2normalize(&mut vector, true).unwrap();
+                }
+                field_writer.add_value(doc, vector.clone()).unwrap();
+                if similarity == VectorSimilarityFunction::COSINE {
+                    vector_util::l2normalize(&mut vector, true).unwrap();
+                }
+                expected.push(vector);
+            }
+            writer.flush(max_doc, None).unwrap();
+            writer.finish().unwrap();
+            writer.close().unwrap();
+        }
+        let readers = [&info, &empty_info].map(|raw_info| {
+            let state =
+                |info| SegmentReadState::new(directory.clone(), info, &infos, &*DEFAULT_IO_CONTEXT);
+            let raw = raw_vector_format()
+                .fields_reader_flat(&state(raw_info))
+                .unwrap();
+            Lucene104ScalarQuantizedVectorsReader::new(
+                &state(&info),
+                raw,
+                Arc::new(Lucene104ScalarQuantizedVectorScorer::new(
+                    crate::codecs::hnsw::flat_vectors::FlatVectorScorerUtil::get_lucene99_flat_vectors_scorer(),
+                )),
+            )
+            .unwrap()
+        });
+        (readers, expected)
+    }
+
+    /// Every document `scorer` visits, with the bits of its score.
+    fn all_scores(scorer: Option<Box<dyn crate::search::VectorScorer>>) -> Vec<(i32, u32)> {
+        let mut scorer = scorer.expect("a scorer");
+        let mut scores = Vec::new();
+        loop {
+            let doc = scorer.iterator().next_doc().unwrap();
+            if doc == crate::search::NO_MORE_DOCS {
+                return scores;
+            }
+            scores.push((doc, scorer.score().unwrap().to_bits()));
+        }
+    }
+
+    /// rmp #724: a field whose raw vectors were dropped scores like one that
+    /// has them, for every encoding, similarity, and dense and sparse fields.
+    /// Its `vector_value` is the dequantized vector and `rescorer` scores with
+    /// it.
+    #[test]
+    fn scores_are_the_same_without_raw_vectors() {
+        let mut query: Vec<f32> = (0..8).map(|i| 1.5 - i as f32 * 0.4).collect();
+        vector_util::l2normalize(&mut query, true).unwrap();
+        for (encoding, tolerance) in [
+            (ScalarEncoding::UnsignedByte, 0.02),
+            (ScalarEncoding::SevenBit, 0.04),
+            (ScalarEncoding::PackedNibble, 0.4),
+            (ScalarEncoding::DibitQueryNibble, 2.0),
+            (ScalarEncoding::SingleBitQueryNibble, 3.0),
+        ] {
+            for similarity in [
+                VectorSimilarityFunction::EUCLIDEAN,
+                VectorSimilarityFunction::DOT_PRODUCT,
+                VectorSimilarityFunction::COSINE,
+                VectorSimilarityFunction::MAXIMUM_INNER_PRODUCT,
+            ] {
+                for dense in [true, false] {
+                    let what = format!("{encoding:?} {similarity:?} dense={dense}");
+                    let (readers, vectors) =
+                        readers_with_and_without_raw_vectors(encoding, similarity, dense);
+                    let [with_raw, without_raw] =
+                        readers.map(|r| r.get_float_vector_values("v").unwrap().expect("vectors"));
+                    let expected = all_scores(with_raw.scorer(&query).unwrap());
+                    assert_eq!(expected.len(), vectors.len(), "{what}");
+                    assert_eq!(
+                        all_scores(without_raw.scorer(&query).unwrap()),
+                        expected,
+                        "{what}: the scores"
+                    );
+
+                    let mut rescored = Vec::new();
+                    for (ord, vector) in vectors.iter().enumerate() {
+                        let value = without_raw.vector_value(ord as i32).unwrap();
+                        for (a, b) in value.iter().zip(vector) {
+                            assert!(
+                                (a - b).abs() <= tolerance,
+                                "{what}: ordinal {ord} is {value:?}, not {vector:?}"
+                            );
+                        }
+                        let score = similarity.compare_f32(&query, &value).unwrap();
+                        rescored.push((without_raw.ord_to_doc(ord as i32), score.to_bits()));
+                    }
+                    assert_eq!(
+                        all_scores(without_raw.rescorer(&query).unwrap()),
+                        rescored,
+                        "{what}: the rescorer"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Quantized values are read inside the field's own slice
+    /// (`OffHeapScalarQuantizedVectorValues.java:55-57`), so the ordinal past
+    /// the last is an `EOFException` and not the bytes that follow the field;
+    /// and the corrections of an ordinal are its own, whichever vector was
+    /// loaded before.
+    #[test]
+    fn a_bad_ordinal_is_past_eof_and_corrections_follow_their_ordinal() {
+        for encoding in [
+            ScalarEncoding::UnsignedByte,
+            ScalarEncoding::PackedNibble,
+            ScalarEncoding::SingleBitQueryNibble,
+        ] {
+            let ([reader, _], _) = readers_with_and_without_raw_vectors(
+                encoding,
+                VectorSimilarityFunction::EUCLIDEAN,
+                true,
+            );
+            let open = || reader.get_quantized_vector_values("v").unwrap().unwrap();
+            let mut values = open();
+            let size = QuantizedByteVectorValues::size(&values);
+            let error = QuantizedByteVectorValues::vector_value(&mut values, size).unwrap_err();
+            let LuceneErrorKind::Io(io) = error.kind() else {
+                panic!("{encoding:?}: {error:?}");
+            };
+            assert_eq!(io.kind(), std::io::ErrorKind::UnexpectedEof, "{encoding:?}");
+
+            let corrections = |values: &mut OffHeapScalarQuantizedVectorValues, ord| {
+                let r = values.get_corrective_terms(ord).unwrap();
+                [
+                    r.lower_interval.to_bits(),
+                    r.upper_interval.to_bits(),
+                    r.additional_correction.to_bits(),
+                    r.quantized_component_sum as u32,
+                ]
+            };
+            let alone: Vec<_> = (0..size).map(|ord| corrections(&mut open(), ord)).collect();
+            assert_ne!(alone[3], alone[4], "{encoding:?}: the ordinals differ");
+            for ord in 0..size {
+                let mut values = open();
+                QuantizedByteVectorValues::vector_value(&mut values, (ord + 1) % size).unwrap();
+                assert_eq!(corrections(&mut values, ord), alone[ord as usize]);
+            }
+        }
+    }
+
+    /// rmp #734: `unpackNibbles` runs the vector implementation when the
+    /// provider has one, and the scalar one when it does not. The provider is
+    /// chosen once per process, so each case is a child of this test.
+    #[cfg(feature = "mmap")]
+    #[test]
+    fn unpack_nibbles_runs_the_vector_implementation() {
+        use crate::internal::vectorization::panama_vector_util_support::INT4_UNPACK_CALLS;
+        const CHILD: &str = "RUCENE_TEST_UNPACK_NIBBLES_CHILD";
+        if let Ok(expected) = std::env::var(CHILD) {
+            let mut unpacked = [0; 6];
+            OffHeapScalarQuantizedVectorValues::unpack_nibbles(&[0x12, 0x34, 0x5F], &mut unpacked)
+                .unwrap();
+            assert_eq!(unpacked, [1, 3, 5, 2, 4, 15]);
+            assert_eq!(INT4_UNPACK_CALLS.get().to_string(), expected);
+            return;
+        }
+        let test_name = concat!(
+            module_path!(),
+            "::unpack_nibbles_runs_the_vector_implementation"
+        )
+        .split_once("::")
+        .expect("INVARIANT: module_path! starts with the crate name")
+        .1;
+        for (module, calls) in [("true", "1"), ("false", "0")] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([test_name, "--exact", "--nocapture", "--test-threads=1"])
+                .env(CHILD, calls)
+                .env(
+                    crate::internal::vectorization::ADD_VECTOR_MODULE_SYSPROP,
+                    module,
+                )
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "module {module}: {output:?}");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(stdout.contains("1 passed"), "module {module}: {stdout}");
+        }
     }
 
     /// `Lucene104ScalarQuantizedVectorsReader` does not override
@@ -4607,18 +5257,14 @@ mod tests {
         writer.close().unwrap();
 
         let read_state =
-            SegmentReadState::new(directory.as_ref(), &info, &infos, &*DEFAULT_IO_CONTEXT);
+            SegmentReadState::new(directory.clone(), &info, &infos, &*DEFAULT_IO_CONTEXT);
         let reader = format.fields_reader_flat(&read_state).unwrap();
-        // The `.veq` is opened with `FileTypeHint.DATA`,
-        // `FileDataHint.KNN_VECTORS` and `DataAccessHint.RANDOM`
-        // (`Lucene104ScalarQuantizedVectorsReader.java:85-137`).
+        // The `.veq` is opened with `FileTypeHint.DATA` and
+        // `FileDataHint.KNN_VECTORS`; since 10.6 the flat reader claims no
+        // access pattern (`Lucene104ScalarQuantizedVectorsReader.java:126`).
         assert_eq!(
             recording.events(".veq", "open"),
-            vec![vec![
-                "Data".to_string(),
-                "KnnVectors".to_string(),
-                "Random".to_string()
-            ]]
+            vec![vec!["Data".to_string(), "KnnVectors".to_string()]]
         );
         let _merge_instance = reader.get_merge_instance().unwrap();
         assert!(
@@ -4928,7 +5574,7 @@ mod tests {
         writer.close().unwrap();
 
         let read_state =
-            SegmentReadState::new(directory.as_ref(), &info, &infos, &*DEFAULT_IO_CONTEXT);
+            SegmentReadState::new(directory.clone(), &info, &infos, &*DEFAULT_IO_CONTEXT);
         let raw = raw_vector_format().fields_reader_flat(&read_state).unwrap();
         Lucene104ScalarQuantizedVectorsReader::new(
             &read_state,
@@ -5191,7 +5837,7 @@ mod close_family_tests {
         let before = closed_of(&log).len();
         rewrite_file(&tracking, "_0.veq", |bytes| bytes[6] ^= 0xff);
         Lucene104ScalarQuantizedVectorsFormat::new()
-            .fields_reader(&read_state(&*dir, &info, &fis))
+            .fields_reader(&read_state(&dir, &info, &fis))
             .unwrap_err();
         // `meta` closes as its `try`-with-resources ends, before the `.veq`
         // is opened.

@@ -345,6 +345,45 @@ fn corpus(vector: bool) -> String {
     out
 }
 
+/// The operations of [`doc_values_ranges_match_lucene_10_6_1`]: ranges over
+/// sorted values of a fixed cardinality.
+fn sorted_numeric_range_corpus() -> String {
+    let mut rng = Rng(0x5EED_0757);
+    let mut out = String::new();
+    for cardinality in [1, 2, 3, 4, 5, 8, 9] {
+        for case in 0..60 {
+            let docs = rng.range(1, 200);
+            let offset = rng.range(0, 20);
+            // Not a multiple of any vector step in three cases out of four.
+            let from = offset + if case % 4 == 0 { 0 } else { rng.range(1, 9) };
+            let to = from + docs;
+            let mut values = Vec::new();
+            for _ in 0..to {
+                let mut doc: Vec<i64> = (0..cardinality).map(|_| rng.range(-30, 30)).collect();
+                doc.sort_unstable();
+                values.extend(doc);
+            }
+            let (min, max) = match case % 6 {
+                0 => (100, 200),           // an empty mask
+                1 => (i64::MIN, i64::MAX), // every document
+                2 => (rng.range(-30, 0), 30),
+                _ => {
+                    let min = rng.range(-30, 30);
+                    (min, min + rng.range(0, 6))
+                }
+            };
+            writeln!(
+                out,
+                "W {} {from} {to} {cardinality} {min} {max} {offset} {}",
+                to - offset,
+                join(&values)
+            )
+            .unwrap();
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // Rucene side
 // ---------------------------------------------------------------------------
@@ -438,6 +477,9 @@ impl VectorUtilSupport for VectorUtilApi {
     }
     fn int4_dot_product_both_packed(&self, a: &[u8], b: &[u8]) -> rucene::error::Result<i32> {
         vector_util::int4_dot_product_both_packed(a, b)
+    }
+    fn int4_unpack(&self, packed: &[u8], unpacked: &mut [u8]) -> rucene::error::Result<()> {
+        vector_util::int4_unpack(packed, unpacked)
     }
     fn uint8_dot_product(&self, a: &[u8], b: &[u8]) -> rucene::error::Result<i32> {
         vector_util::uint8_dot_product(a, b)
@@ -741,6 +783,25 @@ fn rucene_report(vector: bool, api: Api, corpus: &str, dir: &Path) -> String {
                 );
                 words(&bits, &mut out);
             }
+            "W" => {
+                let values = VecLongValues(parse_list(t[8]));
+                let mut bits = FixedBitSet::new(t[1].parse().unwrap());
+                let range: &dyn DocValuesRangeSupport = match api {
+                    Api::Direct => &PanamaDocValuesRangeSupport::INSTANCE,
+                    Api::VectorUtil => get_instance().get_doc_values_range_support(),
+                };
+                range.sorted_numeric_range_into_bit_set(
+                    &values,
+                    t[2].parse().unwrap(),
+                    t[3].parse().unwrap(),
+                    t[4].parse().unwrap(),
+                    t[5].parse().unwrap(),
+                    t[6].parse().unwrap(),
+                    &mut bits,
+                    t[7].parse().unwrap(),
+                );
+                words(&bits, &mut out);
+            }
             "O" => {
                 let mut bits = FixedBitSet::new(t[1].parse().unwrap());
                 for op in t[2].split(';') {
@@ -808,18 +869,6 @@ fn oracle_child() {
 // Java oracle
 // ---------------------------------------------------------------------------
 
-fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
-}
-
 /// One gate configuration: the provider and the two FMA properties.
 #[derive(Clone, Copy, Debug)]
 struct Config {
@@ -841,11 +890,24 @@ impl Config {
 
 /// Runs the fixture; returns its stdout and the cold/warm line of its stderr.
 fn run_java(config: Config, corpus: &Path) -> (String, String) {
+    run_java_on(jvm_fixture::DEFAULT_LUCENE, config, corpus)
+}
+
+/// [`run_java`] on the given Lucene.
+fn run_java_on(
+    lucene: jvm_fixture::LuceneVersion,
+    config: Config,
+    corpus: &Path,
+) -> (String, String) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/rucene/codec/\
          PanamaVectorizationFixture.java",
     );
     let mut cmd = Command::new("java");
+    // The JIT compiles in the foreground: a background compilation that ends
+    // between the last two passes, on a loaded machine, changes the results
+    // of Lucene's vector kernels, and the fixture then refuses its own run.
+    cmd.arg("-Xbatch");
     if config.vector {
         cmd.arg("--add-modules").arg("jdk.incubator.vector");
     }
@@ -853,7 +915,7 @@ fn run_java(config: Config, corpus: &Path) -> (String, String) {
         cmd.arg(format!("-Dlucene.useVectorFMA={}", config.vector_fma))
             .arg(format!("-Dlucene.useScalarFMA={}", config.scalar_fma))
             .arg("-cp")
-            .arg(lucene_jar())
+            .arg(jvm_fixture::jar(lucene, "lucene-core"))
             .arg(fixture)
             .arg(corpus)
             .arg(JAVA_PASSES),
@@ -1275,4 +1337,31 @@ fn panama_and_scalar_kernels_match_lucene() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// #757: `sortedNumericRangeIntoBitSet` of the Panama range support sets the
+/// bits Lucene 10.6.1 sets, reached directly and through the provider.
+#[test]
+fn doc_values_ranges_match_lucene_10_6_1() {
+    let tmp = tempfile::tempdir().unwrap();
+    let corpus_path = tmp.path().join("ranges.txt");
+    std::fs::write(&corpus_path, sorted_numeric_range_corpus()).unwrap();
+    let config = Config {
+        vector: true,
+        vector_fma: true,
+        scalar_fma: true,
+    };
+    let (java, _) = run_java_on(jvm_fixture::LUCENE_10_6_1, config, &corpus_path);
+    let operations = |report: &str| -> String {
+        let lines: Vec<&str> = report.lines().filter(|l| !l.contains('=')).collect();
+        lines.join("\n")
+    };
+    let expected = operations(&java);
+    assert_eq!(expected.lines().count(), 7 * 60);
+    for api in [Api::Direct, Api::VectorUtil] {
+        let rucene = run_rucene(config, api, &corpus_path, tmp.path());
+        if let Some(diff) = diff(&format!("{api:?}"), &expected, &operations(&rucene)) {
+            panic!("{diff}");
+        }
+    }
 }

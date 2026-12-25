@@ -418,6 +418,12 @@ impl Scorable for BayesianScoreScorer {
 }
 
 impl Scorer for BayesianScoreScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.BayesianScoreQuery$BayesianScoreScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.inner.inner().doc_id()
     }

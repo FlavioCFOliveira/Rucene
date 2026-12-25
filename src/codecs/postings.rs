@@ -1576,7 +1576,6 @@ mod tests {
 
         let dir: Arc<dyn crate::store::Directory> =
             Arc::new(crate::store::ByteBuffersDirectory::default());
-        let dir_ref: &dyn crate::store::Directory = &*dir;
         let segment_info = crate::index::SegmentInfo::new(
             std::sync::Arc::new(crate::store::ByteBuffersDirectory::default()),
             crate::util::Version::LUCENE_10_5_0,
@@ -1604,7 +1603,7 @@ mod tests {
             &seg_updates,
             context,
         );
-        let read_state = SegmentReadState::new(dir_ref, &segment_info, &field_infos, context);
+        let read_state = SegmentReadState::new(dir.clone(), &segment_info, &field_infos, context);
 
         let mut consumer = format.fields_consumer(&write_state).unwrap();
         consumer.write(&StubFields, None).unwrap();
@@ -1627,7 +1626,6 @@ mod tests {
     fn stub_postings_reader_base_compiles_and_runs() {
         let dir: Arc<dyn crate::store::Directory> =
             Arc::new(crate::store::ByteBuffersDirectory::default());
-        let dir_ref: &dyn crate::store::Directory = &*dir;
         let segment_info = crate::index::SegmentInfo::new(
             std::sync::Arc::new(crate::store::ByteBuffersDirectory::default()),
             crate::util::Version::LUCENE_10_5_0,
@@ -1645,7 +1643,7 @@ mod tests {
         .unwrap();
         let field_infos = crate::codecs::stub::FieldInfos::default();
         let context = &*crate::store::DEFAULT_IO_CONTEXT;
-        let read_state = SegmentReadState::new(dir_ref, &segment_info, &field_infos, context);
+        let read_state = SegmentReadState::new(dir.clone(), &segment_info, &field_infos, context);
 
         let mut reader = StubPostingsReader;
         reader

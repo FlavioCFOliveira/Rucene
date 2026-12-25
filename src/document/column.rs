@@ -7,9 +7,12 @@
 use crate::analysis::{SharedTokenStream, TokenStream};
 use crate::document::{StoredValue, StoredValueType};
 use crate::error::{LuceneError, Result};
-use crate::index::{DocValuesType, IndexOptions, IndexableField, IndexableFieldType};
+use crate::index::{
+    DocValuesType, IndexOptions, IndexableField, IndexableFieldType, VectorSimilarityFunction,
+};
 use crate::util::atomic_ref_cell::AtomicRefCell;
 use crate::util::byte_block_pool::BYTE_BLOCK_SIZE;
+use crate::util::vector_util::{is_zero_vector_bytes, java_float_to_string};
 use crate::util::{BytesRef, NumericUtils};
 use std::sync::Arc;
 
@@ -745,6 +748,72 @@ impl ColumnValidation {
             )));
         }
         Ok(())
+    }
+
+    /// Fails when a float vector has a non-finite component, or is a zero vector
+    /// while `similarity_function` is
+    /// [`COSINE`](VectorSimilarityFunction::COSINE). Mirrors the checks done by
+    /// `KnnFloatVectorField`.
+    ///
+    /// Equivalent to `ColumnValidation.checkFloatVectorValue(VectorColumn,
+    /// float[], VectorSimilarityFunction, int)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument)
+    /// for such a vector.
+    pub fn check_float_vector_value(
+        name: &str,
+        vector: &[f32],
+        similarity_function: VectorSimilarityFunction,
+        batch_doc_id: i32,
+    ) -> Result<()> {
+        let mut is_zero = true;
+        for (i, &value) in vector.iter().enumerate() {
+            if !value.is_finite() {
+                return Err(LuceneError::illegal_argument(format!(
+                    "VectorColumn \"{name}\" has non-finite value at vector[{i}]={} at batch doc \
+                     {batch_doc_id}",
+                    java_float_to_string(value)
+                )));
+            }
+            is_zero &= value == 0.0;
+        }
+        if is_zero && similarity_function == VectorSimilarityFunction::COSINE {
+            return Err(Self::zero_cosine_vector(name, batch_doc_id));
+        }
+        Ok(())
+    }
+
+    /// Fails when a byte vector is a zero vector while `similarity_function` is
+    /// [`COSINE`](VectorSimilarityFunction::COSINE). Mirrors the checks done by
+    /// `KnnByteVectorField`.
+    ///
+    /// Equivalent to `ColumnValidation.checkByteVectorValue(VectorColumn, byte[],
+    /// VectorSimilarityFunction, int)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument)
+    /// for such a vector.
+    pub fn check_byte_vector_value(
+        name: &str,
+        vector: &[u8],
+        similarity_function: VectorSimilarityFunction,
+        batch_doc_id: i32,
+    ) -> Result<()> {
+        if similarity_function == VectorSimilarityFunction::COSINE && is_zero_vector_bytes(vector) {
+            return Err(Self::zero_cosine_vector(name, batch_doc_id));
+        }
+        Ok(())
+    }
+
+    /// Equivalent to the private `ColumnValidation.zeroCosineVector`.
+    fn zero_cosine_vector(name: &str, batch_doc_id: i32) -> LuceneError {
+        LuceneError::illegal_argument(format!(
+            "VectorColumn \"{name}\" has a zero vector at batch doc {batch_doc_id}, which is not \
+             allowed with cosine similarity function"
+        ))
     }
 }
 

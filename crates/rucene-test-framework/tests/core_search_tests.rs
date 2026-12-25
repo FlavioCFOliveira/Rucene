@@ -17,9 +17,11 @@ mod core_search {
     pub mod support;
 
     pub mod base_doc_values_skipper_tests;
+    pub mod base_explicit_vector_similarity_query_test_case;
     pub mod base_knn_vector_query_test_case;
     pub mod base_vector_similarity_query_test_case;
     pub mod read_ahead_match_all_docs_query;
+    pub mod regressions_10_6_1;
     pub mod similarities;
     pub mod test_accept_docs;
     pub mod test_approximation_search_equivalence;
@@ -31,6 +33,7 @@ mod core_search {
     pub mod test_bit_set_doc_id_stream;
     pub mod test_blended_term_query;
     pub mod test_block_max_conjunction;
+    pub mod test_block_max_conjunction_bulk_scorer;
     pub mod test_boolean2;
     pub mod test_boolean_min_should_match;
     pub mod test_boolean_or;
@@ -42,6 +45,7 @@ mod core_search {
     pub mod test_boost_query;
     pub mod test_byte_vector_similarity_query;
     pub mod test_caching_collector;
+    pub mod test_caching_collector_manager;
     pub mod test_collector_manager;
     pub mod test_combined_field_query;
     pub mod test_conjunction_disi;
@@ -62,11 +66,14 @@ mod core_search {
     pub mod test_doc_values_ordinal_set_iterator;
     pub mod test_doc_values_queries;
     pub mod test_doc_values_range_iterator;
+    pub mod test_doc_values_range_iterator_into_bit_set;
     pub mod test_doc_values_rewrite_method;
     pub mod test_double_values_source;
     pub mod test_double_values_source_rescorer;
     pub mod test_early_termination;
     pub mod test_elevation_comparator;
+    pub mod test_explicit_byte_vector_similarity_query;
+    pub mod test_explicit_float_vector_similarity_query;
     pub mod test_field_cache_rewrite_method;
     pub mod test_field_exists_query;
     pub mod test_filter_weight;
@@ -74,6 +81,7 @@ mod core_search {
     pub mod test_full_precision_float_vector_similarity_values_source;
     pub mod test_fuzzy_query;
     pub mod test_fuzzy_term_on_short_terms;
+    pub mod test_get_primary_sort_field;
     pub mod test_hnsw_queue_saturation_collector;
     pub mod test_index_or_doc_values_query;
     pub mod test_index_searcher;
@@ -109,7 +117,6 @@ mod core_search {
     pub mod test_ngram_phrase_query;
     pub mod test_not;
     pub mod test_numeric_comparator;
-    pub mod test_numeric_field_stats;
     pub mod test_patience_byte_vector_query;
     pub mod test_patience_float_vector_query;
     pub mod test_phrase_matcher_contract;
@@ -145,7 +152,7 @@ mod core_search {
     pub mod test_similarity_provider;
     pub mod test_simple_search_equivalence;
     pub mod test_skip_block_range_iterator;
-    pub mod test_skip_block_range_iterator_into_bit_set;
+    pub mod test_skip_block_range_iterator_bit_set_operations;
     pub mod test_sloppy_phrase_query;
     pub mod test_sloppy_phrase_query2;
     pub mod test_sort;
@@ -172,6 +179,7 @@ mod core_search {
     pub mod test_top_knn_results;
     pub mod test_total_hit_count_collector;
     pub mod test_total_hits;
+    pub mod test_two_phase_iterator;
     pub mod test_updateable_doc_id_set_iterator;
     pub mod test_usage_tracking_filter_caching_policy;
     pub mod test_vector_scorer;
@@ -204,6 +212,16 @@ fn test_boolean_similarity() {
 #[test]
 fn test_classic_similarity() {
     run(similarities::classic_class_def);
+}
+
+#[test]
+fn test_distribution_spl() {
+    run(similarities::distribution_spl_class_def);
+}
+
+#[test]
+fn test_stable_tfl_similarity() {
+    run(similarities::stable_tfl_class_def);
 }
 
 #[test]
@@ -439,6 +457,11 @@ fn test_disjunction_max_query() {
 #[test]
 fn test_doc_values_ordinal_range_iterator() {
     run(test_doc_values_ordinal_range_iterator::class_def);
+}
+
+#[test]
+fn test_doc_values_range_iterator_into_bit_set() {
+    run(test_doc_values_range_iterator_into_bit_set::class_def);
 }
 
 #[test]
@@ -742,11 +765,6 @@ fn test_range_fields_doc_values_query() {
 }
 
 #[test]
-fn test_numeric_field_stats() {
-    run(test_numeric_field_stats::class_def);
-}
-
-#[test]
 fn test_nearest() {
     run(test_nearest::class_def);
 }
@@ -867,8 +885,8 @@ fn test_segment_reordering() {
 }
 
 #[test]
-fn test_skip_block_range_iterator_into_bit_set() {
-    run(test_skip_block_range_iterator_into_bit_set::class_def);
+fn test_skip_block_range_iterator_bit_set_operations() {
+    run(test_skip_block_range_iterator_bit_set_operations::class_def);
 }
 
 #[test]
@@ -1024,4 +1042,49 @@ fn test_wildcard_random() {
 #[test]
 fn test_xy_point_distance_sort() {
     run(test_xy_point_distance_sort::class_def);
+}
+
+#[test]
+fn test_block_max_conjunction_bulk_scorer() {
+    run(core_search::test_block_max_conjunction_bulk_scorer::class_def);
+}
+
+#[test]
+fn test_block_max_conjunction_bulk_scorer_port() {
+    run(core_search::test_block_max_conjunction_bulk_scorer::port_class_def);
+}
+
+#[test]
+fn test_caching_collector_manager() {
+    run(core_search::test_caching_collector_manager::class_def);
+}
+
+#[test]
+fn test_caching_collector_manager_port() {
+    run(core_search::test_caching_collector_manager::port_class_def);
+}
+
+#[test]
+fn test_explicit_byte_vector_similarity_query() {
+    run(core_search::test_explicit_byte_vector_similarity_query::class_def);
+}
+
+#[test]
+fn test_explicit_float_vector_similarity_query() {
+    run(core_search::test_explicit_float_vector_similarity_query::class_def);
+}
+
+#[test]
+fn regressions_10_6_1() {
+    run(core_search::regressions_10_6_1::class_def);
+}
+
+#[test]
+fn test_get_primary_sort_field() {
+    run(test_get_primary_sort_field::class_def);
+}
+
+#[test]
+fn test_two_phase_iterator() {
+    run(test_two_phase_iterator::class_def);
 }

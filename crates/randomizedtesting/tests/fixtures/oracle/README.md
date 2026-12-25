@@ -1,13 +1,22 @@
 # randomizedtesting oracle harness
 
-Java programs that run randomizedtesting 2.8.1 and JDK 25 on fixed inputs and
+Java programs that run randomizedtesting and JDK 25 on fixed inputs and
 write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
 
-* **Rebuild everything:** `./regenerate.sh` (JDK 25; jars from `~/.m2` or
-  `$M2_REPO`: randomizedtesting-runner 2.8.1, junit 4.13.1,
-  hamcrest-core 1.3). It compiles every `src/**/*.java`, runs each class in
-  `oracles.txt` with the output directory as its argument, copies the
-  `*.tsv` files to `tests/fixtures/` and the JDK data lists to `src/jdk/data/`.
+* **Rebuild:** `./regenerate.sh [LUCENE_VERSION] [ORACLE...]` (JDK 25; jars
+  from `~/.m2` or `$M2_REPO`; checkouts of both projects at the release tags of
+  the version, in `$LUCENE_SRC` and `$RANDOMIZEDTESTING_SRC`: the header of the
+  script lists them all, and a missing one is an error). The version is one of
+  `tests/jvm_fixture/mod.rs`, which gives the randomizedtesting version that
+  goes with it and the default. It compiles every `src/**/*.java`, runs each
+  class in `oracles.txt` (or only the named ones) with the output directory as
+  its argument, copies the `*.tsv` files to `tests/fixtures/` and the JDK data
+  lists to `src/jdk/data/`.
+* **Versions of the committed fixtures:** Lucene 10.6.1 and randomizedtesting
+  2.9.2 (`./regenerate.sh 10.6.1`), except `../time_zone_hours.tsv`, which
+  follows the tzdata release of the JDK that wrote it and matches the tables of
+  `src/jdk/data/` (2026e). A file whose new output differs only in identity hash
+  codes, thread ids or set order was left as it was.
 * **Format:** tab-separated rows, `#` comment lines. A sequence of values is
   `OracleSupport.Rec`: an FNV-1a 64-bit digest over the little-endian bytes
   of each value (`int`/`long` as is, `float`/`double` by raw bits, `boolean`
@@ -22,7 +31,7 @@ write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
   into the directory it receives, list it in `oracles.txt`, and add the Rust
   test module that reads the new files.
 * **Lucene oracles:** the classes under `src/org/apache/lucene/` drive
-  Lucene 10.5.0 (`lucene-core`, `lucene-codecs`, `lucene-test-framework`, on
+  Lucene (`lucene-core`, `lucene-codecs`, `lucene-test-framework`, on
   Hamcrest 2.2) for the other crates of the workspace. Each writes its files
   into `<out>/<crate>/`; `regenerate.sh` copies the `*.tsv` files to
   `crates/<crate>/tests/fixtures/` and the JDK data lists to
@@ -101,7 +110,7 @@ write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
 * **Merge-timing alternatives (`base_doc_values_draws.tsv`):** a background
   `ConcurrentMergeScheduler` merge races `getReader()` in Lucene itself, so
   some draws depend on merge timing. `shadow/` holds a copy of Lucene
-  10.5.0's `ConcurrentMergeScheduler` whose `doMerge` first waits
+  10.6.1's `ConcurrentMergeScheduler` whose `doMerge` first waits
   `rucene.oracle.mergeDelayMs` milliseconds when that system property is
   positive (unset, it is Lucene's class); `regenerate.sh` compiles it apart
   and puts it on `BaseFormatSuitesOracle`'s class path alone. After the
@@ -394,9 +403,7 @@ write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
   sorted listener events (`S` started, `F` failure with the exception class
   and the first line of its message, `A` assumption failure with its message,
   `I` ignored; method `null` for a suite-level event). `regenerate.sh`
-  compiles those classes from `$LUCENE_SRC` (a checkout of tag
-  `releases/lucene/10.5.0`); without it the oracle writes nothing and the
-  committed fixture stays. The Rust side is `assert_framework_outcomes` in
+  compiles those classes from `$LUCENE_SRC`. The Rust side is `assert_framework_outcomes` in
   `crates/rucene-test-framework/tests/oracle_support/mod.rs`, called by
   `lucene_util_tests.rs`, `lucene_index_tests.rs`, `lucene_search_tests.rs`,
   `lucene_search_explanation_tests.rs`, `lucene_store_tests.rs` and

@@ -74,15 +74,7 @@ impl Codec for PerFieldCodec {
 }
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 /// The `_0_*` files `PerFieldKnnSuffixFixture` writes.
@@ -142,7 +134,7 @@ fn rucene_files(shared: bool) -> Vec<String> {
     let mut doc = Document::new();
     for i in 0..4 {
         doc.add(
-            KnnFloatVectorField::with_euclidean(format!("v{i}"), &[i as f32, (i + 1) as f32])
+            KnnFloatVectorField::with_euclidean(format!("v{i}"), [i as f32, (i + 1) as f32])
                 .unwrap(),
         );
     }

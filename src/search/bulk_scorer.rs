@@ -166,8 +166,7 @@ impl DefaultBulkScorer {
             self.scorer
                 .two_phase_iterator()
                 .expect(TWO_PHASE_INVARIANT)
-                .approximation()
-                .next_doc()
+                .next_approximation_doc()
         } else {
             self.scorer.iterator().next_doc()
         }
@@ -178,8 +177,7 @@ impl DefaultBulkScorer {
             self.scorer
                 .two_phase_iterator()
                 .expect(TWO_PHASE_INVARIANT)
-                .approximation()
-                .advance(target)
+                .advance_approximation(target)
         } else {
             self.scorer.iterator().advance(target)
         }
@@ -222,6 +220,9 @@ impl DefaultBulkScorer {
         accept_docs: Option<&dyn Bits>,
         max: i32,
     ) -> CollectionResult<()> {
+        if let Some(scored) = self.scorer.score_two_phase(collector, accept_docs, max) {
+            return scored;
+        }
         let mut doc = self.lead_doc_id();
         while doc < max {
             if Self::accepted(accept_docs, doc) && self.matches()? {

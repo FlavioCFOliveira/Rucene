@@ -6,7 +6,8 @@ use std::any::Any;
 use std::sync::Arc;
 
 use crate::error::{LuceneError, Result};
-use crate::index::LeafReaderContext;
+use crate::index::multi_reader::get_top_level_context;
+use crate::index::{IndexReader, IndexReaderContext, LeafReaderContext};
 use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
 use crate::search::index_searcher::IndexSearcher;
 use crate::search::query::Query;
@@ -19,6 +20,25 @@ use crate::search::segment_cacheable::SegmentCacheable;
 use crate::search::similarities::Explanation;
 use crate::search::top_docs::TopDocs;
 use crate::search::weight::{DefaultScorerSupplier, Weight};
+
+/// An optional hook to explain why a document is missing from the hits.
+///
+/// Equivalent to the package-private functional interface
+/// `DocAndScoreQuery.NoMatchExplainer`.
+pub trait NoMatchExplainer: Send + Sync + std::fmt::Debug {
+    /// Explains why `doc`, relative to `context`, is not one of the `top_n`
+    /// hits; `None` selects the generic message.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while reading the document.
+    fn explain(
+        &self,
+        context: &LeafReaderContext,
+        doc: i32,
+        top_n: i32,
+    ) -> Result<Option<Explanation>>;
+}
 
 /// A query that wraps precomputed documents and scores.
 ///
@@ -46,6 +66,9 @@ pub struct DocAndScoreQuery {
     /// [`IndexReaderContext::id`](crate::index::IndexReaderContext::id) that
     /// stands for the same identity.
     context_identity: usize,
+    /// Only used to explain a document that does not match; it takes no part
+    /// in equality and hash.
+    no_match_explainer: Option<Arc<dyn NoMatchExplainer>>,
 }
 
 impl DocAndScoreQuery {
@@ -61,6 +84,31 @@ impl DocAndScoreQuery {
         visited: i64,
         context_identity: usize,
     ) -> Self {
+        Self::with_explainer(
+            docs,
+            scores,
+            max_score,
+            segment_starts,
+            visited,
+            context_identity,
+            None,
+        )
+    }
+
+    /// Creates a query over precomputed hits, with a hook that explains the
+    /// documents that are not among them.
+    ///
+    /// Equivalent to the package-private `DocAndScoreQuery(int[], float[],
+    /// float, int[], long, Object, NoMatchExplainer)`.
+    pub fn with_explainer(
+        docs: Vec<i32>,
+        scores: Vec<f32>,
+        max_score: f32,
+        segment_starts: Vec<i32>,
+        visited: i64,
+        context_identity: usize,
+        no_match_explainer: Option<Arc<dyn NoMatchExplainer>>,
+    ) -> Self {
         Self {
             docs: Arc::new(docs),
             scores: Arc::new(scores),
@@ -68,6 +116,7 @@ impl DocAndScoreQuery {
             segment_starts: Arc::new(segment_starts),
             visited,
             context_identity,
+            no_match_explainer,
         }
     }
 
@@ -83,24 +132,38 @@ impl DocAndScoreQuery {
     /// Equivalent to the static
     /// `DocAndScoreQuery.createDocAndScoreQuery(IndexReader, TopDocs)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java takes the `IndexReader` and
-    /// reads `reader.getContext()`, which is a field the reader builds once.
-    /// [`IndexReader::get_context`](crate::index::IndexReader::get_context)
-    /// builds a *fresh* context — and therefore a fresh identity — on every
-    /// call in this port, so the identity has to come from the one context the
-    /// searcher caches. `searcher.getIndexReader().getContext()` and
-    /// `searcher.getTopReaderContext()` are the same object in Java, so the
-    /// leaves and the identity are the same values either way.
+    /// The identity is the [`IndexReaderContext::id`] of `reader.getContext()`,
+    /// which is permanent for the reader: any searcher over the same reader
+    /// accepts the query.
     ///
     /// `top_k` must hold at least one hit, which Java only asserts; an empty
     /// one panics on the first hit, as Java's `ArrayIndexOutOfBoundsException`.
     ///
     /// # Errors
     ///
-    /// Propagates the errors of building the query.
+    /// [`LuceneErrorKind::AlreadyClosed`](crate::error::LuceneErrorKind::AlreadyClosed)
+    /// when `reader` is closed.
     pub fn create_doc_and_score_query(
-        searcher: &IndexSearcher,
+        reader: &Arc<dyn IndexReader>,
+        top_k: TopDocs,
+    ) -> Result<Arc<dyn Query>> {
+        Self::create_doc_and_score_query_with_explainer(reader, top_k, None)
+    }
+
+    /// Builds the query that answers a merged kNN result, with a hook that
+    /// explains the documents that are not in it.
+    ///
+    /// Equivalent to the static `DocAndScoreQuery.createDocAndScoreQuery(
+    /// IndexReader, TopDocs, NoMatchExplainer)`.
+    ///
+    /// # Errors
+    ///
+    /// [`LuceneErrorKind::AlreadyClosed`](crate::error::LuceneErrorKind::AlreadyClosed)
+    /// when `reader` is closed.
+    pub fn create_doc_and_score_query_with_explainer(
+        reader: &Arc<dyn IndexReader>,
         mut top_k: TopDocs,
+        no_match_explainer: Option<Arc<dyn NoMatchExplainer>>,
     ) -> Result<Arc<dyn Query>> {
         let len = top_k.score_docs.len();
 
@@ -114,14 +177,16 @@ impl DocAndScoreQuery {
             docs.push(hit.doc);
             scores.push(hit.score);
         }
-        let segment_starts = find_segment_starts(searcher.get_leaf_contexts(), &docs);
-        Ok(Arc::new(DocAndScoreQuery::new(
+        let context = Arc::clone(reader).get_context()?;
+        let segment_starts = find_segment_starts(&Arc::clone(&context).leaves(), &docs);
+        Ok(Arc::new(DocAndScoreQuery::with_explainer(
             docs,
             scores,
             max_score,
             segment_starts,
             top_k.total_hits.value(),
-            searcher.get_top_reader_context().id(),
+            context.id(),
+            no_match_explainer,
         )))
     }
 }
@@ -153,12 +218,10 @@ pub fn find_segment_starts(leaves: &[Arc<LeafReaderContext>], docs: &[i32]) -> V
 
 impl Query for DocAndScoreQuery {
     fn to_query_string(&self, _field: &str) -> String {
-        // String concatenation renders the floats with `Float.toString`
-        // (`DocAndScoreQuery.java:176-178`).
+        // String concatenation renders the float with `Float.toString`.
         format!(
-            "DocAndScoreQuery[{},...][{},...],{}",
-            self.docs[0],
-            crate::util::java_fmt::float_to_string(self.scores[0]),
+            "DocAndScoreQuery[{} doc(s), maxScore={}]",
+            self.docs.len(),
             crate::util::java_fmt::float_to_string(self.max_score)
         )
     }
@@ -189,6 +252,8 @@ impl Query for DocAndScoreQuery {
             segment_starts: Arc::clone(&self.segment_starts),
             max_score: self.max_score,
             boost,
+            context_identity: self.context_identity,
+            no_match_explainer: self.no_match_explainer.clone(),
         }))
     }
 
@@ -197,7 +262,10 @@ impl Query for DocAndScoreQuery {
             Some(other) => {
                 self.context_identity == other.context_identity
                     && self.docs == other.docs
-                    && self.scores == other.scores
+                    && crate::util::java_collections::java_arrays_equals_floats(
+                        &self.scores,
+                        &other.scores,
+                    )
             }
             None => false,
         }
@@ -237,6 +305,16 @@ struct DocAndScoreWeight {
     segment_starts: Arc<Vec<i32>>,
     max_score: f32,
     boost: f32,
+    context_identity: usize,
+    no_match_explainer: Option<Arc<dyn NoMatchExplainer>>,
+}
+
+/// Equivalent to `ReaderUtil.getTopLevelContext(context).id()`.
+fn top_level_context_id(context: &LeafReaderContext) -> usize {
+    match IndexReaderContext::parent(context).and_then(|parent| parent.upgrade()) {
+        None => context.id(),
+        Some(parent) => get_top_level_context(parent).id(),
+    }
 }
 
 impl SegmentCacheable for DocAndScoreWeight {
@@ -252,13 +330,26 @@ impl Weight for DocAndScoreWeight {
 
     fn explain(&self, context: &LeafReaderContext, doc: i32) -> Result<Explanation> {
         match self.docs.binary_search(&(doc + context.doc_base())) {
-            Err(_) => Ok(Explanation::no_match(
-                format!("not in top {} docs", self.docs.len()),
-                Vec::new(),
-            )),
+            Err(_) => {
+                // Ask the query these hits come from for a more precise
+                // reason, but only when this leaf belongs to the reader the
+                // query was built against.
+                if let Some(explainer) = &self.no_match_explainer {
+                    if top_level_context_id(context) == self.context_identity {
+                        let enriched = explainer.explain(context, doc, self.docs.len() as i32)?;
+                        if let Some(enriched) = enriched {
+                            return Ok(enriched);
+                        }
+                    }
+                }
+                Ok(Explanation::no_match(
+                    format!("Not in top {} doc(s)", self.docs.len()),
+                    Vec::new(),
+                ))
+            }
             Ok(found) => Ok(Explanation::matched(
                 self.scores[found] * self.boost,
-                format!("within top {} docs", self.docs.len()),
+                format!("Within top {} doc(s)", self.docs.len()),
                 Vec::new(),
             )),
         }
@@ -375,6 +466,12 @@ impl Scorable for DocAndScoreScorer {
 }
 
 impl Scorer for DocAndScoreScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.DocAndScoreQuery$1$1",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.iterator.doc_id_no_shadow()
     }

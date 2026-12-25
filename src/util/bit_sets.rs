@@ -59,9 +59,9 @@ pub struct SparseFixedBitSet {
 const SPARSE_BLOCK_BITS: usize = 1 << 12; // 4096
 const SPARSE_LONGS_PER_BLOCK: usize = SPARSE_BLOCK_BITS / 64; // 64
 
-/// Equivalent to the private `SparseFixedBitSet.blockCount(int)`
-/// (`SparseFixedBitSet.java:44-51`): the length of `indices`.
-pub(crate) fn sparse_block_count(length: usize) -> usize {
+/// Equivalent to `SparseFixedBitSet.blockCount(int)`: the length of `indices`.
+/// Package-private in Java, `pub` for the core tests.
+pub fn sparse_block_count(length: usize) -> usize {
     length.div_ceil(SPARSE_BLOCK_BITS)
 }
 
@@ -818,6 +818,133 @@ impl SparseFixedBitSet {
     }
 }
 
+impl SparseFixedBitSet {
+    /// Clears the bits of `dest` wherever `source` has a set bit, for `length`
+    /// aligned indices that start at `source_from` in `source` and at
+    /// `dest_from` in `dest`: for each `j` in `[0, length)`,
+    /// `dest.clear(dest_from + j)` runs when `source.get(source_from + j)` is
+    /// set. The other bits of `dest` do not change.
+    ///
+    /// Only the non-zero words of `source` that overlap the range are visited,
+    /// so the cost is bounded by `length / 64` and does not depend on how many
+    /// bits of `dest` are set. This is the and-not counterpart of
+    /// [`FixedBitSet::and_range`].
+    ///
+    /// Equivalent to `SparseFixedBitSet.andNotRange(SparseFixedBitSet, int,
+    /// FixedBitSet, int, int)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `source_from + length` exceeds `source.length()` or
+    /// `dest_from + length` exceeds `dest.length()`, where Java throws an
+    /// `IndexOutOfBoundsException`.
+    pub fn and_not_range(
+        source: &SparseFixedBitSet,
+        source_from: usize,
+        dest: &mut FixedBitSet,
+        dest_from: usize,
+        length: usize,
+    ) {
+        super::check_from_index_size_or_throw(source_from, length, source.length());
+        super::check_from_index_size_or_throw(dest_from, length, dest.length());
+
+        if length == 0 {
+            return;
+        }
+
+        let source_to = source_from + length;
+        let first_long = source_from >> 6;
+        let last_long = (source_to - 1) >> 6;
+        let first_block = source_from >> 12;
+        let last_block = (source_to - 1) >> 12;
+        // The word of `source` that holds bit `i64 << 6` maps to the bits of
+        // `dest` that start at `(i64 << 6) + delta`: to the words
+        // `i64 + (delta >> 6)` and the one after it, with the bits shifted left
+        // by `delta` modulo 64.
+        let delta = dest_from as i64 - source_from as i64;
+        let dest_long_delta = delta >> 6;
+        let shift = (delta & 0x3f) as u32;
+        let dest_words = dest.length().div_ceil(64) as i64;
+
+        for i4096 in first_block..=last_block {
+            let index = source.indices[i4096];
+            if index == 0 {
+                continue;
+            }
+            let bit_array = source.bits[i4096]
+                .as_ref()
+                .expect("INVARIANT: index bit implies block");
+            // Restrict the index to the words of this block that overlap with
+            // `[source_from, source_to)`.
+            let mut remaining = index;
+            if i4096 == first_block {
+                remaining &= u64::MAX << (first_long & 0x3f);
+            }
+            if i4096 == last_block {
+                remaining &= u64::MAX >> ((last_long + 1).wrapping_neg() & 0x3f);
+            }
+
+            while remaining != 0 {
+                let i = remaining.trailing_zeros() as usize;
+                remaining &= remaining - 1;
+                let i64 = (i4096 << 6) | i;
+                let mut word = bit_array[(index & ((1u64 << i) - 1)).count_ones() as usize];
+                if i64 == first_long {
+                    word &= u64::MAX << (source_from & 0x3f);
+                }
+                if i64 == last_long {
+                    word &= u64::MAX >> (source_to.wrapping_neg() & 0x3f);
+                }
+                if word == 0 {
+                    continue;
+                }
+
+                let dest_long = i64 as i64 + dest_long_delta;
+                debug_assert!(dest_long < dest_words);
+                let low_bits = word << shift;
+                if dest_long >= 0 {
+                    dest.and_word(dest_long as usize, !low_bits);
+                } else {
+                    // The first word of the range starts before the first word
+                    // of `dest`, so it may only contribute to the word after it.
+                    debug_assert_eq!(low_bits, 0);
+                }
+                if shift != 0 {
+                    let high_bits = word >> (64 - shift);
+                    if dest_long + 1 < dest_words {
+                        dest.and_word((dest_long + 1) as usize, !high_bits);
+                    } else {
+                        // The last word of the range ends after the last word of
+                        // `dest`, so it may only contribute to the word before it.
+                        debug_assert_eq!(high_bits, 0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How many bits of `bit_set` live docs of `max_doc` documents cover from
+/// `offset` on: `Math.min(bitSet.length(), maxDoc - offset)`, negative when
+/// `offset` is beyond `max_doc`, as some scorers do not track `maxDoc`.
+fn live_docs_window(bit_set: &FixedBitSet, max_doc: usize, offset: usize) -> i64 {
+    (bit_set.length() as i64).min(max_doc as i64 - offset as i64)
+}
+
+/// Fails when `bit_set` has a bit set at or after `length`, the end of the live
+/// docs: the closing check of `DenseLiveDocs.applyMask` and
+/// `SparseLiveDocs.applyMask`.
+fn check_beyond_live_docs(bit_set: &FixedBitSet, length: i64) -> Result<()> {
+    if length < bit_set.length() as i64
+        && BitSet::next_set_bit(bit_set, length.max(0) as i32) != NO_MORE_DOCS
+    {
+        return Err(LuceneError::illegal_argument(
+            "Some bits are set beyond the end of live docs".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 impl Bits for SparseFixedBitSet {
     fn get(&self, index: usize) -> bool {
         self.get(index)
@@ -1039,9 +1166,11 @@ impl RoaringBlock {
                 min: *min,
                 max: *max,
             }),
-            RoaringBlock::Array(docs) => docs.iterator()?,
+            RoaringBlock::Array(docs) => docs.iterator()?.ok_or_else(LuceneError::null_pointer)?,
             RoaringBlock::BitSet(bits) => Box::new(RoaringBitSetIter::new(bits.clone())),
-            RoaringBlock::Not { set, .. } => set.iterator()?,
+            RoaringBlock::Not { set, .. } => {
+                set.iterator()?.ok_or_else(LuceneError::null_pointer)?
+            }
         })
     }
 }
@@ -1074,12 +1203,12 @@ impl Accountable for ShortArrayDocIdSet {
 }
 
 impl DocIdSet for ShortArrayDocIdSet {
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        Ok(Box::new(ShortArrayDocIdSetIterator {
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+        Ok(Some(Box::new(ShortArrayDocIdSetIterator {
             doc_ids: self.doc_ids.clone(),
             i: -1,
             doc: -1,
-        }))
+        })))
     }
 }
 
@@ -1358,12 +1487,13 @@ impl RoaringDocIdSet {
 
 /// `RoaringDocIdSet extends DocIdSet` (`RoaringDocIdSet.java:34`).
 impl DocIdSet for RoaringDocIdSet {
-    /// Equivalent to `RoaringDocIdSet.iterator()` (`RoaringDocIdSet.java:394-397`).
-    /// Java returns `null` for an empty set; the port's `DocIdSet.iterator()`
-    /// cannot return `null`, so an empty set gives an exhausted iterator, as
-    /// every other set of the port does.
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        Ok(Box::new(self.iter()))
+    /// Equivalent to `RoaringDocIdSet.iterator()` (`RoaringDocIdSet.java:393-398`):
+    /// `None`, Java's `null`, for an empty set.
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+        if self.cardinality() == 0 {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(self.iter())))
     }
 }
 
@@ -1930,12 +2060,33 @@ impl DenseLiveDocs {
 
 impl Bits for DenseLiveDocs {
     fn get(&self, index: usize) -> bool {
-        assert!(index < self.max_doc, "index={index} out of bounds");
+        // `liveDocs.get(index)`: the backing set, which may be longer than
+        // `max_doc`, bounds the index.
         self.live_docs.get(index)
     }
 
     fn length(&self) -> usize {
         self.max_doc
+    }
+
+    /// Restricts `bit_set`, which starts at `offset`, to the live documents,
+    /// with a word-wise and.
+    ///
+    /// Equivalent to `DenseLiveDocs.applyMask(FixedBitSet, int)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the `IllegalArgumentException` Java throws when `bit_set` has a
+    /// bit set at or beyond `max_doc - offset`.
+    fn apply_mask(&self, bit_set: &mut FixedBitSet, offset: usize) -> Result<()> {
+        // Bounded on `max_doc` rather than on `live_docs.length()`: the backing
+        // bit set may be longer, and the bits beyond `max_doc` are not part of
+        // this `Bits`.
+        let length = live_docs_window(bit_set, self.max_doc, offset);
+        if length >= 0 {
+            FixedBitSet::and_range(&self.live_docs, offset, bit_set, 0, length as usize);
+        }
+        check_beyond_live_docs(bit_set, length)
     }
 
     fn into_live_docs(self: Box<Self>) -> Option<Box<dyn LiveDocs>> {
@@ -2084,12 +2235,36 @@ impl SparseLiveDocs {
 
 impl Bits for SparseLiveDocs {
     fn get(&self, index: usize) -> bool {
-        assert!(index < self.max_doc, "index={index} out of bounds");
+        // `!deletedDocs.get(index)`: the backing set, which may be longer than
+        // `max_doc`, bounds the index.
         !self.deleted_docs.get(index)
     }
 
     fn length(&self) -> usize {
         self.max_doc
+    }
+
+    /// Restricts `bit_set`, which starts at `offset`, to the live documents,
+    /// by clearing the deleted ones a word at a time.
+    ///
+    /// Equivalent to `SparseLiveDocs.applyMask(FixedBitSet, int)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the `IllegalArgumentException` Java throws when `bit_set` has a
+    /// bit set at or beyond `max_doc - offset`.
+    fn apply_mask(&self, bit_set: &mut FixedBitSet, offset: usize) -> Result<()> {
+        let length = live_docs_window(bit_set, self.max_doc, offset);
+        if length > 0 {
+            SparseFixedBitSet::and_not_range(
+                &self.deleted_docs,
+                offset,
+                bit_set,
+                0,
+                length as usize,
+            );
+        }
+        check_beyond_live_docs(bit_set, length)
     }
 
     fn into_live_docs(self: Box<Self>) -> Option<Box<dyn LiveDocs>> {

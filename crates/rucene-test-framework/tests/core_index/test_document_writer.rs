@@ -647,7 +647,7 @@ fn test_ram_usage_vector(_inst: &Instance) -> Result<()> {
     do_test_ram_usage(|field| {
         Ok(Box::new(KnnFloatVectorField::new(
             field.to_string(),
-            &[1.0, 2.0, 3.0, 4.0],
+            [1.0, 2.0, 3.0, 4.0],
             VectorSimilarityFunction::EUCLIDEAN,
         )?))
     })

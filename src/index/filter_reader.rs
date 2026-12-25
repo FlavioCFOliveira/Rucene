@@ -795,6 +795,15 @@ impl LeafReader for FilterCodecReader {
         final_members::float_vector_values(self, field)
     }
 
+    /// `CodecReader.getFloatVectorValues(String, DataAccessHint)`, `final`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        final_members::float_vector_values_with_access(self, field, access)
+    }
+
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
         final_members::byte_vector_values(self, field)
     }
@@ -936,6 +945,12 @@ impl Bits for ArcBits {
         self.0.length()
     }
 
+    /// Forwards to the wrapped bits' `apply_mask`, so that their word-level
+    /// override runs.
+    fn apply_mask(&self, bit_set: &mut crate::util::FixedBitSet, offset: usize) -> Result<()> {
+        self.0.apply_mask(bit_set, offset)
+    }
+
     /// The handle is a Rust artefact: Java's `instanceof` sees the shared
     /// bits themselves.
     fn bits_as_any(&self) -> Option<&dyn std::any::Any> {
@@ -1029,6 +1044,15 @@ impl LeafReader for LiveDocsCodecReader {
 
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>> {
         final_members::float_vector_values(self, field)
+    }
+
+    /// `CodecReader.getFloatVectorValues(String, DataAccessHint)`, `final`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        final_members::float_vector_values_with_access(self, field, access)
     }
 
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {

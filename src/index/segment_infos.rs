@@ -4,7 +4,17 @@
 //!
 //! This module tracks the active set of segments in an index, assigns
 //! generation numbers to the `segments_N` commit file, and serializes the
-//! commit metadata in the exact byte format used by Apache Lucene Core 10.5.0.
+//! commit metadata in the exact byte format used by Apache Lucene Core 10.6.1.
+//!
+//! `segments_N` holds: Header, LuceneVersion, Version, NameCounter, SegCount,
+//! MinSegmentLuceneVersion, `<SegName, SegID, SegCodec, DelGen, DeletionCount,
+//! FieldInfosGen, DocValuesGen, UpdatesFiles, DocValuesOverlays>` per segment,
+//! CommitUserData, Footer. DocValuesOverlays, present since format version 11
+//! ([`VERSION_10_6`]), records for each field with incremental (sparse)
+//! doc-values updates the base generation and the delta generations, newest
+//! first, laid over it at read time: a big-endian `int` OverlayCount, then
+//! `<int FieldNumber, long BaseGen, int DeltaCount, long DeltaGen ×
+//! DeltaCount>` per overlay. It is a zero count for a segment without overlays.
 
 #![deny(unsafe_code)]
 
@@ -22,7 +32,7 @@ use crate::index::SegmentCommitInfo;
 use crate::store::{Directory, IndexOutput};
 use crate::util::java_collections::{JavaHashSet, JavaIntHashMap, JavaStringMap};
 use crate::util::string_helper::{StringHelper, ID_LENGTH};
-use crate::util::{InfoStream, Version};
+use crate::util::{PrintStream, Version};
 
 /// Maximum number of documents Lucene allows in a single index.
 ///
@@ -39,21 +49,21 @@ pub const VERSION_74: i32 = 9;
 /// Equivalent to `SegmentInfos.VERSION_86`.
 pub const VERSION_86: i32 = 10;
 
+/// Format version that records per-field incremental doc-values overlay
+/// generations.
+///
+/// Equivalent to `SegmentInfos.VERSION_10_6`.
+pub const VERSION_10_6: i32 = 11;
+
 /// Format version written by this implementation.
 ///
 /// Equivalent to `SegmentInfos.VERSION_CURRENT`.
-pub const VERSION_CURRENT: i32 = VERSION_86;
+pub const VERSION_CURRENT: i32 = VERSION_10_6;
 
 /// Name of the legacy generation reference file used before Lucene 4.0.
 ///
 /// Equivalent to `SegmentInfos.OLD_SEGMENTS_GEN`.
 pub const OLD_SEGMENTS_GEN: &str = "segments.gen";
-
-/// The info-stream component name Lucene logs `segments_N` retries under.
-///
-/// Java has no constant: `SegmentInfos.message` writes the literal `"SIS "`
-/// prefix itself.
-const SIS: &str = "SIS";
 
 /// The process-wide sink `SegmentInfos` reports commit-file retries to.
 ///
@@ -61,15 +71,9 @@ const SIS: &str = "SIS";
 /// [`SegmentInfos::set_info_stream`] installs and
 /// [`SegmentInfos::get_info_stream`] reads back.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's field is a `PrintStream` and
-/// `SegmentInfos.message` writes `"SIS [" + threadName + "]: " + message` to it
-/// directly. This port holds an [`InfoStream`] instead, the sink every other
-/// class in the crate already logs through, and tags the messages with the
-/// `"SIS"` component; a [`PrintStreamInfoStream`](crate::util::info_stream::PrintStreamInfoStream)
-/// renders the component and the thread name, so the information reaching the
-/// sink is the same. Java's field is not synchronised; this one is, because
-/// Rust has no unsynchronised process-wide mutable state.
-static INFO_STREAM: RwLock<Option<Arc<dyn InfoStream>>> = RwLock::new(None);
+/// Java's field is not synchronised; this one is, because Rust has no
+/// unsynchronised process-wide mutable state.
+static INFO_STREAM: RwLock<Option<Arc<dyn PrintStream>>> = RwLock::new(None);
 
 // -----------------------------------------------------------------------------
 // SegmentInfos
@@ -678,8 +682,11 @@ impl SegmentInfos {
         )
     }
 
-    /// Reads the named commit file, enforcing a minimum supported major
-    /// version.
+    /// Reads the named commit file, as long as the minimum version
+    /// ([`SegmentInfo::min_version`](crate::index::SegmentInfo::min_version))
+    /// of each segment in the commit is not older than
+    /// `min_supported_major_version`; an older one is refused with
+    /// `IndexFormatTooOld`.
     ///
     /// Equivalent to `SegmentInfos.readCommit(Directory, String, int)`.
     pub fn read_commit_with_min_version(
@@ -839,12 +846,32 @@ impl SegmentInfos {
             input.read_bytes(Some(&mut segment_id), 0, ID_LENGTH)?;
             let codec = Self::read_codec(input)?;
 
-            let mut info = codec.segment_info_format().read(
+            let mut info = match codec.segment_info_format().read(
                 Arc::clone(&directory),
                 &seg_name,
                 &segment_id,
                 &*crate::store::READONCE_IO_CONTEXT,
-            )?;
+            ) {
+                Ok(info) => info,
+                // The `.si` is missing, truncated or failed its checksum.
+                // Anything else, e.g. a transient I/O failure, is no evidence
+                // of corruption and propagates as it is.
+                Err(error)
+                    if matches!(error.kind, LuceneErrorKind::CorruptIndex { .. })
+                        || error.is_eof_or_missing_file() =>
+                {
+                    return Err(LuceneError::corrupt_segment_info(
+                        &seg_name,
+                        format!(
+                            "segment info file: {seg_name}.si cannot be read - it may be \
+                             missing or corrupt"
+                        ),
+                        input.resource_description(),
+                        error,
+                    ));
+                }
+                Err(error) => return Err(error),
+            };
             info.set_codec(Some(codec))?;
 
             let max_doc = info.max_doc()?;
@@ -930,6 +957,32 @@ impl SegmentInfos {
                     .map(|(field_number, files)| (field_number, files.clone()))
                     .collect::<Vec<_>>(),
             );
+            if format >= VERSION_10_6 {
+                let num_overlay_fields = codec_util::read_be_int(input)?;
+                for _ in 0..num_overlay_fields {
+                    let field_number = codec_util::read_be_int(input)?;
+                    let base_gen = codec_util::read_be_long(input)?;
+                    let num_deltas = codec_util::read_be_int(input)?;
+                    if num_deltas < 0 {
+                        // `new long[numDeltas]`.
+                        return Err(LuceneError::unchecked(
+                            "java.lang.NegativeArraySizeException",
+                            num_deltas.to_string(),
+                        ));
+                    }
+                    // **Divergence from Lucene 10.6.1, declared.** Java allocates
+                    // `new long[numDeltas]` before it reads the generations, so
+                    // an absurd count in a corrupt file raises
+                    // `OutOfMemoryError`. A failed allocation aborts a Rust
+                    // process, so the list grows as it is read, and such a count
+                    // fails with the end-of-file error of the read that runs out.
+                    let mut delta_gens = Vec::new();
+                    for _ in 0..num_deltas {
+                        delta_gens.push(codec_util::read_be_long(input)?);
+                    }
+                    si_per_commit.set_doc_values_overlay(field_number, base_gen, &delta_gens);
+                }
+            }
 
             infos.add(si_per_commit)?;
 
@@ -1035,12 +1088,11 @@ impl SegmentInfos {
         Self::read_latest_commit_with_min_version(directory, Version::MIN_SUPPORTED_MAJOR)
     }
 
-    /// Installs the sink that commit-file retries are reported to.
+    /// Installs the stream that commit-file retries are printed to.
     ///
-    /// Equivalent to `org.apache.lucene.index.SegmentInfos#setInfoStream`, whose
-    /// argument is a `PrintStream`; see the note on `INFO_STREAM` for why this
-    /// port takes an [`InfoStream`] instead. Pass `None` for Java's `null`.
-    pub fn set_info_stream(info_stream: Option<Arc<dyn InfoStream>>) {
+    /// Equivalent to `org.apache.lucene.index.SegmentInfos#setInfoStream`. Pass
+    /// `None` for Java's `null`.
+    pub fn set_info_stream(info_stream: Option<Arc<dyn PrintStream>>) {
         {
             let mut guard = INFO_STREAM
                 .write()
@@ -1049,17 +1101,18 @@ impl SegmentInfos {
         }
     }
 
-    /// Returns the sink commit-file retries are reported to, if one is set.
+    /// Returns the stream commit-file retries are printed to, if one is set.
     ///
     /// Equivalent to `org.apache.lucene.index.SegmentInfos#getInfoStream`.
-    pub fn get_info_stream() -> Option<Arc<dyn InfoStream>> {
+    pub fn get_info_stream() -> Option<Arc<dyn PrintStream>> {
         INFO_STREAM
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
-    /// Prints `message` to the installed info stream.
+    /// Prints `message` to the installed info stream, as
+    /// `SIS [thread name]: message`.
     ///
     /// Equivalent to the private static `org.apache.lucene.index.SegmentInfos#message`.
     /// Java does not check for a null stream — every caller guards the call
@@ -1068,7 +1121,10 @@ impl SegmentInfos {
     /// sites, so reaching here with no stream installed simply does nothing.
     fn message(message: &str) {
         if let Some(info_stream) = Self::get_info_stream() {
-            info_stream.message(SIS, message);
+            info_stream.println(&format!(
+                "SIS [{}]: {message}",
+                std::thread::current().name().unwrap_or("main")
+            ));
         }
     }
 
@@ -1376,6 +1432,19 @@ impl SegmentInfos {
                 codec_util::write_be_int(out, field_number)?;
                 out.write_set_of_strings(files)?;
             }
+            // Doc-values overlays, part of the format since `VERSION_10_6`,
+            // which `VERSION_CURRENT` always is: field number to `{baseGen,
+            // deltaGenNewestFirst...}`.
+            let overlays = si_per_commit.get_doc_values_overlays();
+            codec_util::write_be_int(out, overlays.len() as i32)?;
+            for (field_number, packed) in overlays.iter() {
+                codec_util::write_be_int(out, field_number)?;
+                codec_util::write_be_long(out, packed[0])?;
+                codec_util::write_be_int(out, packed.len() as i32 - 1)?;
+                for delta_gen in &packed[1..] {
+                    codec_util::write_be_long(out, *delta_gen)?;
+                }
+            }
         }
 
         out.write_map_of_strings(&self.user_data)?;
@@ -1555,6 +1624,48 @@ mod tests {
             .unwrap()
             .close()
             .unwrap();
+    }
+
+    /// `SegmentInfos.message(String)` prints `"SIS [" +
+    /// Thread.currentThread().getName() + "]: " + message` to the stream
+    /// `setInfoStream` was given; reading a commit prints two messages.
+    #[test]
+    fn reading_a_commit_prints_sis_lines() {
+        use crate::util::print_stream::ByteArrayPrintStream;
+
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        SegmentInfos::new(crate::util::Version::LATEST.major as i32)
+            .unwrap()
+            .commit(&*dir)
+            .unwrap();
+        let stream = Arc::new(ByteArrayPrintStream::new());
+        // The stream is static, so only the lines of this thread are read.
+        std::thread::Builder::new()
+            .name("sis-reader".to_string())
+            .spawn({
+                let (dir, stream) = (Arc::clone(&dir), Arc::clone(&stream));
+                move || {
+                    SegmentInfos::set_info_stream(Some(stream));
+                    let read = SegmentInfos::read_latest_commit(dir);
+                    SegmentInfos::set_info_stream(None);
+                    read.unwrap();
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let text = stream.to_string_utf8();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("SIS [sis-reader]"))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "SIS [sis-reader]: directory listing gen=1",
+                "SIS [sis-reader]: success on segments_1",
+            ]
+        );
     }
 
     /// `FindSegmentsFile.run()` (`SegmentInfos.java:787-858`) retries
@@ -1982,7 +2093,7 @@ mod tests {
         let cases: [(&str, Patch); 4] = [
             (
                 "Creation version [10.x] can't be greater than the version that wrote the \
-                 segment infos: [9.5.0]",
+                 segment infos: [9.6.1]",
                 Box::new(move |bytes| bytes[header] = 9),
             ),
             (
@@ -2044,7 +2155,7 @@ mod tests {
             error.to_string(),
             format!(
                 "Format version is not supported (resource {resource}): Index has segments \
-                 derived from Lucene version 10.x and is not supported by Lucene 10.5.0. This \
+                 derived from Lucene version 10.x and is not supported by Lucene 10.6.1. This \
                  Lucene version only supports indexes with major version 11 or later (found: \
                  10, minimum supported: 11). To resolve this issue re-index your data using \
                  Lucene 11.x or later.. This version of Lucene only supports indexes created \
@@ -2102,7 +2213,7 @@ mod tests {
         // The header's version follows the magic and the codec name
         // `segments`, a length byte and eight bytes.
         let mut bytes = original;
-        assert_eq!(bytes[13..17], [0, 0, 0, 10]);
+        assert_eq!(bytes[13..17], [0, 0, 0, 11]);
         bytes[16] = 8;
         let (error, resource) = read_as_written(&dir, bytes);
         assert!(
@@ -2113,7 +2224,7 @@ mod tests {
             error.to_string(),
             format!(
                 "Format version is not supported (resource {resource}): 8 (needs to be between 9 \
-                 and 10). This version of Lucene only supports indexes created with release 9.0 \
+                 and 11). This version of Lucene only supports indexes created with release 9.0 \
                  and later."
             )
         );
@@ -2270,5 +2381,71 @@ mod write_failure_tests {
             dir.log.close_count("pending_segments_1") >= 1,
             "the output was closed"
         );
+    }
+}
+
+#[cfg(test)]
+mod info_stream_tests {
+    use super::*;
+    use crate::census_gap_tests::run_index_oracle;
+    use crate::store::ByteBuffersDirectory;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Lines(Mutex<String>);
+
+    impl PrintStream for Lines {
+        fn print(&self, s: &str) {
+            self.0.lock().unwrap().push_str(s);
+        }
+    }
+
+    /// The `SIS` lines `SegmentInfos.FindSegmentsFile.run` reports
+    /// (`SegmentInfos.java:855-915`): without a commit, with one, and with a
+    /// newer commit that cannot be read.
+    #[test]
+    fn reading_a_commit_reports_lucenes_lines() {
+        let lines = Arc::new(Lines::default());
+        SegmentInfos::set_info_stream(Some(Arc::clone(&lines) as Arc<dyn PrintStream>));
+        std::thread::Builder::new()
+            .name("reader".to_string())
+            .spawn(|| {
+                let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+                let read = || drop(SegmentInfos::read_latest_commit(Arc::clone(&dir)));
+                read();
+                SegmentInfos::new(i32::from(Version::LATEST.major))
+                    .unwrap()
+                    .commit(dir.as_ref())
+                    .unwrap();
+                read();
+                for (name, length) in [("segments_2", 20), ("segments_a", 0)] {
+                    let mut out = dir
+                        .create_output(name, &*crate::store::DEFAULT_IO_CONTEXT)
+                        .unwrap();
+                    out.write_bytes(&vec![0; length], 0, length).unwrap();
+                    out.close().unwrap();
+                    read();
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        SegmentInfos::set_info_stream(None);
+        // The stream is static: other tests may write to it.
+        let actual = lines.0.lock().unwrap().clone();
+        let actual: Vec<String> = actual
+            .lines()
+            .filter(|line| line.starts_with("SIS [reader]"))
+            .map(|line| line.replace("corrupt index: ", ""))
+            .collect();
+        // The port's error texts carry no Java class name.
+        let expected: Vec<String> = run_index_oracle(&["sis"])
+            .iter()
+            .map(|line| {
+                line.replace("org.apache.lucene.index.IndexFormatTooOldException: ", "")
+                    .replace("org.apache.lucene.index.CorruptIndexException: ", "")
+            })
+            .collect();
+        assert_eq!(actual, expected);
     }
 }

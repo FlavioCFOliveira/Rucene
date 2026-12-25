@@ -433,12 +433,7 @@ fn float_to_int_bits(value: f32) -> u32 {
 fn float_arrays_equal(a: &Option<Vec<f32>>, b: &Option<Vec<f32>>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(a), Some(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .zip(b.iter())
-                    .all(|(x, y)| float_to_int_bits(*x) == float_to_int_bits(*y))
-        }
+        (Some(a), Some(b)) => crate::util::java_collections::java_arrays_equals_floats(a, b),
         _ => false,
     }
 }

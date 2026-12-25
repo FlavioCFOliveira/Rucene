@@ -5,7 +5,7 @@
 //! with two or more updated fields its `segments_N` differed from Lucene's.
 //!
 //! `DvUpdatesFilesFixture` from `tests/fixtures/java-codec-harness`
-//! (`java -cp lucene-core-10.5.0.jar DvUpdatesFilesFixture.java <dir>`)
+//! (`java -cp lucene-core-10.6.1.jar DvUpdatesFilesFixture.java <dir>`)
 //! updates five fields, two pairs of which share a bucket of the 16-slot map,
 //! and prints the commit's random ids and the map's order. Rucene runs the same
 //! operations; its `segments_N` must be Lucene's byte for byte once Lucene's
@@ -31,15 +31,7 @@ use rucene::util::BytesRef;
 const UPDATED: [&str; 5] = ["f17", "f1", "f19", "f3", "f8"];
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::LUCENE_10_6_1, "lucene-core")
 }
 
 fn decode_hex(text: &str) -> [u8; 16] {

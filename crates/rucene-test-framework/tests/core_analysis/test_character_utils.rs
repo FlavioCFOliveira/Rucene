@@ -10,11 +10,12 @@ use std::sync::Arc;
 use randomizedtesting::jdk::reflect::Class;
 use randomizedtesting::junit::Assert;
 use rucene::analysis::character_utils::{
-    fill_buffer, new_character_buffer, to_chars, to_code_points, to_lower_case, to_upper_case,
-    CharacterBuffer,
+    fill_buffer, new_character_buffer, simple_case_fold, to_chars, to_code_points, to_lower_case,
+    to_upper_case, CharacterBuffer,
 };
 use rucene::analysis::StringCharReader;
 use rucene::error::Result;
+use rucene::util::unicode_util::UnicodeUtil;
 use rucene_test_framework::index::base_index_file_format_test_case::assert_array_equals;
 use rucene_test_framework::util::java_exceptions::expect_throws;
 use rucene_test_framework::util::{LuceneTestCase, TestUtil};
@@ -130,6 +131,59 @@ fn test_fill() -> Result<()> {
     Ok(())
 }
 
+fn test_ascii_fold_matches_to_lower_case() -> Result<()> {
+    for c in 0..128u8 {
+        Assert::assert_equals(
+            i32::from(c.to_ascii_lowercase()),
+            UnicodeUtil::fold_case(i32::from(c)),
+        );
+    }
+    Ok(())
+}
+
+fn test_fold_exceptions() -> Result<()> {
+    Assert::assert_equals(0x03BC, UnicodeUtil::fold_case(0x00B5));
+    Assert::assert_equals(0x0073, UnicodeUtil::fold_case(0x017F));
+    Assert::assert_equals(0x03C3, UnicodeUtil::fold_case(0x03C2));
+    Assert::assert_equals('0' as i32, UnicodeUtil::fold_case('0' as i32));
+    Assert::assert_equals('a' as i32, UnicodeUtil::fold_case('a' as i32));
+    Assert::assert_equals('a' as i32, UnicodeUtil::fold_case('A' as i32));
+    Ok(())
+}
+
+fn test_fold_idempotent() -> Result<()> {
+    for c in 0..=0xFFFF {
+        let folded = UnicodeUtil::fold_case(c);
+        Assert::assert_equals_msg(
+            Some(&format!("Not idempotent at U+{c:x}")),
+            folded,
+            UnicodeUtil::fold_case(folded),
+        );
+    }
+    Ok(())
+}
+
+fn test_simple_case_fold() -> Result<()> {
+    let mut buf: Vec<u16> = "ABcΣσς".encode_utf16().collect();
+    let len = buf.len();
+    simple_case_fold(&mut buf, 0, len);
+    Assert::assert_equals_str(None, Some("abcσσσ"), Some(&string(&buf)));
+    Ok(())
+}
+
+fn test_simple_case_fold_random() -> Result<()> {
+    for _ in 0..100 {
+        let s = TestUtil::random_unicode_string_max(&*LuceneTestCase::random(), 100);
+        let mut buf: Vec<u16> = s.encode_utf16().collect();
+        let len = buf.len();
+        simple_case_fold(&mut buf, 0, len);
+        let mut buf2 = buf.clone();
+        simple_case_fold(&mut buf2, 0, len);
+        assert_array_equals(&buf, &buf2);
+    }
+    Ok(())
+}
+
 /// The class `org.apache.lucene.analysis.TestCharacterUtils`.
 pub fn class() -> Arc<Class> {
     lucene_class("org.apache.lucene.analysis.TestCharacterUtils")
@@ -138,5 +192,13 @@ pub fn class() -> Arc<Class> {
         .method(t("testNewCharacterBuffer", test_new_character_buffer))
         .method(t("testFillNoHighSurrogate", test_fill_no_high_surrogate))
         .method(t("testFill", test_fill))
+        .method(t(
+            "testAsciiFoldMatchesToLowerCase",
+            test_ascii_fold_matches_to_lower_case,
+        ))
+        .method(t("testFoldExceptions", test_fold_exceptions))
+        .method(t("testFoldIdempotent", test_fold_idempotent))
+        .method(t("testSimpleCaseFold", test_simple_case_fold))
+        .method(t("testSimpleCaseFoldRandom", test_simple_case_fold_random))
         .build()
 }

@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestHooksWithEmptyTestSet`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): hooks do not run when
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): hooks do not run when
 //! there is no test case to run.
 
 use std::sync::atomic::{AtomicBool, Ordering};

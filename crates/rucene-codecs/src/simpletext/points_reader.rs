@@ -353,7 +353,7 @@ mod tests {
         write_file(dir.as_ref(), "_0.dim", dim, false);
         let si = segment_info(&dir, "_0", 1);
         let infos = FieldInfos::new(Vec::new()).unwrap();
-        let state = SegmentReadState::new(dir.as_ref(), &si, &infos, &*DEFAULT_IO_CONTEXT);
+        let state = SegmentReadState::new(dir.clone(), &si, &infos, &*DEFAULT_IO_CONTEXT);
         SimpleTextPointsReader::new(&state).expect_err("an error")
     }
 
@@ -466,7 +466,7 @@ mod short_line_tests {
         write_file(dir.as_ref(), "_0.dim", &[], false);
         let si = segment_info(&dir, "_0", 1);
         let infos = FieldInfos::new(Vec::new()).unwrap();
-        let state = SegmentReadState::new(dir.as_ref(), &si, &infos, &*DEFAULT_IO_CONTEXT);
+        let state = SegmentReadState::new(dir.clone(), &si, &infos, &*DEFAULT_IO_CONTEXT);
         let error = SimpleTextPointsReader::new(&state).expect_err("an error");
         assert_eq!(
             unchecked(&error),

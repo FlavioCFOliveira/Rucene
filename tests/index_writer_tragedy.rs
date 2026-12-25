@@ -1,5 +1,5 @@
 //! How `IndexWriter` reacts to tragedies and aborts, compared with Apache
-//! Lucene Core 10.5.0.
+//! Lucene Core 10.6.1.
 //!
 //! * `flush-failure` (Java oracle `WriterTragedyFixture flush-failure`): a
 //!   failing flush is an aborting exception of the per-thread writer, which
@@ -82,15 +82,7 @@ fn ensure_codec() {
 }
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::LUCENE_10_6_1, "lucene-core")
 }
 
 /// Runs one case of `WriterTragedyFixture` and returns its standard output.
@@ -1424,7 +1416,7 @@ fn a_rollback_logs_each_pending_merge_as_the_writer_renders_its_segments() {
         .collect();
     assert_eq!(
         aborted,
-        vec!["now abort pending merge _0(10.5.0):c1 _1(10.5.0):c1".to_string()]
+        vec!["now abort pending merge _0(10.6.1):c1 _1(10.6.1):c1".to_string()]
     );
 }
 
@@ -1504,8 +1496,8 @@ fn a_rollback_aborts_every_pending_merge_and_raises_the_first_failure() {
     assert_eq!(
         registered,
         vec![
-            "add merge to pendingMerges: _0(10.5.0):c1 _1(10.5.0):c1 [total 1 pending]".to_string(),
-            "add merge to pendingMerges: _2(10.5.0):c1 _3(10.5.0):c1 [total 2 pending]".to_string(),
+            "add merge to pendingMerges: _0(10.6.1):c1 _1(10.6.1):c1 [total 1 pending]".to_string(),
+            "add merge to pendingMerges: _2(10.6.1):c1 _3(10.6.1):c1 [total 2 pending]".to_string(),
         ]
     );
     assert!(writer.has_pending_merges_pub().unwrap());
@@ -1526,8 +1518,8 @@ fn a_rollback_aborts_every_pending_merge_and_raises_the_first_failure() {
     assert_eq!(
         aborted,
         vec![
-            "now abort pending merge _0(10.5.0):c1 _1(10.5.0):c1".to_string(),
-            "now abort pending merge _2(10.5.0):c1 _3(10.5.0):c1".to_string(),
+            "now abort pending merge _0(10.6.1):c1 _1(10.6.1):c1".to_string(),
+            "now abort pending merge _2(10.6.1):c1 _3(10.6.1):c1".to_string(),
         ]
     );
     assert_eq!(
@@ -2681,10 +2673,10 @@ fn a_point_in_time_merge_calls_the_on_merge_complete_of_the_merge_it_wraps() {
     });
     assert_eq!(
         events,
-        "[onMergeComplete _0(10.5.0):c1 _1(10.5.0):c1 into _2, \
-         mergeFinished _0(10.5.0):c1 _1(10.5.0):c1 into _2 success=true]"
+        "[onMergeComplete _0(10.6.1):c1 _1(10.6.1):c1 into _2, \
+         mergeFinished _0(10.6.1):c1 _1(10.6.1):c1 into _2 success=true]"
     );
-    assert_eq!(committed, "[_2(10.5.0):c2]");
+    assert_eq!(committed, "[_2(10.6.1):c2]");
 }
 
 // ---------------------------------------------------------------------------
@@ -3094,4 +3086,52 @@ fn a_stored_fields_failure_is_the_tragedy_itself_as_in_lucene() {
         matches!(&tragic.as_ref().kind, LuceneErrorKind::Io(error) if error.to_string() == "disk full creating _0.fdm"),
         "{tragic:?}"
     );
+}
+
+/// Panics in the rollback's own log line, as an unchecked throwable of the
+/// `try` block of `rollbackInternalNoCommit`.
+struct PanickingRollback(&'static str);
+
+impl InfoStream for PanickingRollback {
+    fn java_class_name(&self) -> &'static str {
+        "PanickingRollback"
+    }
+    fn message(&self, _component: &str, message: &str) {
+        if message.starts_with("rollback: done finish merges") {
+            panic!("{}", self.0);
+        }
+    }
+    fn is_enabled(&self, component: &str) -> bool {
+        component == "IW"
+    }
+    fn close(&self) {}
+}
+
+/// Regression (sprint 23): the `finally` of `rollbackInternalNoCommit` records
+/// a throwable that is an `Error` as the writer's tragedy
+/// (`if (throwable instanceof Error)`), a panic that stands for one included;
+/// a panic that stands for an unchecked exception is none.
+#[test]
+fn a_panic_of_a_rollback_is_tragic_when_it_stands_for_an_error() {
+    ensure_codec();
+    for (text, tragic) in [
+        ("java.lang.OutOfMemoryError: fake", true),
+        ("java.lang.NullPointerException: fake", false),
+    ] {
+        let config = IndexWriterConfig::new();
+        config
+            .set_info_stream(Arc::new(PanickingRollback(text)) as Arc<dyn InfoStream>)
+            .unwrap();
+        let writer = IndexWriter::new(Arc::new(ByteBuffersDirectory::new()), config).unwrap();
+        writer.add_document(&id_doc(0)).unwrap();
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| writer.rollback()))
+            .expect_err("the panic leaves the rollback");
+        assert_eq!(
+            payload.downcast_ref::<String>().map(String::as_str),
+            Some(text)
+        );
+        let tragedy = writer.get_tragic_exception();
+        assert_eq!(tragedy.is_some(), tragic, "{text}: {tragedy:?}");
+        assert!(writer.is_closed(), "{text}");
+    }
 }

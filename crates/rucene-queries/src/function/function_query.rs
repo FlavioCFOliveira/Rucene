@@ -288,6 +288,12 @@ impl Scorable for AllScorer {
 }
 
 impl Scorer for AllScorer {
+    fn scorer_to_string(&self) -> String {
+        rucene::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.queries.function.FunctionQuery$AllScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.iterator.doc_id()
     }

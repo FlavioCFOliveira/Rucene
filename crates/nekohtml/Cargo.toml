@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.100"
 authors = ["Flavio CF Oliveira"]
 license = "MIT"
-description = "Rust port of NekoHTML 1.9.17, limited to the SAX parser Apache Lucene 10.5.0 lucene/benchmark's DemoHTMLParser uses, with the Xerces 2.12.2 and SAX types it needs."
+description = "Rust port of NekoHTML 1.9.17, limited to the SAX parser Apache Lucene 10.6.1 lucene/benchmark's DemoHTMLParser uses, with the Xerces 2.12.2 and SAX types it needs."
 repository = "https://github.com/FlavioCFOliveira/Rucene"
 publish = false
 

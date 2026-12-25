@@ -46,7 +46,7 @@ use super::base_char_filter::BaseCharFilter;
 use crate::analysis::util::open_string_builder::OpenStringBuilder;
 
 // @generated begin constants by tools/translate/jflex_java_to_rust.py; DO NOT EDIT
-// From Lucene 10.5.0's lucene/analysis/common/src/java/org/apache/lucene/analysis/charfilter/HTMLStripCharFilter.java
+// From Lucene 10.6.1's lucene/analysis/common/src/java/org/apache/lucene/analysis/charfilter/HTMLStripCharFilter.java
 // (sha256 3994c43178169b93510b399376d163fdf2c12c2fa6d96e23454f24a6d9416236).
 
 /// This character denotes the end of file.

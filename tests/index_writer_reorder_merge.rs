@@ -83,7 +83,7 @@ fn doc(i: i32) -> Document {
     d.add(
         KnnFloatVectorField::with_euclidean(
             "vec",
-            &[(i % 9) as f32, ((i * 3) % 7) as f32, 1.0, (i % 4) as f32],
+            [(i % 9) as f32, ((i * 3) % 7) as f32, 1.0, (i % 4) as f32],
         )
         .unwrap(),
     );
@@ -148,15 +148,7 @@ struct JavaMerge {
 }
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 fn java_merge() -> JavaMerge {

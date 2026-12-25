@@ -3,7 +3,9 @@
 
 #![deny(unsafe_code)]
 
-use crate::error::Result;
+use std::cell::{Cell, RefCell};
+
+use crate::error::{LuceneError, Result};
 use crate::search::bulk_scorer::{BulkScorer, DefaultBulkScorer};
 use crate::search::scorer::Scorer;
 
@@ -80,5 +82,54 @@ pub trait ScorerSupplier {
     /// Propagates any I/O error raised while reconfiguring.
     fn set_top_level_scoring_clause(&mut self) -> Result<()> {
         Ok(())
+    }
+}
+
+/// A cost a supplier computes on the first call of its `cost()` and keeps.
+///
+/// Equivalent to the field `long cost = -1` of the suppliers over points
+/// (`PointRangeQuery.java:311`, `PointInSetQuery.java:208`). Their `cost()`
+/// raises the `UncheckedIOException` of `PointValues.estimateDocCount`; here
+/// `cost()` returns no `Result`, so the error is kept and
+/// [`raise`](Self::raise) returns it from the next call that can fail. The cost
+/// then stays not computed, as in Java.
+#[derive(Debug, Default)]
+pub(crate) struct LazyCost {
+    cost: Cell<Option<i64>>,
+    error: RefCell<Option<LuceneError>>,
+}
+
+impl LazyCost {
+    /// The cost, computed by `estimate` unless it already was; `0` when the
+    /// estimate fails.
+    pub(crate) fn get_or_compute(&self, estimate: impl FnOnce() -> Result<i64>) -> i64 {
+        if let Some(cost) = self.cost.get() {
+            return cost;
+        }
+        match estimate() {
+            Ok(cost) => {
+                debug_assert!(cost >= 0);
+                self.cost.set(Some(cost));
+                cost
+            }
+            Err(error) => {
+                self.error.borrow_mut().get_or_insert(error);
+                0
+            }
+        }
+    }
+
+    /// The cost, or `None` while it is not computed (Java's `-1`).
+    pub(crate) fn computed(&self) -> Option<i64> {
+        self.cost.get()
+    }
+
+    /// Returns the error a failed estimate left, once.
+    ///
+    /// # Errors
+    ///
+    /// Returns that error.
+    pub(crate) fn raise(&self) -> Result<()> {
+        self.error.borrow_mut().take().map_or(Ok(()), Err)
     }
 }

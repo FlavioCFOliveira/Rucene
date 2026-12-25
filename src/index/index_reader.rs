@@ -315,7 +315,51 @@ pub struct IndexReaderCore {
     /// (`LeafReader.java:51`) and of `CompositeReader`
     /// (`CompositeReader.java:49`), held weakly: see
     /// [`IndexReader::get_context`] for why.
-    reader_context: Mutex<Option<Weak<dyn IndexReaderContext>>>,
+    reader_context: Mutex<ReaderContextCache>,
+}
+
+/// What an [`IndexReaderCore`] remembers of the top-level contexts built for
+/// its readers.
+#[derive(Default)]
+struct ReaderContextCache {
+    /// The last context answered, if something still holds it.
+    context: Option<Weak<dyn IndexReaderContext>>,
+    /// The permanent [`IndexReaderContext::id`] of every reader a context was
+    /// built for: one, unless other readers answer this core as their own. The
+    /// weak handle keeps the address of its reader from being reused, so an
+    /// identity never passes to another reader.
+    identities: Vec<(Weak<dyn IndexReader>, usize)>,
+}
+
+impl ReaderContextCache {
+    /// The cached context, if it is alive and was built for the reader at
+    /// `reader`.
+    fn live(&self, reader: *const ()) -> Option<Arc<dyn IndexReaderContext>> {
+        self.context
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .filter(|context| context_reader_is(context, reader))
+    }
+
+    /// Makes `context`, not yet handed out, answer the permanent identity of
+    /// its reader, which the first context built for it defines.
+    fn settle_identity(&mut self, context: &Arc<dyn IndexReaderContext>) {
+        let reader = context.reader();
+        let address = Arc::as_ptr(&reader).cast::<()>();
+        let known = self
+            .identities
+            .iter()
+            .find(|(known, _)| std::ptr::eq(known.as_ptr().cast::<()>(), address));
+        match known {
+            Some(&(_, id)) => context.adopt_id(id),
+            None => {
+                self.identities
+                    .retain(|(reader, _)| reader.strong_count() > 0);
+                self.identities
+                    .push((Arc::downgrade(&reader), context.id()));
+            }
+        }
+    }
 }
 
 /// A handle on a reader's open state that `ensureOpen()` can be called
@@ -395,7 +439,7 @@ impl IndexReaderCore {
         Self {
             closed: AtomicBool::new(false),
             link: Arc::new(ReaderLink::new()),
-            reader_context: Mutex::new(None),
+            reader_context: Mutex::default(),
         }
     }
 
@@ -405,9 +449,7 @@ impl IndexReaderCore {
         self.reader_context
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .filter(|context| context_reader_is(context, reader))
+            .live(reader)
     }
 
     /// Caches `context`, the top-level context just built for the reader at
@@ -422,14 +464,11 @@ impl IndexReaderCore {
             .reader_context
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(existing) = cached
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .filter(|existing| context_reader_is(existing, reader))
-        {
+        if let Some(existing) = cached.live(reader) {
             return existing;
         }
-        *cached = Some(Arc::downgrade(&context));
+        cached.settle_identity(&context);
+        cached.context = Some(Arc::downgrade(&context));
         context
     }
 
@@ -788,9 +827,11 @@ pub trait IndexReader: Send + Sync + Debug + Display + 'static {
     /// context weakly ([`IndexReaderCore`]'s `reader_context`). While anything
     /// holds the top-level context — a searcher, a caller — every call answers
     /// that same context, as in Java; once nothing does, the next call builds a
-    /// new one, with a new [`IndexReaderContext::id`]. Holding a leaf context
-    /// alone does not keep the top-level one alive, because a leaf refers to
-    /// its parent weakly. Caching strongly instead would leak every reader
+    /// new one. It keeps the [`IndexReaderContext::id`] of the first, which is
+    /// permanent for the reader, so everything that compares the identity of a
+    /// top-level context answers as in Java; the contexts below it are new.
+    /// Holding a leaf context alone does not keep the top-level one alive,
+    /// because a leaf refers to its parent weakly. Caching strongly instead would leak every reader
     /// whose context was ever asked for.
     ///
     /// # Errors

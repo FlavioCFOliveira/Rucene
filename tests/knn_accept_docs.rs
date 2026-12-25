@@ -79,7 +79,7 @@ fn doc(d: i32) -> Document {
     document.add(StringField::new("id", format!("doc-{d}"), Store::NO).expect("id"));
     document.add(IntPoint::new("rank", &[d]).expect("rank"));
     document
-        .add(KnnFloatVectorField::with_euclidean(VECTOR_FIELD, &[d as f32, 0.0]).expect("vector"));
+        .add(KnnFloatVectorField::with_euclidean(VECTOR_FIELD, [d as f32, 0.0]).expect("vector"));
     document
 }
 
@@ -390,7 +390,7 @@ fn a_sparse_field_returns_the_lucene_documents_not_the_ordinals() {
         document.add(StringField::new("id", i.to_string(), Store::YES).expect("id"));
         if i % 3 == 1 {
             document
-                .add(KnnFloatVectorField::with_euclidean("v", &sparse_vector(i)).expect("vector"));
+                .add(KnnFloatVectorField::with_euclidean("v", sparse_vector(i)).expect("vector"));
         }
         writer.add_document(&document).expect("add document");
     }

@@ -27,7 +27,6 @@
 mod support;
 
 use std::any::TypeId;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use randomizedtesting::jdk::reflect::Class;
@@ -41,6 +40,7 @@ use rucene::analysis::{
 use rucene::error::Result;
 use rucene::util::atomic_ref_cell::AtomicRefCell;
 use rucene::util::extra::Version;
+use rucene::util::java_collections::JavaHashMap;
 use rucene_analysis_common::analysis::core::lower_case_filter::LowerCaseFilter;
 use rucene_analysis_common::analysis::miscellaneous::concatenate_graph_filter::SEP_LABEL;
 use rucene_analysis_common::analysis::miscellaneous::concatenating_token_stream::ConcatenatingTokenStream;
@@ -365,7 +365,7 @@ fn date_recognizer_filter_class() -> Arc<Class> {
 
 fn drff_test_bad_language_tag_throws_exception() -> Result<()> {
     expect_throws("java.lang.Exception", || {
-        let mut args = HashMap::new();
+        let mut args = JavaHashMap::new();
         args.insert(
             DateRecognizerFilterFactory::LOCALE.to_string(),
             "en_US".to_string(),
@@ -376,7 +376,7 @@ fn drff_test_bad_language_tag_throws_exception() -> Result<()> {
 }
 
 fn drff_test_good_locale_parses_well() -> Result<()> {
-    let mut args = HashMap::new();
+    let mut args = JavaHashMap::new();
     args.insert(
         DateRecognizerFilterFactory::LOCALE.to_string(),
         "en-US".to_string(),

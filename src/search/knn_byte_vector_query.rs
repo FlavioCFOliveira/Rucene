@@ -6,7 +6,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use crate::error::Result;
+use crate::error::{LuceneError, Result};
 use crate::index::{check_byte_field, FieldInfo, LeafReaderContext};
 use crate::search::abstract_knn_vector_query::{
     knn_vector_query_rewrite, knn_vector_query_visit, AbstractKnnVectorQuery,
@@ -154,7 +154,7 @@ impl AbstractKnnVectorQueryImpl for KnnByteVectorQuery {
         visited_limit: i32,
         knn_collector_manager: &dyn KnnCollectorManager,
     ) -> Result<TopDocs> {
-        let mut knn_collector = knn_collector_manager.new_collector(
+        let knn_collector = knn_collector_manager.new_collector(
             visited_limit,
             self.base.get_search_strategy(),
             context,
@@ -164,6 +164,9 @@ impl AbstractKnnVectorQueryImpl for KnnByteVectorQuery {
             check_byte_field(reader.as_ref(), self.base.get_field())?;
             return Ok(empty_top_docs());
         };
+        // Java does not test the collector for `null`: a manager that returns
+        // none fails here, at the first use of it.
+        let mut knn_collector = knn_collector.ok_or_else(LuceneError::null_pointer)?;
         if knn_collector.k().min(byte_vector_values.size()) == 0 {
             return Ok(empty_top_docs());
         }
@@ -191,12 +194,23 @@ impl AbstractKnnVectorQueryImpl for KnnByteVectorQuery {
 }
 
 impl Query for KnnByteVectorQuery {
+    /// # Panics
+    ///
+    /// With Java's `ArrayIndexOutOfBoundsException` when the target is empty:
+    /// `toString` prints `target[0]`.
     fn to_query_string(&self, _field: &str) -> String {
+        let Some(&first) = self.target.first() else {
+            crate::store::java_nio_file::throw_unchecked(
+                "java.lang.ArrayIndexOutOfBoundsException",
+                Some("Index 0 out of bounds for length 0"),
+            )
+        };
         let mut buffer = String::from("KnnByteVectorQuery:");
         buffer.push_str(&format!(
             "{}[{},...]",
             self.base.get_field(),
-            self.target.first().copied().unwrap_or(0)
+            // `target[0]`, a signed `byte` in Java.
+            first as i8
         ));
         buffer.push_str(&format!("[{}]", self.base.get_k()));
         if let Some(filter) = self.base.get_filter() {

@@ -2,11 +2,11 @@
 //!
 //! These tests verify that Rucene's in-heap and filesystem-backed Directory
 //! implementations produce byte-identical output and matching CRC-32 checksums
-//! for the same payload written by Java Lucene 10.5.0.
+//! for the same payload written by Java Lucene 10.6.1.
 //!
 //! The reference bytes and checksums below were generated with the Java fixture
 //! generator in `tests/fixtures/GenerateStoreFixtures.java`, compiled with the
-//! Eclipse ECJ compiler against `lucene-core-10.5.0.jar`.
+//! Eclipse ECJ compiler against `lucene-core-10.6.1.jar`.
 
 use std::collections::HashSet;
 
@@ -16,7 +16,7 @@ use rucene::store::{
 };
 use rucene::Result;
 
-/// Base64-encoded payload produced by Java Lucene 10.5.0 `ByteBuffersDirectory`.
+/// Base64-encoded payload produced by Java Lucene 10.6.1 `ByteBuffersDirectory`.
 const JAVA_PAYLOAD_B64: &str =
     "ATQS776t3u/Nq5B4VjQSgIABgKCUpY0dF1J1Y2VuZSBwb3J0YWJpbGl0eSB0ZXN0CgsMDQ==";
 

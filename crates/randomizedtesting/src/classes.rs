@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.Classes`
-//! (randomizedtesting 2.8.1, `Classes.java`).
+//! (randomizedtesting 2.9.2, `Classes.java`).
 
 /// Class utilities (`Classes`, package-private).
 pub(crate) struct Classes;

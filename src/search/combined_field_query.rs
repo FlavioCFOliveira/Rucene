@@ -14,7 +14,6 @@ use crate::search::batch_score_bulk_scorer::BatchScoreBulkScorer;
 use crate::search::boolean_clause::Occur;
 use crate::search::boolean_query::{BooleanQuery, Builder as BooleanQueryBuilder};
 use crate::search::bulk_scorer::BulkScorer;
-use crate::search::constant_score_weight::java_float_to_string;
 use crate::search::disi_wrapper::DisiWrapper;
 use crate::search::disjunction_disi_approximation::DisjunctionDISIApproximation;
 use crate::search::doc_id_set_iterator::DocIdSetIterator;
@@ -35,12 +34,20 @@ use crate::search::term_query::TermQuery;
 use crate::search::term_range_query::term_bytes_to_string;
 use crate::search::term_scorer::TermScorer;
 use crate::search::weight::Weight;
+use crate::util::java_fmt::float_to_string;
 use crate::util::{Accountable, Bits, BytesRef, RamUsageEstimator};
 
 /// The shallow size of a [`CombinedFieldQuery`], standing in for Java's
-/// `RamUsageEstimator.shallowSizeOfInstance(CombinedFieldQuery.class)`.
-const BASE_RAM_BYTES: i64 =
-    3 * RamUsageEstimator::NUM_BYTES_OBJECT_REF + RamUsageEstimator::NUM_BYTES_OBJECT_HEADER + 8;
+/// `RamUsageEstimator.shallowSizeOfInstance(CombinedFieldQuery.class)`
+/// (`CombinedFieldQuery.java:80-81`): the `int` `Query.CLASS_NAME_HASH`, the
+/// references `fieldAndWeights`, `term` and `fieldTerms`, and the `long`
+/// `ramBytesUsed`, aligned.
+const BASE_RAM_BYTES: i64 = RamUsageEstimator::align_object_size(
+    RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
+        + 4
+        + 3 * RamUsageEstimator::NUM_BYTES_OBJECT_REF
+        + 8,
+);
 
 /// A field of a [`CombinedFieldQuery`] and the weight it carries.
 ///
@@ -337,7 +344,7 @@ impl Query for CombinedFieldQuery {
             builder.push_str(field_weight.field());
             if field_weight.weight() != 1.0 {
                 builder.push('^');
-                builder.push_str(&java_float_to_string(field_weight.weight()));
+                builder.push_str(&float_to_string(field_weight.weight()));
             }
         }
         builder.push_str(")(");
@@ -502,11 +509,11 @@ impl CombinedFieldWeightState {
             };
             let mut terms_enum = terms.iterator()?;
             terms_enum.seek_term_state(term.bytes(), &*state)?;
-            let postings = SharedPostings::new(Box::new(crate::index::SlowImpactsEnum::new(
+            let postings = SharedPostings::from_postings(
                 terms_enum
                     .postings(None, POSTINGS_ENUM_FREQS)?
                     .ok_or_else(LuceneError::null_pointer)?,
-            )));
+            );
             cost += DocIdSetIterator::cost(&postings);
             iterators.push(postings);
             fields.push(
@@ -725,8 +732,11 @@ impl Weight for CombinedFieldWeight {
                         .collect::<Vec<_>>(),
                     true,
                 )?;
-                let freq_explanation =
-                    Explanation::matched(freq, format!("termFreq={freq}"), Vec::new());
+                let freq_explanation = Explanation::matched(
+                    freq,
+                    format!("termFreq={}", float_to_string(freq)),
+                    Vec::new(),
+                );
                 let score_explanation = doc_scorer.explain(doc, &freq_explanation)?;
                 return Ok(Explanation::matched(
                     score_explanation.value().float_value(),
@@ -904,6 +914,12 @@ impl Scorable for CombinedFieldScorer {
 }
 
 impl Scorer for CombinedFieldScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.CombinedFieldQuery$CombinedFieldScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.iterator.doc_id()
     }
@@ -936,5 +952,15 @@ impl Scorer for CombinedFieldScorer {
         }
         buffer.size = size;
         self.sim_scorer.score_range(buffer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// `RamUsageEstimator.shallowSizeOfInstance(CombinedFieldQuery.class)`, as
+    /// Lucene 10.6.1 prints it.
+    #[test]
+    fn base_ram_bytes_is_the_java_shallow_size() {
+        assert_eq!(super::BASE_RAM_BYTES, 40);
     }
 }

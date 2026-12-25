@@ -1,0 +1,31 @@
+# Rucene f22e657a against Lucene 10.5.0: process wall-clock seconds per algorithm.
+# Source: docs/releases/0.3.0.md, "Performance compared with Lucene" (rmp #691).
+algorithm	lucene_s	rucene_s
+addIndexes	0.92	0.37
+createLineFile	108.33	49.13
+micro-standard-flush-by-ram	8.74	3.94
+analyzer	10.42	5.16
+extractWikipedia	109.13	54.20
+indexLineFile	1.33	0.73
+highlights	5.13	2.96
+indexing-flush-by-RAM-multithreaded	10.52	6.78
+standard	204.72	130.66
+standard-flush-by-RAM	172.81	110.95
+compound-penalty	39.84	26.61
+collector-small	7.26	5.08
+indexing-flush-by-RAM	12.69	9.11
+indexing-multithreaded	20.12	15.33
+sample	9.66	7.38
+wikipedia-flush-by-RAM	179.96	136.21
+indexing	34.93	28.24
+wikipediaOneRound	114.79	93.42
+wikipedia	270.86	221.16
+english-porter-comparison	13.48	11.56
+spatial	21.96	18.90
+wstok	6.35	5.43
+shingle	12.92	11.20
+basicNRT	5.60	5.09
+sloppy-phrase	81.36	76.35
+collector	59.51	56.65
+sort-standard	16.71	15.89
+collation	83.12	80.70

@@ -29,39 +29,24 @@
 //! it owns, which is the same state Java's inner classes reach through
 //! `AssertingScorer.this`.
 //!
-//! # Divergences
-//!
-//! Rust's [`DocIdSetIterator::doc_id`], [`DocIdSetIterator::cost`] and
-//! [`TwoPhaseIterator::match_cost`] take `&self`, while the wrapped scorer
-//! only lends its iterator and its two-phase view through `&mut self`. So:
-//!
-//! * the iterator view's `docID()`, called from outside, returns the wrapped
-//!   scorer's [`Scorer::doc_id`] and cannot assert Java's
-//!   `AssertingScorer.this.in.docID() == in.docID()`; the two are the same
-//!   position under the `Scorer` contract. The `docID()` calls inside
-//!   `nextDoc`, `intoBitSet` and `docIDRunEnd` run that assertion and read
-//!   the wrapped iterator, as Java's do;
-//! * the costs and the match cost are read from the wrapped iterator when the
-//!   view is handed out (`wrap` for the iterator, `two_phase_iterator` for the
-//!   approximation and the match cost), and the match cost assertions run when
-//!   the cached value is read.
-//!
-//! The messages that embed the wrapped scorer's `toString()` (`" " + in`) end
-//! with `<scorer>`: Rust's [`Scorer`] has no string form.
+//! Java's views keep a reference to the wrapped scorer's own iterator and
+//! two-phase view. [`DocIdSetIterator::doc_id`], [`DocIdSetIterator::cost`]
+//! and [`TwoPhaseIterator::match_cost`] take `&self`, while a [`Scorer`]
+//! lends those through `&mut self`: the wrapped scorer is held in a
+//! [`RefCell`], which each of these calls borrows for its duration only.
 
 use std::any::TypeId;
+use std::cell::{Ref, RefCell};
 use std::fmt;
 
 use rucene::error::Result;
+use rucene::index::index_reader::java_object_to_string_stand_in;
 use rucene::index::DocAndFloatFeatureBuffer;
 use rucene::search::{
     ChildScorable, DocIdSetIterator, Scorable, Scorer, TwoPhaseIterator, NO_MORE_DOCS,
 };
 use rucene::util::java_fmt::float_to_string;
 use rucene::util::{Bits, FixedBitSet};
-
-/// Rendering of the wrapped scorer in messages (see the module divergences).
-const IN: &str = "<scorer>";
 
 /// `AssertingScorer.IteratorState`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,7 +76,7 @@ impl fmt::Display for IteratorState {
 /// The fields of Java's `AssertingScorer`, shared by its views.
 struct Core<'a> {
     /// `in`.
-    inner: Box<dyn Scorer + 'a>,
+    inner: RefCell<Box<dyn Scorer + 'a>>,
     /// `canScore`.
     can_score: bool,
     /// `canSetMinCompetitiveScore`.
@@ -104,8 +89,6 @@ struct Core<'a> {
     min_competitive_score: f32,
     /// `lastShallowTarget`.
     last_shallow_target: i32,
-    /// `in.iterator().cost()`, read by `wrap`.
-    cost: i64,
 }
 
 /// The mutable fields of Java's `AssertingScorer` that a collector carries
@@ -152,6 +135,10 @@ impl Scorable for BorrowedScorer<'_> {
 }
 
 impl Scorer for BorrowedScorer<'_> {
+    fn scorer_to_string(&self) -> String {
+        self.inner.scorer_to_string()
+    }
+
     fn as_indri_scorer(&mut self) -> Option<&mut dyn rucene::search::indri_scorer::IndriScorer> {
         self.inner.as_indri_scorer()
     }
@@ -190,25 +177,30 @@ impl Scorer for BorrowedScorer<'_> {
 /// `FilterDocIdSetIterator` over `in.twoPhaseIterator().approximation()`.
 struct AssertingApproximation<'a> {
     core: Core<'a>,
-    /// `inApproximation.cost()`, read by `two_phase_iterator()`.
-    cost: i64,
+}
+
+/// The wrapped scorer's `twoPhaseIterator()`.
+fn in_two_phase<'b>(inner: &'b mut (dyn Scorer + '_)) -> &'b mut dyn TwoPhaseIterator {
+    inner
+        .two_phase_iterator()
+        .expect("INVARIANT: the two-phase view is only handed out over a two-phase scorer")
 }
 
 impl AssertingApproximation<'_> {
     fn in_approximation(&mut self) -> &mut dyn DocIdSetIterator {
-        self.core
-            .inner
-            .two_phase_iterator()
-            .expect("INVARIANT: the two-phase view is only handed out over a two-phase scorer")
-            .approximation()
+        in_two_phase(&mut **self.core.inner.get_mut()).approximation()
     }
 }
 
 impl DocIdSetIterator for AssertingApproximation<'_> {
+    fn java_to_string(&self) -> String {
+        java_object_to_string_stand_in("org.apache.lucene.tests.search.AssertingScorer$2")
+    }
+
     fn doc_id(&self) -> i32 {
-        // `inApproximation.docID()`: the wrapped scorer's position, which a
-        // two-phase scorer shares with its approximation.
-        self.core.inner.doc_id()
+        in_two_phase(&mut **self.core.inner.borrow_mut())
+            .approximation()
+            .doc_id()
     }
 
     fn next_doc(&mut self) -> Result<i32> {
@@ -266,18 +258,26 @@ impl DocIdSetIterator for AssertingApproximation<'_> {
     }
 
     fn cost(&self) -> i64 {
-        self.cost
+        in_two_phase(&mut **self.core.inner.borrow_mut())
+            .approximation()
+            .cost()
     }
 }
 
 /// Java's anonymous `TwoPhaseIterator` of `twoPhaseIterator()`.
 struct AssertingTwoPhase<'a> {
     approximation: AssertingApproximation<'a>,
-    /// `in.matchCost()`, read by `two_phase_iterator()`.
-    match_cost: f32,
 }
 
 impl TwoPhaseIterator for AssertingTwoPhase<'_> {
+    /// `"AssertingScorer@asTwoPhaseIterator(" + in + ")"`.
+    fn two_phase_to_string(&self) -> String {
+        format!(
+            "AssertingScorer@asTwoPhaseIterator({})",
+            in_two_phase(&mut **self.approximation.core.inner.borrow_mut()).two_phase_to_string()
+        )
+    }
+
     fn approximation(&mut self) -> &mut dyn DocIdSetIterator {
         &mut self.approximation
     }
@@ -289,17 +289,11 @@ impl TwoPhaseIterator for AssertingTwoPhase<'_> {
     fn matches(&mut self) -> Result<bool> {
         let state = self.approximation.core.state;
         java_assert!(state == IteratorState::Approximating, "{state}");
-        let matches = self
-            .approximation
-            .core
-            .inner
-            .two_phase_iterator()
-            .expect("INVARIANT: the two-phase view is only handed out over a two-phase scorer")
-            .matches()?;
+        let matches = in_two_phase(&mut **self.approximation.core.inner.get_mut()).matches()?;
         if matches {
             let in_approximation_doc = self.approximation.in_approximation().doc_id();
             java_assert!(
-                self.approximation.core.inner.iterator().doc_id() == in_approximation_doc,
+                self.approximation.core.inner.get_mut().iterator().doc_id() == in_approximation_doc,
                 "Approximation and scorer don't advance synchronously"
             );
             self.approximation.core.doc = in_approximation_doc;
@@ -309,7 +303,8 @@ impl TwoPhaseIterator for AssertingTwoPhase<'_> {
     }
 
     fn match_cost(&self) -> f32 {
-        let match_cost = self.match_cost;
+        let match_cost =
+            in_two_phase(&mut **self.approximation.core.inner.borrow_mut()).match_cost();
         java_assert_unchecked!(!match_cost.is_nan());
         java_assert_unchecked!(match_cost >= 0.0);
         match_cost
@@ -319,7 +314,7 @@ impl TwoPhaseIterator for AssertingTwoPhase<'_> {
 impl fmt::Debug for AssertingTwoPhase<'_> {
     /// `"AssertingScorer@asTwoPhaseIterator(" + in + ")"`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "AssertingScorer@asTwoPhaseIterator({IN})")
+        f.write_str(&self.two_phase_to_string())
     }
 }
 
@@ -329,7 +324,7 @@ impl fmt::Debug for AssertingTwoPhase<'_> {
 ///
 /// Equivalent to `org.apache.lucene.tests.search.AssertingScorer`. The scorer
 /// is its own iterator view (`iterator()`, Java's `FilterDocIdSetIterator`);
-/// see the module documentation for the layout and the divergences.
+/// see the module documentation for the layout.
 pub struct AssertingScorer<'a> {
     two_phase: AssertingTwoPhase<'a>,
 }
@@ -337,7 +332,7 @@ pub struct AssertingScorer<'a> {
 impl fmt::Debug for AssertingScorer<'_> {
     /// `"AssertingScorer(" + in + ")"`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "AssertingScorer({IN})")
+        f.write_str(&self.scorer_to_string())
     }
 }
 
@@ -356,28 +351,24 @@ impl<'a> AssertingScorer<'a> {
 
     /// The private constructor: `doc` starts at `in.docID()`.
     fn new(
-        mut inner: Box<dyn Scorer + 'a>,
+        inner: Box<dyn Scorer + 'a>,
         can_score: bool,
         can_set_min_competitive_score: bool,
     ) -> AssertingScorer<'a> {
         let doc = inner.doc_id();
-        let cost = inner.iterator().cost();
         AssertingScorer {
             two_phase: AssertingTwoPhase {
                 approximation: AssertingApproximation {
                     core: Core {
-                        inner,
+                        inner: RefCell::new(inner),
                         can_score,
                         can_set_min_competitive_score,
                         state: IteratorState::Iterating,
                         doc,
                         min_competitive_score: 0.0,
                         last_shallow_target: -1,
-                        cost,
                     },
-                    cost: 0,
                 },
-                match_cost: 0.0,
             },
         }
     }
@@ -426,8 +417,8 @@ impl<'a> AssertingScorer<'a> {
     }
 
     /// `getIn()`.
-    pub fn get_in(&self) -> &dyn Scorer {
-        &*self.core().inner
+    pub fn get_in(&self) -> Ref<'_, dyn Scorer + 'a> {
+        Ref::map(self.core().inner.borrow(), |inner| &**inner)
     }
 
     /// The current state of the iterator views (Java's package-private
@@ -452,8 +443,12 @@ impl Scorable for AssertingScorer<'_> {
         java_assert!(self.core().can_score);
         let state = self.core().state;
         java_assert!(self.iterating(), "{state}");
-        let score = self.core_mut().inner.score()?;
-        java_assert!(!score.is_nan(), "NaN score for in={IN}");
+        let score = self.core_mut().inner.get_mut().score()?;
+        java_assert!(
+            !score.is_nan(),
+            "NaN score for in={}",
+            self.core().inner.borrow().scorer_to_string()
+        );
         if cfg!(debug_assertions) && self.core().last_shallow_target != -1 {
             let doc = Scorer::doc_id(self);
             let max_score = self.get_max_score(doc)?;
@@ -475,7 +470,10 @@ impl Scorable for AssertingScorer<'_> {
         java_assert!(!score.is_nan());
         let not_decreasing = score >= self.core().min_competitive_score;
         java_assert!(not_decreasing);
-        self.core_mut().inner.set_min_competitive_score(score)?;
+        self.core_mut()
+            .inner
+            .get_mut()
+            .set_min_competitive_score(score)?;
         self.core_mut().min_competitive_score = score;
         Ok(())
     }
@@ -485,7 +483,7 @@ impl Scorable for AssertingScorer<'_> {
         // ToParentBlockJoinCollector) that need to walk the scorer tree will
         // miss/skip the Scorer we wrap.
         Ok(vec![ChildScorable::new(
-            &mut *self.core_mut().inner,
+            &mut **self.core_mut().inner.get_mut(),
             "SHOULD",
         )])
     }
@@ -502,8 +500,16 @@ impl Scorable for AssertingScorer<'_> {
 }
 
 impl Scorer for AssertingScorer<'_> {
+    /// `"AssertingScorer(" + in + ")"`.
+    fn scorer_to_string(&self) -> String {
+        format!(
+            "AssertingScorer({})",
+            self.core().inner.borrow().scorer_to_string()
+        )
+    }
+
     fn doc_id(&self) -> i32 {
-        self.core().inner.doc_id()
+        self.core().inner.borrow().doc_id()
     }
 
     fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
@@ -512,19 +518,13 @@ impl Scorer for AssertingScorer<'_> {
 
     fn two_phase_iterator(&mut self) -> Option<&mut dyn TwoPhaseIterator> {
         let core = &mut self.two_phase.approximation.core;
-        let (in_approximation_doc, approximation_cost, match_cost) = {
-            let in_two_phase = core.inner.two_phase_iterator()?;
-            let match_cost = in_two_phase.match_cost();
-            let in_approximation = in_two_phase.approximation();
-            (
-                in_approximation.doc_id(),
-                in_approximation.cost(),
-                match_cost,
-            )
-        };
+        let in_approximation_doc = core
+            .inner
+            .get_mut()
+            .two_phase_iterator()?
+            .approximation()
+            .doc_id();
         java_assert_unchecked!(in_approximation_doc == core.doc);
-        self.two_phase.approximation.cost = approximation_cost;
-        self.two_phase.match_cost = match_cost;
         Some(&mut self.two_phase)
     }
 
@@ -539,7 +539,7 @@ impl Scorer for AssertingScorer<'_> {
         );
         let doc_id = Scorer::doc_id(self);
         java_assert!(target >= doc_id, "target = {} < docID = {}", target, doc_id);
-        let up_to = self.core_mut().inner.advance_shallow(target)?;
+        let up_to = self.core_mut().inner.get_mut().advance_shallow(target)?;
         java_assert!(up_to >= target, "upTo = {} < target = {}", up_to, target);
         let core = self.core_mut();
         core.last_shallow_target = target;
@@ -562,7 +562,7 @@ impl Scorer for AssertingScorer<'_> {
             Scorer::doc_id(self) >= 0 || last_shallow_target >= 0,
             "Cannot get max scores until the iterator is positioned or advanceShallow has been called"
         );
-        self.core_mut().inner.get_max_score(up_to)
+        self.core_mut().inner.get_mut().get_max_score(up_to)
     }
 
     fn next_docs_and_scores(
@@ -573,8 +573,9 @@ impl Scorer for AssertingScorer<'_> {
     ) -> Result<()> {
         java_assert!(self.core().doc != -1);
         let core = self.core_mut();
-        core.inner.next_docs_and_scores(up_to, live_docs, buffer)?;
-        let in_doc = core.inner.iterator().doc_id();
+        let inner = core.inner.get_mut();
+        inner.next_docs_and_scores(up_to, live_docs, buffer)?;
+        let in_doc = inner.iterator().doc_id();
         if core.doc != in_doc {
             core.doc = in_doc;
             core.state = if in_doc == NO_MORE_DOCS {
@@ -583,6 +584,13 @@ impl Scorer for AssertingScorer<'_> {
                 IteratorState::Iterating
             };
         }
+        java_assert!(
+            buffer.size != 0 || core.doc >= up_to,
+            "An empty buffer means that no doc is left before upTo={up_to}, but the iterator is on \
+             doc={}. Implementations that filter the buffer, e.g. on liveDocs, must keep loading \
+             batches until one is non-empty.",
+            core.doc
+        );
         Ok(())
     }
 }
@@ -590,8 +598,15 @@ impl Scorer for AssertingScorer<'_> {
 /// The iterator view: Java's anonymous `FilterDocIdSetIterator` of
 /// `iterator()`.
 impl DocIdSetIterator for AssertingScorer<'_> {
+    fn java_to_string(&self) -> String {
+        java_object_to_string_stand_in("org.apache.lucene.tests.search.AssertingScorer$1")
+    }
+
     fn doc_id(&self) -> i32 {
-        Scorer::doc_id(self)
+        let mut inner = self.core().inner.borrow_mut();
+        let in_doc = inner.iterator().doc_id();
+        java_assert_unchecked!(inner.doc_id() == in_doc);
+        in_doc
     }
 
     fn next_doc(&mut self) -> Result<i32> {
@@ -602,21 +617,23 @@ impl DocIdSetIterator for AssertingScorer<'_> {
         let in_doc = self.checked_doc_id()?;
         java_assert!(in_doc.wrapping_add(1) >= self.core().last_shallow_target);
         let core = self.core_mut();
-        let next_doc = core.inner.iterator().next_doc()?;
+        let inner = core.inner.get_mut();
+        let next_doc = inner.iterator().next_doc()?;
         java_assert!(
             next_doc > core.doc,
-            "backwards nextDoc from {} to {} {IN}",
+            "backwards nextDoc from {} to {} {}",
             core.doc,
-            next_doc
+            next_doc,
+            inner.iterator().java_to_string()
         );
         core.state = if next_doc == NO_MORE_DOCS {
             IteratorState::Finished
         } else {
             IteratorState::Iterating
         };
-        let in_doc = core.inner.iterator().doc_id();
+        let in_doc = inner.iterator().doc_id();
         java_assert!(in_doc == next_doc);
-        java_assert!(core.inner.doc_id() == in_doc);
+        java_assert!(inner.doc_id() == in_doc);
         core.doc = next_doc;
         Ok(next_doc)
     }
@@ -634,7 +651,8 @@ impl DocIdSetIterator for AssertingScorer<'_> {
             core.doc
         );
         java_assert!(target >= core.last_shallow_target);
-        let advanced = core.inner.iterator().advance(target)?;
+        let inner = core.inner.get_mut();
+        let advanced = inner.iterator().advance(target)?;
         java_assert!(
             advanced >= target,
             "backwards advance from: {} to: {}",
@@ -646,15 +664,21 @@ impl DocIdSetIterator for AssertingScorer<'_> {
         } else {
             IteratorState::Iterating
         };
-        let in_doc = core.inner.iterator().doc_id();
-        java_assert!(in_doc == advanced, "{} != {} in {IN}", in_doc, advanced);
-        java_assert!(core.inner.doc_id() == in_doc);
+        let in_doc = inner.iterator().doc_id();
+        java_assert!(
+            in_doc == advanced,
+            "{} != {} in {}",
+            in_doc,
+            advanced,
+            inner.iterator().java_to_string()
+        );
+        java_assert!(inner.doc_id() == in_doc);
         core.doc = advanced;
         Ok(advanced)
     }
 
     fn cost(&self) -> i64 {
-        self.core().cost
+        self.core().inner.borrow_mut().iterator().cost()
     }
 
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
@@ -666,6 +690,7 @@ impl DocIdSetIterator for AssertingScorer<'_> {
         }
         self.core_mut()
             .inner
+            .get_mut()
             .iterator()
             .into_bit_set(up_to, bit_set, offset)?;
         if cfg!(debug_assertions) {
@@ -677,7 +702,12 @@ impl DocIdSetIterator for AssertingScorer<'_> {
 
     fn doc_id_run_end(&mut self) -> Result<i32> {
         java_assert!(self.core().state == IteratorState::Iterating);
-        let next_non_matching_doc_id = self.core_mut().inner.iterator().doc_id_run_end()?;
+        let next_non_matching_doc_id = self
+            .core_mut()
+            .inner
+            .get_mut()
+            .iterator()
+            .doc_id_run_end()?;
         if cfg!(debug_assertions) {
             let doc_id = self.checked_doc_id()?;
             java_assert!(next_non_matching_doc_id > doc_id);
@@ -691,9 +721,9 @@ impl AssertingScorer<'_> {
     /// methods: `assert AssertingScorer.this.in.docID() == in.docID();
     /// return in.docID();`.
     fn checked_doc_id(&mut self) -> Result<i32> {
-        let core = self.core_mut();
-        let in_doc = core.inner.iterator().doc_id();
-        java_assert!(core.inner.doc_id() == in_doc);
+        let inner = self.core_mut().inner.get_mut();
+        let in_doc = inner.iterator().doc_id();
+        java_assert!(inner.doc_id() == in_doc);
         Ok(in_doc)
     }
 }

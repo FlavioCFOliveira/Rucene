@@ -812,6 +812,20 @@ impl<V: PartialEq, K: Borrow<str>> PartialEq for JavaHashMap<V, K> {
 
 impl<V: Eq, K: Borrow<str>> Eq for JavaHashMap<V, K> {}
 
+/// `AbstractMap.toString()`: `{key=value, ...}` in iteration order.
+impl<V: fmt::Display, K: fmt::Display + Borrow<str>> fmt::Display for JavaHashMap<V, K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("{")?;
+        for (i, (key, value)) in self.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{key}={value}")?;
+        }
+        f.write_str("}")
+    }
+}
+
 /// Formats like [`std::collections::HashMap`], but in Java's iteration order.
 impl<V: fmt::Debug, K: fmt::Debug + Borrow<str>> fmt::Debug for JavaHashMap<V, K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -984,6 +998,20 @@ impl<V> JavaIntHashMap<V> {
             self.resize();
         }
         None
+    }
+
+    /// `HashMap.remove(Object)`: the bucket keeps the order of the entries
+    /// left in it, and the table keeps its size.
+    pub fn remove(&mut self, key: i32) -> Option<V> {
+        if self.table.is_empty() {
+            return None;
+        }
+        let n = self.table.len();
+        let bucket = &mut self.table[index_for(spread_int(key), n)];
+        let position = bucket.iter().position(|(k, _)| *k == key)?;
+        let (_, value) = bucket.remove(position);
+        self.size -= 1;
+        Some(value)
     }
 
     /// `HashMap.clear()`, which keeps the table it has.
@@ -3158,6 +3186,26 @@ pub fn java_arrays_hash_code_floats(values: &[f32]) -> i32 {
     values.iter().fold(1i32, |h, &e| {
         h.wrapping_mul(31).wrapping_add(java_float_hash_code(e))
     })
+}
+
+/// `Arrays.equals(float[], float[])` over non-`null` arrays: the same length
+/// and every pair of elements equal as `Float.equals` compares them, that is,
+/// by `Float.floatToIntBits`. Unlike `==`, it holds for two `NaN`s, whatever
+/// their payloads, and fails for `0.0` against `-0.0`.
+pub fn java_arrays_equals_floats(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(&a, &b)| java_float_hash_code(a) == java_float_hash_code(b))
+}
+
+/// `Arrays.equals(double[], double[])` over non-`null` arrays, by
+/// `Double.doubleToLongBits`; see [`java_arrays_equals_floats`].
+pub fn java_arrays_equals_doubles(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(&a, &b)| (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits())
 }
 
 /// `Arrays.hashCode(double[])` over a non-`null` array.

@@ -6,6 +6,7 @@
 
 use crate::error::Result;
 use crate::index::VectorSimilarityFunction;
+use crate::internal::vectorization::default_vector_util_support::{java_math_max, java_math_min};
 
 /// Intervals that minimise mean squared error for a unit-variance Gaussian, one
 /// row per bit width from one to eight.
@@ -96,8 +97,51 @@ fn java_math_round_f32(x: f32) -> f32 {
     }
 }
 
+/// `Math.max(double, double)` as specified by the JLS: it propagates `NaN`,
+/// which [`f64::max`] drops, and prefers `0.0` over `-0.0`.
+#[inline]
+fn java_math_max_f64(a: f64, b: f64) -> f64 {
+    if a == 0.0 && b == 0.0 && a.is_sign_negative() {
+        b
+    } else if a.is_nan() || a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// `Math.min(double, double)` as specified by the JLS; see
+/// [`java_math_max_f64`]. It prefers `-0.0` over `0.0`.
+#[inline]
+fn java_math_min_f64(a: f64, b: f64) -> f64 {
+    if a == 0.0 && b == 0.0 && b.is_sign_negative() {
+        b
+    } else if a.is_nan() || a <= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// Equivalent to the private `OptimizedScalarQuantizer.clamp(double, double,
+/// double)`, `Math.min(Math.max(x, a), b)`.
+#[inline]
 fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
-    v.max(lo).min(hi)
+    java_math_min_f64(java_math_max_f64(v, lo), hi)
+}
+
+/// The statistics of a vector centred on a centroid, from which every bit
+/// width starts its interval.
+///
+/// The locals of `OptimizedScalarQuantizer.multiScalarQuantize` (`vecMean`,
+/// `vecStd`, `norm2`, `centroidDot`, `min`, `max`).
+struct CenteredVector {
+    mean: f64,
+    std: f64,
+    norm2: f32,
+    centroid_dot: f32,
+    min: f32,
+    max: f32,
 }
 
 impl OptimizedScalarQuantizer {
@@ -244,10 +288,16 @@ impl OptimizedScalarQuantizer {
             self.similarity_function != VectorSimilarityFunction::COSINE
                 || crate::util::vector_util::is_unit_vector(centroid)
         );
-        debug_assert!(vector.len() <= destination.len());
-        debug_assert!(bits > 0 && bits <= 8);
+        let centered = self.center(vector, centroid);
+        Ok(self.quantize_centered(vector, destination, bits, &centered))
+    }
 
-        let points = 1i32 << bits;
+    /// Turns `vector` into its residual against `centroid`, in place, and
+    /// returns the statistics of the residual.
+    ///
+    /// Equivalent to the first loop of `OptimizedScalarQuantizer.scalarQuantize`
+    /// and of `multiScalarQuantize`, which Java writes twice.
+    fn center(&self, vector: &mut [f32], centroid: &[f32]) -> CenteredVector {
         let mut vec_mean = 0.0f64;
         let mut vec_var = 0.0f64;
         let mut norm2 = 0.0f32;
@@ -261,15 +311,48 @@ impl OptimizedScalarQuantizer {
             }
             // Everything downstream works on the residual against the centroid.
             vector[i] -= centroid[i];
-            min = min.min(vector[i]);
-            max = max.max(vector[i]);
+            min = java_math_min(min, vector[i]);
+            max = java_math_max(max, vector[i]);
             norm2 += vector[i] * vector[i];
             let delta = f64::from(vector[i]) - vec_mean;
             vec_mean += delta / (i as f64 + 1.0);
             vec_var += delta * (f64::from(vector[i]) - vec_mean);
         }
         vec_var /= vector.len() as f64;
-        let vec_std = vec_var.sqrt();
+        CenteredVector {
+            mean: vec_mean,
+            std: vec_var.sqrt(),
+            norm2,
+            centroid_dot,
+            min,
+            max,
+        }
+    }
+
+    /// Quantizes a vector [`center`](Self::center) already centred into
+    /// `destination`, with `bits` bits.
+    ///
+    /// Equivalent to what follows the centring in
+    /// `OptimizedScalarQuantizer.scalarQuantize`, which is also the body of the
+    /// loop over the widths in `multiScalarQuantize`.
+    fn quantize_centered(
+        &self,
+        vector: &[f32],
+        destination: &mut [u8],
+        bits: u8,
+        centered: &CenteredVector,
+    ) -> QuantizationResult {
+        debug_assert!(vector.len() <= destination.len());
+        debug_assert!(bits > 0 && bits <= 8);
+        let &CenteredVector {
+            mean: vec_mean,
+            std: vec_std,
+            norm2,
+            centroid_dot,
+            min,
+            max,
+        } = centered;
+        let points = 1i32 << bits;
 
         // Start from the MSE-optimal interval for a Gaussian of this spread,
         // then refine it.
@@ -300,7 +383,7 @@ impl OptimizedScalarQuantizer {
             destination[h] = assignment as u8;
         }
 
-        Ok(QuantizationResult {
+        QuantizationResult {
             lower_interval: interval[0],
             upper_interval: interval[1],
             additional_correction: if self.similarity_function
@@ -311,12 +394,15 @@ impl OptimizedScalarQuantizer {
                 centroid_dot
             },
             quantized_component_sum: sum_query,
-        })
+        }
     }
 
-    /// Quantizes one vector at several bit widths at once.
+    /// Quantizes one vector at several bit widths at once: it is centred once
+    /// and then quantized at each width of `bits` into the destination of the
+    /// same index.
     ///
-    /// Equivalent to `OptimizedScalarQuantizer.multiScalarQuantize`.
+    /// Equivalent to `OptimizedScalarQuantizer.multiScalarQuantize`. `vector`
+    /// is modified in place, as by [`scalar_quantize`](Self::scalar_quantize).
     pub fn multi_scalar_quantize(
         &self,
         vector: &mut [f32],
@@ -333,15 +419,12 @@ impl OptimizedScalarQuantizer {
                 || crate::util::vector_util::is_unit_vector(centroid)
         );
         debug_assert!(bits.len() == destinations.len());
-        // The residual is shared across the widths, so it is computed once and
-        // the vector is restored for each pass.
-        let original = vector.to_vec();
-        let mut results = Vec::with_capacity(bits.len());
-        for (i, &b) in bits.iter().enumerate() {
-            vector.copy_from_slice(&original);
-            results.push(self.scalar_quantize(vector, destinations[i], b, centroid)?);
-        }
-        Ok(results)
+        let centered = self.center(vector, centroid);
+        Ok(bits
+            .iter()
+            .zip(destinations.iter_mut())
+            .map(|(&b, destination)| self.quantize_centered(vector, destination, b, &centered))
+            .collect())
     }
 
     /// Turns a quantized vector back into floats.

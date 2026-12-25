@@ -36,8 +36,8 @@ use rucene::analysis::CharTermAttribute;
 use super::uax29_url_email_tokenizer;
 
 // @generated begin constants by tools/translate/jflex_java_to_rust.py; DO NOT EDIT
-// From Lucene 10.5.0's lucene/analysis/common/src/java/org/apache/lucene/analysis/email/UAX29URLEmailTokenizerImpl.java
-// (sha256 5c878797b9fc00d7d1827851ff2f0186e2252058d85a9a64011cee2faf04af12).
+// From Lucene 10.6.1's lucene/analysis/common/src/java/org/apache/lucene/analysis/email/UAX29URLEmailTokenizerImpl.java
+// (sha256 d49627b4b7eb7f50e05c95f97c9039396e8c5d784faf6afa60e9fbec63b360db).
 
 /// This character denotes the end of file.
 ///
@@ -655,7 +655,7 @@ impl UAX29URLEmailTokenizerImpl {
                     AVOID_BAD_URL => {
                         return Ok(YYEOF);
                     }
-                    11794 | 11795 => {}
+                    11674 | 11675 => {}
                     _ => {
                         return Ok(YYEOF);
                     }
@@ -667,7 +667,6 @@ impl UAX29URLEmailTokenizerImpl {
                     super::uax29_url_email_tokenizer_impl_tables::ZZ_ACTION[zz_action as usize]
                 } {
                     1 => {
-                        // Break so we don't hit fall-through warning:
                         // Not numeric, word, ideographic, hiragana, emoji or SE Asian -- ignore it.
                     }
                     2 => {

@@ -53,12 +53,13 @@ pub struct CompiledAutomaton {
 
     /// Matcher for quickly determining if a byte slice is accepted; only valid for
     /// [`AutomatonType::Normal`].
-    pub run_automaton: Option<ByteRunAutomaton>,
+    pub run_automaton: Option<Arc<ByteRunAutomaton>>,
 
     /// Transitions indexed by state number for traversal. The state numbering is
     /// consistent with [`CompiledAutomaton::run_automaton`]. Only valid for
-    /// [`AutomatonType::Normal`].
-    pub automaton: Option<Automaton>,
+    /// [`AutomatonType::Normal`]. This is the automaton the run automaton
+    /// holds; see [`CompiledAutomaton::shares_automaton`].
+    pub automaton: Option<Arc<Automaton>>,
 
     /// Matcher run directly on an NFA; it determinizes the state on demand and
     /// caches it. Note that this field and [`CompiledAutomaton::run_automaton`] are
@@ -91,7 +92,7 @@ impl CompiledAutomaton {
     /// # Errors
     ///
     /// Returns an error if the automaton could not be compiled.
-    pub fn from_automaton(automaton: Automaton) -> Result<Self> {
+    pub fn from_automaton(automaton: impl Into<Arc<Automaton>>) -> Result<Self> {
         Self::new(automaton, false, true, false)
     }
 
@@ -134,14 +135,24 @@ impl CompiledAutomaton {
     /// Returns an error if determinizing the byte automaton exceeds the work limit,
     /// or if the singleton term cannot be decoded.
     pub fn new(
-        mut automaton: Automaton,
+        automaton: impl Into<Arc<Automaton>>,
+        finite: bool,
+        simplify: bool,
+        is_binary: bool,
+    ) -> Result<Self> {
+        Self::from_shared(automaton.into(), finite, simplify, is_binary)
+    }
+
+    fn from_shared(
+        mut automaton: Arc<Automaton>,
         finite: bool,
         simplify: bool,
         is_binary: bool,
     ) -> Result<Self> {
         if automaton.get_num_states() == 0 {
-            automaton = Automaton::new();
-            automaton.create_state();
+            let mut one_state = Automaton::new();
+            one_state.create_state();
+            automaton = Arc::new(one_state);
         }
 
         // simplify requires a DFA
@@ -207,15 +218,15 @@ impl CompiledAutomaton {
             }
         }
 
-        let mut binary = if is_binary {
+        let binary = if is_binary {
             // Caller already built the binary automaton themselves, e.g. PrefixQuery
             // does this since it can be provided with a binary (not necessarily
             // UTF-8!) term:
-            automaton.clone()
+            Arc::clone(&automaton)
         } else {
             // Incoming automaton is unicode, and we must convert to UTF-8 to match
             // what's in the index:
-            UTF32ToUTF8::new().convert(&automaton)
+            Arc::new(UTF32ToUTF8::new().convert(&automaton))
         };
 
         // compute a common suffix for infinite DFAs, this is an optimization for
@@ -248,10 +259,10 @@ impl CompiledAutomaton {
         } else {
             // We already had a DFA (or errored out); according to Mike, UTF32toUTF8
             // won't "blow up".
-            binary = Operations::determinize(&binary, i32::MAX)?;
+            let binary = Operations::determinize_shared(binary, i32::MAX)?;
             let run_automaton = ByteRunAutomaton::new(binary, true)?;
 
-            let automaton = run_automaton.automaton().clone();
+            let automaton = Arc::clone(run_automaton.automaton());
 
             // TODO (Lucene): this is a bit fragile because if the automaton is not
             // minimized there could be more than one sink state, but auto-prefix will
@@ -262,13 +273,36 @@ impl CompiledAutomaton {
                 automaton_type: AutomatonType::Normal,
                 term: None,
                 common_suffix_ref,
-                run_automaton: Some(run_automaton),
+                run_automaton: Some(Arc::new(run_automaton)),
                 automaton: Some(automaton),
                 finite,
                 sink_state,
                 nfa_run_automaton: None,
             })
         }
+    }
+
+    /// Returns `true` if this compiled automaton internally holds the given
+    /// [`Automaton`] instance.
+    ///
+    /// Equivalent to `CompiledAutomaton.sharesAutomaton(Automaton)`, whose
+    /// `==` compares references: so does this, by [`Arc::ptr_eq`], and an equal
+    /// automaton in another allocation answers `false`. The answer is `true`
+    /// only for an [`AutomatonType::Normal`] built without a UTF-8 conversion
+    /// (typically with `is_binary` set) from an automaton that was already
+    /// deterministic: it is then retained as [`CompiledAutomaton::automaton`].
+    /// It is `false` for [`AutomatonType::None`], [`AutomatonType::All`] and
+    /// [`AutomatonType::Single`], which keep no reference, and for a non-binary
+    /// construction, where the internal automaton is a distinct UTF-8
+    /// conversion of the input.
+    ///
+    /// Useful for callers that keep their own reference to the same automaton
+    /// and want to avoid counting it twice in their own
+    /// [`Accountable::ram_bytes_used`].
+    pub fn shares_automaton(&self, a: &Arc<Automaton>) -> bool {
+        self.automaton
+            .as_ref()
+            .is_some_and(|automaton| Arc::ptr_eq(a, automaton))
     }
 
     fn ints_ref_to_utf8_bytes_ref(ints: &IntsRef) -> Result<BytesRef> {
@@ -448,7 +482,10 @@ impl CompiledAutomaton {
         // they can be both None but not both Some
         debug_assert!(self.nfa_run_automaton.is_none() || self.run_automaton.is_none());
         match &self.nfa_run_automaton {
-            None => self.run_automaton.as_ref().map(|r| r as &dyn ByteRunnable),
+            None => self
+                .run_automaton
+                .as_ref()
+                .map(|r| &**r as &dyn ByteRunnable),
             Some(nfa) => Some(&**nfa as &dyn ByteRunnable),
         }
     }
@@ -463,7 +500,7 @@ impl CompiledAutomaton {
             None => self
                 .automaton
                 .as_ref()
-                .map(|a| a as &dyn TransitionAccessor),
+                .map(|a| &**a as &dyn TransitionAccessor),
             Some(nfa) => Some(&**nfa as &dyn TransitionAccessor),
         }
     }
@@ -484,31 +521,20 @@ impl CompiledAutomaton {
     ///
     /// Equivalent to `org.apache.lucene.util.automaton.CompiledAutomaton#visit`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's supplier hands the visitor the
-    /// very `runAutomaton` instance this object holds; the port's
-    /// `QueryVisitor::consume_terms_matching` takes a closure returning an owned
-    /// [`ByteRunAutomaton`], so the [`AutomatonType::Normal`] branch clones it.
-    /// The visitor observes the same automaton either way. The two suppliers
-    /// also cannot fail in Java, while this port's [`ByteRunAutomaton`]
-    /// constructors return a [`Result`]; neither call can actually fail — a
-    /// `Normal` automaton always has a run automaton, and the "any string"
-    /// automaton is a constant — so the impossible case yields an automaton that
-    /// accepts nothing rather than a panic.
+    /// The supplier of the [`AutomatonType::Normal`] branch returns the
+    /// [`run_automaton`](Self::run_automaton) this object holds, which is
+    /// `None` for an NFA.
     pub fn visit(&self, visitor: &mut dyn QueryVisitor, parent: &dyn Query, field: &str) {
         if visitor.accept_field(field) {
             match self.automaton_type {
                 AutomatonType::Normal => {
-                    visitor.consume_terms_matching(parent, field, &|| {
-                        self.run_automaton
-                            .clone()
-                            .unwrap_or_else(Self::empty_run_automaton)
-                    });
+                    visitor.consume_terms_matching(parent, field, &|| self.run_automaton.clone());
                 }
                 AutomatonType::None => {}
                 AutomatonType::All => {
                     visitor.consume_terms_matching(parent, field, &|| {
-                        Self::any_string_run_automaton()
-                            .unwrap_or_else(|_| Self::empty_run_automaton())
+                        // A constant automaton, whose compilation cannot fail.
+                        Self::any_string_run_automaton().ok().map(Arc::new)
                     });
                 }
                 AutomatonType::Single => {
@@ -520,14 +546,6 @@ impl CompiledAutomaton {
                 }
             }
         }
-    }
-
-    /// The run automaton that accepts nothing, used where Java cannot fail.
-    ///
-    /// See the divergence documented on [`CompiledAutomaton::visit`].
-    fn empty_run_automaton() -> ByteRunAutomaton {
-        ByteRunAutomaton::new(Automata::make_empty(), true)
-            .expect("INVARIANT: the empty automaton is deterministic and binary")
     }
 }
 
@@ -570,7 +588,7 @@ impl CompiledAutomaton {
         result = PRIME.wrapping_mul(result).wrapping_add(
             self.run_automaton
                 .as_ref()
-                .map_or(0, ByteRunAutomaton::hash_code),
+                .map_or(0, |run_automaton| run_automaton.hash_code()),
         );
         result = PRIME
             .wrapping_mul(result)
@@ -690,7 +708,7 @@ impl Accountable for CompiledAutomaton {
             + RamUsageEstimator::size_of_object(
                 self.run_automaton
                     .as_ref()
-                    .map(|a| SizedObject::Accountable(a as &dyn Accountable)),
+                    .map(|a| SizedObject::Accountable(&**a as &dyn Accountable)),
             )
             + RamUsageEstimator::size_of_object(
                 self.nfa_run_automaton

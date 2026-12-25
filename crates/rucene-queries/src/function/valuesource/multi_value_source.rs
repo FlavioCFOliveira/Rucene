@@ -25,6 +25,14 @@ use crate::function::value_source::ValueSource;
 ///
 /// Equivalent to the abstract class
 /// `org.apache.lucene.queries.function.valuesource.MultiValueSource`.
+///
+/// Deprecated: unused and will be removed.
+///
+/// ```compile_fail
+/// #![deny(deprecated)]
+/// use rucene_queries::function::valuesource::multi_value_source::MultiValueSource;
+/// ```
+#[deprecated(note = "unused and will be removed")]
 pub trait MultiValueSource: ValueSource {
     /// The number of values each document has.
     ///

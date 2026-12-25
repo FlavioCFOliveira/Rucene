@@ -3,28 +3,38 @@
 
 #![deny(unsafe_code)]
 
+use crate::error::Result;
 use crate::search::bulk_scorer::BulkScorer;
 use crate::search::collection_terminated_exception::CollectionResult;
 use crate::search::collector::LeafCollector;
-use crate::search::conjunction_disi::{ConjunctionMember, MemberView};
+use crate::search::conjunction_disi::ConjunctionMember;
 use crate::search::doc_id_set_iterator::DocIdSetIterator;
 use crate::search::scorer::Scorer;
 use crate::search::two_phase_iterator::TwoPhaseIterator;
-use crate::util::Bits;
+use crate::util::{Bits, FixedBitSet};
+
+/// The size of the windows the exclusion is loaded over.
+///
+/// Equivalent to the private `ReqExclBulkScorer.WINDOW_SIZE`.
+const WINDOW_SIZE: i32 = 4096;
 
 /// A [`BulkScorer`] that removes the matches of a prohibited clause from those
 /// of a required one.
 ///
 /// Equivalent to the `final class
-/// org.apache.lucene.search.ReqExclBulkScorer`.
+/// org.apache.lucene.search.ReqExclBulkScorer`. Each window of 4,096 documents
+/// loads the prohibited clause into a bit set, inverts it, combines it with the
+/// accepted documents, and hands the result to the required clause as its
+/// accept docs.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's three constructors store the
+/// **Divergence from Lucene 10.6.1.** Java's three constructors store the
 /// prohibited clause as an approximation plus an optional two-phase view — the
 /// same pair a [`ConjunctionMember`] holds — so this port keeps it in one, which
 /// is also what lets the scorer, iterator and two-phase forms share the code.
 pub struct ReqExclBulkScorer {
     req: Box<dyn BulkScorer>,
     excl: ConjunctionMember,
+    window_bits: WindowBits,
 }
 
 impl std::fmt::Debug for ReqExclBulkScorer {
@@ -41,6 +51,7 @@ impl ReqExclBulkScorer {
         Self {
             req,
             excl: ConjunctionMember::from_scorer(excl),
+            window_bits: WindowBits::new(),
         }
     }
 
@@ -51,6 +62,7 @@ impl ReqExclBulkScorer {
         Self {
             req,
             excl: ConjunctionMember::from_iterator(excl),
+            window_bits: WindowBits::new(),
         }
     }
 
@@ -61,61 +73,95 @@ impl ReqExclBulkScorer {
         Self {
             req,
             excl: ConjunctionMember::from_two_phase(excl),
+            window_bits: WindowBits::new(),
         }
     }
 }
 
-/// The loop of `ReqExclBulkScorer.score(LeafCollector, Bits, int, int)`
-/// (`ReqExclBulkScorer.java:51-78`), over the prohibited clause's view.
+/// The documents of the current window that the prohibited clause does not
+/// match and the caller accepts, as the accept docs of the required clause.
 ///
-/// **Divergence from Lucene 10.5.0 (declared, user decision 2026-11-18).** Java
-/// keeps the exclusion's approximation and its two-phase view as two fields
-/// (`ReqExclBulkScorer.java:24-26`, set at `:28-48`). Here both are one `&mut`
-/// view, so the approximation is fetched again (`excl.approximation()`) at each
-/// move. Holding both at once would need a split-borrow accessor on
-/// [`TwoPhaseIterator`] that Lucene does not have. Measured cost: 0.313 % of the
-/// instructions of a 310-request query workload, by exact call count.
-fn score_excluding(
-    req: &mut dyn BulkScorer,
-    excl: &mut MemberView<'_>,
-    collector: &mut dyn LeafCollector,
-    accept_docs: Option<&dyn Bits>,
-    min: i32,
-    max: i32,
-) -> CollectionResult<i32> {
-    let mut up_to = min;
-    let mut excl_doc = excl.approximation().doc_id();
+/// Equivalent to the package-private `ReqExclBulkScorer.WindowBits`.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct WindowBits {
+    /// Bit `i` stands for the document `window_base + i`.
+    pub window_mask: FixedBitSet,
+    window_base: i32,
+    window_end: i32,
+    length: i32,
+}
 
-    while up_to < max {
-        if excl_doc < up_to {
-            excl_doc = excl.approximation().advance(up_to)?;
-        }
-        if excl_doc == up_to {
-            match excl {
-                MemberView::Iterator(approximation) => {
-                    // from up_to to doc_id_run_end() are excluded, so we
-                    // scored up to doc_id_run_end()
-                    up_to = approximation.doc_id_run_end()?.min(max);
-                }
-                MemberView::TwoPhase(two_phase) => {
-                    if two_phase.matches()? {
-                        // up_to is excluded so we can consider that we scored
-                        // up to up_to + 1
-                        up_to += 1;
-                    }
-                }
-            }
-            excl_doc = excl.approximation().next_doc()?;
-        } else {
-            up_to = req.score(collector, accept_docs, up_to, excl_doc.min(max))?;
+impl WindowBits {
+    /// Creates bits over an empty window.
+    pub fn new() -> Self {
+        Self {
+            window_mask: FixedBitSet::new(WINDOW_SIZE as usize),
+            window_base: 0,
+            window_end: 0,
+            length: 0,
         }
     }
 
-    if up_to == max {
-        up_to = req.score(collector, accept_docs, up_to, up_to)?;
+    /// Moves these bits to the window `[window_base, window_end)`.
+    ///
+    /// Equivalent to `WindowBits.reset(int, int, int)`.
+    pub fn reset(&mut self, window_base: i32, window_end: i32, length: i32) {
+        self.window_base = window_base;
+        self.window_end = window_end;
+        self.length = length;
+    }
+}
+
+impl Default for WindowBits {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Bits for WindowBits {
+    fn get(&self, index: usize) -> bool {
+        debug_assert!(index >= self.window_base as usize && index < self.window_end as usize);
+        self.window_mask.get(index - self.window_base as usize)
     }
 
-    Ok(up_to)
+    fn length(&self) -> usize {
+        self.length as usize
+    }
+
+    fn apply_mask(&self, bit_set: &mut FixedBitSet, offset: usize) -> Result<()> {
+        let length = bit_set.length();
+        let offset = offset as i32;
+        // Java's `Math.min(NO_MORE_DOCS, offset + bitSet.length())`: the `int`
+        // addition wraps, so the minimum never applies.
+        let bit_set_end = offset.wrapping_add(length as i32);
+        // The absolute doc ID ranges for `bit_set` and the current window.
+        let from = self.window_base.max(offset);
+        let to = self.window_end.min(bit_set_end);
+        if from >= to {
+            bit_set.clear_all();
+            return Ok(());
+        }
+
+        let target_from = (from - offset) as usize;
+        if target_from > 0 {
+            bit_set.clear_range(0, target_from);
+        }
+
+        let target_to = (to - offset) as usize;
+        if target_to < length {
+            bit_set.clear_range(target_to, length);
+        }
+
+        FixedBitSet::and_range(
+            &self.window_mask,
+            (from - self.window_base) as usize,
+            bit_set,
+            target_from,
+            (to - from) as usize,
+        );
+        Ok(())
+    }
 }
 
 impl BulkScorer for ReqExclBulkScorer {
@@ -131,21 +177,52 @@ impl BulkScorer for ReqExclBulkScorer {
         min: i32,
         max: i32,
     ) -> CollectionResult<i32> {
-        // PERF: the prohibited clause's view is borrowed once per call, as
-        // Java reads its `exclApproximation` and `exclTwoPhase` fields
-        // (`ReqExclBulkScorer.java:24-48`), instead of being fetched again
-        // from the member on every move. The prohibited scorer is never handed
-        // to the collector, so the borrow does not alias the required side.
-        let result = score_excluding(
-            self.req.as_mut(),
-            &mut self.excl.view(),
-            collector,
-            accept_docs,
-            min,
-            max,
-        );
-        self.excl.sync_scorer_doc();
-        result
+        let Self {
+            req,
+            excl,
+            window_bits,
+        } = self;
+
+        let mut up_to = min;
+
+        while up_to < max {
+            let window_min = up_to;
+            let window_max =
+                i64::from(max).min(i64::from(window_min) + i64::from(WINDOW_SIZE)) as i32;
+
+            if excl.doc_id() < window_min {
+                excl.advance(window_min)?;
+            }
+
+            let window_mask = &mut window_bits.window_mask;
+            window_mask.clear_all();
+            excl.into_bit_set(window_max, window_mask, window_min)?;
+            let window_length = window_max - window_min;
+            let valid_window_length = match accept_docs {
+                None => window_length,
+                Some(accept_docs) => window_length
+                    .min(accept_docs.length() as i32 - window_min)
+                    .max(0),
+            };
+            window_mask.flip_range(0, valid_window_length as usize);
+            if valid_window_length < window_length {
+                window_mask.clear_range(valid_window_length as usize, window_length as usize);
+            }
+            if let Some(accept_docs) = accept_docs {
+                accept_docs.apply_mask(window_mask, window_min as usize)?;
+            }
+            window_bits.reset(
+                window_min,
+                window_max,
+                accept_docs.map_or(max, |accept_docs| accept_docs.length() as i32),
+            );
+            up_to = req.score(collector, Some(&*window_bits), window_min, window_max)?;
+        }
+
+        if up_to == max {
+            up_to = req.score(collector, accept_docs, max, max)?;
+        }
+        Ok(up_to)
     }
 
     fn cost(&self) -> i64 {

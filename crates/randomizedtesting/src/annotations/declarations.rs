@@ -1,6 +1,6 @@
 //! Port of the runner's annotations in
 //! `com.carrotsearch.randomizedtesting.annotations` (randomizedtesting
-//! 2.8.1): `Repeat`, `Seed`, `Seeds`, `Name`, `ParametersFactory`,
+//! 2.9.2): `Repeat`, `Seed`, `Seeds`, `Name`, `ParametersFactory`,
 //! `TestCaseOrdering`, `TestCaseInstanceProvider`, `Listeners`,
 //! `TestMethodProviders`, `SeedDecorators`, `TestContextRandomSupplier`,
 //! `ReplicateOnEachVm`, `SuppressForbidden`, `ThreadLeakAction`,

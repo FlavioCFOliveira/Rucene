@@ -852,7 +852,7 @@ fn test_knn_vector_field() -> Result<()> {
         // `(FieldType) field.fieldType()`: the field's own (frozen) type.
         let byte_type = FieldType::new_from(IndexableField::field_type(&field));
         expect_throws(IAE, || {
-            KnnFloatVectorField::with_field_type("bogus", &[1.0], byte_type.clone())
+            KnnFloatVectorField::with_field_type("bogus", [1.0], byte_type.clone())
         });
         let vector = vec![1f32, 2.0];
         let field2 = KnnFloatVectorField::with_euclidean("float", &vector)?;
@@ -939,47 +939,47 @@ fn test_knn_field_set_vector_value_zero_vectors() -> Result<()> {
     // Float vector field: setVectorValue with zero vector on COSINE field should fail
     let float_field = KnnFloatVectorField::new(
         "knnFloats",
-        &[1.0, 2.0, 3.0, 4.0, 5.0],
+        [1.0, 2.0, 3.0, 4.0, 5.0],
         VectorSimilarityFunction::COSINE,
     )?;
     assert_zero_error(expect_throws(IAE, || {
-        float_field.set_vector_value(&[0.0; 5])
+        float_field.set_vector_value([0.0; 5])
     }));
     // Non-zero setVectorValue should succeed
-    float_field.set_vector_value(&[5.0, 4.0, 3.0, 2.0, 1.0])?;
+    float_field.set_vector_value([5.0, 4.0, 3.0, 2.0, 1.0])?;
 
     // Byte vector field: setVectorValue with zero vector on COSINE field should fail
     let byte_field = KnnByteVectorField::new(
         "knnBytes",
-        &[1, 2, 3, 4, 5],
+        [1, 2, 3, 4, 5],
         VectorSimilarityFunction::COSINE,
     )?;
-    assert_zero_error(expect_throws(IAE, || byte_field.set_vector_value(&[0; 5])));
+    assert_zero_error(expect_throws(IAE, || byte_field.set_vector_value([0; 5])));
     // Non-zero setVectorValue should succeed
-    byte_field.set_vector_value(&[5, 4, 3, 2, 1])?;
+    byte_field.set_vector_value([5, 4, 3, 2, 1])?;
 
     // EUCLIDEAN fields should allow zero vectors via setVectorValue
     let euclidean_float_field = KnnFloatVectorField::new(
         "knnFloatsEuc",
-        &[1.0, 2.0, 3.0, 4.0, 5.0],
+        [1.0, 2.0, 3.0, 4.0, 5.0],
         VectorSimilarityFunction::EUCLIDEAN,
     )?;
-    euclidean_float_field.set_vector_value(&[0.0; 5])?;
+    euclidean_float_field.set_vector_value([0.0; 5])?;
     let euclidean_byte_field = KnnByteVectorField::new(
         "knnBytesEuc",
-        &[1, 2, 3, 4, 5],
+        [1, 2, 3, 4, 5],
         VectorSimilarityFunction::EUCLIDEAN,
     )?;
-    euclidean_byte_field.set_vector_value(&[0; 5])?;
+    euclidean_byte_field.set_vector_value([0; 5])?;
 
     // Float vector field: setVectorValue with NaN should fail
     let nan_field = KnnFloatVectorField::new(
         "knnFloatsNaN",
-        &[1.0, 2.0, 3.0, 4.0, 5.0],
+        [1.0, 2.0, 3.0, 4.0, 5.0],
         VectorSimilarityFunction::EUCLIDEAN,
     )?;
     let nan_error = expect_throws(IAE, || {
-        nan_field.set_vector_value(&[1.0, 2.0, f32::NAN, 4.0, 5.0])
+        nan_field.set_vector_value([1.0, 2.0, f32::NAN, 4.0, 5.0])
     });
     Assert::assert_true(
         nan_error

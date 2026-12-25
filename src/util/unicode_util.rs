@@ -37,6 +37,11 @@ pub const UNI_REPLACEMENT_CHAR: u32 = 0xFFFD;
 ///
 /// `UnicodeUtil.MAX_UTF8_BYTES_PER_CHAR`.
 pub const MAX_UTF8_BYTES_PER_CHAR: usize = 3;
+/// Maximum number of UTF-16 code units for which a string's UTF-8 byte count is
+/// guaranteed to need only a 1-byte VInt.
+///
+/// `UnicodeUtil.MAX_CHARS_FOR_1_BYTE_VINT`.
+pub const MAX_CHARS_FOR_1_BYTE_VINT: usize = 127 / MAX_UTF8_BYTES_PER_CHAR;
 
 /// Highest code point in the Basic Multilingual Plane.
 const UNI_MAX_BMP: u32 = 0x0000_FFFF;
@@ -108,6 +113,16 @@ const fn build_utf8_code_length() -> [i32; 256] {
 }
 
 impl UnicodeUtil {
+    /// Applies Unicode simple case folding to a single code point.
+    ///
+    /// Equivalent to `UnicodeUtil.foldCase(int)` (Lucene 10.6.0): the Greek
+    /// final sigma, the long s and the micro sign fold to the letter they are
+    /// variants of, which lowercasing leaves apart; U+0130 folds to itself.
+    #[inline]
+    pub fn fold_case(codepoint: i32) -> i32 {
+        crate::util::simple_case_folding::fold(codepoint)
+    }
+
     /// Encodes `source[offset..offset + length]` (UTF-16 code units) as UTF-8
     /// into `out`, returning the number of bytes written.
     ///

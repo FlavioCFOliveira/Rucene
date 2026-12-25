@@ -24,6 +24,6 @@ Port the Lucene analysis pipeline: tokenizers, token filters, analyzers, and the
 
 ## 4. Acceptance criteria
 
-- Standard tokenizer produces the same token sequence as Lucene 10.5.0 for ASCII and Unicode input.
+- Standard tokenizer produces the same token sequence as Lucene 10.6.1 for ASCII and Unicode input.
 - Analysis pipeline can be reset and reused.
 - Fuzz/property tests verify tokenizer invariants.

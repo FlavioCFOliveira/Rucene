@@ -187,7 +187,7 @@ fn index_multi_vectors(dir: &TestDirectory, corpus: &mut Vec<Vec<Vec<f32>>>) -> 
                     corpus.push(value);
                     doc.add(KnnFloatVectorField::with_euclidean(
                         KNN_FIELD,
-                        &random_float_vector(DIMENSION, &*random()),
+                        random_float_vector(DIMENSION, &*random()),
                     )?);
                     doc.add(IntField::new("has_li_vector", 1, Store::YES));
                 }

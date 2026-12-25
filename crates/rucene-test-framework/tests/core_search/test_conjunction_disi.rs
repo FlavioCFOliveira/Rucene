@@ -2,10 +2,12 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 
 use randomizedtesting::jdk::exception::Throwable;
 use randomizedtesting::jdk::reflect::Class;
+use randomizedtesting::junit::Assert;
 use rucene::error::Result;
 use rucene::search::conjunction_scorer::ConjunctionScorer;
 use rucene::search::scorable::Scorable;
@@ -47,6 +49,30 @@ pub fn class_def() -> Arc<Class> {
             test(
                 "testBitSetConjunctionDISIDocIDOnExhaust",
                 test_bit_set_conjunction_disi_doc_id_on_exhaust,
+            ),
+            test(
+                "testBitSetConjunctionIntoBitSet",
+                test_bit_set_conjunction_into_bit_set,
+            ),
+            test(
+                "testBitSetConjunctionIntoBitSetMultipleWindows",
+                test_bit_set_conjunction_into_bit_set_multiple_windows,
+            ),
+            test(
+                "testBitSetConjunctionIntoBitSetIgnoresLeadOnlyDocsPastDestination",
+                test_bit_set_conjunction_into_bit_set_ignores_lead_only_docs_past_destination,
+            ),
+            test(
+                "testBitSetConjunctionIntoBitSetUsesBulkPathWhenLeadCostIsHigh",
+                test_bit_set_conjunction_into_bit_set_uses_bulk_path_when_lead_cost_is_high,
+            ),
+            test(
+                "testBitSetConjunctionIntoBitSetUsesPerDocPathWhenLeadCostIsLow",
+                test_bit_set_conjunction_into_bit_set_uses_per_doc_path_when_lead_cost_is_low,
+            ),
+            test(
+                "testBitSetConjunctionIntoBitSetMatchesPerDocIteration",
+                test_bit_set_conjunction_into_bit_set_matches_per_doc_iteration,
             ),
         ],
     )
@@ -546,5 +572,226 @@ fn test_bit_set_conjunction_disi_doc_id_on_exhaust() -> Result<()> {
     let mut conjunction = into_disi(ConjunctionUtils::intersect_iterators(iterators)?);
     assert_equals(&NO_MORE_DOCS, &conjunction.next_doc()?);
     assert_equals(&NO_MORE_DOCS, &conjunction.doc_id());
+    Ok(())
+}
+
+/// A bit set of `length` bits with the given documents set.
+fn bits_of(length: usize, docs: &[usize]) -> FixedBitSet {
+    let mut bits = FixedBitSet::new(length);
+    for &doc in docs {
+        bits.set(doc);
+    }
+    bits
+}
+
+/// `bitSetConjunction(lead, bitSetFilters...)`.
+fn bit_set_conjunction(
+    lead: &FixedBitSet,
+    bit_set_filters: &[&FixedBitSet],
+) -> Result<Box<dyn DocIdSetIterator>> {
+    let mut iterators = vec![anonymize_iterator(bit_doc_id_set_iterator(lead)?)];
+    for filter in bit_set_filters {
+        iterators.push(bit_doc_id_set_iterator(filter)?);
+    }
+    Ok(into_disi(ConjunctionUtils::intersect_iterators(iterators)?))
+}
+
+fn test_bit_set_conjunction_into_bit_set() -> Result<()> {
+    let max_doc = 9000;
+    let lead = bits_of(max_doc, &[1, 2, 4, 4097, 4100, 8190]);
+    let filter1 = bits_of(max_doc, &[2, 4, 4100, 8190]);
+    let filter2 = bits_of(max_doc, &[2, 4100, 8190]);
+
+    let mut conjunction = bit_set_conjunction(&lead, &[&filter1, &filter2])?;
+    assert_equals(&2, &conjunction.next_doc()?);
+
+    let mut actual = FixedBitSet::new(max_doc);
+    actual.set(1234);
+    conjunction.into_bit_set(5000, &mut actual, 0)?;
+
+    let expected = bits_of(max_doc, &[2, 1234, 4100]);
+    assert_equals(&expected, &actual);
+    assert_equals(&8190, &conjunction.doc_id());
+    assert_equals(&NO_MORE_DOCS, &conjunction.next_doc()?);
+    Ok(())
+}
+
+fn test_bit_set_conjunction_into_bit_set_multiple_windows() -> Result<()> {
+    let docs = bits_of(9000, &[2, 4100, 8190]);
+    let mut conjunction = bit_set_conjunction(&docs, &[&docs])?;
+    assert_equals(&2, &conjunction.next_doc()?);
+
+    let mut first_window = FixedBitSet::new(4096);
+    conjunction.into_bit_set(4096, &mut first_window, 0)?;
+    Assert::assert_true(first_window.get(2));
+    assert_equals(&1, &first_window.cardinality());
+    assert_equals(&4100, &conjunction.doc_id());
+
+    let mut second_window = FixedBitSet::new(4096);
+    conjunction.into_bit_set(8192, &mut second_window, 4096)?;
+    Assert::assert_true(second_window.get(4));
+    Assert::assert_true(second_window.get(4094));
+    assert_equals(&2, &second_window.cardinality());
+    assert_equals(&NO_MORE_DOCS, &conjunction.doc_id());
+    Ok(())
+}
+
+fn test_bit_set_conjunction_into_bit_set_ignores_lead_only_docs_past_destination() -> Result<()> {
+    let lead = bits_of(20, &[2, 10]);
+    let filter = bits_of(20, &[2]);
+
+    let mut conjunction = bit_set_conjunction(&lead, &[&filter])?;
+    assert_equals(&2, &conjunction.next_doc()?);
+
+    let mut actual = FixedBitSet::new(5);
+    conjunction.into_bit_set(20, &mut actual, 0)?;
+    Assert::assert_true(actual.get(2));
+    assert_equals(&1, &actual.cardinality());
+    assert_equals(&NO_MORE_DOCS, &conjunction.doc_id());
+    Ok(())
+}
+
+fn test_bit_set_conjunction_into_bit_set_uses_bulk_path_when_lead_cost_is_high() -> Result<()> {
+    assert_into_bit_set_calls(4096, 1)
+}
+
+fn test_bit_set_conjunction_into_bit_set_uses_per_doc_path_when_lead_cost_is_low() -> Result<()> {
+    assert_into_bit_set_calls(4, 0)
+}
+
+/// The shared body of the two tests above.
+fn assert_into_bit_set_calls(lead_cost: i64, expected_calls: i32) -> Result<()> {
+    let max_doc = 9000;
+    let into_bit_set_calls = Arc::new(AtomicI32::new(0));
+    let lead = CountingDocIdSetIterator {
+        docs: vec![2, 4, 4100, 8190],
+        cost: lead_cost,
+        index: 0,
+        doc: -1,
+        into_bit_set_calls: Arc::clone(&into_bit_set_calls),
+    };
+    let mut filter = FixedBitSet::new(max_doc);
+    filter.set_range(0, max_doc);
+
+    let mut conjunction = into_disi(ConjunctionUtils::intersect_iterators(vec![
+        Box::new(lead),
+        bit_doc_id_set_iterator(&filter)?,
+    ])?);
+    assert_equals(&2, &conjunction.next_doc()?);
+
+    let mut actual = FixedBitSet::new(4096);
+    conjunction.into_bit_set(4096, &mut actual, 0)?;
+    Assert::assert_true(actual.get(2));
+    Assert::assert_true(actual.get(4));
+    assert_equals(&2, &actual.cardinality());
+    assert_equals(&expected_calls, &into_bit_set_calls.load(Ordering::Relaxed));
+    assert_equals(&4100, &conjunction.doc_id());
+    Ok(())
+}
+
+/// `CountingDocIdSetIterator`.
+struct CountingDocIdSetIterator {
+    docs: Vec<i32>,
+    cost: i64,
+    index: usize,
+    doc: i32,
+    into_bit_set_calls: Arc<AtomicI32>,
+}
+
+impl DocIdSetIterator for CountingDocIdSetIterator {
+    fn doc_id(&self) -> i32 {
+        self.doc
+    }
+
+    fn next_doc(&mut self) -> Result<i32> {
+        self.doc = self.docs.get(self.index).copied().unwrap_or(NO_MORE_DOCS);
+        self.index += 1;
+        Ok(self.doc)
+    }
+
+    fn advance(&mut self, target: i32) -> Result<i32> {
+        while self.doc < target {
+            self.next_doc()?;
+        }
+        Ok(self.doc)
+    }
+
+    fn cost(&self) -> i64 {
+        self.cost
+    }
+
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.into_bit_set_calls.fetch_add(1, Ordering::Relaxed);
+        // `super.intoBitSet(upTo, bitSet, offset)`.
+        while self.doc < up_to {
+            bit_set.set((self.doc - offset) as usize);
+            self.next_doc()?;
+        }
+        Ok(())
+    }
+}
+
+/// Not in Lucene: the bulk and the per-doc `intoBitSet` set the same bits and
+/// leave the same position, with one lead and with several.
+fn test_bit_set_conjunction_into_bit_set_matches_per_doc_iteration() -> Result<()> {
+    let max_doc = 12_000;
+    for iter in 0..60 {
+        let num_leads = 1 + iter % 3;
+        let lead_density = 1 + random().next_int_bound(6);
+        let random_bits = |bound: i32| {
+            let mut bits = FixedBitSet::new(max_doc as usize);
+            for doc in 0..max_doc as usize {
+                if random().next_int_bound(bound) == 0 {
+                    bits.set(doc);
+                }
+            }
+            bits
+        };
+        let leads: Vec<FixedBitSet> = (0..num_leads).map(|_| random_bits(lead_density)).collect();
+        let filters: Vec<FixedBitSet> = (0..1 + iter % 2).map(|_| random_bits(2)).collect();
+        let mut expected_docs = intersect(&leads);
+        for filter in &filters {
+            expected_docs.and(filter);
+        }
+
+        for cost in [1, i64::from(max_doc)] {
+            let mut iterators: Vec<Box<dyn DocIdSetIterator>> = Vec::new();
+            for lead in &leads {
+                iterators.push(Box::new(CountingDocIdSetIterator {
+                    docs: (0..max_doc).filter(|&d| lead.get(d as usize)).collect(),
+                    cost,
+                    index: 0,
+                    doc: -1,
+                    into_bit_set_calls: Arc::default(),
+                }));
+            }
+            for filter in &filters {
+                iterators.push(Box::new(BitSetIterator::new(
+                    Arc::new(filter.clone()),
+                    i64::from(max_doc) * 2,
+                )?));
+            }
+            let mut conjunction = into_disi(ConjunctionUtils::intersect_iterators(iterators)?);
+            conjunction.next_doc()?;
+            let mut actual = FixedBitSet::new(max_doc as usize);
+            let mut up_to = 0;
+            while conjunction.doc_id() != NO_MORE_DOCS {
+                up_to = conjunction.doc_id().max(up_to) + 1 + random().next_int_bound(6_000);
+                let window_base = conjunction.doc_id();
+                let mut window = FixedBitSet::new((up_to - window_base) as usize);
+                conjunction.into_bit_set(up_to, &mut window, window_base)?;
+                for doc in window_base..up_to {
+                    if window.get((doc - window_base) as usize) {
+                        actual.set(doc as usize);
+                    }
+                }
+                let next = (up_to..max_doc)
+                    .find(|&d| expected_docs.get(d as usize))
+                    .unwrap_or(NO_MORE_DOCS);
+                assert_equals(&next, &conjunction.doc_id());
+            }
+            assert_equals(&expected_docs, &actual);
+        }
+    }
     Ok(())
 }

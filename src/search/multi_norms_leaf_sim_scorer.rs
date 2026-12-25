@@ -8,11 +8,12 @@ use std::sync::{Arc, LazyLock};
 
 use crate::error::Result;
 use crate::index::{DocAndFloatFeatureBuffer, DocValuesIterator, LeafReader, NumericDocValues};
+use crate::internal::vectorization::default_vector_util_support::java_math_round;
 use crate::search::combined_field_query::FieldAndWeight;
 use crate::search::doc_id_set_iterator::DocIdSetIterator;
 use crate::search::sim_scorer_source::{SharedSimScorer, SharedSimScorerRef};
 use crate::search::similarities::{Explanation, SimScorer};
-use crate::util::{FixedBitSet, SmallFloat};
+use crate::util::SmallFloat;
 
 /// The cache of decoded norms.
 ///
@@ -103,7 +104,6 @@ impl MultiNormsLeafSimScorer {
                     weight_arr: weight_list,
                     acc_buf: Vec::new(),
                     current: 0,
-                    doc_id: -1,
                 })
             }
         } else {
@@ -226,7 +226,6 @@ struct MultiFieldNormValues {
     weight_arr: Vec<f32>,
     acc_buf: Vec<f32>,
     current: i64,
-    doc_id: i32,
 }
 
 impl std::fmt::Debug for MultiFieldNormValues {
@@ -240,28 +239,12 @@ impl std::fmt::Debug for MultiFieldNormValues {
 /// Encodes a summed norm the way `SmallFloat.intToByte4(Math.round(value))`
 /// does.
 ///
-/// `Math.round(float)` is `floor(value + 0.5)` and saturates at
-/// [`i32::MIN`]/[`i32::MAX`]; `SmallFloat.intToByte4` rejects a negative
+/// `SmallFloat.intToByte4` rejects a negative
 /// argument, which cannot arise here because every weight and every decoded
 /// norm is positive.
 fn encode_norm(value: f32) -> i64 {
     let rounded = java_math_round(value);
     i64::from(SmallFloat::int_to_byte4(rounded.max(0)).unwrap_or(0))
-}
-
-/// Java's `Math.round(float)`.
-fn java_math_round(value: f32) -> i32 {
-    if value.is_nan() {
-        return 0;
-    }
-    let rounded = (value + 0.5).floor();
-    if rounded >= i32::MAX as f32 {
-        i32::MAX
-    } else if rounded <= i32::MIN as f32 {
-        i32::MIN
-    } else {
-        rounded as i32
-    }
 }
 
 impl DocIdSetIterator for MultiFieldNormValues {
@@ -272,8 +255,10 @@ impl DocIdSetIterator for MultiFieldNormValues {
             "org.apache.lucene.search.MultiNormsLeafSimScorer$MultiFieldNormValues",
         )
     }
+
+    /// Always `-1`: Java sets its `docID` field once and never moves it.
     fn doc_id(&self) -> i32 {
-        self.doc_id
+        -1
     }
 
     fn next_doc(&mut self) -> Result<i32> {
@@ -288,21 +273,14 @@ impl DocIdSetIterator for MultiFieldNormValues {
         ))
     }
 
+    /// # Panics
+    ///
+    /// Always, with Java's `UnsupportedOperationException`.
     fn cost(&self) -> i64 {
-        // Java throws `UnsupportedOperationException`; `cost` cannot report an
-        // error, and nothing asks a norms view for its cost.
-        0
-    }
-
-    fn into_bit_set(
-        &mut self,
-        _up_to: i32,
-        _bit_set: &mut FixedBitSet,
-        _offset: i32,
-    ) -> Result<()> {
-        Err(crate::error::LuceneError::unsupported_operation(
-            String::new(),
-        ))
+        crate::store::java_nio_file::throw_unchecked(
+            "java.lang.UnsupportedOperationException",
+            None,
+        )
     }
 }
 
@@ -318,7 +296,6 @@ impl DocValuesIterator for MultiFieldNormValues {
             }
         }
         self.current = encode_norm(norm_value);
-        self.doc_id = target;
         Ok(found)
     }
 }
@@ -362,5 +339,42 @@ impl NumericDocValues for MultiFieldNormValues {
             };
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::DocValues;
+
+    /// `MultiNormsLeafSimScorer.MultiFieldNormValues` never moves its `docID`
+    /// field from `-1` and throws `UnsupportedOperationException` from `cost`.
+    #[test]
+    fn norm_values_have_no_position_and_no_cost() {
+        let mut norms = MultiFieldNormValues {
+            norms_arr: vec![Box::new(DocValues::empty_numeric())],
+            weight_arr: vec![1.0],
+            acc_buf: Vec::new(),
+            current: 0,
+        };
+        assert_eq!(norms.doc_id(), -1);
+        assert!(!norms.advance_exact(3).unwrap());
+        assert_eq!(norms.doc_id(), -1);
+        let cost = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| norms.cost()));
+        let error = crate::util::concurrent::panic_to_error(cost.unwrap_err().as_ref());
+        assert_eq!(error.java_simple_name(), "UnsupportedOperationException");
+    }
+}
+
+#[cfg(test)]
+mod encode_norm_tests {
+    use super::encode_norm;
+
+    /// `Math.round(0.49999997f)` is `0`, where adding a half and flooring
+    /// gives `1`.
+    #[test]
+    fn a_norm_just_below_a_half_rounds_down() {
+        assert_eq!(encode_norm(0.499_999_97), 0);
+        assert_eq!(encode_norm(0.5), 1);
     }
 }

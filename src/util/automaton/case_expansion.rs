@@ -1,4 +1,4 @@
-//! Port of `org.apache.lucene.util.automaton.CaseFolding`.
+//! Port of `org.apache.lucene.util.automaton.CaseExpansion`.
 //!
 //! This file contains Unicode properties used by [`RegExp`](super::reg_exp::RegExp).
 //! The data was generated in Lucene using ICU4J v77.1.0.0, Unicode version 16.0.0.0.
@@ -7,9 +7,9 @@
 /// `Character.toUpperCase(int)` returns a different code point, paired with that
 /// code point. Sorted by key.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
-/// `CaseFolding.expand` calls `java.lang.Character.toUpperCase(int)` and
+/// `CaseExpansion.expand` calls `java.lang.Character.toUpperCase(int)` and
 /// `Character.toLowerCase(int)`, which apply the *simple* (1:1) case mappings of
 /// `UnicodeData.txt` and return the input unchanged when the mapping is 1:many.
 /// Rust's `char::to_uppercase`/`char::to_lowercase` apply the *full* mappings of
@@ -653,7 +653,7 @@ static SIMPLE_LOWERCASE: &[(u32, u32)] = &[
 
 /// Additional case-folding variants, keyed by code point.
 ///
-/// These reproduce the `switch` in `CaseFolding.expand` exactly.
+/// These reproduce the `switch` in `CaseExpansion.expand` exactly.
 #[rustfmt::skip]
 static SPECIAL_CASING_VARIANTS: &[(u32, &[u32])] = &[
     (0x004B, &[0x212A]),
@@ -800,13 +800,13 @@ fn lookup(table: &[(u32, u32)], c: i32) -> i32 {
 
 /// Unicode properties used by [`RegExp`](super::reg_exp::RegExp).
 ///
-/// Equivalent to `org.apache.lucene.util.automaton.CaseFolding`.
-pub struct CaseFolding;
+/// Equivalent to `org.apache.lucene.util.automaton.CaseExpansion`.
+pub struct CaseExpansion;
 
-impl CaseFolding {
+impl CaseExpansion {
     /// Calls `f` with `c` itself and its simple case folding (`scf`) mappings.
     ///
-    /// Equivalent to `CaseFolding.expand(int, IntConsumer)`.
+    /// Equivalent to `CaseExpansion.expand(int, IntConsumer)`.
     pub fn expand<F: FnMut(i32)>(c: i32, mut f: F) {
         // add codepoint
         f(c);

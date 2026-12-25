@@ -20,7 +20,6 @@
 //!   inputs.
 
 use randomizedtesting::jdk::random::{JdkRandom, Random};
-use rucene::analysis::factories::AbstractAnalysisFactory;
 use rucene::util::BytesRef;
 use rucene_test_framework::util::{English, TestUtil};
 
@@ -319,41 +318,20 @@ fn comparisons_are_lucenes() {
 }
 
 /// `randomPattern` returns Java's patterns, in Java's order, for every seed of
-/// the oracle's grid, up to the first pattern that core's
-/// `AbstractAnalysisFactory::get_pattern` refuses for its declared engine
-/// limit (a counted repetition of a body whose capturing group tries its
-/// empty match first). Java accepts such a pattern and the port skips it,
-/// after which the seed's two sequences no longer correspond; every such stop
-/// is checked to be that refusal and counted.
+/// the oracle's grid.
 #[test]
 fn random_pattern_is_lucenes() {
     let rows = rows("testutil_patterns.tsv");
     assert_eq!(rows.len(), 20);
-    let (mut equal, mut engine_limit_stops) = (0, 0);
+    let mut equal = 0;
     for row in &rows {
         let r = JdkRandom::new(row[0].parse().unwrap());
         for java in &row[1..] {
-            let rust = TestUtil::random_pattern(&r);
-            if &rust == java {
-                equal += 1;
-                continue;
-            }
-            let mut args = std::collections::HashMap::new();
-            args.insert("pattern".to_string(), java.clone());
-            let refusal = AbstractAnalysisFactory::get_pattern(&mut args, "pattern", "TestUtil")
-                .err()
-                .unwrap_or_else(|| panic!("seed {}: Java {java:?}, port {rust:?}", row[0]));
-            assert!(
-                format!("{refusal:?}").contains("Counted repetition"),
-                "seed {}: Java {java:?} refused by core: {refusal:?}",
-                row[0]
-            );
-            engine_limit_stops += 1;
-            break;
+            assert_eq!(&TestUtil::random_pattern(&r), java, "seed {}", row[0]);
+            equal += 1;
         }
     }
-    // 19 seeds equal in full, one up to its 9th pattern (rmp #342 report).
-    assert_eq!((equal, engine_limit_stops), (19 * 40 + 8, 1));
+    assert_eq!(equal, 20 * 40);
 }
 
 /// The digest of a body, as `TestUtilOracle.Digest.add(String)`.

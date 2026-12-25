@@ -544,6 +544,13 @@ fn intern_class_name(class: &str) -> &'static str {
 /// [`panic_to_error`] cannot name) or one of the `Error` subclasses the JDK
 /// throws (`OutOfMemoryError`, `StackOverflowError`, ...).
 pub fn panic_is_java_error(payload: &(dyn std::any::Any + Send)) -> bool {
+    is_java_error(&panic_to_error(payload))
+}
+
+/// `error instanceof java.lang.Error`: an [`LuceneErrorKind::AssertionError`],
+/// or an [`LuceneErrorKind::Unchecked`] of one of the `Error` subclasses the
+/// JDK throws.
+pub(crate) fn is_java_error(error: &LuceneError) -> bool {
     const ERRORS: &[&str] = &[
         "java.lang.Error",
         "java.lang.VirtualMachineError",
@@ -554,11 +561,9 @@ pub fn panic_is_java_error(payload: &(dyn std::any::Any + Send)) -> bool {
         "java.lang.LinkageError",
         "java.lang.ThreadDeath",
     ];
-    match panic_to_error(payload) {
-        ref __lerr if matches!(&__lerr.kind, LuceneErrorKind::AssertionError(_)) => true,
-        ref __lerr if let LuceneErrorKind::Unchecked { class, .. } = &__lerr.kind => {
-            ERRORS.contains(class)
-        }
+    match &error.kind {
+        LuceneErrorKind::AssertionError(_) => true,
+        LuceneErrorKind::Unchecked { class, .. } => ERRORS.contains(class),
         _ => false,
     }
 }
@@ -573,9 +578,12 @@ pub fn panic_is_java_error(payload: &(dyn std::any::Any + Send)) -> bool {
 /// crate's counterpart of Java's `Error`, and any other class a
 /// [`LuceneErrorKind::Unchecked`] of that class. Any other text (a plain Rust
 /// panic) is an `AssertionError` with that message, as randomizedtesting
-/// reads a string panic.
+/// reads a string panic. A payload that is a [`LuceneError`] is that error.
 pub fn panic_to_error(payload: &(dyn std::any::Any + Send)) -> LuceneError {
     const ASSERTION_ERROR: &str = "java.lang.AssertionError";
+    if let Some(error) = payload.downcast_ref::<LuceneError>() {
+        return error.duplicate();
+    }
     let text = panic_text(payload);
     let (class, message) = match text.split_once(": ") {
         Some((class, message)) if is_java_class_name(class) => (class, Some(message.to_string())),

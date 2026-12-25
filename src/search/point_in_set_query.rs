@@ -21,10 +21,11 @@ use crate::search::query::Query;
 use crate::search::query_visitor::QueryVisitor;
 use crate::search::score_mode::ScoreMode;
 use crate::search::scorer::Scorer;
-use crate::search::scorer_supplier::ScorerSupplier;
+use crate::search::scorer_supplier::{LazyCost, ScorerSupplier};
 use crate::search::weight::Weight;
 use crate::util::{
     Accountable, ArrayUtil, ByteArrayComparator, BytesRef, BytesRefIterator, DocIdSetBuilder,
+    RamUsageEstimator, SizedObject,
 };
 
 /// Renders a packed point value.
@@ -94,13 +95,18 @@ pub struct PointInSetQuery {
 impl PointInSetQuery {
     /// The shallow size of the query, which the RAM estimate starts from.
     ///
-    /// Equivalent to `PointInSetQuery.BASE_RAM_BYTES`.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java measures the instance with
-    /// `RamUsageEstimator.shallowSizeOfInstance`; Rust has no such reflection,
-    /// so the constant is the size of this struct. Only the estimate reported
-    /// by [`Accountable::ram_bytes_used`] differs.
-    pub const BASE_RAM_BYTES: i64 = std::mem::size_of::<PointInSetQuery>() as i64;
+    /// Equivalent to `PointInSetQuery.BASE_RAM_BYTES`, which is
+    /// `RamUsageEstimator.shallowSizeOfInstance(PointInSetQuery.class)`: an
+    /// object header, the references `sortedPackedPoints`, `field`,
+    /// `lowerPoint` and `upperPoint`, the `int`s `Query.CLASS_NAME_HASH`,
+    /// `sortedPackedPointsHashCode`, `numDims` and `bytesPerDim`, and the
+    /// `long` `ramBytesUsed`.
+    pub const BASE_RAM_BYTES: i64 = RamUsageEstimator::align_object_size(
+        RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
+            + 4 * RamUsageEstimator::NUM_BYTES_OBJECT_REF
+            + 4 * 4
+            + 8,
+    );
 
     /// Expert: creates a query matching any of the given packed points.
     ///
@@ -141,7 +147,6 @@ impl PointInSetQuery {
         let mut builder = PrefixCodedTermsBuilder::new();
         let mut previous: Option<BytesRef> = None;
         let mut lower_point: Option<Vec<u8>> = None;
-        let mut content_bytes: i64 = 0;
         while let Some(current) = packed_points.next()? {
             if current.length != point_len {
                 return Err(LuceneError::illegal_argument(format!(
@@ -165,7 +170,6 @@ impl PointInSetQuery {
                 },
             }
             builder.add_bytes(field, &current)?;
-            content_bytes += current.length as i64;
             previous = Some(BytesRef::deep_copy_of(&current));
         }
         let upper_point = previous.as_ref().map(|max| max.slice().to_vec());
@@ -174,10 +178,21 @@ impl PointInSetQuery {
         // (`PointInSetQuery.java:129`).
         let sorted_packed_points_hash_code = sorted_packed_points.hash_code();
 
+        let size_of_array = |point: &Option<Vec<u8>>| {
+            RamUsageEstimator::size_of_object(point.as_deref().map(SizedObject::ByteArray))
+        };
+        let ram_bytes_used = Self::BASE_RAM_BYTES
+            + RamUsageEstimator::size_of_object(Some(SizedObject::String(field)))
+            + RamUsageEstimator::size_of_object(Some(SizedObject::Accountable(
+                &*sorted_packed_points,
+            )))
+            + size_of_array(&lower_point)
+            + size_of_array(&upper_point);
+
         Ok(Self {
             sorted_packed_points,
             sorted_packed_points_hash_code,
-            ram_bytes_used: Self::BASE_RAM_BYTES + field.len() as i64 + content_bytes,
+            ram_bytes_used,
             field: field.to_string(),
             num_dims,
             bytes_per_dim,
@@ -507,14 +522,14 @@ struct PointInSetScorerSupplier {
     score: f32,
     score_mode: ScoreMode,
     /// Calculated lazily, only once.
-    cost: Option<i64>,
+    cost: LazyCost,
 }
 
 impl std::fmt::Debug for PointInSetScorerSupplier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PointInSetScorerSupplier")
             .field("max_doc", &self.max_doc)
-            .field("cost", &self.cost)
+            .field("cost", &self.cost.computed())
             .finish_non_exhaustive()
     }
 }
@@ -560,8 +575,12 @@ impl PointInSetScorerSupplier {
 
 impl ScorerSupplier for PointInSetScorerSupplier {
     fn get(&mut self, _lead_cost: i64) -> Result<Box<dyn Scorer>> {
+        self.cost.raise()?;
         let (result, _) = self.build(false)?;
-        let iterator = result.build()?.iterator()?;
+        let iterator = result
+            .build()?
+            .iterator()?
+            .ok_or_else(LuceneError::null_pointer)?;
         Ok(Box::new(ConstantScoreScorer::from_iterator(
             self.score,
             self.score_mode,
@@ -570,36 +589,10 @@ impl ScorerSupplier for PointInSetScorerSupplier {
     }
 
     fn cost(&self) -> i64 {
-        match self.cost {
-            Some(cost) => cost,
-            // Computing the cost may be expensive, so it is only done if
-            // necessary.
-            //
-            // **Divergence from Lucene 10.5.0.** Java memoises the estimate in a
-            // mutable field; `ScorerSupplier::cost` takes `&self` here, so the
-            // estimate is recomputed when it was not primed by
-            // [`prime_cost`](Self::prime_cost). The value is the same either
-            // way.
-            None => self.build(true).map(|(_, cost)| cost).unwrap_or(0),
-        }
-    }
-}
-
-impl PointInSetScorerSupplier {
-    /// Computes and memoises the cost estimate.
-    ///
-    /// Equivalent to the first call of Java's lazily-initialised `cost()`.
-    ///
-    /// # Errors
-    ///
-    /// Propagates any I/O error raised while estimating.
-    fn prime_cost(&mut self) -> Result<()> {
-        if self.cost.is_none() {
-            let (_, cost) = self.build(true)?;
-            debug_assert!(cost >= 0);
-            self.cost = Some(cost);
-        }
-        Ok(())
+        // Computing the cost may be expensive, so it is only done if
+        // necessary.
+        self.cost
+            .get_or_compute(|| self.build(true).map(|(_, cost)| cost))
     }
 }
 
@@ -664,16 +657,14 @@ impl ConstantScoreWeightImpl for PointInSetWeight {
             }
         }
 
-        let mut supplier = PointInSetScorerSupplier {
+        Ok(Some(Box::new(PointInSetScorerSupplier {
             query: Arc::clone(&self.query),
             values,
             max_doc: reader.max_doc(),
             score,
             score_mode: self.score_mode,
-            cost: None,
-        };
-        supplier.prime_cost()?;
-        Ok(Some(Box::new(supplier)))
+            cost: LazyCost::default(),
+        })))
     }
 
     fn is_cacheable(&self, _ctx: &LeafReaderContext) -> bool {
@@ -793,5 +784,15 @@ impl Query for PointInSetQuery {
         31i32
             .wrapping_mul(hash)
             .wrapping_add(self.bytes_per_dim as i32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// `RamUsageEstimator.shallowSizeOfInstance(PointInSetQuery.class)`, as
+    /// Lucene 10.6.1 prints it.
+    #[test]
+    fn base_ram_bytes_is_the_java_shallow_size() {
+        assert_eq!(super::PointInSetQuery::BASE_RAM_BYTES, 56);
     }
 }

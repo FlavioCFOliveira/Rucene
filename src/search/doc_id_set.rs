@@ -23,12 +23,14 @@ use crate::util::{Accountable, Bits, MatchAllBits};
 ///
 /// Port of `org.apache.lucene.search.DocIdSet`.
 pub trait DocIdSet: Accountable {
-    /// Returns an iterator over the documents in this set.
+    /// Returns an iterator over the documents in this set, or `None` (Java's
+    /// `null`) when the set says that no document matches
+    /// (`DocIdSet.java:75-80`).
     ///
     /// # Errors
     ///
     /// Returns an error if the underlying storage cannot be read.
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>>;
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>>;
 
     /// Optionally provides a [`Bits`] interface for random access to matching
     /// documents.
@@ -76,8 +78,8 @@ impl Accountable for EmptyDocIdSet {
 }
 
 impl DocIdSet for EmptyDocIdSet {
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        Ok(Box::new(EmptyDocIdSetIterator::new()))
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+        Ok(Some(Box::new(EmptyDocIdSetIterator::new())))
     }
 
     /// Deliberately provides no random access: the set is 100% sparse, so the
@@ -112,8 +114,8 @@ impl Accountable for AllDocIdSet {
 }
 
 impl DocIdSet for AllDocIdSet {
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        Ok(Box::new(AllDocIdSetIterator::new(self.max_doc)?))
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+        Ok(Some(Box::new(AllDocIdSetIterator::new(self.max_doc)?)))
     }
 
     fn bits(&self) -> Result<Option<Box<dyn Bits>>> {

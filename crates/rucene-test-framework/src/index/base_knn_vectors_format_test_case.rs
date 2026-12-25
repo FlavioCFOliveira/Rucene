@@ -29,8 +29,8 @@
 //!
 //! **Divergences** (declared, each confined to the member named):
 //! * `testFieldConstructor`, `testFieldSetValue`: `assertSame(v,
-//!   field.vectorValue())` — the port's field holds its own copy, so the
-//!   test compares the values.
+//!   field.vectorValue())` compares addresses. The field keeps the vector it
+//!   is given, owned or shared, so the test runs with a `Vec` and an `Arc`.
 //! * `testFieldConstructorExceptions`, `testFieldSetValue`,
 //!   `testInvalidKnnVectorFieldUsage`: the `null` name, vector and
 //!   similarity, `setVectorValue(null)` and `setIntValue(14)` cannot be
@@ -52,7 +52,7 @@
 //!   r.getClass())` for a reader that is not a `CodecReader` names the
 //!   reader's class, which a port `LeafReader` does not carry.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rucene::search::vector_scorer::VectorScorer;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -82,11 +82,13 @@ use rucene::index::check_index::Level;
 use rucene::index::directory_reader::{self, DirectoryReader};
 use rucene::index::documents_writer::BufferedUpdates;
 use rucene::index::field_infos::{FieldInfo, FieldInfos};
+use rucene::index::filter_directory_reader::SlowCodecReaderWrapper;
 use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
 use rucene::index::merge_policy::{MergeTrigger, NoMergePolicy};
 use rucene::index::merge_scheduler::{MergeScheduler, MergeSource, SerialMergeScheduler};
 use rucene::index::segment_info::SegmentInfo;
+use rucene::index::sorting_codec_reader::SortingCodecReader;
 use rucene::index::terms::Term;
 use rucene::index::{
     DocValuesSkipIndexType, DocValuesType, IndexOptions, IndexableField, LeafReader,
@@ -269,6 +271,10 @@ pub fn class() -> Arc<Class> {
             }))
             .method(t("testRandom", |c| c.test_random()))
             .method(t("testRandomBytes", |c| c.test_random_bytes()))
+            .method(t("testVectorCount", |c| c.test_vector_count()))
+            .method(t("testGetVectorCountInvalidField", |c| {
+                c.test_get_vector_count_invalid_field()
+            }))
             .method(t("testSearchWithVisitedLimit", |c| {
                 c.test_search_with_visited_limit()
             }))
@@ -290,6 +296,9 @@ pub fn class() -> Arc<Class> {
             }))
             .method(t("testReadQuantizedVectorWithEmptyRawVectors", |c| {
                 c.test_read_quantized_vector_with_empty_raw_vectors()
+            }))
+            .method(t("testScoresUnchangedWithEmptyRawVectors", |c| {
+                c.test_scores_unchanged_with_empty_raw_vectors()
             }))
             .method(t("testMismatchedFields", |c| c.test_mismatched_fields()))
             .method(t("testMergeOffHeapByteSizeMaps", |c| {
@@ -547,17 +556,104 @@ impl KnnVectorsFormat for SharedKnnFormat {
     }
 }
 
-/// `getNumVectors(reader, fieldInfo)` (`static`).
-fn get_num_vectors(reader: &dyn KnnVectorsReader, field_info: &FieldInfo) -> Result<i32> {
+/// `getNumVectors(reader, fieldInfo)` (`protected static`).
+pub fn get_num_vectors(reader: &dyn KnnVectorsReader, field_info: &FieldInfo) -> Result<i32> {
+    reader.get_vector_count(field_info)
+}
+
+/// The suite's `addRandomVectorField(doc, fieldName, encoding, dimension,
+/// similarityFunction)` (`private` in Java; public here, as the cases that call
+/// it may live in another module).
+pub fn add_random_vector_field(
+    doc: &mut Document,
+    field_name: &str,
+    encoding: VectorEncoding,
+    dimension: i32,
+    similarity_function: VectorSimilarityFunction,
+) -> Result<()> {
+    match encoding {
+        VectorEncoding::BYTE => doc.add(KnnByteVectorField::new(
+            field_name.to_string(),
+            random_vector8(dimension),
+            similarity_function,
+        )?),
+        VectorEncoding::FLOAT32 => doc.add(KnnFloatVectorField::new(
+            field_name.to_string(),
+            random_normalized_vector(dimension),
+            similarity_function,
+        )?),
+    }
+    Ok(())
+}
+
+/// `assertVectorCountMatchesVectorValuesSize(leafReader)` (`protected`): the
+/// vector count of every vector field, asked of the reader and of the reader of
+/// the field's own format, is the size of its vector values. A leaf that is not
+/// a codec reader is not checked.
+pub fn assert_vector_count_matches_vector_values_size(
+    leaf_reader: &Arc<dyn LeafReader>,
+) -> Result<()> {
+    let Some(codec_reader) = Arc::clone(leaf_reader).as_codec_reader() else {
+        return Ok(());
+    };
+    let vectors_reader = codec_reader.get_vector_reader()?;
+    for field_info in codec_reader.get_field_infos().iter() {
+        if field_info.vector_dimension <= 0 {
+            continue;
+        }
+        let vectors_reader = vectors_reader
+            .as_deref()
+            .expect("a segment with vector fields has a vectors reader");
+        let expected = i64::from(count_vectors_from_values(leaf_reader.as_ref(), field_info)?);
+        Assert::assert_equals_msg(
+            Some(&format!(
+                "wrapper vector count for field={}",
+                field_info.name
+            )),
+            expected,
+            i64::from(vectors_reader.get_vector_count(field_info)?),
+        );
+        Assert::assert_equals_msg(
+            Some(&format!(
+                "format vector count for field={}",
+                field_info.name
+            )),
+            expected,
+            i64::from(
+                get_field_vector_reader(vectors_reader, field_info).get_vector_count(field_info)?,
+            ),
+        );
+    }
+    Ok(())
+}
+
+/// `getFieldVectorReader(vectorsReader, fieldInfo)` (`private static`): the
+/// field's own reader when `vectors_reader` picks one per field, else
+/// `vectors_reader`.
+fn get_field_vector_reader<'a>(
+    vectors_reader: &'a dyn KnnVectorsReader,
+    field_info: &FieldInfo,
+) -> &'a dyn KnnVectorsReader {
+    match vectors_reader
+        .as_any()
+        .and_then(|a| a.downcast_ref::<rucene::codecs::per_field::KnnFieldsReader>())
+    {
+        Some(fields_reader) => fields_reader
+            .get_field_reader(&field_info.name)
+            .expect("the field has a reader"),
+        None => vectors_reader,
+    }
+}
+
+/// `countVectorsFromValues(leafReader, fieldInfo)` (`private static`).
+fn count_vectors_from_values(leaf_reader: &dyn LeafReader, field_info: &FieldInfo) -> Result<i32> {
     Ok(match field_info.vector_encoding {
-        VectorEncoding::BYTE => reader
+        VectorEncoding::BYTE => leaf_reader
             .get_byte_vector_values(&field_info.name)?
-            .expect("the field has byte vectors")
-            .size(),
-        VectorEncoding::FLOAT32 => reader
+            .map_or(0, |values| values.size()),
+        VectorEncoding::FLOAT32 => leaf_reader
             .get_float_vector_values(&field_info.name)?
-            .expect("the field has float vectors")
-            .size(),
+            .map_or(0, |values| values.size()),
     })
 }
 
@@ -617,7 +713,7 @@ fn has_quantized(reader: &dyn KnnVectorsReader, field_info: &FieldInfo) -> Resul
 /// `hasHNSW(knnVectorsReader, fieldInfo)` (`static`): `instanceof
 /// HnswGraphProvider` after unwrapping an `AssertingKnnVectorsReader`
 /// (`BaseKnnVectorsFormatTestCase.java:2196-2207`).
-fn has_hnsw(reader: &dyn KnnVectorsReader, field_info: &FieldInfo) -> Result<bool> {
+pub fn has_hnsw(reader: &dyn KnnVectorsReader, field_info: &FieldInfo) -> Result<bool> {
     let reader = unwrap_asserting(reader);
     if let Some(provider) = reader.as_hnsw_graph_provider() {
         return Ok(provider.get_graph(&field_info.name)?.size() > 0);
@@ -792,6 +888,40 @@ fn scorer_to_string(scorer: &dyn VectorScorer) -> String {
     rucene::index::index_reader::java_object_to_string_stand_in(std::any::type_name_of_val(scorer))
 }
 
+/// `scoreAllDocs(dir, field, query)` (`private`): scores every document
+/// holding a vector for `field` against `query`, keyed by doc id. Keying by doc
+/// id rather than ordinal keeps the comparison meaningful even when a different
+/// `FloatVectorValues` implementation backs the iterator.
+fn score_all_docs(
+    dir: Arc<dyn Directory>,
+    field: &str,
+    query: &[f32],
+) -> Result<BTreeMap<i32, f32>> {
+    let mut scores = BTreeMap::new();
+    with_reader(directory_reader::open(dir)?, |reader| {
+        let Some(codec_reader) = only_leaf(reader)?.as_codec_reader() else {
+            Assert::fail("reader is not CodecReader");
+        };
+        let vectors_reader = codec_reader
+            .get_vector_reader()?
+            .expect("the segment has vectors");
+        let float_vector_values = vectors_reader
+            .get_field_reader(field)
+            .expect("a PerFieldKnnVectorsFormat.FieldsReader")
+            .get_float_vector_values(field)?
+            .expect("float vectors");
+        let mut scorer = float_vector_values.scorer(query)?.expect("a scorer");
+        loop {
+            let doc = scorer.iterator().next_doc()?;
+            if doc == NO_MORE_DOCS {
+                return Ok(());
+            }
+            scores.insert(doc, scorer.score()?);
+        }
+    })?;
+    Ok(scores)
+}
+
 /// `getOnlyLeafReader(reader)`.
 fn only_leaf(reader: &Arc<dyn DirectoryReader>) -> Result<Arc<dyn LeafReader>> {
     LuceneTestCase::get_only_leaf_reader(Arc::clone(reader) as _)
@@ -882,20 +1012,14 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
         let similarity_function = self.knn_state().similarity_function();
         match self.knn_state().vector_encoding() {
             VectorEncoding::BYTE => doc.add(
-                KnnByteVectorField::new("v2", &random_vector8(30), similarity_function)
+                KnnByteVectorField::new("v2", random_vector8(30), similarity_function)
                     .unwrap_or_else(|e| rethrow(e)),
             ),
             VectorEncoding::FLOAT32 => doc.add(
-                KnnFloatVectorField::new("v2", &random_normalized_vector(30), similarity_function)
+                KnnFloatVectorField::new("v2", random_normalized_vector(30), similarity_function)
                     .unwrap_or_else(|e| rethrow(e)),
             ),
         }
-    }
-
-    /// `mergeIsStable()`: suppress this test from base class: merges for knn
-    /// graphs are not stable due to connected components logic.
-    fn knn_merge_is_stable(&self) -> bool {
-        false
     }
 
     /// `getVectorsMaxDimensions(fieldName)` (`private`).
@@ -908,30 +1032,39 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
 
     /// `testFieldConstructor()`.
     fn test_field_constructor(&self) -> Result<()> {
-        let v = [0f32; 1];
-        let field = KnnFloatVectorField::with_euclidean("f", &v)?;
+        let v = vec![0f32; 1];
+        let address = v.as_ptr();
+        let field = KnnFloatVectorField::with_euclidean("f", v)?;
         Assert::assert_equals(1i64, i64::from(field.field_type().vector_dimension()));
         Assert::assert_true(
             field.field_type().vector_similarity_function() == VectorSimilarityFunction::EUCLIDEAN,
         );
-        Assert::assert_true(*field.vector_value() == v);
+        Assert::assert_true(std::ptr::eq(address, field.vector_value().as_ptr()));
+
+        let v: Arc<[f32]> = Arc::from([0f32; 1]);
+        let field = KnnFloatVectorField::with_euclidean("f", Arc::clone(&v))?;
+        Assert::assert_true(std::ptr::eq(v.as_ptr(), field.vector_value().as_ptr()));
         Ok(())
     }
 
     /// `testFieldConstructorExceptions()` (see the module docs for the
     /// `null` cases).
     fn test_field_constructor_exceptions(&self) -> Result<()> {
-        expect_illegal_argument(|| KnnFloatVectorField::with_euclidean("f", &[]));
+        expect_illegal_argument(|| KnnFloatVectorField::with_euclidean("f", []));
         Ok(())
     }
 
     /// `testFieldSetValue()` (see the module docs for the `null` case).
     fn test_field_set_value(&self) -> Result<()> {
-        let field = KnnFloatVectorField::with_euclidean("f", &[0f32; 1])?;
-        let v1 = [0f32; 1];
-        field.set_vector_value(&v1)?;
-        Assert::assert_true(*field.vector_value() == v1);
-        expect_illegal_argument(|| field.set_vector_value(&[0f32; 2]));
+        let field = KnnFloatVectorField::with_euclidean("f", [0f32; 1])?;
+        let v1 = vec![0f32; 1];
+        let address = v1.as_ptr();
+        field.set_vector_value(v1)?;
+        Assert::assert_true(std::ptr::eq(address, field.vector_value().as_ptr()));
+        let v1: Arc<[f32]> = Arc::from([0f32; 1]);
+        field.set_vector_value(Arc::clone(&v1))?;
+        Assert::assert_true(std::ptr::eq(v1.as_ptr(), field.vector_value().as_ptr()));
+        expect_illegal_argument(|| field.set_vector_value([0f32; 2]));
         Ok(())
     }
 
@@ -1088,7 +1221,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     let mut doc = Document::new();
                     doc.add(KnnFloatVectorField::with_euclidean(
                         "field",
-                        &[i, i + 1.0, i + 2.0, i + 3.0],
+                        [i, i + 1.0, i + 2.0, i + 3.0],
                     )?);
                     writer.add_document(&doc)?;
                 }
@@ -1098,7 +1231,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     let mut doc = Document::new();
                     doc.add(KnnFloatVectorField::with_euclidean(
                         "otherVector",
-                        &[i, i, i, i],
+                        [i, i, i, i],
                     )?);
                     writer.add_document(&doc)?;
                 }
@@ -1127,7 +1260,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                 let writer = Arc::clone(writer);
                 for i in 0..10u8 {
                     let mut doc = Document::new();
-                    doc.add(KnnByteVectorField::with_euclidean("field", &[i, i, i, i])?);
+                    doc.add(KnnByteVectorField::with_euclidean("field", [i, i, i, i])?);
                     writer.add_document(&doc)?;
                 }
                 writer.commit()?;
@@ -1135,7 +1268,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     let mut doc = Document::new();
                     doc.add(KnnByteVectorField::with_euclidean(
                         "otherVector",
-                        &[i, i, i, i],
+                        [i, i, i, i],
                     )?);
                     writer.add_document(&doc)?;
                 }
@@ -1308,7 +1441,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     }
                     doc.add(KnnFloatVectorField::new(
                         field_name,
-                        &[0f32; 4],
+                        [0f32; 4],
                         VectorSimilarityFunction::DOT_PRODUCT,
                     )?);
                     {
@@ -1565,12 +1698,12 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                 let mut doc = Document::new();
                 doc.add(KnnFloatVectorField::new(
                     "f",
-                    &[0f32; 4],
+                    [0f32; 4],
                     VectorSimilarityFunction::DOT_PRODUCT,
                 )?);
                 doc.add(KnnFloatVectorField::new(
                     "f",
-                    &[0f32; 4],
+                    [0f32; 4],
                     VectorSimilarityFunction::DOT_PRODUCT,
                 )?);
                 let expected = expect_illegal_argument(|| w.add_document(&doc));
@@ -1630,7 +1763,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
             with_writer(new_writer(dir.as_directory())?, |w| {
                 let w = Arc::clone(w);
                 let e = expect_illegal_argument(|| {
-                    KnnFloatVectorField::new("f", &[], VectorSimilarityFunction::EUCLIDEAN)
+                    KnnFloatVectorField::new("f", [], VectorSimilarityFunction::EUCLIDEAN)
                 });
                 Assert::assert_equals_str(None, Some("cannot index an empty vector"), Some(&e));
 
@@ -1715,9 +1848,9 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
     /// `setIntValue`).
     fn test_invalid_knn_vector_field_usage(&self) -> Result<()> {
         let field =
-            KnnFloatVectorField::new("field", &[0f32; 2], VectorSimilarityFunction::EUCLIDEAN)?;
+            KnnFloatVectorField::new("field", [0f32; 2], VectorSimilarityFunction::EUCLIDEAN)?;
 
-        expect_illegal_argument(|| field.set_vector_value(&[0f32; 1]));
+        expect_illegal_argument(|| field.set_vector_value([0f32; 1]));
 
         Assert::assert_true(field.numeric_value().is_none());
         Ok(())
@@ -1732,7 +1865,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                 doc.add(StringField::new("id", "0".to_string(), Store::NO)?);
                 doc.add(KnnFloatVectorField::new(
                     "v",
-                    &[2.0, 3.0, 5.0, 6.0],
+                    [2.0, 3.0, 5.0, 6.0],
                     VectorSimilarityFunction::DOT_PRODUCT,
                 )?);
                 w.add_document(&doc)?;
@@ -1793,7 +1926,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     doc.add(StringField::new("id", "0".to_string(), Store::NO)?);
                     doc.add(KnnFloatVectorField::new(
                         "v0",
-                        &[2.0, 3.0, 5.0, 6.0],
+                        [2.0, 3.0, 5.0, 6.0],
                         VectorSimilarityFunction::DOT_PRODUCT,
                     )?);
                     w.add_document(&doc)?;
@@ -1802,7 +1935,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     let mut doc = Document::new();
                     doc.add(KnnFloatVectorField::new(
                         "v1",
-                        &[2.0, 3.0, 5.0, 6.0],
+                        [2.0, 3.0, 5.0, 6.0],
                         VectorSimilarityFunction::DOT_PRODUCT,
                     )?);
                     w.add_document(&doc)?;
@@ -2146,13 +2279,13 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                 if bytes {
                     doc1.add(KnnByteVectorField::new(
                         "v",
-                        &[2, 3, 5, 6],
+                        [2, 3, 5, 6],
                         VectorSimilarityFunction::DOT_PRODUCT,
                     )?);
                 } else {
                     doc1.add(KnnFloatVectorField::new(
                         "v",
-                        &[2.0, 3.0, 5.0, 6.0],
+                        [2.0, 3.0, 5.0, 6.0],
                         VectorSimilarityFunction::DOT_PRODUCT,
                     )?);
                 }
@@ -2389,7 +2522,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     )?);
                     doc.add(KnnFloatVectorField::new(
                         "field2",
-                        &[1.0, 2.0, 3.0, 4.0],
+                        [1.0, 2.0, 3.0, 4.0],
                         VectorSimilarityFunction::EUCLIDEAN,
                     )?);
                     Ok(doc)
@@ -2400,7 +2533,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                 let mut doc = Document::new();
                 doc.add(KnnFloatVectorField::new(
                     "field3",
-                    &[1.0, 2.0, 3.0, 4.0],
+                    [1.0, 2.0, 3.0, 4.0],
                     VectorSimilarityFunction::DOT_PRODUCT,
                 )?);
                 iw.add_document(&doc)?;
@@ -2695,6 +2828,140 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
         })
     }
 
+    /// `testVectorCount()`: verify `KnnVectorsReader.getVectorCount` matches
+    /// opening vector values, without relying on the metadata-only path alone.
+    /// Indexes both dense fields (vector on every doc) and sparse fields
+    /// (vector on a small fraction of docs) in the same segment.
+    ///
+    /// Java's `SlowCodecReaderWrapper.wrap(codecReader)` answers `codecReader`
+    /// itself; the port's always builds the slow view, which must answer the
+    /// same counts.
+    fn test_vector_count(&self) -> Result<()> {
+        let num_docs = LuceneTestCase::at_least(200);
+        let num_dense_fields = TestUtil::next_int(&*random(), 1, 3);
+        let num_sparse_fields = TestUtil::next_int(&*random(), 1, 3);
+        let draw_fields = |count: i32| -> Vec<(i32, VectorSimilarityFunction, VectorEncoding)> {
+            (0..count)
+                .map(|_| {
+                    let mut dim = random().next_int_bound(20) + 1;
+                    if dim % 2 != 0 {
+                        dim += 1;
+                    }
+                    let similarity = self.random_similarity();
+                    (dim, similarity, self.random_vector_encoding())
+                })
+                .collect()
+        };
+        let dense = draw_fields(num_dense_fields);
+        let sparse = draw_fields(num_sparse_fields);
+        with_dir(|dir| {
+            let w = RandomIndexWriter::new_with_config(
+                &*random(),
+                dir.as_directory(),
+                LuceneTestCase::new_index_writer_config(),
+            )?;
+            try_with(
+                w,
+                |w| w.close(),
+                |w| {
+                    for i in 0..num_docs {
+                        let mut doc = Document::new();
+                        doc.add(NumericDocValuesField::new("sortkey", i64::from(i)));
+                        for (field, (dim, similarity, encoding)) in dense.iter().enumerate() {
+                            add_random_vector_field(
+                                &mut doc,
+                                &format!("dense{field}"),
+                                *encoding,
+                                *dim,
+                                *similarity,
+                            )?;
+                        }
+                        for (field, (dim, similarity, encoding)) in sparse.iter().enumerate() {
+                            // ~1% of docs carry a vector, exercising the IndexedDISI sparse path
+                            if random().next_int_bound(100) == 17 {
+                                add_random_vector_field(
+                                    &mut doc,
+                                    &format!("sparse{field}"),
+                                    *encoding,
+                                    *dim,
+                                    *similarity,
+                                )?;
+                            }
+                        }
+                        w.add_document(&doc)?;
+                    }
+                    if random().next_boolean() {
+                        w.force_merge(1)?;
+                    }
+                    with_reader(w.get_reader()?, |reader| {
+                        for ctx in Arc::clone(reader).leaves()? {
+                            let leaf = ctx.leaf_reader();
+                            let codec_reader = Arc::clone(&leaf)
+                                .as_codec_reader()
+                                .expect("the leaf is a codec reader");
+                            assert_vector_count_matches_vector_values_size(&leaf)?;
+                            assert_vector_count_matches_vector_values_size(
+                                &(SlowCodecReaderWrapper::wrap(leaf)? as Arc<dyn LeafReader>),
+                            )?;
+                            let sorted =
+                                SortingCodecReader::wrap_sort(codec_reader, sortkey_sort()?)?;
+                            assert_vector_count_matches_vector_values_size(
+                                &(sorted as Arc<dyn LeafReader>),
+                            )?;
+                        }
+                        Ok(())
+                    })
+                },
+            )
+        })
+    }
+
+    /// `testGetVectorCountInvalidField()`: non-vector fields must not be
+    /// passed to `KnnVectorsReader.getVectorCount`.
+    fn test_get_vector_count_invalid_field(&self) -> Result<()> {
+        with_dir(|dir| {
+            let w = RandomIndexWriter::new_with_config(
+                &*random(),
+                dir.as_directory(),
+                LuceneTestCase::new_index_writer_config(),
+            )?;
+            try_with(
+                w,
+                |w| w.close(),
+                |w| {
+                    let mut doc = Document::new();
+                    doc.add(StringField::new("text", "value".to_string(), Store::NO)?);
+                    let mut dimension = LuceneTestCase::at_least(2);
+                    if dimension % 2 != 0 {
+                        dimension += 1;
+                    }
+                    let encoding = self.random_vector_encoding();
+                    add_random_vector_field(
+                        &mut doc,
+                        "vector",
+                        encoding,
+                        dimension,
+                        self.random_similarity(),
+                    )?;
+                    w.add_document(&doc)?;
+                    with_reader(w.get_reader()?, |reader| {
+                        let codec_reader = Arc::clone(reader).leaves()?[0]
+                            .leaf_reader()
+                            .as_codec_reader()
+                            .expect("the leaf is a codec reader");
+                        let field_infos = codec_reader.get_field_infos();
+                        let text_field = field_infos.field_info("text").expect("the text field");
+                        let vectors_reader = codec_reader
+                            .get_vector_reader()?
+                            .expect("the segment has vectors");
+                        expect_illegal_argument(|| vectors_reader.get_vector_count(text_field));
+                        Ok(())
+                    })
+                },
+            )
+        })
+    }
+
     /// `testSearchWithVisitedLimit()`: tests whether `KnnVectorsReader#search`
     /// implementations obey the limit on the number of visited vectors.
     /// This test is a best-effort attempt to capture the right behavior, and
@@ -2876,7 +3143,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                             .get_float_vector_values(field_name)?
                             .expect("vectors")
                             .size();
-                        let mut k = random().next_int_bound(size / 10 + 1) + 1;
+                        let mut k = random().next_int_bound(size / 50 + 1) + 1;
                         if k > num_live_docs_with_vectors {
                             k = num_live_docs_with_vectors;
                         }
@@ -2915,14 +3182,14 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     let mut doc = Document::new();
                     doc.add(KnnFloatVectorField::new(
                         "v1",
-                        &random_normalized_vector(4),
+                        random_normalized_vector(4),
                         VectorSimilarityFunction::EUCLIDEAN,
                     )?);
                     w.add_document(&doc)?;
 
                     doc.add(KnnFloatVectorField::new(
                         "v2",
-                        &random_normalized_vector(4),
+                        random_normalized_vector(4),
                         VectorSimilarityFunction::EUCLIDEAN,
                     )?);
                     w.add_document(&doc)?;
@@ -2992,7 +3259,7 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
                     if random().next_int_bound(4) == 3 {
                         doc.add(KnnFloatVectorField::new(
                             field_name,
-                            &[0f32; 4],
+                            [0f32; 4],
                             VectorSimilarityFunction::EUCLIDEAN,
                         )?);
                     }
@@ -3346,6 +3613,79 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
         })
     }
 
+    /// `testScoresUnchangedWithEmptyRawVectors()`: dropping the raw
+    /// full-precision vectors does not change scoring.
+    /// `FloatVectorValues.scorer(float[])` is documented to score against the
+    /// quantized vectors when the underlying format quantizes, so a quantized
+    /// index must produce identical scores before and after its raw vector
+    /// file is emptied.
+    fn test_scores_unchanged_with_empty_raw_vectors(&self) -> Result<()> {
+        LuceneTestCase::assume_true(
+            "Test only applies to scalar quantized formats",
+            self.supports_float_vector_fallback(),
+        );
+
+        let vector_field_name = "vec1";
+        let num_vectors = 1 + random().next_int_bound(50);
+        let mut dim = random().next_int_bound(64) + 1;
+        if dim % 2 == 1 {
+            dim += 1;
+        }
+        let similarity_function = self.random_similarity();
+        let vectors = self.get_random_float_vector(num_vectors, dim, false);
+        let query = self.get_random_float_vector(1, dim, false).remove(0);
+
+        with_dir(|dir| {
+            // The raw vector file is emptied below, which CheckIndex rightly rejects.
+            if let Some(mock) = dir.as_mock() {
+                mock.set_check_index_on_close(false);
+            } else if let TestDirectory::Raw(raw) = &dir {
+                raw.base().set_check_index_on_close(false);
+            }
+
+            let iwc = IndexWriterConfig::new();
+            iwc.set_max_buffered_docs(num_vectors + 1)?;
+            iwc.set_ram_buffer_size_mb(f64::from(
+                rucene::index::index_writer_config::LiveIndexWriterConfig::DISABLE_AUTO_FLUSH,
+            ))?;
+            iwc.set_merge_policy(Some(NoMergePolicy::instance()))?;
+            iwc.set_use_compound_file(false)?;
+            iwc.set_codec(self.get_codec_for_float_vector_fallback_test())?;
+            with_writer(IndexWriter::new(dir.as_directory(), iwc)?, |w| {
+                for vector in &vectors {
+                    w.add_document(&float_doc(vector_field_name, vector, similarity_function)?)?;
+                }
+                Ok(())
+            })?;
+
+            // Scores while the raw full-precision vectors are still present.
+            let expected_scores = score_all_docs(dir.as_directory(), vector_field_name, &query)?;
+            Assert::assert_equals_msg(
+                Some("expected every document to be scored"),
+                i64::from(num_vectors),
+                expected_scores.len() as i64,
+            );
+
+            self.simulate_empty_raw_vectors(&*dir.as_directory())?;
+
+            // Both reads are expected to score against the same quantized vectors, so the scores
+            // must match exactly rather than merely within a quantization-error tolerance.
+            let actual_scores = score_all_docs(dir.as_directory(), vector_field_name, &query)?;
+            Assert::assert_true(expected_scores.keys().eq(actual_scores.keys()));
+            for (doc, expected) in &expected_scores {
+                Assert::assert_equals_float_msg(
+                    Some(&format!(
+                        "score changed for doc {doc} after dropping raw vectors"
+                    )),
+                    *expected,
+                    actual_scores[doc],
+                    0.0,
+                );
+            }
+            Ok(())
+        })
+    }
+
     /// `testMismatchedFields()`.
     fn test_mismatched_fields(&self) -> Result<()> {
         let dir1 = LuceneTestCase::new_directory();
@@ -3356,8 +3696,8 @@ pub trait BaseKnnVectorsFormatTestCase: BaseIndexFileFormatTestCase {
         {
             let w1 = new_writer(dir1.as_directory())?;
             let mut doc = Document::new();
-            doc.add(KnnFloatVectorField::with_euclidean("float", &[1.0, 2.0])?);
-            doc.add(KnnByteVectorField::with_euclidean("byte", &[42])?);
+            doc.add(KnnFloatVectorField::with_euclidean("float", [1.0, 2.0])?);
+            doc.add(KnnByteVectorField::with_euclidean("byte", [42])?);
             w1.add_document(&doc)?;
 
             dir2 = LuceneTestCase::new_directory();

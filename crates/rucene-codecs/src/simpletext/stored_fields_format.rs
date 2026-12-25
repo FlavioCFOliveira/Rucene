@@ -49,7 +49,7 @@ impl StoredFieldsFormat for SimpleTextStoredFieldsFormat {
 
     fn fields_reader(
         &self,
-        directory: &dyn Directory,
+        directory: &Arc<dyn Directory>,
         si: &SegmentInfo,
         fn_: &FieldInfos,
         context: &dyn IOContext,

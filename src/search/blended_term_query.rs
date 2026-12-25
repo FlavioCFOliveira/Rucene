@@ -450,12 +450,7 @@ impl Query for BlendedTermQuery {
                     (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                     _ => false,
                 })
-            && self.boosts.len() == other.boosts.len()
-            && self
-                .boosts
-                .iter()
-                .zip(&other.boosts)
-                .all(|(a, b)| a.to_bits() == b.to_bits())
+            && crate::util::java_collections::java_arrays_equals_floats(&self.boosts, &other.boosts)
             && self.rewrite_method.method_eq(&*other.rewrite_method)
     }
 

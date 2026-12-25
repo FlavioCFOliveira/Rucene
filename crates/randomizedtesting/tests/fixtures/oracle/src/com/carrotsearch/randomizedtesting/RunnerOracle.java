@@ -1,5 +1,5 @@
 // Oracle of the runner (RandomizedRunner, ThreadLeakControl, rules): suites
-// run under the real RandomizedRunner 2.8.1 by JUnitCore; every listener
+// run under the real RandomizedRunner by JUnitCore; every listener
 // event, hook and rule call, seed, draw, failure (class, message, seed
 // chain), reproduce line and runner log record is printed to
 // runner_traces.tsv, one "=== scenario" block per run. The Rust test target
@@ -659,6 +659,14 @@ public class RunnerOracle {
       scenario(dir, w, "class-filter-match", Simple.class, S, "DEADBEEF", "tests.class", "*RunnerOracle$Sim?le");
       scenario(dir, w, "params", Params.class, S, "DEADBEEF");
       scenario(dir, w, "params-formatted", ParamsFormatted.class, S, "DEADBEEF");
+      String B = "tests.useSquareBracketsForArgs";
+      scenario(dir, w, "params-curly", Params.class, S, "DEADBEEF", B, "false");
+      scenario(dir, w, "params-formatted-curly", ParamsFormatted.class, S, "DEADBEEF", B, "false");
+      scenario(dir, w, "params-square", ParamsFormatted.class, S, "DEADBEEF", B, "true");
+      scenario(dir, w, "params-method", Params.class, S, "DEADBEEF", "tests.method", "testTwo");
+      scenario(dir, w, "params-method-curly", Params.class, S, "DEADBEEF", "tests.method", "testTwo", B, "false");
+      scenario(dir, w, "params-method-none", Params.class, S, "DEADBEEF", "tests.method", "other");
+      scenario(dir, w, "repeat-append-seed-curly", Simple.class, S, "DEADBEEF", "tests.appendseed", "true", B, "false");
       scenario(dir, w, "junit3-listeners", JUnit3Style.class, S, "DEADBEEF");
       scenario(dir, w, "decorated", Decorated.class, S, "DEADBEEF");
       scenario(dir, w, "invalid-non-public", NonPublicTest.class, S, "DEADBEEF");

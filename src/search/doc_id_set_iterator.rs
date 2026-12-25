@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use crate::error::{LuceneError, LuceneErrorKind, Result};
+use crate::search::conjunction_disi::{ConjunctionOp, ConjunctionParts};
 use crate::util::{bit_set_of, BitSet, BitSetIterator, Bits, FixedBitSet};
 
 /// Sentinel returned by [`DocIdSetIterator`] methods when no more documents
@@ -98,16 +99,34 @@ pub trait DocIdSetIterator {
     /// The iterator is advanced to the first doc ID that is `>= up_to`.
     #[allow(clippy::wrong_self_convention)]
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
-        let mut doc = self.doc_id();
-        if doc == -1 {
-            doc = self.next_doc()?;
-        }
-        debug_assert!(offset <= doc, "offset={offset} docID()={doc} upTo={up_to}");
-        while doc < up_to {
-            bit_set.set((doc - offset) as usize);
-            doc = self.next_doc()?;
-        }
-        Ok(())
+        default_into_bit_set(self, up_to, bit_set, offset)
+    }
+
+    /// Copies doc IDs of this iterator into `docs`, starting at the current
+    /// [`doc_id`](Self::doc_id) and stopping before `up_to`, and returns the
+    /// number of copied doc IDs.
+    ///
+    /// Equivalent to `DocIdSetIterator.intoArray(int, int[])`. At most
+    /// `docs.len()` doc IDs are copied, so callers must call this method
+    /// repeatedly in order to consume all doc IDs below `up_to`. Upon return,
+    /// this iterator is positioned on the first doc ID that has not been
+    /// copied.
+    ///
+    /// A return value of `0` means that this iterator has no doc ID left below
+    /// `up_to`: implementations must never return `0` while doc IDs below
+    /// `up_to` remain.
+    ///
+    /// `docs` must not be empty, and the behaviour is undefined if this
+    /// iterator is unpositioned.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while iterating.
+    // Lucene's name; the method fills a caller-supplied array rather than
+    // consuming the iterator, so it takes `&mut self`.
+    #[allow(clippy::wrong_self_convention)]
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        default_into_array(self, up_to, docs)
     }
 
     /// Returns one past the end of the current run of consecutive matching doc
@@ -166,6 +185,83 @@ pub trait DocIdSetIterator {
     fn disi_into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
         None
     }
+
+    /// The iterators and two-phase iterators this iterator adds to the
+    /// conjunction it is a clause of.
+    ///
+    /// Equivalent to `ConjunctionDISI.addIterator`, whose class tests
+    /// (`TwoPhaseIterator.unwrap`, `ConjunctionDISI`, `BitSetConjunctionDISI`)
+    /// are asked of the iterator itself; see
+    /// [`conjunction_disi`](crate::search::conjunction_disi). The default is
+    /// the iterator as it is. An iterator whose class those tests recognise
+    /// overrides it, together with [`conjunction_part`](Self::conjunction_part)
+    /// and [`conjunction_confirm`](Self::conjunction_confirm), and a wrapper
+    /// Java does not have forwards the three.
+    fn conjunction_parts(&mut self) -> ConjunctionParts {
+        ConjunctionParts::opaque(self)
+    }
+
+    /// Moves the iterator named `part` by
+    /// [`conjunction_parts`](Self::conjunction_parts), and returns the
+    /// document it is then on; `None` is this iterator.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while moving.
+    fn conjunction_part(&mut self, _part: Option<usize>, op: ConjunctionOp<'_>) -> Result<i32> {
+        op.apply_to(self)
+    }
+
+    /// `matches()` of the two-phase iterator named `two_phase` by
+    /// [`conjunction_parts`](Self::conjunction_parts).
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while confirming; the default, for an
+    /// iterator that names none, returns an
+    /// [`IllegalState`](crate::error::LuceneErrorKind::IllegalState) error.
+    fn conjunction_confirm(&mut self, _two_phase: usize) -> Result<bool> {
+        Err(LuceneError::illegal_state(
+            "this iterator adds no two-phase iterator to a conjunction".to_string(),
+        ))
+    }
+}
+
+/// The default body of [`DocIdSetIterator::into_bit_set`], which an override
+/// reaches as Java's does through `super.intoBitSet`.
+pub(crate) fn default_into_bit_set<T: DocIdSetIterator + ?Sized>(
+    iterator: &mut T,
+    up_to: i32,
+    bit_set: &mut FixedBitSet,
+    offset: i32,
+) -> Result<()> {
+    let mut doc = iterator.doc_id();
+    if doc == -1 {
+        doc = iterator.next_doc()?;
+    }
+    debug_assert!(offset <= doc, "offset={offset} docID()={doc} upTo={up_to}");
+    while doc < up_to {
+        bit_set.set((doc - offset) as usize);
+        doc = iterator.next_doc()?;
+    }
+    Ok(())
+}
+
+/// The default body of [`DocIdSetIterator::into_array`], which an override
+/// reaches as Java's does through `super.intoArray`.
+pub(crate) fn default_into_array<T: DocIdSetIterator + ?Sized>(
+    iterator: &mut T,
+    up_to: i32,
+    docs: &mut [i32],
+) -> Result<usize> {
+    let mut size = 0;
+    let mut doc = iterator.doc_id();
+    while doc < up_to && size < docs.len() {
+        docs[size] = doc;
+        size += 1;
+        doc = iterator.next_doc()?;
+    }
+    Ok(size)
 }
 
 /// An empty [`DocIdSetIterator`] instance.
@@ -192,6 +288,15 @@ impl EmptyDocIdSetIterator {
 }
 
 impl DocIdSetIterator for EmptyDocIdSetIterator {
+    /// `DocIdSetIterator.empty()` is a `RangeDocIdSetIterator(0, 0)` in Java.
+    fn java_to_string(&self) -> String {
+        self.range.java_to_string()
+    }
+
+    fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
     fn doc_id(&self) -> i32 {
         self.range.doc_id()
     }
@@ -206,6 +311,15 @@ impl DocIdSetIterator for EmptyDocIdSetIterator {
 
     fn cost(&self) -> i64 {
         self.range.cost()
+    }
+
+    fn into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.range.into_bit_set(up_to, bit_set, offset)
     }
 
     fn doc_id_run_end(&mut self) -> Result<i32> {
@@ -621,9 +735,11 @@ impl<S: DocIdSetIteratorSupplier> IteratorAcceptDocs<S> {
     /// Equivalent to `DocIdSetIteratorAcceptDocs.createBitSetAcceptDocsIfNecessary()`.
     fn ensure_cached_bits(&mut self) -> Result<()> {
         if self.accept_bit_set.is_none() {
-            // Java passes `iterator()`, which while the bit set is absent is
-            // exactly the live-docs-filtered iterator built here.
-            let iterator = self.filtered_iterator()?;
+            // The raw iterator is passed: `create_bit_set` applies the live
+            // docs itself, and filtering upfront would hide
+            // `DocIdSetIterator::into_bit_set` behind a wrapper that has no
+            // bulk implementation.
+            let iterator = require_non_null(self.supplier.get()?)?;
             let bit_set: Arc<dyn BitSet> = create_bit_set(
                 iterator,
                 self.live_docs.as_ref().map(Arc::clone),

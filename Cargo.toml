@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.100"
 authors = ["Flavio CF Oliveira"]
 license = "MIT"
-description = "A Rust port of Apache Lucene Core 10.5.0 with functional parity and index-file compatibility."
+description = "A Rust port of Apache Lucene Core 10.6.1 with functional parity and index-file compatibility."
 repository = "https://github.com/FlavioCFOliveira/Rucene"
 keywords = ["lucene", "search", "index", "information-retrieval", "rust"]
 categories = ["database-implementations", "data-structures", "algorithms"]
@@ -16,7 +16,7 @@ categories = ["database-implementations", "data-structures", "algorithms"]
 # 2026-11-13), `rucene-queries` (lucene/queries), `rucene-sandbox`
 # (lucene/sandbox, `FuzzyLikeThisQuery` only) and `rucene-queryparser`
 # (lucene/queryparser) (sprint 13, user decision 2026-11-14),
-# `randomizedtesting` (com.carrotsearch.randomizedtesting 2.8.1, the runner of
+# `randomizedtesting` (com.carrotsearch.randomizedtesting 2.9.2, the runner of
 # Lucene's tests) and `rucene-test-framework` (lucene/test-framework).
 # Sprint 17 (user decision 2026-11-22) adds `rucene-benchmark`
 # (lucene/benchmark) and its dependency modules `rucene-memory`,
@@ -31,7 +31,7 @@ categories = ["database-implementations", "data-structures", "algorithms"]
 # that drives the public `rucene` API end to end (sprint 10); `rucene-cli-base`
 # is the second one, one index per Portal BASE entity with pt-PT analysis
 # (sprint 14).
-# `icu4j` ports the ICU4J 77.1 classes Lucene 10.5.0 `lucene/analysis/icu`
+# `icu4j` ports the ICU4J 77.1 classes Lucene 10.6.1 `lucene/analysis/icu`
 # reaches, with the ICU data they load (user decisions on rmp #640,
 # 2026-11-23: whole files, all statically reachable data embedded).
 [workspace]
@@ -100,7 +100,7 @@ crc32fast = "1.4"
 # `miniz_oxide` one: Lucene's `DeflateWithPresetDictCompressionMode` deflates
 # each sub block against a preset dictionary, and only `zlib-rs` exposes
 # `Compress::set_dictionary` / `Decompress::set_dictionary`. Without it
-# `BEST_COMPRESSION` cannot be byte-compatible with Lucene 10.5.0.
+# `BEST_COMPRESSION` cannot be byte-compatible with Lucene 10.6.1.
 # `default-features = false` keeps `miniz_oxide` out of the dependency tree.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # Date/time handling for DateTools, matching Java's GregorianCalendar in GMT.

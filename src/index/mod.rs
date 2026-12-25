@@ -22,6 +22,7 @@ pub mod codec_reader;
 pub mod directory_reader;
 pub mod doc_values;
 pub mod doc_values_field_updates;
+pub mod doc_values_overlay_merger;
 pub mod doc_values_update;
 pub mod doc_values_writer;
 pub mod documents_writer;
@@ -52,6 +53,9 @@ pub mod multi_fields;
 pub mod multi_leaf_reader;
 pub mod multi_reader;
 pub mod norms_writer;
+pub mod overlay_binary_doc_values;
+pub mod overlay_numeric_doc_values;
+pub mod overlay_sorted_numeric_doc_values;
 pub mod parallel_reader;
 pub mod point_values;
 pub mod point_values_writer;
@@ -78,11 +82,11 @@ pub use codec_reader::CodecReader;
 pub use doc_values::{
     BinaryDocValues, DocValues, DocValuesIterator, DocValuesRef, DocValuesSkipper,
     EmptyBinaryDocValues, EmptyDocValuesProducer, EmptyNumericDocValues, EmptySortedDocValues,
-    EmptySortedNumericDocValues, EmptySortedSetDocValues, FilterBinaryDocValues,
-    FilterNumericDocValues, FilterSortedDocValues, FilterSortedNumericDocValues,
-    FilterSortedSetDocValues, NumericDocValues, OrdinalMap, SingletonSortedNumericDocValues,
-    SingletonSortedSetDocValues, SortedDocValues, SortedDocValuesTermsEnum, SortedNumericDocValues,
-    SortedSetDocValues, SortedSetDocValuesTermsEnum,
+    FilterBinaryDocValues, FilterNumericDocValues, FilterSortedDocValues,
+    FilterSortedNumericDocValues, FilterSortedSetDocValues, NumericDocValues, OrdinalMap,
+    SingletonSortedNumericDocValues, SingletonSortedSetDocValues, SortedDocValues,
+    SortedDocValuesTermsEnum, SortedNumericDocValues, SortedSetDocValues,
+    SortedSetDocValuesTermsEnum,
 };
 pub use field_infos::{FieldInfo, FieldInfos, FieldInfosBuilder, FieldNumbers};
 pub use index_file_names::{
@@ -205,10 +209,10 @@ pub use terms_enum_index::{
     prefix8_to_comparable_unsigned_long, TermsEnumIndex, TermsEnumIndexState,
 };
 pub use vector_values::{
-    accept_ords, accept_ords_with, check_byte_field, check_float_field, from_bytes, from_floats,
-    AcceptOrds, ByteVectorValues, DenseDocIndexIterator, DocIndexIterator, FloatVectorValues,
-    FromDisiDocIndexIterator, KnnVectorValues, ListByteVectorValues, ListFloatVectorValues,
-    SparseDocIndexIterator,
+    accept_ords, accept_ords_with, check_byte_field, check_float_field, from_byte_list, from_bytes,
+    from_float_list, from_floats, AcceptOrds, ByteVectorValues, DenseDocIndexIterator,
+    DocIndexIterator, FloatVectorValues, FromDisiDocIndexIterator, KnnVectorValues,
+    ListByteVectorValues, ListFloatVectorValues, SparseDocIndexIterator, VectorList,
 };
 
 pub use doc_values_field_updates::DocValuesFieldUpdates;

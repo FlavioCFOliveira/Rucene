@@ -176,7 +176,10 @@ pub fn get_all_taxonomy_facet_labels(
     let taxo_labels = TaxonomyFacetLabels::new(Arc::clone(taxo_reader), DEFAULT_INDEX_FIELD_NAME);
     for m in fc.get_matching_docs()? {
         let mut facet_label_reader = taxo_labels.get_facet_label_reader(m.context())?;
-        let mut disi = m.bits().iterator()?;
+        let mut disi = m
+            .bits()
+            .iterator()?
+            .ok_or_else(rucene::error::LuceneError::null_pointer)?;
         loop {
             let doc = disi.next_doc()?;
             if doc == NO_MORE_DOCS {

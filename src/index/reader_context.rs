@@ -6,6 +6,7 @@
 
 #![deny(unsafe_code)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
     fmt::Debug,
     sync::{Arc, Weak},
@@ -53,6 +54,14 @@ pub trait IndexReaderContext: Send + Sync + Debug {
     /// The returned value does not reference the wrapped reader and can safely
     /// outlive it.
     fn id(&self) -> usize;
+
+    /// Gives this context the identity `id`.
+    ///
+    /// Port-only: [`IndexReader::get_context`] calls it on a context it has
+    /// just built, before handing it out, so that a context rebuilt for a
+    /// reader keeps the identity of the one Java's reader holds for good.
+    #[doc(hidden)]
+    fn adopt_id(&self, id: usize);
 }
 
 /// Context for an atomic leaf reader.
@@ -71,7 +80,7 @@ pub struct LeafReaderContext {
     leaf_reader: Arc<dyn LeafReader>,
     ord: i32,
     doc_base: i32,
-    identity: usize,
+    identity: ContextIdentity,
 }
 
 impl std::fmt::Display for LeafReaderContext {
@@ -115,7 +124,7 @@ impl LeafReaderContext {
             leaf_reader,
             ord: leaf_ord,
             doc_base: leaf_doc_base,
-            identity: new_identity(),
+            identity: ContextIdentity::new(),
         }
     }
 
@@ -180,7 +189,11 @@ impl IndexReaderContext for LeafReaderContext {
     }
 
     fn id(&self) -> usize {
-        self.identity
+        self.identity.get()
+    }
+
+    fn adopt_id(&self, id: usize) {
+        self.identity.set(id);
     }
 }
 
@@ -196,7 +209,7 @@ pub struct CompositeReaderContext {
     reader: Arc<dyn IndexReader>,
     children: Vec<Arc<dyn IndexReaderContext>>,
     leaves: Vec<Arc<LeafReaderContext>>,
-    identity: usize,
+    identity: ContextIdentity,
 }
 
 impl CompositeReaderContext {
@@ -214,7 +227,7 @@ impl CompositeReaderContext {
             reader,
             children,
             leaves,
-            identity: new_identity(),
+            identity: ContextIdentity::new(),
         }
     }
 
@@ -234,7 +247,7 @@ impl CompositeReaderContext {
             reader,
             children,
             leaves: Vec::new(),
-            identity: new_identity(),
+            identity: ContextIdentity::new(),
         }
     }
 
@@ -342,16 +355,45 @@ impl IndexReaderContext for CompositeReaderContext {
     }
 
     fn id(&self) -> usize {
-        self.identity
+        self.identity.get()
+    }
+
+    fn adopt_id(&self, id: usize) {
+        self.identity.set(id);
     }
 }
 
-fn new_identity() -> usize {
-    // A simple counter is sufficient for the contract. The value only needs
-    // to be unique for the lifetime of the context.
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static COUNTER: AtomicUsize = AtomicUsize::new(1);
-    COUNTER.fetch_add(1, Ordering::SeqCst)
+/// The value [`IndexReaderContext::id`] answers.
+///
+/// It changes only between the construction of a context and its publication
+/// ([`IndexReaderContext::adopt_id`]).
+#[derive(Debug)]
+struct ContextIdentity(AtomicUsize);
+
+impl ContextIdentity {
+    /// An identity no other context of this process has.
+    fn new() -> Self {
+        static COUNTER: AtomicUsize = AtomicUsize::new(1);
+        // Only the atomicity of the increment matters: the values are unique.
+        Self(AtomicUsize::new(COUNTER.fetch_add(1, Ordering::Relaxed)))
+    }
+
+    fn get(&self) -> usize {
+        // The one write happens before the context is published, and the
+        // publication orders it before every read.
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn set(&self, id: usize) {
+        self.0.store(id, Ordering::Relaxed);
+    }
+}
+
+impl Clone for ContextIdentity {
+    /// A clone is another handle onto the same context.
+    fn clone(&self) -> Self {
+        Self(AtomicUsize::new(self.get()))
+    }
 }
 
 /// Collects all atomic leaf contexts reachable from `ctx`.
@@ -815,13 +857,14 @@ mod tests {
 
     /// The declared divergence of [`IndexReader::get_context`]: the reader
     /// holds its context weakly, so once nothing holds it the next call builds
-    /// a new one (Java's reader would answer the same object).
+    /// a new one, with the identity of the first (Java's reader would answer
+    /// the same object).
     #[test]
     fn context_is_rebuilt_once_nothing_holds_it() {
         let reader = composite(None);
         let first = Arc::clone(&reader).get_context().unwrap().id();
         let second = Arc::clone(&reader).get_context().unwrap().id();
-        assert_ne!(first, second);
+        assert_eq!(first, second);
     }
 
     /// A reader whose core is another reader's core is answered a context of

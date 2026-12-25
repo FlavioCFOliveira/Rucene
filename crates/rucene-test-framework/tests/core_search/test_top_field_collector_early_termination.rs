@@ -17,8 +17,11 @@ use rucene::document::{Document, NumericDocValuesField, Store, StringField};
 use rucene::error::Result;
 use rucene::index::directory_reader::DirectoryReader;
 use rucene::index::merge_scheduler::SerialMergeScheduler;
-use rucene::index::Term;
+use rucene::index::multi_reader::MultiReader;
+use rucene::index::{directory_reader, IndexReader, Term};
+use rucene::search::field_comparator::SortValue;
 use rucene::search::field_doc::FieldDoc;
+use rucene::search::index_searcher::IndexSearcher;
 use rucene::search::sort::{Sort, SortField, SortFieldType};
 use rucene::search::term_query::TermQuery;
 use rucene::search::top_field_collector::can_early_terminate;
@@ -50,6 +53,10 @@ pub fn class_def() -> Arc<Class> {
             test(
                 "testCanEarlyTerminateOnPrefix",
                 test_can_early_terminate_on_prefix,
+            ),
+            test(
+                "testMultiReaderWithDifferentIndexSorts",
+                test_multi_reader_with_different_index_sorts,
             ),
         ],
     )
@@ -395,4 +402,77 @@ fn test_can_early_terminate_on_prefix() -> Result<()> {
         ])),
     ));
     Ok(())
+}
+
+/// One index of `testMultiReaderWithDifferentIndexSorts`: one segment sorted
+/// by `sort`, with a document per value of `values`.
+pub fn sorted_segment(dir: &TestDirectory, sort: &Sort, values: &[i64]) -> Result<()> {
+    let iwc = LuceneTestCase::new_index_writer_config();
+    iwc.set_index_sort(sort.clone())?;
+    let w = RandomIndexWriter::new_with_config(&*random(), dir.as_directory(), iwc)?;
+    for value in values {
+        let mut doc = Document::new();
+        doc.add(NumericDocValuesField::new("ndv", *value));
+        w.add_document(&doc)?;
+    }
+    w.force_merge(1)?;
+    w.close()
+}
+
+/// GITHUB#14399: whether the search sort is a prefix of the index sort must be
+/// decided per segment. A single index has one index sort (IndexWriter
+/// enforces it), but a MultiReader can span indexes sorted differently: here
+/// the first index is sorted so the search sort IS a prefix (early termination
+/// is eligible) while the second is sorted the opposite way (it is NOT).
+/// Deciding once from the first leaf answers "yes" for both, which
+/// early-terminates the second leaf and drops the result that should rank
+/// first.
+///
+/// Port of `TestTopFieldCollectorEarlyTermination.testMultiReaderWithDifferentIndexSorts`.
+fn test_multi_reader_with_different_index_sorts() -> Result<()> {
+    let asc_sort = sort_of(vec![sf("ndv", SortFieldType::Long)]);
+
+    // Index A: sorted ndv ASC, many docs with a moderate value (50).
+    let dir_a = LuceneTestCase::new_directory();
+    sorted_segment(&dir_a, &asc_sort, &[50; 20])?;
+
+    // Index B: sorted ndv DESC (a DIFFERENT index sort). Its most competitive
+    // doc for an ASC search (value 1) comes last in docid order.
+    let dir_b = LuceneTestCase::new_directory();
+    let mut values = [90; 21];
+    values[20] = 1; // the smallest value overall
+    sorted_segment(
+        &dir_b,
+        &sort_of(vec![sf_reverse("ndv", SortFieldType::Long, true)]),
+        &values,
+    )?;
+
+    let reader_a = directory_reader::open(dir_a.as_directory())?;
+    let reader_b = directory_reader::open(dir_b.as_directory())?;
+    // MultiReader with A first, so the first leaf is the ASC-sorted one.
+    let multi_reader: Arc<dyn IndexReader> = Arc::new(MultiReader::new_closing(vec![
+        Arc::clone(&reader_a) as Arc<dyn IndexReader>,
+        Arc::clone(&reader_b) as Arc<dyn IndexReader>,
+    ])?);
+    // Java overrides `slices` to force both leaves into a single slice, which
+    // is the slice of a searcher without an executor.
+    let searcher = IndexSearcher::new(Arc::clone(&multi_reader))?;
+    assert_equals(&1, &searcher.get_slices()?.len());
+    let manager = TopFieldCollectorManager::new(asc_sort, 1, None, 1)?;
+    let td = searcher.search_with_manager(Arc::new(MatchAllDocsQuery::instance()), &manager)?;
+
+    assert_equals(&1, &td.score_docs.len());
+    Assert::assert_true_msg(
+        &format!(
+            "the smallest value (1, trailing docid of leaf B) must win: {:?}",
+            td.score_docs[0].fields
+        ),
+        td.score_docs[0].fields == Some(vec![SortValue::Long(1)]),
+    );
+    drop(searcher);
+    multi_reader.close()?;
+    reader_a.close()?;
+    reader_b.close()?;
+    dir_a.close()?;
+    dir_b.close()
 }

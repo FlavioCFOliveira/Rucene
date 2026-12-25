@@ -50,6 +50,32 @@ impl DocIdSetIterator for ScorerDisi {
     fn cost(&self) -> i64 {
         self.0.borrow_mut().iterator().cost()
     }
+
+    /// `scorer.iterator()` answers for itself.
+    fn conjunction_parts(&mut self) -> rucene::search::conjunction_disi::ConjunctionParts {
+        rucene::search::conjunction_disi::ConjunctionParts::of_scorer_iterator(
+            &mut **self.0.borrow_mut(),
+        )
+    }
+
+    fn conjunction_part(
+        &mut self,
+        part: Option<usize>,
+        op: rucene::search::conjunction_disi::ConjunctionOp<'_>,
+    ) -> Result<i32> {
+        rucene::search::conjunction_disi::ConjunctionParts::move_scorer_iterator(
+            &mut **self.0.borrow_mut(),
+            part,
+            op,
+        )
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        rucene::search::conjunction_disi::ConjunctionParts::confirm_scorer_iterator(
+            &mut **self.0.borrow_mut(),
+            two_phase,
+        )
+    }
 }
 
 /// `DoubleValuesSource.fromScorer(scorer)` over a [`SharedScorer`]: the

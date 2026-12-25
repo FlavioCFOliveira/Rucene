@@ -80,7 +80,7 @@ impl SimpleTextStoredFieldsReader {
     ///
     /// Propagates the directory's error, and [`util::check_footer`]'s.
     pub fn new(
-        directory: &dyn Directory,
+        directory: &Arc<dyn Directory>,
         si: &SegmentInfo,
         fn_: &FieldInfos,
         context: &dyn IOContext,
@@ -321,7 +321,7 @@ mod tests {
         write_file(dir.as_ref(), "_0.fld", lines, true);
         let si = segment_info(&dir, "_0", 1);
         let infos = FieldInfos::new(Vec::new()).unwrap();
-        SimpleTextStoredFieldsReader::new(dir.as_ref(), &si, &infos, &*DEFAULT_IO_CONTEXT).unwrap()
+        SimpleTextStoredFieldsReader::new(&dir, &si, &infos, &*DEFAULT_IO_CONTEXT).unwrap()
     }
 
     /// Regression (rmp #526): `fieldInfos.fieldInfo(-1)` throws
@@ -383,8 +383,7 @@ mod tests {
         let field = rucene::index::FieldInfo::new("f", 0);
         let infos = FieldInfos::new(vec![field]).unwrap();
         let reader =
-            SimpleTextStoredFieldsReader::new(dir.as_ref(), &si, &infos, &*DEFAULT_IO_CONTEXT)
-                .unwrap();
+            SimpleTextStoredFieldsReader::new(&dir, &si, &infos, &*DEFAULT_IO_CONTEXT).unwrap();
         let error = reader
             .document(0, &mut DocumentStoredFieldVisitor::new())
             .unwrap_err();

@@ -19,7 +19,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-JAVA = Path("/tmp/lucene1050/lucene/core/src/test")
+JAVA = Path("/tmp/lucene1061/lucene/core/src/test")
 RUST = [Path("crates"), Path("tests")]
 COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 TEST_RE = re.compile(r"^\s*public\s+(?:final\s+)?void\s+(test\w*)\s*\(\s*\)", re.M)

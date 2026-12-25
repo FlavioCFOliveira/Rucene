@@ -18,7 +18,6 @@
 //! The types declared in `AnalyzerFactoryTask.java`, of the Java package
 //! `org.apache.lucene.benchmark.byTask.tasks`.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -29,6 +28,7 @@ use rucene::analysis::factories::{
     TokenizerFactory,
 };
 use rucene::error::{LuceneError, LuceneErrorKind, Result};
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::Version;
 use rucene_analysis_common::analysis::util::filesystem_resource_loader::FilesystemResourceLoader;
 
@@ -428,7 +428,7 @@ impl AnalyzerFactoryTask {
         clazz: &AnalysisClass,
         state: &mut State,
     ) -> Result<()> {
-        let mut arg_map: HashMap<String, String> = HashMap::new();
+        let mut arg_map: JavaHashMap<String> = JavaHashMap::new();
         let mut parenthetical = false;
         while stok.next_token() != TT_EOF {
             match stok.ttype {

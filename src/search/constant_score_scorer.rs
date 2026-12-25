@@ -5,12 +5,23 @@
 
 use crate::error::Result;
 use crate::index::DocAndFloatFeatureBuffer;
-use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
+use crate::search::doc_id_set_iterator::{
+    default_into_array, default_into_bit_set, DocIdSetIterator, NO_MORE_DOCS,
+};
 use crate::search::scorable::Scorable;
 use crate::search::score_mode::ScoreMode;
 use crate::search::scorer::Scorer;
 use crate::search::two_phase_iterator::{TwoPhaseIterator, TwoPhaseIteratorAsDocIdSetIterator};
 use crate::util::{Bits, FixedBitSet};
+
+/// Number of doc IDs that a single
+/// [`next_docs_and_scores`](Scorer::next_docs_and_scores) call loads at a time.
+///
+/// Equivalent to the private `ConstantScoreScorer.BATCH_SIZE`. It matches
+/// `MaxScoreBulkScorer.INNER_WINDOW_SIZE`, so that iterators which load doc IDs
+/// in bulk, such as disjunctions, can cover a full inner scoring window in a
+/// single call.
+const BATCH_SIZE: usize = 4096;
 
 /// Tracks the current doc ID of a wrapped iterator and can be short-circuited,
 /// so that a minimum competitive score above the constant score exhausts
@@ -19,13 +30,14 @@ use crate::util::{Bits, FixedBitSet};
 /// Equivalent to the private
 /// `ConstantScoreScorer.DocIdSetIteratorWrapper`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java short-circuits by replacing the
+/// **Divergence from Lucene 10.6.1.** Java short-circuits by replacing the
 /// wrapper's `delegate` field with `DocIdSetIterator.empty()`. Rust cannot swap
 /// an owned trait object out from under an existing borrow chain, so the
 /// wrapper carries an `exhausted` flag instead. The observable behaviour is
-/// identical: once set, `next_doc` and `advance` answer
-/// [`NO_MORE_DOCS`] and `into_bit_set` writes nothing, which is exactly what a
-/// freshly-created empty iterator does.
+/// identical: once set, `next_doc` and `advance` answer [`NO_MORE_DOCS`], and
+/// `into_bit_set` and `into_array` run their default loops, which emit the
+/// current document and then end. Java reaches the same loops by comparing
+/// `doc` with `delegate.docID()`, which differ once the delegate was replaced.
 struct DocIdSetIteratorWrapper {
     doc: i32,
     delegate: Box<dyn DocIdSetIterator>,
@@ -84,12 +96,23 @@ impl DocIdSetIterator for DocIdSetIteratorWrapper {
 
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
         if self.exhausted {
-            self.doc = NO_MORE_DOCS;
-            return Ok(());
+            // The default implementation terminates via `next_doc` without
+            // touching the stale delegate position.
+            return default_into_bit_set(self, up_to, bit_set, offset);
         }
         self.delegate.into_bit_set(up_to, bit_set, offset)?;
         self.doc = self.delegate.doc_id();
         Ok(())
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        if self.exhausted {
+            // See `into_bit_set`.
+            return default_into_array(self, up_to, docs);
+        }
+        let size = self.delegate.into_array(up_to, docs)?;
+        self.doc = self.delegate.doc_id();
+        Ok(size)
     }
 }
 
@@ -166,14 +189,25 @@ impl DocIdSetIterator for GatedTwoPhaseIterator {
 
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
         if self.exhausted {
-            self.doc = NO_MORE_DOCS;
-            return Ok(());
+            // The default implementation terminates via `next_doc` without
+            // touching the stale position of the wrapped approximation.
+            return default_into_bit_set(self, up_to, bit_set, offset);
         }
         self.inner
             .approximation()
             .into_bit_set(up_to, bit_set, offset)?;
         self.doc = self.inner.approximation_ref().doc_id();
         Ok(())
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        if self.exhausted {
+            // See `into_bit_set`.
+            return default_into_array(self, up_to, docs);
+        }
+        let size = self.inner.approximation().into_array(up_to, docs)?;
+        self.doc = self.inner.approximation_ref().doc_id();
+        Ok(size)
     }
 }
 
@@ -320,6 +354,12 @@ impl Scorable for ConstantScoreScorer {
 }
 
 impl Scorer for ConstantScoreScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.ConstantScoreScorer",
+        )
+    }
+
     /// This scorer answers with itself: Java tests `instanceof ConstantScoreScorer`.
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
@@ -370,20 +410,27 @@ impl Scorer for ConstantScoreScorer {
         live_docs: Option<&dyn Bits>,
         buffer: &mut DocAndFloatFeatureBuffer,
     ) -> Result<()> {
-        let batch_size = 64;
-        buffer.grow_no_copy(batch_size);
-        let mut size = 0;
-        let mut doc = self.iterator().doc_id();
-        while doc < up_to && size < batch_size {
-            if live_docs.is_none_or(|bits| bits.get(doc as usize)) {
-                buffer.docs[size] = doc;
-                size += 1;
-            }
-            doc = self.iterator().next_doc()?;
-        }
         let score = self.score;
-        buffer.features[..size].fill(score);
-        buffer.size = size;
+        let iterator = self.iterator();
+        buffer.grow_no_copy(BATCH_SIZE);
+        loop {
+            buffer.size = iterator.into_array(up_to, &mut buffer.docs)?;
+            buffer.features[..buffer.size].fill(score);
+            let Some(live_docs) = live_docs else {
+                break;
+            };
+            if buffer.size == 0 {
+                break;
+            }
+            buffer.apply(live_docs);
+            // An empty buffer indicates that there are no docs left before
+            // `up_to`. All the docs of the current batch may happen to be marked
+            // as deleted while docs are left, so iterate until a batch has at
+            // least one non-deleted doc.
+            if buffer.size != 0 {
+                break;
+            }
+        }
         Ok(())
     }
 }

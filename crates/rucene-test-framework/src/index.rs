@@ -341,6 +341,17 @@ macro_rules! codec_leaf_reader {
             rucene::index::codec_reader::final_members::doc_values_skipper(self, field)
         }
     };
+    (@ get_float_vector_values_with_access) => {
+        fn get_float_vector_values_with_access(
+            &self,
+            field: &str,
+            access: rucene::store::DataAccessHint,
+        ) -> rucene::error::Result<Option<Box<dyn rucene::index::FloatVectorValues>>> {
+            rucene::index::codec_reader::final_members::float_vector_values_with_access(
+                self, field, access,
+            )
+        }
+    };
     (@ get_float_vector_values) => {
         fn get_float_vector_values(
             &self,

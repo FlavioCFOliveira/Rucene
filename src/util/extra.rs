@@ -42,6 +42,21 @@ pub trait LongValues {
     /// Equivalent to `org.apache.lucene.util.LongValues#get`.
     fn get(&self, index: i64) -> i64;
 
+    /// Writes the values of `[start, start + values.len())` to `values`.
+    ///
+    /// **This has no counterpart in Lucene.** It is the loop of
+    /// `PanamaDocValuesRangeSupport.rangeIntoBitSet` that loads its scratch
+    /// buffer with one [`get`](Self::get) per lane, which HotSpot inlines. As a
+    /// method of the trait the loop is compiled once per implementation, with
+    /// a direct call of its `get`, and only the batch is dispatched. None
+    /// should override it with other values.
+    #[doc(hidden)]
+    fn fill(&self, start: i64, values: &mut [i64]) {
+        for (index, value) in (start..).zip(values) {
+            *value = self.get(index);
+        }
+    }
+
     /// Answers `instanceof` and the identity of the shared `LongValues.ZEROES`
     /// and `LongValues.IDENTITY` instances: the default `None`, overridden by
     /// [`ZeroesLongValues`] and [`IdentityLongValues`], which stand for those
@@ -1225,8 +1240,16 @@ impl Version {
     pub const LUCENE_10_4_0: Version = Version::new_const(10, 4, 0, 0);
     /// Lucene 10.5.0.
     pub const LUCENE_10_5_0: Version = Version::new_const(10, 5, 0, 0);
+    /// Lucene 10.5.1.
+    pub const LUCENE_10_5_1: Version = Version::new_const(10, 5, 1, 0);
+    /// Lucene 10.5.2.
+    pub const LUCENE_10_5_2: Version = Version::new_const(10, 5, 2, 0);
+    /// Lucene 10.6.0.
+    pub const LUCENE_10_6_0: Version = Version::new_const(10, 6, 0, 0);
+    /// Lucene 10.6.1.
+    pub const LUCENE_10_6_1: Version = Version::new_const(10, 6, 1, 0);
     /// Latest supported version.
-    pub const LATEST: Version = Version::LUCENE_10_5_0;
+    pub const LATEST: Version = Version::LUCENE_10_6_1;
     /// Constant for backwards compatibility.
     pub const LUCENE_CURRENT: Version = Version::LATEST;
     /// Minimal supported major version of an index.
@@ -1997,9 +2020,21 @@ mod tests {
 
     #[test]
     fn version_constants_and_parse() {
-        assert_eq!(Version::LATEST, Version::LUCENE_10_5_0);
+        assert_eq!(Version::LATEST, Version::LUCENE_10_6_1);
+        assert_eq!(Version::LATEST.to_string(), "10.6.1");
+        assert_eq!(Version::LUCENE_CURRENT, Version::LATEST);
+        assert_eq!(Version::MIN_SUPPORTED_MAJOR, 9);
+        for (text, constant) in [
+            ("10.5.0", Version::LUCENE_10_5_0),
+            ("10.5.1", Version::LUCENE_10_5_1),
+            ("10.5.2", Version::LUCENE_10_5_2),
+            ("10.6.0", Version::LUCENE_10_6_0),
+            ("10.6.1", Version::LUCENE_10_6_1),
+        ] {
+            assert_eq!(Version::parse(text).unwrap(), constant, "{text}");
+            assert_eq!(constant.to_string(), text);
+        }
         let v = Version::parse("10.5.0").unwrap();
-        assert_eq!(v, Version::LUCENE_10_5_0);
         assert!(v.on_or_after(&Version::LUCENE_9_0_0));
         assert!(!Version::LUCENE_9_0_0.on_or_after(&v));
 
@@ -2020,8 +2055,8 @@ mod tests {
             ("LUCENE_8_11", "8.11.0"),
             ("lucene_9_5_1", "9.5.1"),
             ("LUCENE_99", "9.9.0"),
-            ("LUCENE_CURRENT", "10.5.0"),
-            ("latest", "10.5.0"),
+            ("LUCENE_CURRENT", "10.6.1"),
+            ("latest", "10.6.1"),
         ] {
             assert_eq!(
                 Version::parse_leniently(input).unwrap().to_string(),

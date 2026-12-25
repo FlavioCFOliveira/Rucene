@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.timeouts.Test021SuiteTimeoutHanging`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): a suite whose test
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): a suite whose test
 //! cannot be stopped is abandoned at the suite timeout, not joined forever.
 //!
 //! **Divergence.** `test001` holds the monitor of its own `Thread` object

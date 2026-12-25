@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Translate the per-language class families of Lucene 10.5.0 `lucene/analysis/common`.
+"""Translate the per-language class families of Lucene 10.6.1 `lucene/analysis/common`.
 
 Three families of near-identical Java classes are generated into
 `crates/rucene-analysis-common/src/analysis/<pkg>/<snake_name>.rs`:
@@ -39,7 +39,7 @@ The output is formatted by `rustfmt` and is the committed code: rerunning the
 script leaves the files unchanged.
 
 Usage: python3 tools/translate/lang_families.py [--check] [--list] [LUCENE_ROOT]
-(default LUCENE_ROOT: /tmp/lucene1050). `--check` compares instead of
+(default LUCENE_ROOT: /tmp/lucene1061). `--check` compares instead of
 writing; `--list` prints, per class, `generated` or the deviation.
 """
 
@@ -1455,7 +1455,7 @@ def main(argv):
     check = "--check" in argv
     listing = "--list" in argv
     args = [a for a in argv if not a.startswith("--")]
-    root = Path(args[0]) if args else Path("/tmp/lucene1050")
+    root = Path(args[0]) if args else Path("/tmp/lucene1061")
     generated, deviating, stale = [], [], []
     for pkg in PACKAGES:
         for java in sorted((root / JAVA_REL / pkg).glob("*.java")):

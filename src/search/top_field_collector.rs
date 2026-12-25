@@ -128,12 +128,6 @@ struct TopFieldCollectorState {
     num_hits: i32,
     total_hits_threshold: i32,
     can_set_min_score: bool,
-    /// Whether the search sort is part of the index sort. As all segments are
-    /// sorted the same way, checking the first segment is enough.
-    ///
-    /// Equivalent to the `Boolean searchSortPartOfIndexSort` field, whose
-    /// `null` state is [`None`] here.
-    search_sort_part_of_index_sort: Option<bool>,
     /// An accumulator that maintains the maximum of the segments' minimum
     /// competitive scores.
     min_score_acc: Option<Arc<MaxScoreAccumulator>>,
@@ -219,7 +213,6 @@ impl TopFieldCollector {
             num_hits,
             total_hits_threshold: total_hits_threshold.max(num_hits),
             can_set_min_score,
-            search_sort_part_of_index_sort: None,
             min_score_acc,
             min_competitive_score: 0.0,
             bottom: None,
@@ -431,16 +424,11 @@ impl Collector for TopFieldCollector {
     ) -> CollectionResult<Box<dyn LeafCollector + 'a>> {
         let mut parent = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let state = &mut *parent;
-        // As all segments are sorted in the same way, it is enough to check
-        // only the first segment for the index sort.
-        if state.search_sort_part_of_index_sort.is_none() {
-            let meta = context.leaf_reader().get_meta_data();
-            let part_of_index_sort = can_early_terminate(&state.sort, meta.sort());
-            state.search_sort_part_of_index_sort = Some(part_of_index_sort);
-            if part_of_index_sort {
-                state.queue.get_comparators_mut()[0].disable_skipping();
-            }
-        }
+        // Whether the search sort is a prefix of the index sort is decided per
+        // segment: a `MultiReader` may combine segments with different index
+        // sorts, so the answer cannot be kept across leaves (GITHUB#14399).
+        let search_sort_part_of_index_sort =
+            can_early_terminate(&state.sort, context.leaf_reader().get_meta_data().sort());
         // `queue.getComparators(context)`, wrapped in a
         // `MultiLeafFieldComparator` when there are several.
         // PERF: a single int sort field gets its concrete leaf comparator, so
@@ -456,10 +444,23 @@ impl Collector for TopFieldCollector {
             _ => None,
         };
         let reverse_mul = state.queue.get_reverse_mul().to_vec();
-        let (comparator, reverse_mul) = if let Some(int) = single_int {
+        // When the search sort is part of this segment's index sort, early
+        // termination handles the segment and skipping work in the comparators
+        // is redundant. Java disables it after it built the
+        // `MultiLeafFieldComparator`, through the array both share; here the
+        // comparators move into that type, so it happens just before.
+        let (comparator, reverse_mul) = if let Some(mut int) = single_int {
+            if search_sort_part_of_index_sort {
+                int.disable_skipping();
+            }
             (LeafComparator::Int(Box::new(int)), reverse_mul[0])
         } else {
             let mut comparators = state.queue.get_leaf_comparators(context)?;
+            if search_sort_part_of_index_sort {
+                for comparator in &mut comparators {
+                    comparator.disable_skipping();
+                }
+            }
             if comparators.len() == 1 {
                 (
                     LeafComparator::Dyn(
@@ -494,6 +495,7 @@ impl Collector for TopFieldCollector {
             parent,
             comparator,
             reverse_mul,
+            search_sort_part_of_index_sort,
             after_doc,
             collected_all_competitive_hits: false,
         };
@@ -635,6 +637,11 @@ struct TopFieldLeafCollector<'a> {
     ///
     /// Equivalent to `TopFieldLeafCollector.reverseMul`.
     reverse_mul: i32,
+    /// Whether the search sort is a prefix of this segment's index sort,
+    /// decided per segment.
+    ///
+    /// Equivalent to `TopFieldLeafCollector.searchSortPartOfIndexSort`.
+    search_sort_part_of_index_sort: bool,
     /// The `after` hit rebased on the current leaf, when paging.
     ///
     /// Equivalent to `final int afterDoc = after.doc - docBase`.
@@ -688,7 +695,7 @@ impl TopFieldLeafCollector<'_> {
             // Since docs are visited in doc ID order, a comparison of 0 means
             // this document is larger than anything else in the queue and
             // therefore not competitive.
-            if self.parent.search_sort_part_of_index_sort == Some(true) {
+            if self.search_sort_part_of_index_sort {
                 if self.parent.total_hits > self.parent.total_hits_threshold {
                     self.parent.total_hits_relation = TotalHitsRelation::GREATER_THAN_OR_EQUAL_TO;
                     return Err(CollectionError::CollectionTerminated);

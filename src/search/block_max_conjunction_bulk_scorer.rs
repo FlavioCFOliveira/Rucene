@@ -8,11 +8,12 @@ use crate::index::DocAndFloatFeatureBuffer;
 use crate::search::bulk_scorer::BulkScorer;
 use crate::search::collection_terminated_exception::CollectionResult;
 use crate::search::collector::LeafCollector;
+use crate::search::doc_id_set_iterator::DocIdSetIterator;
 use crate::search::doc_id_set_iterator::NO_MORE_DOCS;
 use crate::search::scorable::SimpleScorable;
 use crate::search::scorer::Scorer;
 use crate::search::scorer_util::{DocAndScoreAccBuffer, ScorerUtil};
-use crate::search::term_scorer::TermScorer;
+use crate::search::term_scorer::{BlockTerm, TermScorer};
 use crate::util::{Bits, MathUtil};
 
 /// The largest window this scorer computes score upper bounds over.
@@ -144,10 +145,10 @@ impl BlockMaxConjunctionBulkScorer {
         min: i32,
         max: i32,
     ) -> CollectionResult<i32> {
-        // PERF (rmp #689, F11-1): when every clause is a `TermScorer`, the
-        // same loop runs over the concrete scorers, whose postings calls are
-        // static (see `score_doc_first_terms`).
-        if let Some(mut terms) = term_scorers(&mut self.scorers) {
+        // PERF (rmp #689, F11-1): when every clause is a `TermScorer` over the
+        // core's postings, the same loop runs over the concrete postings,
+        // whose calls are static (see `score_doc_first_terms`).
+        if let Some(mut terms) = block_terms(&mut self.scorers) {
             return score_doc_first_terms(
                 &mut terms,
                 &mut self.scorable,
@@ -294,6 +295,10 @@ impl BulkScorer for BlockMaxConjunctionBulkScorer {
         min: i32,
         max: i32,
     ) -> CollectionResult<i32> {
+        // No document of the segment is at or beyond `max_doc`: without this
+        // bound, a caller passing NO_MORE_DOCS makes the scorer step through
+        // windows that cannot match.
+        let max = max.min(self.max_doc);
         collector.set_scorer(&mut self.scorable)?;
 
         let mut window_min = self.scorers[0].doc_id().max(min);
@@ -331,27 +336,28 @@ impl BulkScorer for BlockMaxConjunctionBulkScorer {
     }
 }
 
-/// The clauses as `TermScorer`s, in the same order, or `None` when any clause
-/// is another scorer.
-fn term_scorers(scorers: &mut [Box<dyn Scorer>]) -> Option<Vec<&mut TermScorer>> {
+/// The clauses as `TermScorer`s over the core's postings, in the same order, or
+/// `None` when any clause is another scorer.
+fn block_terms(scorers: &mut [Box<dyn Scorer>]) -> Option<Vec<BlockTerm<'_>>> {
     let mut terms = Vec::with_capacity(scorers.len());
     for scorer in scorers.iter_mut() {
-        terms.push(scorer.as_any_mut()?.downcast_mut::<TermScorer>()?);
+        let term = scorer.as_any_mut()?.downcast_mut::<TermScorer>()?;
+        terms.push(term.block_term()?);
     }
     Some(terms)
 }
 
 /// `scoreDocFirstUntilDynamicPruning` (`BlockMaxConjunctionBulkScorer.java:115-152`)
-/// over clauses that are all `TermScorer`s: the same steps, in the same
-/// order, with `terms[0]` as `lead`.
+/// over clauses that are all `TermScorer`s over the core's postings: the same
+/// steps, in the same order, with `terms[0]` as `lead`.
 ///
 /// PERF (rmp #689, F11-1): Java's JIT inlines the monomorphic `docID`,
 /// `advance`, `nextDoc` and `score` calls of this loop; through
 /// `Box<dyn Scorer>` each was a dynamic `Scorer::iterator` call followed by a
-/// dynamic postings call (three per `advance`). Holding the concrete scorers
-/// makes them static calls into the core's block postings.
+/// dynamic postings call (three per `advance`). Holding the concrete postings
+/// makes them static calls.
 fn score_doc_first_terms(
-    terms: &mut [&mut TermScorer],
+    terms: &mut [BlockTerm<'_>],
     scorable: &mut SimpleScorable,
     collector: &mut dyn LeafCollector,
     accept_docs: Option<&dyn Bits>,
@@ -361,36 +367,36 @@ fn score_doc_first_terms(
     let Some((lead, others)) = terms.split_first_mut() else {
         return Ok(max);
     };
-    let mut doc = lead.doc_id_static();
+    let mut doc = lead.postings.doc_id();
     if doc < min {
-        doc = lead.advance_static(min)?;
+        doc = lead.postings.advance_inlined(min)?;
     }
 
     'outer: while doc < max {
         if accept_docs.is_none_or(|bits| bits.get(doc as usize)) {
             for other in others.iter_mut() {
-                let mut other_doc = other.doc_id_static();
+                let mut other_doc = other.postings.doc_id();
                 if other_doc < doc {
-                    other_doc = other.advance_static(doc)?;
+                    other_doc = other.postings.advance_among(doc)?;
                 }
                 if doc != other_doc {
-                    doc = lead.advance_static(other_doc)?;
+                    doc = lead.postings.advance_inlined(other_doc)?;
                     continue 'outer;
                 }
             }
 
             let mut score = 0.0f64;
-            score += f64::from(lead.score_static()?);
+            score += f64::from(lead.score()?);
             for other in others.iter_mut() {
-                score += f64::from(other.score_static()?);
+                score += f64::from(other.score()?);
             }
             scorable.set_score(score as f32);
             collector.collect(doc, scorable)?;
             if scorable.min_competitive_score() > 0.0 {
-                return Ok(lead.next_doc_in_window()?);
+                return Ok(lead.postings.next_doc_inlined()?);
             }
         }
-        doc = lead.next_doc_in_window()?;
+        doc = lead.postings.next_doc_inlined()?;
     }
     Ok(doc)
 }

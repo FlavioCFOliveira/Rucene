@@ -54,33 +54,64 @@ pub struct SloppyPhraseMatcher {
     use_impacts: bool,
     /// The current largest phrase position.
     end: i32,
-    lead_position: i32,
-    lead_offset: i32,
-    lead_end_offset: i32,
-    lead_ord: i32,
+    lead: Lead,
     /// Indicates that there are repetitions, as checked in the first candidate
     /// document.
     has_rpts: bool,
     /// Only check for repetitions in the first candidate document.
     checked_rpts: bool,
     has_multi_term_rpts: bool,
+    /// Java's `rptGroups` and `rptStack`, and the bit sets of `advanceRpts`.
+    rpts: Repeats,
+    positioned: bool,
+    match_length: i32,
+    freqs_loaded: bool,
+    match_cost: f32,
+}
+
+/// The lead of the current match: Java's `leadPosition`, `leadOffset`,
+/// `leadEndOffset` and `leadOrd`.
+#[derive(Debug, Default)]
+struct Lead {
+    position: i32,
+    offset: i32,
+    end_offset: i32,
+    ord: i32,
+}
+
+impl Lead {
+    /// Captures the lead match, when offsets are exposed.
+    ///
+    /// Equivalent to the private
+    /// `SloppyPhraseMatcher.captureLead(PhrasePositions)`, whose test of
+    /// `captureLeadMatch` is at the caller.
+    fn capture(&mut self, pp: &PhrasePositions, arena: &[PhrasePostings]) {
+        let postings = &arena[pp.postings];
+        *self = Self {
+            position: tp_pos(pp),
+            offset: postings.start_offset(),
+            end_offset: postings.end_offset(),
+            ord: pp.ord,
+        };
+    }
+}
+
+/// The repetition groups of a sloppy phrase, and what resolving a collision
+/// inside a group needs.
+#[derive(Debug, Default)]
+struct Repeats {
     /// Each group holds the phrase positions that repeat each other — that is,
     /// carry the same term — sorted by their query offset.
-    rpt_groups: Vec<Vec<usize>>,
+    groups: Vec<Vec<usize>>,
     /// One re-queue bit set per repetition group, the
     /// `new FixedBitSet(rg.length)` of `advanceRpts`, kept between calls.
     ///
     /// PERF: Java allocates the set on every collision check; it is reused
     /// here, cleared on entry, because a fresh atomic word array per call was
-    /// 84 % of a sloppy-phrase search's allocations. `None` until the group's
-    /// first call, or after a call that grew the set past `rg.length`.
-    rpt_bits: Vec<Option<FixedBitSet>>,
+    /// 84 % of a sloppy-phrase search's allocations.
+    bits: Vec<FixedBitSet>,
     /// A temporary stack for switching colliding repeating positions.
-    rpt_stack: Vec<usize>,
-    positioned: bool,
-    match_length: i32,
-    freqs_loaded: bool,
-    match_cost: f32,
+    stack: Vec<usize>,
 }
 
 impl std::fmt::Debug for SloppyPhraseMatcher {
@@ -113,7 +144,6 @@ impl SloppyPhraseMatcher {
         capture_lead_match: bool,
     ) -> Result<Self> {
         let num_postings = postings.len();
-        let pq = PhraseQueue::new(num_postings);
 
         // `phrasePositions[i] = new PhrasePositions(postings[i].postings, ...)`
         // (`SloppyPhraseMatcher.java:95-99`): phrase position `i` reads the
@@ -126,6 +156,7 @@ impl SloppyPhraseMatcher {
             phrase_positions.push(PhrasePositions::new(i, position, i as i32, terms));
             arena.push(posting.into_postings().into_phrase_postings());
         }
+        let pq = PhraseQueue::new(&phrase_positions);
         let approximation = PhraseConjunction::sloppy(arena)?;
 
         // What would be a good upper bound of the sloppy frequency? A sum of
@@ -153,16 +184,14 @@ impl SloppyPhraseMatcher {
             impacts_approximation,
             use_impacts,
             end: i32::MIN,
-            lead_position: i32::MAX,
-            lead_offset: 0,
-            lead_end_offset: 0,
-            lead_ord: 0,
+            lead: Lead {
+                position: i32::MAX,
+                ..Lead::default()
+            },
             has_rpts: false,
             checked_rpts: false,
             has_multi_term_rpts: false,
-            rpt_groups: Vec::new(),
-            rpt_bits: Vec::new(),
-            rpt_stack: Vec::new(),
+            rpts: Repeats::default(),
             positioned: false,
             match_length: i32::MAX,
             freqs_loaded: false,
@@ -170,178 +199,11 @@ impl SloppyPhraseMatcher {
         })
     }
 
-    /// Advances a phrase position and updates `end`, returning `false` when it
-    /// is exhausted.
-    ///
-    /// Equivalent to the private
-    /// `SloppyPhraseMatcher.advancePP(PhrasePositions)`.
-    // PERF: called per position step of `next_match`; inlined as the JIT
-    // inlines it (`SloppyPhraseMatcher.java:189, 286`), so the per-step call
-    // and `Result` return disappear. `#[inline]` alone left it out of line
-    // (rmp #691, F22-1-2: 22.7 % of its self time on entry and exit), hence
-    // `always`; one bounds-checked reference serves the whole step.
-    #[inline(always)]
-    fn advance_pp(&mut self, pp: usize) -> Result<bool> {
-        let arena = self.impacts_approximation.inner().postings_mut();
-        let phrase_positions = &mut self.phrase_positions[pp];
-        if !phrase_positions.next_position(&mut arena[phrase_positions.postings])? {
-            return Ok(false);
-        }
-        if phrase_positions.position > self.end {
-            self.end = phrase_positions.position;
-        }
-        Ok(true)
-    }
-
-    /// Captures the lead match, when offsets are exposed.
-    ///
-    /// Equivalent to the private
-    /// `SloppyPhraseMatcher.captureLead(PhrasePositions)`.
-    // PERF: called per position step of `next_match`; inlined as the JIT
-    // inlines it, so the per-step call and `Result` return disappear.
-    #[inline]
-    fn capture_lead(&mut self, pp: usize) -> Result<()> {
-        if !self.capture_lead_match {
-            return Ok(());
-        }
-        let position = self.phrase_positions[pp].position + self.phrase_positions[pp].offset;
-        self.lead_ord = self.phrase_positions[pp].ord;
-        self.lead_position = position;
-        let postings = &self.arena()[self.phrase_positions[pp].postings];
-        let (start_offset, end_offset) = (postings.start_offset(), postings.end_offset());
-        self.lead_offset = start_offset;
-        self.lead_end_offset = end_offset;
-        Ok(())
-    }
-
-    /// Resolves a repeater collision by advancing the lesser of the two
-    /// colliding positions.
-    ///
-    /// Equivalent to the private
-    /// `SloppyPhraseMatcher.advanceRpts(PhrasePositions)`. There can only be
-    /// one collision, since by the initialisation there were none before `pp`
-    /// was advanced.
-    fn advance_rpts(&mut self, mut pp: usize) -> Result<bool> {
-        if self.phrase_positions[pp].rpt_group < 0 {
-            // Not a repeater.
-            return Ok(true);
-        }
-        let group = self.phrase_positions[pp].rpt_group as usize;
-        let rg_len = self.rpt_groups[group].len();
-        // For re-queuing after the collisions are resolved: an empty set of
-        // `rg.length` bits, as Java's fresh `new FixedBitSet(rg.length)`.
-        let mut bits = match self.rpt_bits[group].take() {
-            Some(mut bits) => {
-                bits.clear_all();
-                bits
-            }
-            None => FixedBitSet::new(rg_len),
-        };
-        let k0 = self.phrase_positions[pp].rpt_ind;
-        loop {
-            let k = self.collide(pp);
-            if k < 0 {
-                break;
-            }
-            let other = self.rpt_groups[group][k as usize];
-            // Always advance the lesser of the (only) two colliding positions.
-            pp = self.lesser(pp, other);
-            if !self.advance_pp(pp)? {
-                // Exhausted.
-                self.keep_rpt_bits(group, bits, rg_len);
-                return Ok(false);
-            }
-            if k != k0 {
-                // Careful: mark only those currently in the queue.
-                bits = FixedBitSet::ensure_capacity(bits, k as usize);
-                // Mark that the other position needs to be re-queued.
-                bits.set(k as usize);
-            }
-        }
-        // Collisions resolved, now re-queue: empty (partially) the queue until
-        // every position advanced for resolving collisions has been seen.
-        let mut n = 0usize;
-        let num_bits = bits.length();
-        while bits.cardinality() > 0 {
-            let Some(pp2) = self.pq.pop(&self.phrase_positions) else {
-                break;
-            };
-            if self.rpt_stack.len() <= n {
-                self.rpt_stack.resize(n + 1, 0);
-            }
-            self.rpt_stack[n] = pp2;
-            n += 1;
-            let rpt_group = self.phrase_positions[pp2].rpt_group;
-            let rpt_ind = self.phrase_positions[pp2].rpt_ind;
-            if rpt_group >= 0
-                // This bit may not have been set.
-                && (rpt_ind as usize) < num_bits
-                && bits.get(rpt_ind as usize)
-            {
-                bits.clear(rpt_ind as usize);
-            }
-        }
-        // Add back to the queue.
-        for i in (0..n).rev() {
-            self.pq.add(&self.phrase_positions, self.rpt_stack[i]);
-        }
-        self.keep_rpt_bits(group, bits, rg_len);
-        Ok(true)
-    }
-
-    /// Keeps `bits` as `group`'s re-queue set for the next
-    /// [`advance_rpts`](Self::advance_rpts), unless it grew past `rg_len`
-    /// bits: the next call must start from exactly `rg.length` bits.
-    fn keep_rpt_bits(&mut self, group: usize, bits: FixedBitSet, rg_len: usize) {
-        if bits.length() == rg_len {
-            self.rpt_bits[group] = Some(bits);
-        }
-    }
-
-    /// Compares two phrase positions, but only by position and offset.
-    ///
-    /// Equivalent to the private
-    /// `SloppyPhraseMatcher.lesser(PhrasePositions, PhrasePositions)`.
-    fn lesser(&self, pp: usize, pp2: usize) -> usize {
-        let a = &self.phrase_positions[pp];
-        let b = &self.phrase_positions[pp2];
-        if a.position < b.position || (a.position == b.position && a.offset < b.offset) {
-            pp
-        } else {
-            pp2
-        }
-    }
-
-    /// Returns the index within the repeat group of a position colliding with
-    /// `pp`, or `-1` if there is none.
-    ///
-    /// Equivalent to the private
-    /// `SloppyPhraseMatcher.collide(PhrasePositions)`.
-    fn collide(&self, pp: usize) -> i32 {
-        let tp_pos = self.tp_pos(pp);
-        let group = self.phrase_positions[pp].rpt_group as usize;
-        for &pp2 in &self.rpt_groups[group] {
-            if pp2 != pp && self.tp_pos(pp2) == tp_pos {
-                return self.phrase_positions[pp2].rpt_ind;
-            }
-        }
-        -1
-    }
-
-    /// The actual position in the document of a phrase position; this relies on
-    /// `position = tpPos - offset`.
-    ///
-    /// Equivalent to the private
-    /// `SloppyPhraseMatcher.tpPos(PhrasePositions)`.
     /// The postings the conjunction owns, indexed by
     /// [`PhrasePositions::postings`].
     #[inline]
     fn arena(&self) -> &[PhrasePostings] {
         self.impacts_approximation.inner_ref().postings()
-    }
-
-    fn tp_pos(&self, pp: usize) -> i32 {
-        self.phrase_positions[pp].position + self.phrase_positions[pp].offset
     }
 
     /// Initialises the phrase positions in place, a one-time initialisation for
@@ -372,14 +234,15 @@ impl SloppyPhraseMatcher {
         self.pq.clear();
         // Position the phrase positions and build the queue from the list.
         let arena = self.impacts_approximation.inner().postings_mut();
-        for i in 0..self.phrase_positions.len() {
-            let postings = self.phrase_positions[i].postings;
-            self.phrase_positions[i].first_position(&mut arena[postings])?;
-            if self.phrase_positions[i].position > self.end {
-                self.end = self.phrase_positions[i].position;
-            }
-            self.pq.add(&self.phrase_positions, i);
+        let pps = &mut self.phrase_positions[..];
+        let mut end = self.end;
+        for i in 0..pps.len() {
+            let pp = &mut pps[i];
+            pp.first_position(&mut arena[pp.postings])?;
+            end = end.max(pp.position);
+            self.pq.add(pps, i);
         }
+        self.end = end;
         Ok(())
     }
 
@@ -435,27 +298,28 @@ impl SloppyPhraseMatcher {
     ///
     /// Case 2, multi-term repeats: more involved, since some may not collide.
     fn advance_repeat_groups(&mut self) -> Result<bool> {
-        for g in 0..self.rpt_groups.len() {
+        let pps = &mut self.phrase_positions[..];
+        let arena = self.impacts_approximation.inner().postings_mut();
+        for rg in &self.rpts.groups {
             if self.has_multi_term_rpts {
                 // More involved: some may not collide.
                 let mut i = 0usize;
-                while i < self.rpt_groups[g].len() {
+                while i < rg.len() {
                     let mut incr = 1usize;
-                    let pp = self.rpt_groups[g][i];
+                    let pp = rg[i];
                     loop {
-                        let k = self.collide(pp);
+                        let k = collide(pps, rg, pp);
                         if k < 0 {
                             break;
                         }
-                        let other = self.rpt_groups[g][k as usize];
-                        let pp2 = self.lesser(pp, other);
+                        let pp2 = lesser(pps, pp, rg[k as usize]);
                         // At initialisation, always advance the position with
                         // the higher offset.
-                        if !self.advance_pp(pp2)? {
+                        if !advance_pp(&mut pps[pp2], arena, &mut self.end)? {
                             // Exhausted.
                             return Ok(false);
                         }
-                        if (self.phrase_positions[pp2].rpt_ind as usize) < i {
+                        if (pps[pp2].rpt_ind as usize) < i {
                             // Should not happen?
                             incr = 0;
                             break;
@@ -467,12 +331,10 @@ impl SloppyPhraseMatcher {
                 }
             } else {
                 // Simpler: we know exactly how much to advance.
-                for j in 1..self.rpt_groups[g].len() {
+                for (j, &pp) in rg.iter().enumerate().skip(1) {
+                    let pp = &mut pps[pp];
                     for _ in 0..j {
-                        let pp = self.rpt_groups[g][j];
-                        let postings = self.phrase_positions[pp].postings;
-                        let arena = self.impacts_approximation.inner().postings_mut();
-                        if !self.phrase_positions[pp].next_position(&mut arena[postings])? {
+                        if !pp.next_position(&mut arena[pp.postings])? {
                             // Positions exhausted.
                             return Ok(false);
                         }
@@ -507,7 +369,7 @@ impl SloppyPhraseMatcher {
 
         if self.has_rpts {
             // Needed with repetitions.
-            self.rpt_stack = vec![0; self.num_postings];
+            self.rpts.stack = vec![0; self.num_postings];
             let rgs = self.gather_rpt_groups(&rpt_terms);
             self.sort_rpt_groups(rgs);
             if !self.advance_repeat_groups()? {
@@ -528,8 +390,8 @@ impl SloppyPhraseMatcher {
     /// It is done once, at the first document, and lets each later document be
     /// initialised faster.
     fn sort_rpt_groups(&mut self, rgs: Vec<Vec<usize>>) {
-        self.rpt_groups = Vec::with_capacity(rgs.len());
-        self.rpt_bits = (0..rgs.len()).map(|_| None).collect();
+        self.rpts.groups = Vec::with_capacity(rgs.len());
+        self.rpts.bits = rgs.iter().map(|rg| FixedBitSet::new(rg.len())).collect();
         for mut rg in rgs {
             // Java sorts with `Comparator.comparingInt(pp -> pp.offset)` and a
             // stable merge sort; `sort_by_key` is stable too.
@@ -538,7 +400,7 @@ impl SloppyPhraseMatcher {
                 // This index is used for efficient re-queuing.
                 self.phrase_positions[pp].rpt_ind = j as i32;
             }
-            self.rpt_groups.push(rg);
+            self.rpts.groups.push(rg);
         }
     }
 
@@ -564,14 +426,14 @@ impl SloppyPhraseMatcher {
                     // Already marked as a repetition.
                     continue;
                 }
-                let tp_pos = self.tp_pos(pp);
+                let position = tp_pos(&self.phrase_positions[pp]);
                 for &pp2 in rpp.iter().skip(i + 1) {
                     if self.phrase_positions[pp2].rpt_group >= 0
                         // Not a repetition: the two positions are originally at
                         // the same offset.
                         || self.phrase_positions[pp2].offset == self.phrase_positions[pp].offset
                         // Not a repetition.
-                        || self.tp_pos(pp2) != tp_pos
+                        || tp_pos(&self.phrase_positions[pp2]) != position
                     {
                         continue;
                     }
@@ -688,6 +550,167 @@ impl SloppyPhraseMatcher {
     }
 }
 
+/// Advances a phrase position and updates `end`, returning `false` when it is
+/// exhausted.
+///
+/// Equivalent to the private `SloppyPhraseMatcher.advancePP(PhrasePositions)`.
+// PERF: called per position step of `next_match`; inlined as the JIT inlines
+// it (`SloppyPhraseMatcher.java:189, 286`), so the per-step call and `Result`
+// return disappear. `#[inline]` alone left it out of line (rmp #691, F22-1-2).
+#[inline(always)]
+fn advance_pp(
+    pp: &mut PhrasePositions,
+    arena: &mut [PhrasePostings],
+    end: &mut i32,
+) -> Result<bool> {
+    if !pp.next_position(&mut arena[pp.postings])? {
+        return Ok(false);
+    }
+    if pp.position > *end {
+        *end = pp.position;
+    }
+    Ok(true)
+}
+
+/// The actual position in the document of a phrase position; this relies on
+/// `position = tpPos - offset`.
+///
+/// Equivalent to the private `SloppyPhraseMatcher.tpPos(PhrasePositions)`.
+#[inline]
+fn tp_pos(pp: &PhrasePositions) -> i32 {
+    pp.position + pp.offset
+}
+
+/// Compares two phrase positions, but only by position and offset.
+///
+/// Equivalent to the private
+/// `SloppyPhraseMatcher.lesser(PhrasePositions, PhrasePositions)`.
+fn lesser(pps: &[PhrasePositions], pp: usize, pp2: usize) -> usize {
+    let (a, b) = (&pps[pp], &pps[pp2]);
+    if a.position < b.position || (a.position == b.position && a.offset < b.offset) {
+        pp
+    } else {
+        pp2
+    }
+}
+
+/// Returns the index within the repeat group `rg` of `pp` of a position
+/// colliding with `pp`, or `-1` if there is none.
+///
+/// Equivalent to the private `SloppyPhraseMatcher.collide(PhrasePositions)`.
+#[inline]
+fn collide(pps: &[PhrasePositions], rg: &[usize], pp: usize) -> i32 {
+    let position = tp_pos(&pps[pp]);
+    for &pp2 in rg {
+        if pp2 != pp && tp_pos(&pps[pp2]) == position {
+            return pps[pp2].rpt_ind;
+        }
+    }
+    -1
+}
+
+/// Resolves a repeater collision by advancing the lesser of the two colliding
+/// positions, returning `false` when it is exhausted.
+///
+/// Equivalent to the private
+/// `SloppyPhraseMatcher.advanceRpts(PhrasePositions)`. There can only be one
+/// collision, since by the initialisation there were none before `pp` was
+/// advanced.
+///
+/// PERF: most steps move a position that repeats no other or collides with
+/// none; Java's fresh bit set then stays empty and the queue is left alone.
+/// Those steps are compiled into the loop of `next_match`, as Java's JIT does,
+/// and the resolution of a collision stays out of line.
+#[inline(always)]
+fn advance_rpts(
+    pps: &mut [PhrasePositions],
+    arena: &mut [PhrasePostings],
+    pq: &mut PhraseQueue,
+    rpts: &mut Repeats,
+    end: &mut i32,
+    pp: usize,
+) -> Result<bool> {
+    if pps[pp].rpt_group < 0 {
+        // Not a repeater.
+        return Ok(true);
+    }
+    let k = collide(pps, &rpts.groups[pps[pp].rpt_group as usize], pp);
+    if k < 0 {
+        return Ok(true);
+    }
+    resolve_collision(pps, arena, pq, rpts, end, pp, k as usize)
+}
+
+/// The rest of `advanceRpts`, for a `pp` that collides with the position at `k`
+/// of its repetition group.
+#[inline(never)]
+fn resolve_collision(
+    pps: &mut [PhrasePositions],
+    arena: &mut [PhrasePostings],
+    pq: &mut PhraseQueue,
+    rpts: &mut Repeats,
+    end: &mut i32,
+    mut pp: usize,
+    mut k: usize,
+) -> Result<bool> {
+    let group = pps[pp].rpt_group as usize;
+    let rg = &rpts.groups[group][..];
+    // For re-queuing after the collisions are resolved: an empty set of
+    // `rg.length` bits, as Java's fresh `new FixedBitSet(rg.length)`. Every `k`
+    // is an index of the group, so that `FixedBitSet.ensureCapacity(bits, k)`
+    // never grows the set (`SloppyPhraseMatcher.java:236`).
+    let bits = &mut rpts.bits[group];
+    bits.clear_all();
+    // `bits.cardinality()`.
+    let mut marked = 0usize;
+    let k0 = pps[pp].rpt_ind as usize;
+    loop {
+        // Always advance the lesser of the (only) two colliding positions.
+        pp = lesser(pps, pp, rg[k]);
+        if !advance_pp(&mut pps[pp], arena, end)? {
+            return Ok(false);
+        }
+        // Careful: mark only those currently in the queue.
+        if k != k0 && !bits.get(k) {
+            // Mark that the other position needs to be re-queued.
+            bits.set(k);
+            marked += 1;
+        }
+        let next = collide(pps, rg, pp);
+        if next < 0 {
+            break;
+        }
+        k = next as usize;
+    }
+    // The queue compares the positions the loop above has just moved.
+    pq.refresh(pps);
+    // Collisions resolved, now re-queue: empty (partially) the queue until
+    // every position advanced for resolving collisions has been seen.
+    let mut n = 0usize;
+    while marked > 0 {
+        let Some(pp2) = pq.pop() else {
+            break;
+        };
+        // `rptStack` has one slot per phrase position, as the queue has.
+        rpts.stack[n] = pp2;
+        n += 1;
+        let (rpt_group, rpt_ind) = (pps[pp2].rpt_group, pps[pp2].rpt_ind as usize);
+        if rpt_group >= 0
+            // This bit may not have been set.
+            && rpt_ind < rg.len()
+            && bits.get(rpt_ind)
+        {
+            bits.clear(rpt_ind);
+            marked -= 1;
+        }
+    }
+    // Add back to the queue.
+    for i in (0..n).rev() {
+        pq.add(pps, rpts.stack[i]);
+    }
+    Ok(true)
+}
+
 /// The repeating terms of a phrase, in the order in which each of them reached
 /// a count of two.
 ///
@@ -768,6 +791,14 @@ fn term_groups(tord: &RepeatingTerms, bb: &[FixedBitSet]) -> BTreeMap<Term, usiz
 }
 
 impl PhraseMatcher for SloppyPhraseMatcher {
+    fn has_any(&self) -> bool {
+        true
+    }
+
+    fn into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        Some(self)
+    }
+
     fn approximation(&mut self) -> &mut dyn DocIdSetIterator {
         if self.use_impacts {
             &mut self.impacts_approximation
@@ -781,6 +812,29 @@ impl PhraseMatcher for SloppyPhraseMatcher {
             &self.impacts_approximation
         } else {
             self.impacts_approximation.inner_ref()
+        }
+    }
+
+    #[inline]
+    fn doc_id(&self) -> i32 {
+        self.impacts_approximation.inner_ref().doc_id()
+    }
+
+    #[inline]
+    fn next_approximation_doc(&mut self) -> Result<i32> {
+        if self.use_impacts {
+            self.impacts_approximation.next_doc()
+        } else {
+            self.impacts_approximation.inner().next_doc()
+        }
+    }
+
+    #[inline]
+    fn advance_approximation(&mut self, target: i32) -> Result<i32> {
+        if self.use_impacts {
+            self.impacts_approximation.advance(target)
+        } else {
+            self.impacts_approximation.inner().advance(target)
         }
     }
 
@@ -812,66 +866,73 @@ impl PhraseMatcher for SloppyPhraseMatcher {
         }
         self.positioned = self.init_phrase_positions()?;
         self.match_length = i32::MAX;
-        self.lead_position = i32::MAX;
+        self.lead.position = i32::MAX;
         Ok(())
     }
 
+    // PERF (rmp #786): compiled into each of its two callers, once per matcher,
+    // with the fields the loop reads and writes held in locals; every step ran
+    // through three calls and reloaded them.
+    #[inline(always)]
     fn next_match(&mut self) -> Result<bool> {
+        const QUEUED: &str = "INVARIANT: positioned implies a full queue";
         if !self.positioned {
             return Ok(false);
         }
+        let Self {
+            phrase_positions,
+            impacts_approximation,
+            pq,
+            rpts,
+            ..
+        } = self;
+        let pps = &mut phrase_positions[..];
+        let arena = impacts_approximation.inner().postings_mut();
+        let (slop, has_rpts) = (self.slop, self.has_rpts);
+        let mut lead = self.capture_lead_match.then(Lead::default);
+        let mut end = self.end;
+
         // If the queue is not full, then `positioned` is false.
-        let mut pp = self
-            .pq
-            .pop(&self.phrase_positions)
-            .expect("INVARIANT: positioned implies a full queue");
-        if self.capture_lead_match {
-            self.capture_lead(pp)?;
+        let mut pp = pq.pop().expect(QUEUED);
+        if let Some(lead) = &mut lead {
+            lead.capture(&pps[pp], arena);
         }
-        self.match_length = self.end - self.phrase_positions[pp].position;
-        let mut next = self.phrase_positions[self
-            .pq
-            .top()
-            .expect("INVARIANT: positioned implies a full queue")]
-        .position;
-        while self.advance_pp(pp)? {
-            if self.has_rpts && !self.advance_rpts(pp)? {
+        let mut match_length = end - pps[pp].position;
+        let mut next = pq.top_position().expect(QUEUED);
+        let mut found = false;
+        while advance_pp(&mut pps[pp], arena, &mut end)? {
+            if has_rpts && !advance_rpts(pps, arena, pq, rpts, &mut end, pp)? {
                 // Positions exhausted.
                 break;
             }
-            // PERF (rmp #691, F22-1-2): `pp.position` read once per step (after
-            // `advance_rpts`, which may move it), one bounds check instead of two.
-            let position = self.phrase_positions[pp].position;
+            let position = pps[pp].position;
             if position > next {
                 // Done minimising the current match length.
-                self.pq.add(&self.phrase_positions, pp);
-                if self.match_length <= self.slop {
-                    return Ok(true);
+                pq.add(pps, pp);
+                if match_length <= slop {
+                    found = true;
+                    break;
                 }
-                pp = self
-                    .pq
-                    .pop(&self.phrase_positions)
-                    .expect("INVARIANT: positioned implies a full queue");
-                next = self.phrase_positions[self
-                    .pq
-                    .top()
-                    .expect("INVARIANT: positioned implies a full queue")]
-                .position;
-                self.match_length = self.end - self.phrase_positions[pp].position;
+                pp = pq.pop().expect(QUEUED);
+                next = pq.top_position().expect(QUEUED);
+                match_length = end - pps[pp].position;
             } else {
-                let match_length2 = self.end - position;
-                if match_length2 < self.match_length {
-                    self.match_length = match_length2;
-                }
+                match_length = match_length.min(end - position);
             }
-            // PERF: the flag `captureLead` tests first is tested here, so the
-            // common case pays no call (rmp #681).
-            if self.capture_lead_match {
-                self.capture_lead(pp)?;
+            if let Some(lead) = &mut lead {
+                lead.capture(&pps[pp], arena);
             }
         }
+        self.end = end;
+        self.match_length = match_length;
+        if let Some(lead) = lead {
+            self.lead = lead;
+        }
+        if found {
+            return Ok(true);
+        }
         self.positioned = false;
-        Ok(self.match_length <= self.slop)
+        Ok(match_length <= slop)
     }
 
     fn sloppy_weight(&self) -> f32 {
@@ -885,7 +946,7 @@ impl PhraseMatcher for SloppyPhraseMatcher {
         // advanced. However, the priority queue does not guarantee that the top
         // postings is in fact the earliest in the list, so every term has to be
         // cycled through to check; this is slow, but `Matches` is slow anyway.
-        let mut lead_position = self.lead_position;
+        let mut lead_position = self.lead.position;
         for pp in &self.phrase_positions {
             lead_position = lead_position.min(pp.position + pp.offset);
         }
@@ -893,9 +954,9 @@ impl PhraseMatcher for SloppyPhraseMatcher {
     }
 
     fn end_position(&self) -> i32 {
-        let mut end_position = self.lead_position;
+        let mut end_position = self.lead.position;
         for pp in &self.phrase_positions {
-            if pp.ord != self.lead_ord {
+            if pp.ord != self.lead.ord {
                 end_position = end_position.max(pp.position + pp.offset);
             }
         }
@@ -904,7 +965,7 @@ impl PhraseMatcher for SloppyPhraseMatcher {
 
     fn start_offset(&self) -> Result<i32> {
         // See `start_position` for why every term is visited.
-        let mut lead_offset = self.lead_offset;
+        let mut lead_offset = self.lead.offset;
         for pp in &self.phrase_positions {
             lead_offset = lead_offset.min(self.arena()[pp.postings].start_offset());
         }
@@ -912,9 +973,9 @@ impl PhraseMatcher for SloppyPhraseMatcher {
     }
 
     fn end_offset(&self) -> Result<i32> {
-        let mut end_offset = self.lead_end_offset;
+        let mut end_offset = self.lead.end_offset;
         for pp in &self.phrase_positions {
-            if pp.ord != self.lead_ord {
+            if pp.ord != self.lead.ord {
                 end_offset = end_offset.max(self.arena()[pp.postings].end_offset());
             }
         }

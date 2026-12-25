@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestRandom`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): the context random's
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): the context random's
 //! uniformity.
 
 use std::sync::Arc;

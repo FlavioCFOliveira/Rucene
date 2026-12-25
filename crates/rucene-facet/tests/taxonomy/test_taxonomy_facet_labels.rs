@@ -69,7 +69,10 @@ fn prepare_documents() -> Result<Vec<Document>> {
 }
 
 fn all_doc_ids(m: &MatchingDocs, decreasing_doc_ids: bool) -> Result<Vec<i32>> {
-    let mut disi = m.bits().iterator()?;
+    let mut disi = m
+        .bits()
+        .iterator()?
+        .ok_or_else(rucene::error::LuceneError::null_pointer)?;
     let mut doc_ids = Vec::new();
     while disi.next_doc()? != NO_MORE_DOCS {
         doc_ids.push(disi.doc_id());

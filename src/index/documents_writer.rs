@@ -75,7 +75,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::{self, Debug, Display, Formatter};
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
@@ -87,7 +87,7 @@ use crate::index::doc_values_field_updates::DocValuesFieldUpdates;
 use crate::index::doc_values_update::{DocValuesUpdate, DocValuesUpdateValue};
 use crate::index::field_infos::{FieldInfosBuilder, FieldNumbers};
 use crate::index::field_updates_buffer::FieldUpdatesBuffer;
-use crate::index::index_writer_config::LiveIndexWriterConfig;
+use crate::index::index_writer_config::{FlushLimits, LiveIndexWriterConfig};
 use crate::index::indexing_chain::DefaultIndexingChain;
 use crate::index::leaf_reader::LeafReader;
 use crate::index::postings_enum::{PostingsEnum, POSTINGS_ENUM_NONE};
@@ -148,6 +148,11 @@ pub const SOURCE_FLUSH: &str = "flush";
 pub struct SharedDirectory(pub Arc<dyn Directory>);
 
 impl Directory for SharedDirectory {
+    /// The shared directory's answer: this adapter only shares it.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        self.0.as_any()
+    }
+
     fn list_all(&self) -> Result<Vec<String>> {
         self.0.list_all()
     }
@@ -179,6 +184,18 @@ impl Directory for SharedDirectory {
 
     fn sync_metadata(&self) -> Result<()> {
         self.0.sync_metadata()
+    }
+
+    /// The shared directory makes the copy in its own way: it stands for that
+    /// directory itself.
+    fn copy_from(
+        &self,
+        from: &dyn Directory,
+        src: &str,
+        dest: &str,
+        context: &dyn IOContext,
+    ) -> Result<()> {
+        self.0.copy_from(from, src, dest, context)
     }
 
     fn rename(&self, source: &str, dest: &str) -> Result<()> {
@@ -548,6 +565,86 @@ pub struct TermDelete {
     pub doc_id_upto: i32,
 }
 
+/// The counters `BufferedUpdates.toString()` prints.
+///
+/// Java's `toString()` reads the buffer's fields without a lock, whichever
+/// thread changes them. The counters are therefore shared apart from the
+/// buffer, so that [`DocumentsWriterPerThread`] can print them while a
+/// [`DwptGuard`] holds the buffer. Only the holder of the buffer writes them,
+/// and a reader wants no more than some recent value, as in Java, so every
+/// access is `Relaxed` and a change is a load and a store.
+#[derive(Debug, Default)]
+struct BufferedUpdatesCounters {
+    /// Equivalent to `BufferedUpdates.gen`: the generation assigned by the
+    /// delete queue that produced the buffer.
+    gen: AtomicI64,
+    /// `deleteTerms.size()`.
+    terms_size: AtomicUsize,
+    /// `deleteQueries.size()`.
+    queries_size: AtomicUsize,
+    /// Equivalent to `BufferedUpdates.numFieldUpdates`, the number of buffered
+    /// doc-values field updates.
+    num_field_updates: AtomicI32,
+    /// Equivalent to `BufferedUpdates.bytesUsed` (`BufferedUpdates.java:70`),
+    /// the running RAM estimate for buffered delete queries, which `addQuery`
+    /// is the only writer of.
+    bytes_used: AtomicI64,
+}
+
+impl BufferedUpdatesCounters {
+    fn num_field_updates(&self) -> i32 {
+        self.num_field_updates.load(Ordering::Relaxed)
+    }
+
+    fn add_field_updates(&self, count: i32) {
+        self.num_field_updates
+            .store(self.num_field_updates() + count, Ordering::Relaxed);
+    }
+
+    fn bytes_used(&self) -> i64 {
+        self.bytes_used.load(Ordering::Relaxed)
+    }
+
+    fn add_bytes_used(&self, bytes: i64) {
+        self.bytes_used
+            .store(self.bytes_used() + bytes, Ordering::Relaxed);
+    }
+
+    /// Zeroes every counter but the generation, which
+    /// `BufferedUpdates.clear()` keeps.
+    fn clear(&self) {
+        self.terms_size.store(0, Ordering::Relaxed);
+        self.queries_size.store(0, Ordering::Relaxed);
+        self.num_field_updates.store(0, Ordering::Relaxed);
+        self.bytes_used.store(0, Ordering::Relaxed);
+    }
+}
+
+impl Display for BufferedUpdatesCounters {
+    /// The summary branch of `BufferedUpdates.toString()`
+    /// (`BufferedUpdates.java:91-107`).
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "gen={}", self.gen.load(Ordering::Relaxed))?;
+        let terms_size = self.terms_size.load(Ordering::Relaxed);
+        if terms_size != 0 {
+            write!(f, " {terms_size} unique deleted terms ")?;
+        }
+        let queries_size = self.queries_size.load(Ordering::Relaxed);
+        if queries_size != 0 {
+            write!(f, " {queries_size} deleted queries")?;
+        }
+        let num_field_updates = self.num_field_updates();
+        if num_field_updates != 0 {
+            write!(f, " {num_field_updates} field updates")?;
+        }
+        let bytes_used = self.bytes_used();
+        if bytes_used != 0 {
+            write!(f, " bytesUsed={bytes_used}")?;
+        }
+        Ok(())
+    }
+}
+
 /// Deletes and doc-values updates buffered either by one DWPT or globally.
 ///
 /// Equivalent to `org.apache.lucene.index.BufferedUpdates`.
@@ -572,8 +669,6 @@ pub struct BufferedUpdates {
     /// so the key is [`QueryKey`], which forwards to the very methods Java's
     /// `Query.equals`/`hashCode` are.
     delete_queries: HashMap<QueryKey, i32>,
-    /// Number of buffered doc-values field updates.
-    num_field_updates: i32,
     /// Doc-values field updates, one buffer per field.
     ///
     /// Equivalent to `BufferedUpdates.fieldUpdates`.
@@ -585,13 +680,9 @@ pub struct BufferedUpdates {
     /// (`BufferedUpdates.java:71`), the counter every `FieldUpdatesBuffer`
     /// of this buffer charges directly.
     field_updates_bytes_used: Arc<crate::util::concurrent::Counter>,
-    /// Running RAM estimate for buffered delete queries.
-    ///
-    /// Equivalent to `BufferedUpdates.bytesUsed` (`BufferedUpdates.java:70`),
-    /// which `addQuery` is the only writer of.
-    bytes_used: i64,
-    /// Generation assigned by the delete queue that produced this buffer.
-    gen: i64,
+    /// `gen`, `numFieldUpdates` and `bytesUsed`, and the sizes of the delete
+    /// maps as [`Display`] prints them.
+    counters: Arc<BufferedUpdatesCounters>,
 }
 
 impl BufferedUpdates {
@@ -614,7 +705,7 @@ impl BufferedUpdates {
 
     /// Sets the delete-queue generation of this buffer.
     pub fn set_generation(&mut self, gen: i64) {
-        self.gen = gen;
+        self.counters.gen.store(gen, Ordering::Relaxed);
     }
 
     /// Records a delete-by-term applying to documents below `doc_id_upto`.
@@ -633,7 +724,11 @@ impl BufferedUpdates {
         if current != -1 && doc_id_upto < current {
             return Ok(());
         }
-        self.delete_terms.put(term, doc_id_upto)
+        let put = self.delete_terms.put(term, doc_id_upto);
+        self.counters
+            .terms_size
+            .store(self.delete_terms.size(), Ordering::Relaxed);
+        put
     }
 
     /// Records a delete-by-query applying to documents below `doc_id_upto`.
@@ -648,13 +743,16 @@ impl BufferedUpdates {
             .insert(QueryKey::new(query), doc_id_upto)
             .is_none()
         {
-            self.bytes_used += BYTES_PER_DEL_QUERY;
+            self.counters.add_bytes_used(BYTES_PER_DEL_QUERY);
+            self.counters
+                .queries_size
+                .store(self.delete_queries.len(), Ordering::Relaxed);
         }
     }
 
     /// Records `count` additional doc-values field updates.
     pub fn add_field_updates(&mut self, count: i32) {
-        self.num_field_updates += count;
+        self.counters.add_field_updates(count);
     }
 
     /// Buffers one numeric doc-values update.
@@ -718,7 +816,7 @@ impl BufferedUpdates {
                 buffer.add_no_value(&update.term, doc_id_upto)?;
             }
         }
-        self.num_field_updates += 1;
+        self.counters.add_field_updates(1);
         Ok(())
     }
 
@@ -731,7 +829,7 @@ impl BufferedUpdates {
 
     /// Returns the number of buffered doc-values field updates.
     pub fn num_field_updates(&self) -> i32 {
-        self.num_field_updates
+        self.counters.num_field_updates()
     }
 
     /// Returns the number of distinct buffered delete terms.
@@ -807,15 +905,15 @@ impl BufferedUpdates {
     /// Equivalent to `BufferedUpdates.clearDeleteTerms`.
     pub fn clear_delete_terms(&mut self) {
         self.delete_terms.clear();
+        self.counters.terms_size.store(0, Ordering::Relaxed);
     }
 
     /// Drops every buffered delete and update.
     pub fn clear(&mut self) {
         self.delete_terms.clear();
         self.delete_queries.clear();
-        self.num_field_updates = 0;
         self.field_updates.clear();
-        self.bytes_used = 0;
+        self.counters.clear();
         // `fieldUpdatesBytesUsed.addAndGet(-fieldUpdatesBytesUsed.get())`
         // (`BufferedUpdates.java:168`).
         self.field_updates_bytes_used
@@ -826,16 +924,22 @@ impl BufferedUpdates {
     pub fn any(&self) -> bool {
         !self.delete_terms.is_empty()
             || !self.delete_queries.is_empty()
-            || self.num_field_updates > 0
+            || self.num_field_updates() > 0
     }
 
     /// Moves every buffered delete out of this buffer, leaving it empty.
+    ///
+    /// The counters go with the deletes, so whoever else reads them keeps
+    /// reading those of the buffer taken: Java hands the buffer itself over.
     fn take(&mut self) -> BufferedUpdates {
-        let taken = BufferedUpdates {
+        let counters = BufferedUpdatesCounters {
+            gen: AtomicI64::new(self.counters.gen.load(Ordering::Relaxed)),
+            ..BufferedUpdatesCounters::default()
+        };
+        BufferedUpdates {
             segment_name: self.segment_name.clone(),
             delete_terms: std::mem::take(&mut self.delete_terms),
             delete_queries: std::mem::take(&mut self.delete_queries),
-            num_field_updates: self.num_field_updates,
             field_updates: std::mem::take(&mut self.field_updates),
             // The taken buffers keep charging the counter they were built
             // with; this buffer starts over with a fresh one.
@@ -843,12 +947,8 @@ impl BufferedUpdates {
                 &mut self.field_updates_bytes_used,
                 Arc::new(crate::util::concurrent::Counter::new_counter_with(true)),
             ),
-            bytes_used: self.bytes_used,
-            gen: self.gen,
-        };
-        self.num_field_updates = 0;
-        self.bytes_used = 0;
-        taken
+            counters: std::mem::replace(&mut self.counters, Arc::new(counters)),
+        }
     }
 }
 
@@ -858,7 +958,9 @@ impl Accountable for BufferedUpdates {
     /// Lucene keeps apart: the query bytes, the field-update bytes, and the
     /// `DeletedTerms` bytes.
     fn ram_bytes_used(&self) -> i64 {
-        self.bytes_used + self.field_updates_bytes_used.get() + self.delete_terms.ram_bytes_used()
+        self.counters.bytes_used()
+            + self.field_updates_bytes_used.get()
+            + self.delete_terms.ram_bytes_used()
     }
 }
 
@@ -889,27 +991,14 @@ impl std::fmt::Display for BufferedUpdates {
             return write!(
                 f,
                 "gen={}, deleteTerms={:?}, deleteQueries={:?}, fieldUpdates={:?}, bytesUsed={}",
-                self.gen,
+                self.counters.gen.load(Ordering::Relaxed),
                 self.delete_terms,
                 self.delete_queries,
                 self.field_updates,
-                self.bytes_used
+                self.counters.bytes_used()
             );
         }
-        write!(f, "gen={}", self.gen)?;
-        if !self.delete_terms.is_empty() {
-            write!(f, " {} unique deleted terms ", self.delete_terms.size())?;
-        }
-        if !self.delete_queries.is_empty() {
-            write!(f, " {} deleted queries", self.delete_queries.len())?;
-        }
-        if self.num_field_updates != 0 {
-            write!(f, " {} field updates", self.num_field_updates)?;
-        }
-        if self.bytes_used != 0 {
-            write!(f, " bytesUsed={}", self.bytes_used)?;
-        }
-        Ok(())
+        Display::fmt(self.counters.as_ref(), f)
     }
 }
 
@@ -938,7 +1027,9 @@ pub struct FrozenBufferedUpdates {
     /// queries' fixed charge and the field updates' counter — which includes
     /// what `FieldUpdatesBuffer.finish()` charged — narrowed to an `int`.
     bytes_used: i64,
-    private_segment_name: Option<String>,
+    /// Equivalent to `FrozenBufferedUpdates.privateSegment`: the segment these
+    /// deletes are private to, `None` for a global packet.
+    private_segment: Option<SegmentCommitInfo>,
     /// The generation `BufferedUpdatesStream.push` assigned to this packet, or
     /// `-1` while it has not been pushed.
     ///
@@ -976,11 +1067,6 @@ impl std::fmt::Display for FrozenBufferedUpdates {
     /// as `delGen=-1 bytesUsed=16`. Note that the `fieldUpdates=` clause is
     /// guarded on the *number of fields* carrying updates but prints the *total
     /// number of updates*, which are different quantities.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java holds the private segment as a
-    /// `SegmentCommitInfo` and renders `privateSegment=_0(10.5.0):C3`, where
-    /// this port holds only the segment *name* and renders
-    /// `privateSegment=_0`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Java reads the `delGen` *field* here, not the `delGen()` accessor,
         // which asserts the packet has been pushed. An unpushed packet
@@ -998,7 +1084,7 @@ impl std::fmt::Display for FrozenBufferedUpdates {
         if self.bytes_used != 0 {
             write!(f, " bytesUsed={}", self.bytes_used)?;
         }
-        if let Some(segment) = self.private_segment_name.as_deref() {
+        if let Some(segment) = self.private_segment.as_ref() {
             write!(f, " privateSegment={segment}")?;
         }
         Ok(())
@@ -1008,13 +1094,13 @@ impl std::fmt::Display for FrozenBufferedUpdates {
 impl FrozenBufferedUpdates {
     /// Freezes `updates`.
     ///
-    /// `private_segment_name` is `Some` for segment-private deletes and `None`
-    /// for a global packet.
-    pub fn new(mut updates: BufferedUpdates, private_segment_name: Option<String>) -> Self {
+    /// `private_segment` is `Some` for segment-private deletes and `None` for a
+    /// global packet.
+    pub fn new(mut updates: BufferedUpdates, private_segment: Option<SegmentCommitInfo>) -> Self {
         // `assert privateSegment == null || updates.deleteTerms.isEmpty()`
         // (`FrozenBufferedUpdates.java:84-85`).
         debug_assert!(
-            private_segment_name.is_none() || updates.delete_terms.is_empty(),
+            private_segment.is_none() || updates.delete_terms.is_empty(),
             "segment private packet should only have del queries"
         );
         // `PrefixCodedTerms.Builder builder = ...;
@@ -1046,7 +1132,7 @@ impl FrozenBufferedUpdates {
             updates,
             delete_terms: Mutex::new(delete_terms),
             bytes_used,
-            private_segment_name,
+            private_segment,
             del_gen: AtomicI64::new(-1),
             total_del_count: AtomicI64::new(0),
             apply_lock: Mutex::new(()),
@@ -1099,7 +1185,9 @@ impl FrozenBufferedUpdates {
 
     /// Returns the segment these deletes are private to, if any.
     pub fn private_segment_name(&self) -> Option<&str> {
-        self.private_segment_name.as_deref()
+        self.private_segment
+            .as_ref()
+            .map(|segment| segment.info.name.as_str())
     }
 
     /// Returns `true` when the packet carries no deletes at all.
@@ -1176,14 +1264,19 @@ impl FrozenBufferedUpdates {
     ///
     /// Equivalent to `FrozenBufferedUpdates.apply(
     /// BufferedUpdatesStream.SegmentState[])`, which runs the three passes in
-    /// this order: terms, queries, doc-values updates.
+    /// this order: terms, queries, doc-values updates. `info_stream` is the
+    /// writer's, which Java hands to the packet's constructor.
     ///
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`] when the packet has not been
     /// pushed yet, and propagates whatever reading a segment's terms or writing
     /// its deletions raises.
-    pub fn apply(&self, seg_states: &[SegmentState]) -> Result<i64> {
+    pub fn apply(
+        &self,
+        seg_states: &[SegmentState],
+        info_stream: &dyn crate::util::InfoStream,
+    ) -> Result<i64> {
         if self.del_gen.load(Ordering::Acquire) == -1 {
             // we were not yet pushed
             return Err(LuceneError::illegal_argument(
@@ -1192,14 +1285,14 @@ impl FrozenBufferedUpdates {
         }
         debug_assert!(!self.is_applied());
         debug_assert!(
-            self.private_segment_name.is_none() || seg_states.len() == 1,
+            self.private_segment.is_none() || seg_states.len() == 1,
             "a segment-private packet reaches exactly one segment"
         );
 
         let mut total = self.total_del_count.load(Ordering::Acquire);
         total += self.apply_term_deletes(seg_states)?;
         total += self.apply_query_deletes(seg_states)?;
-        total += self.apply_doc_values_updates(seg_states)?;
+        total += self.apply_doc_values_updates(seg_states, info_stream)?;
         self.total_del_count.store(total, Ordering::Release);
         Ok(total)
     }
@@ -1229,7 +1322,7 @@ impl FrozenBufferedUpdates {
             return Ok(0);
         }
         // We apply segment-private deletes on flush.
-        debug_assert!(self.private_segment_name.is_none());
+        debug_assert!(self.private_segment.is_none());
 
         let del_gen = self.del_gen();
         let mut del_count = 0i64;
@@ -1351,7 +1444,7 @@ impl FrozenBufferedUpdates {
 
             for (query, query_limit) in &delete_queries {
                 let limit = if del_gen == seg_state.del_gen {
-                    debug_assert!(self.private_segment_name.is_some());
+                    debug_assert!(self.private_segment.is_some());
                     *query_limit
                 } else {
                     i32::MAX
@@ -1370,7 +1463,7 @@ impl FrozenBufferedUpdates {
                 let iterator = scorer.iterator();
                 match seg_state.rld.sort_map() {
                     Some(sort_map) if limit != i32::MAX => {
-                        debug_assert!(self.private_segment_name.is_some());
+                        debug_assert!(self.private_segment.is_some());
                         // This segment was sorted on flush; we must apply
                         // seg-private deletes carefully in this case.
                         loop {
@@ -1415,11 +1508,16 @@ impl FrozenBufferedUpdates {
     ///
     /// Propagates whatever reading a segment's terms or publishing the resolved
     /// updates raises.
-    fn apply_doc_values_updates(&self, seg_states: &[SegmentState]) -> Result<i64> {
+    fn apply_doc_values_updates(
+        &self,
+        seg_states: &[SegmentState],
+        info_stream: &dyn crate::util::InfoStream,
+    ) -> Result<i64> {
         let field_updates = self.updates.field_updates();
         if field_updates.is_empty() {
             return Ok(0);
         }
+        let start_ns = crate::index::merge_scheduler::now_ns();
         let del_gen = self.del_gen();
         let mut update_count = 0i64;
         for seg_state in seg_states {
@@ -1432,13 +1530,25 @@ impl FrozenBufferedUpdates {
                 // is handled next.
                 continue;
             }
-            let is_segment_private_deletes = self.private_segment_name.is_some();
+            let is_segment_private_deletes = self.private_segment.is_some();
             update_count += Self::apply_doc_values_updates_to_segment(
                 seg_state,
                 field_updates,
                 del_gen,
                 is_segment_private_deletes,
             )?;
+        }
+        if info_stream.is_enabled("BD") {
+            info_stream.message(
+                "BD",
+                &format!(
+                    "applyDocValuesUpdates {:.1} msec for {} segments, {} field updates; \
+                     {update_count} new updates",
+                    (crate::index::merge_scheduler::now_ns() - start_ns) as f64 / 1_000_000.0,
+                    seg_states.len(),
+                    self.updates.num_field_updates()
+                ),
+            );
         }
         Ok(update_count)
     }
@@ -1491,23 +1601,25 @@ impl FrozenBufferedUpdates {
                         // field whose buffered updates carry one value gets the
                         // single-value specialisation.
                         let updates = if is_numeric && value.has_single_value() {
-                            DocValuesFieldUpdates::new_single_value_numeric(
+                            DocValuesFieldUpdates::new_single_value_numeric_of_type(
                                 del_gen,
                                 update_field.clone(),
+                                value.get_type(),
                                 max_doc,
                                 value.get_numeric_value(0),
                             )
                         } else if is_numeric {
                             // `new NumericDocValuesFieldUpdates(delGen,
-                            // updateField, value.getMinNumeric(),
+                            // updateField, dvType, value.getMinNumeric(),
                             // value.getMaxNumeric(), maxDoc)`; both getters
                             // answer 0 for a buffer that holds only resets
                             // (`FieldUpdatesBuffer.java:108-122`).
                             let min_value = value.get_min_numeric();
                             let max_value = value.get_max_numeric();
-                            DocValuesFieldUpdates::new_numeric_with_range(
+                            DocValuesFieldUpdates::new_numeric_with_range_of_type(
                                 del_gen,
                                 update_field.clone(),
+                                value.get_type(),
                                 min_value,
                                 max_value,
                                 max_doc,
@@ -2195,7 +2307,9 @@ impl DeleteNode {
             DeleteItem::DocValuesUpdates(dv_updates) => {
                 for update in dv_updates {
                     match update.doc_values_type {
-                        DocValuesType::NUMERIC => {
+                        // A sorted-numeric update carries a single value, so it
+                        // shares the numeric update object and buffer.
+                        DocValuesType::NUMERIC | DocValuesType::SORTED_NUMERIC => {
                             updates.add_numeric_update(update, doc_id_upto)?;
                         }
                         DocValuesType::BINARY => {
@@ -3305,8 +3419,7 @@ impl<'a> FlushControlHandle<'a> {
 
     /// Returns the info stream of the enclosing writer.
     ///
-    /// The flush control's own info stream, which [`FlushByRamOrCountsPolicy`]
-    /// reads where Java's policy reads its `infoStream` field.
+    /// The flush control's own info stream.
     pub fn info_stream(&self) -> &'a dyn InfoStream {
         self.control.info_stream()
     }
@@ -3315,9 +3428,7 @@ impl<'a> FlushControlHandle<'a> {
     /// `LiveIndexWriterConfig` the flush control was built with, which
     /// `FlushPolicy::init` receives.
     ///
-    /// Equivalent to the `config` field of `DocumentsWriterFlushControl`;
-    /// [`FlushByRamOrCountsPolicy`] reads it where Java's policy reads its
-    /// `indexWriterConfig` field.
+    /// Equivalent to the `config` field of `DocumentsWriterFlushControl`.
     pub fn index_writer_config(&self) -> &'a LiveIndexWriterConfig {
         &self.control.config
     }
@@ -3395,54 +3506,102 @@ pub trait FlushPolicy: Send + Sync + Debug {
 ///
 /// Equivalent to `org.apache.lucene.index.FlushByRamOrCountsPolicy`.
 ///
-/// **Divergence.** Lucene's `FlushPolicy` keeps the writer's
-/// `LiveIndexWriterConfig` and its `InfoStream` as the fields
-/// `indexWriterConfig` and `infoStream` (`FlushPolicy.java:43-44`), set by
-/// every `init` (`FlushPolicy.java:61-64`), and `onChange` reads them. This
-/// port records nothing in `init`: `on_change` reads the configuration and the
-/// info stream of the [`DocumentsWriterFlushControl`] that calls it
-/// ([`FlushControlHandle::index_writer_config`],
-/// [`FlushControlHandle::info_stream`]), which are the very objects `init`
-/// receives (`DocumentsWriterFlushControl::new`). The results differ only when
-/// one policy instance is shared by two writer configs: Java's last `init`
-/// wins for both writers, where here each writer's flush decisions follow its
-/// own config. The Java field cannot be kept because the config owns the
-/// policy (`LiveIndexWriterConfig.flushPolicy`): a strong policy-to-config
-/// `Arc` would form a cycle that never drops the config and what it holds (the
-/// `IndexCommit` a writer was opened on, its reader and directory), and a weak
-/// or replaceable reference costs a lock and an upgrade on every buffered
-/// document.
-#[derive(Debug, Default)]
-pub struct FlushByRamOrCountsPolicy;
+/// Every `init` replaces the configuration and the info stream the policy reads
+/// (`FlushPolicy.java:43-44, 61-64`), so of two writers sharing one policy both
+/// follow the configuration bound last. The configuration owns its policy, so
+/// the policy keeps the parts of it it reads — the live flush limits and the
+/// info stream — rather than the configuration.
+#[derive(Default)]
+pub struct FlushByRamOrCountsPolicy {
+    /// The identity of the configuration `init` received last, never
+    /// dereferenced.
+    ///
+    /// PERF: a writer whose own configuration this is, which is every writer
+    /// that does not share its policy, reads that configuration directly and
+    /// takes no lock per buffered document. The address cannot stand for
+    /// another configuration: one allocated at the address of a dropped one is
+    /// bound itself before its writer buffers anything.
+    bound_config: AtomicPtr<LiveIndexWriterConfig>,
+    /// What this policy reads of that configuration; `None` before `init`.
+    bound: Mutex<Option<BoundConfig>>,
+}
+
+/// The parts of the bound configuration a [`FlushByRamOrCountsPolicy`] reads.
+#[derive(Clone)]
+struct BoundConfig {
+    /// The live limits of `FlushPolicy.indexWriterConfig`.
+    limits: Arc<FlushLimits>,
+    /// Equivalent to `FlushPolicy.infoStream`.
+    info_stream: Arc<dyn InfoStream>,
+}
+
+impl Debug for FlushByRamOrCountsPolicy {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FlushByRamOrCountsPolicy")
+            .finish_non_exhaustive()
+    }
+}
 
 impl FlushByRamOrCountsPolicy {
     /// Creates a policy.
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    /// Whether `config` is the configuration bound last.
+    fn is_bound_to(&self, config: &LiveIndexWriterConfig) -> bool {
+        std::ptr::eq(self.bound_config.load(Ordering::Acquire), config)
+    }
+
+    /// The fields `init` recorded.
+    ///
+    /// # Panics
+    ///
+    /// Panics before the first `init`, where Java dereferences a `null`
+    /// `indexWriterConfig`.
+    fn bound(&self) -> BoundConfig {
+        self.bound
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .expect("\"this.indexWriterConfig\" is null: the flush policy was not initialized")
     }
 
     /// Returns `true` when flushing by buffered document count is enabled.
     ///
-    /// Equivalent to `FlushByRamOrCountsPolicy.flushOnDocCount()`, reading
-    /// `config` where Java reads its `indexWriterConfig` field (see the type's
-    /// divergence note).
-    pub fn flush_on_doc_count(&self, config: &LiveIndexWriterConfig) -> bool {
-        config.max_buffered_docs() != LiveIndexWriterConfig::DISABLE_AUTO_FLUSH
+    /// Equivalent to `FlushByRamOrCountsPolicy.flushOnDocCount()`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no writer has initialized this policy, where Java throws
+    /// `NullPointerException`.
+    pub fn flush_on_doc_count(&self) -> bool {
+        Self::limits_flush_on_doc_count(&self.bound().limits)
     }
 
     /// Returns `true` when flushing by buffered RAM is enabled.
     ///
-    /// Equivalent to `FlushByRamOrCountsPolicy.flushOnRAM()`, reading `config`
-    /// where Java reads its `indexWriterConfig` field (see the type's
-    /// divergence note).
-    pub fn flush_on_ram(&self, config: &LiveIndexWriterConfig) -> bool {
-        config.ram_buffer_size_mb() != f64::from(LiveIndexWriterConfig::DISABLE_AUTO_FLUSH)
+    /// Equivalent to `FlushByRamOrCountsPolicy.flushOnRAM()`.
+    ///
+    /// # Panics
+    ///
+    /// As [`flush_on_doc_count`](Self::flush_on_doc_count).
+    pub fn flush_on_ram(&self) -> bool {
+        Self::limits_flush_on_ram(&self.bound().limits)
+    }
+
+    fn limits_flush_on_doc_count(limits: &FlushLimits) -> bool {
+        limits.max_buffered_docs() != LiveIndexWriterConfig::DISABLE_AUTO_FLUSH
+    }
+
+    fn limits_flush_on_ram(limits: &FlushLimits) -> bool {
+        limits.ram_buffer_size_mb() != f64::from(LiveIndexWriterConfig::DISABLE_AUTO_FLUSH)
     }
 
     fn flush_deletes(
         &self,
         control: &FlushControlHandle<'_>,
-        config: &LiveIndexWriterConfig,
+        limits: &FlushLimits,
         info_stream: &dyn InfoStream,
     ) {
         control.set_apply_all_deletes();
@@ -3452,7 +3611,7 @@ impl FlushByRamOrCountsPolicy {
                 &format!(
                     "force apply deletes bytesUsed={} vs ramBufferMB={}",
                     control.delete_bytes_used(),
-                    config.ram_buffer_size_mb()
+                    limits.ram_buffer_size_mb()
                 ),
             );
         }
@@ -3461,7 +3620,7 @@ impl FlushByRamOrCountsPolicy {
     fn flush_active_bytes(
         &self,
         control: &mut FlushControlHandle<'_>,
-        config: &LiveIndexWriterConfig,
+        limits: &FlushLimits,
         info_stream: &dyn InfoStream,
         per_thread: &DocumentsWriterPerThread,
     ) {
@@ -3470,11 +3629,54 @@ impl FlushByRamOrCountsPolicy {
                 "trigger flush: activeBytes={} deleteBytes={} vs ramBufferMB={}",
                 control.active_bytes(),
                 control.delete_bytes_used(),
-                config.ram_buffer_size_mb()
+                limits.ram_buffer_size_mb()
             );
             info_stream.message("FP", &message);
         }
         self.mark_largest_writer_pending(control, per_thread);
+    }
+
+    /// The body of `onChange` (`FlushByRamOrCountsPolicy.java:45-67`), over the
+    /// `indexWriterConfig` and `infoStream` it reads.
+    fn on_change_with(
+        &self,
+        control: &mut FlushControlHandle<'_>,
+        per_thread: Option<&DocumentsWriterPerThread>,
+        limits: &FlushLimits,
+        info_stream: &dyn InfoStream,
+    ) {
+        if let Some(per_thread) = per_thread {
+            if Self::limits_flush_on_doc_count(limits)
+                && per_thread.num_docs_in_ram() >= limits.max_buffered_docs()
+            {
+                control.set_flush_pending(per_thread);
+                return;
+            }
+        }
+
+        if !Self::limits_flush_on_ram(limits) {
+            return;
+        }
+
+        let limit = (limits.ram_buffer_size_mb() * 1024.0 * 1024.0) as i64;
+        let active_ram = control.active_bytes();
+        let deletes_ram = control.delete_bytes_used();
+
+        // The arms keep Java's `if`/`else if` order; `perThread != null` is the
+        // `Some` pattern.
+        match per_thread {
+            Some(per_thread) if deletes_ram >= limit && active_ram >= limit => {
+                self.flush_deletes(control, limits, info_stream);
+                self.flush_active_bytes(control, limits, info_stream, per_thread);
+            }
+            _ if deletes_ram >= limit => {
+                self.flush_deletes(control, limits, info_stream);
+            }
+            Some(per_thread) if active_ram + deletes_ram >= limit => {
+                self.flush_active_bytes(control, limits, info_stream, per_thread);
+            }
+            _ => {}
+        }
     }
 
     /// Marks the most RAM-consuming active DWPT as pending flush.
@@ -3499,51 +3701,45 @@ impl FlushPolicy for FlushByRamOrCountsPolicy {
         control: &mut FlushControlHandle<'_>,
         per_thread: Option<&DocumentsWriterPerThread>,
     ) {
-        // Java's `indexWriterConfig` and `infoStream` fields: the flush
-        // control's own, which `init` received (see the type's divergence
-        // note).
         let config = control.index_writer_config();
-        let info_stream = control.info_stream();
-
-        if let Some(per_thread) = per_thread {
-            if self.flush_on_doc_count(config)
-                && per_thread.num_docs_in_ram() >= config.max_buffered_docs()
-            {
-                control.set_flush_pending(per_thread);
-                return;
-            }
-        }
-
-        if !self.flush_on_ram(config) {
-            return;
-        }
-
-        let limit = (config.ram_buffer_size_mb() * 1024.0 * 1024.0) as i64;
-        let active_ram = control.active_bytes();
-        let deletes_ram = control.delete_bytes_used();
-
-        // The arms keep Java's `if`/`else if` order; `perThread != null` is the
-        // `Some` pattern.
-        match per_thread {
-            Some(per_thread) if deletes_ram >= limit && active_ram >= limit => {
-                self.flush_deletes(control, config, info_stream);
-                self.flush_active_bytes(control, config, info_stream, per_thread);
-            }
-            _ if deletes_ram >= limit => {
-                self.flush_deletes(control, config, info_stream);
-            }
-            Some(per_thread) if active_ram + deletes_ram >= limit => {
-                self.flush_active_bytes(control, config, info_stream, per_thread);
-            }
-            _ => {}
+        if self.is_bound_to(config) {
+            let info_stream = control.info_stream();
+            self.on_change_with(control, per_thread, config.flush_limits(), info_stream);
+        } else {
+            let bound = self.bound();
+            self.on_change_with(
+                control,
+                per_thread,
+                &bound.limits,
+                bound.info_stream.as_ref(),
+            );
         }
     }
 
+    /// `FlushPolicy.assertMessage(String)`, on the info stream of the
+    /// configuration bound last.
+    fn assert_message(&self, _control: &FlushControlHandle<'_>, message: &str) -> bool {
+        let info_stream = self.bound().info_stream;
+        if info_stream.is_enabled("FP") {
+            info_stream.message("FP", message);
+        }
+        true
+    }
+
     /// `protected synchronized void init(LiveIndexWriterConfig)`
-    /// (`FlushPolicy.java:61-64`) records the config and its info stream;
-    /// this policy reads both from the calling flush control instead (see the
-    /// type's divergence note), so there is nothing to record.
-    fn init(&self, _config: Arc<LiveIndexWriterConfig>) {}
+    /// (`FlushPolicy.java:61-64`).
+    fn init(&self, config: Arc<LiveIndexWriterConfig>) {
+        let mut bound = self
+            .bound
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *bound = Some(BoundConfig {
+            limits: Arc::clone(config.flush_limits()),
+            info_stream: config.info_stream(),
+        });
+        self.bound_config
+            .store(Arc::as_ptr(&config).cast_mut(), Ordering::Release);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3677,6 +3873,13 @@ pub struct DocumentsWriterPerThread {
     num_docs_in_ram: AtomicI32,
     last_committed_bytes_used: AtomicI64,
 
+    // What `toString()` reads without the lock that guards its writers.
+    /// The counters of the buffer in [`DwptState::pending_updates`].
+    pending_updates_counters: Arc<BufferedUpdatesCounters>,
+    /// Equivalent to `DocumentsWriterPerThread.numDeletedDocIds`, which a flush
+    /// or an abort leaves as it is.
+    num_deleted_doc_ids: AtomicI32,
+
     // Lucene's `ReentrantLock lock` plus every field it guards.
     //
     // PERF: boxed, so taking the lock and releasing it move one pointer, as
@@ -3692,9 +3895,7 @@ pub struct DocumentsWriterPerThread {
     /// when one is queued (`DocumentsWriterPerThread.java:139, 829-831`); a
     /// futex `Condvar::notify_one` makes a `FUTEX_WAKE` system call whether or
     /// not anyone waits, which was one system call per indexed document. The
-    /// count lets [`DwptGuard`]'s `drop` notify only when a thread waits, and
-    /// a woken renderer pass the wake-up on to the next waiter
-    /// ([`Display for DocumentsWriterPerThread`](DocumentsWriterPerThread)).
+    /// count lets [`DwptGuard`]'s `drop` notify only when a thread waits.
     ///
     /// Only read or written while `state` is locked: the mutex orders every
     /// access, so `Relaxed` is enough, and a waiter counted before it blocks
@@ -3783,26 +3984,6 @@ impl Debug for DocumentsWriterPerThread {
     }
 }
 
-/// The body of `DocumentsWriterPerThread.toString()`, shared by the two places
-/// the lock-guarded half of the state can be read from.
-fn dwpt_to_string(
-    dwpt: &DocumentsWriterPerThread,
-    state: &DwptState,
-    f: &mut Formatter<'_>,
-) -> fmt::Result {
-    write!(
-        f,
-        "DocumentsWriterPerThread [pendingDeletes={}, segment={}, aborted={}, numDocsInRAM={}, \
-         deleteQueue={}, {} deleted docIds]",
-        state.pending_updates,
-        dwpt.segment_name,
-        dwpt.is_aborted(),
-        dwpt.num_docs_in_ram(),
-        dwpt.delete_queue,
-        state.delete_doc_ids.len()
-    )
-}
-
 impl Display for DocumentsWriterPerThread {
     /// Port of `DocumentsWriterPerThread.toString()`
     /// (`DocumentsWriterPerThread.java:736-752`). Measured against
@@ -3810,49 +3991,20 @@ impl Display for DocumentsWriterPerThread {
     /// `DocumentsWriterPerThread [pendingDeletes=gen=0, segment=_9, aborted=false, \
     /// numDocsInRAM=0, deleteQueue=DWDQ: [ generation: 0 ], 0 deleted docIds]`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java reads `pendingUpdates` and
-    /// `numDeletedDocIds` as plain fields, without synchronisation, so its
-    /// `toString()` never blocks. In this port both live in the lock-guarded
-    /// `DwptState`, so rendering waits for whichever [`DwptGuard`] currently
-    /// holds it. A thread that already holds the guard must render **the
-    /// guard**, not the DWPT — [`DwptGuard`] carries its own [`Display`] that
-    /// produces the identical string from the state it is holding; going
-    /// through the DWPT from that thread would wait for a guard it will not
-    /// release until it returns.
-    ///
-    /// A renderer waits on the same [`unlocked`](Self::unlocked) condition as
-    /// [`lock`](Self::lock), so the one waiter a guard's drop wakes may be a
-    /// renderer, which then leaves the state where it is. A renderer that was
-    /// woken therefore passes the wake-up on to the next counted waiter, so
-    /// that, as in Java, the release reaches a thread that takes the lock:
-    /// `toString()` never queues on the `ReentrantLock`
-    /// (`DocumentsWriterPerThread.java:139, 736-752`), and the successor
-    /// `unlock()` wakes (`:829-831`) is always a locker.
+    /// As in Java, it takes no lock and never blocks: whoever holds the DWPT may
+    /// be changing what it prints.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let mut slot = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut woken = false;
-        loop {
-            if let Some(state) = slot.as_ref() {
-                let rendered = dwpt_to_string(self, state, f);
-                // Read under the lock the count is kept under, as `DwptGuard`'s
-                // drop does; a renderer that never waited took no wake-up.
-                let waiters = if woken {
-                    self.unlock_waiters.load(Ordering::Relaxed)
-                } else {
-                    0
-                };
-                drop(slot);
-                if waiters > 0 {
-                    self.unlocked.notify_one();
-                }
-                return rendered;
-            }
-            slot = self.wait_unlocked(slot);
-            woken = true;
-        }
+        write!(
+            f,
+            "DocumentsWriterPerThread [pendingDeletes={}, segment={}, aborted={}, \
+             numDocsInRAM={}, deleteQueue={}, {} deleted docIds]",
+            self.pending_updates_counters,
+            self.segment_name,
+            self.is_aborted(),
+            self.num_docs_in_ram(),
+            self.delete_queue,
+            self.num_deleted_doc_ids.load(Ordering::Relaxed)
+        )
     }
 }
 
@@ -3910,6 +4062,7 @@ impl DocumentsWriterPerThread {
         )));
         let mut indexing_chain = indexing_chain;
         indexing_chain.bind_segment(Arc::clone(&tracking_directory), &segment_info)?;
+        let pending_updates = BufferedUpdates::new(segment_name.clone());
 
         Ok(Self {
             directory: tracking_directory,
@@ -3926,10 +4079,12 @@ impl DocumentsWriterPerThread {
             has_flushed: AtomicBool::new(false),
             num_docs_in_ram: AtomicI32::new(0),
             last_committed_bytes_used: AtomicI64::new(0),
+            pending_updates_counters: Arc::clone(&pending_updates.counters),
+            num_deleted_doc_ids: AtomicI32::new(0),
             state: Mutex::new(Some(Box::new(DwptState {
                 indexing_chain,
                 field_infos,
-                pending_updates: BufferedUpdates::new(segment_name.clone()),
+                pending_updates,
                 delete_slice,
                 delete_doc_ids: Vec::new(),
                 files_to_delete: HashSet::new(),
@@ -4181,22 +4336,9 @@ pub struct DwptGuard {
 }
 
 impl Display for DwptGuard {
-    /// The same string [`Display for DocumentsWriterPerThread`] produces, read
-    /// straight off the state this guard is holding.
-    ///
-    /// It exists so that the thread holding the guard has a way to render the
-    /// DWPT: going through the DWPT itself would wait for this very guard. It
-    /// also shadows the [`Deref`] that would otherwise route `to_string()`
-    /// there silently.
-    ///
-    /// [`Display for DocumentsWriterPerThread`]: DocumentsWriterPerThread
+    /// The string of the locked DWPT.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self.state.as_ref() {
-            Some(state) => dwpt_to_string(&self.dwpt, state, f),
-            // Only reachable between `seal`/`drop` taking the state and the
-            // guard going away; nothing renders a guard in that window.
-            None => Display::fmt(self.dwpt.as_ref(), f),
-        }
+        Display::fmt(self.dwpt.as_ref(), f)
     }
 }
 
@@ -4583,6 +4725,12 @@ impl DwptGuard {
             .as_mut()
             .expect("INVARIANT: state is only taken in Drop");
         state.delete_doc_ids.extend(from..num_docs_in_ram);
+        // Only the holder of the lock writes the counter.
+        let deleted = &self.dwpt.num_deleted_doc_ids;
+        deleted.store(
+            deleted.load(Ordering::Relaxed) + doc_count,
+            Ordering::Relaxed,
+        );
     }
 
     /// Records `error` as the exception that makes this DWPT unusable.
@@ -4848,7 +4996,6 @@ impl DwptGuard {
             segment_info.name
         );
 
-        let segment_name = segment_info.name.clone();
         let segment_commit_info = SegmentCommitInfo::new(
             segment_info,
             0,
@@ -4867,7 +5014,7 @@ impl DwptGuard {
             } else {
                 Some(FrozenBufferedUpdates::new(
                     updates.take(),
-                    Some(segment_name),
+                    Some(segment_commit_info.clone()),
                 ))
             }
         };
@@ -4944,7 +5091,16 @@ impl DwptGuard {
             del_count,
             sort_map: packed_sort_map,
         };
+        // Sealing changes the segment's `SegmentInfo` in place, which its `Arc`
+        // allows the only holder: the packet lets go of the segment meanwhile,
+        // so that it shares the sealed one, as in Java.
+        if let Some(updates) = flushed.segment_updates.as_mut() {
+            updates.private_segment = None;
+        }
         self.seal_flushed_segment(&mut flushed, sort_map.as_ref(), notifications)?;
+        if let Some(updates) = flushed.segment_updates.as_mut() {
+            updates.private_segment = Some(flushed.segment_info.clone());
+        }
         Ok(Some(flushed))
     }
 
@@ -5084,6 +5240,9 @@ impl DwptGuard {
             .expect("INVARIANT: state is only taken in Drop");
         let aborted = state.indexing_chain.abort();
         state.pending_updates.clear();
+        // The counters of a buffer already handed over with the flushed
+        // segment, which Java's `pendingUpdates` still is.
+        self.dwpt.pending_updates_counters.clear();
         state.delete_doc_ids.clear();
         if self.dwpt.info_stream.is_enabled("DWPT") {
             self.dwpt.info_stream.message("DWPT", "done abort");
@@ -7798,13 +7957,13 @@ mod tests {
         assert_eq!(flushing.num_docs_in_ram(), 2);
     }
 
-    /// #598, the declared divergence of [`FlushByRamOrCountsPolicy`]: one
-    /// policy instance shared by two writer configs decides each writer's
-    /// flushes by that writer's own config. (Java's `FlushPolicy.init` keeps
-    /// the last config, `FlushPolicy.java:61-64`, so both writers would follow
-    /// the second one's `maxBufferedDocs` of 3.)
+    /// One policy instance shared by two writer configs follows the last
+    /// `init`, whose limits decide the flushes of both writers
+    /// (`FlushPolicy.init`, `FlushPolicy.java:61-64`): Java keeps that config
+    /// alive through the policy, so dropping the second writer and its config
+    /// changes nothing for the first.
     #[test]
-    fn flush_policy_shared_by_two_configs_follows_each_writers_own_config() {
+    fn flush_policy_shared_by_two_configs_follows_the_last_config() {
         use crate::index::IndexWriterConfig;
         ensure_default_codec();
         let policy: Arc<dyn FlushPolicy> = Arc::new(FlushByRamOrCountsPolicy::new());
@@ -7818,19 +7977,22 @@ mod tests {
         };
         let first = new_writer(live(2));
         let second = new_writer(live(3));
-        let first_control = first.writer.flush_control();
-        let mut guard = first_control.obtain_and_lock().unwrap();
-        assert!(add_and_check(first_control, &mut guard, "a").is_none());
-        let flushing =
-            add_and_check(first_control, &mut guard, "b").expect("the first config's limit of 2");
-        assert_eq!(flushing.num_docs_in_ram(), 2);
-        let second_control = second.writer.flush_control();
-        let mut guard = second_control.obtain_and_lock().unwrap();
-        assert!(add_and_check(second_control, &mut guard, "a").is_none());
-        assert!(add_and_check(second_control, &mut guard, "b").is_none());
-        let flushing =
-            add_and_check(second_control, &mut guard, "c").expect("the second config's limit of 3");
-        assert_eq!(flushing.num_docs_in_ram(), 3);
+        let flushes_at_three = |fixture: &Fixture, ids: [&str; 3]| {
+            let control = fixture.writer.flush_control();
+            let mut guard = control.obtain_and_lock().unwrap();
+            assert!(add_and_check(control, &mut guard, ids[0]).is_none());
+            assert!(
+                add_and_check(control, &mut guard, ids[1]).is_none(),
+                "the first config's limit of 2 no longer counts"
+            );
+            let flushing =
+                add_and_check(control, &mut guard, ids[2]).expect("the second config's limit of 3");
+            assert_eq!(flushing.num_docs_in_ram(), 3);
+        };
+        flushes_at_three(&first, ["a", "b", "c"]);
+        flushes_at_three(&second, ["a", "b", "c"]);
+        drop(second);
+        flushes_at_three(&first, ["d", "e", "f"]);
     }
 
     /// G-017: `BufferedUpdatesStream.push` charges `packet.bytesUsed` and
@@ -8211,107 +8373,53 @@ mod tests {
         assert!(DocumentsWriterPerThread::try_lock(&dwpt).is_some());
     }
 
-    /// The `/proc` path of the calling thread's `stat` file.
-    #[cfg(target_os = "linux")]
-    fn own_task_stat() -> std::path::PathBuf {
-        // `/proc/thread-self` links to `<pid>/task/<tid>`.
-        std::path::Path::new("/proc")
-            .join(std::fs::read_link("/proc/thread-self").unwrap())
-            .join("stat")
-    }
-
-    /// Spins (never sleeps) until `dwpt` counts `waiters` threads blocked on
-    /// `unlocked` and the thread whose `stat` file is `stat` is asleep in the
-    /// kernel, so a `notify_one` issued now reaches the kernel's queue of
-    /// waiters instead of racing a thread still on its way into `wait`.
-    ///
-    /// Once counted, the thread's only blocking call is the condition
-    /// variable's futex wait, so the sleeping state `S` means it is queued.
-    #[cfg(target_os = "linux")]
-    fn await_parked(
-        dwpt: &DocumentsWriterPerThread,
-        waiters: usize,
-        stat: &std::path::Path,
-        deadline: std::time::Instant,
-    ) {
-        loop {
-            if dwpt.unlock_waiters.load(Ordering::Relaxed) == waiters {
-                let line = std::fs::read_to_string(stat).unwrap();
-                // `pid (comm) state ...`; `comm` may itself contain `)`.
-                let state = line[line.rfind(')').unwrap() + 1..]
-                    .trim_start()
-                    .chars()
-                    .next();
-                if state == Some('S') {
-                    return;
-                }
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "waiter {waiters} never parked on the held DWPT"
-            );
-            thread::yield_now();
-        }
-    }
-
-    /// Rendering a DWPT never swallows the wake-up a blocked locker is owed
-    /// (#571). Java's `toString()` takes no lock (`DocumentsWriterPerThread.
-    /// java:736-752`), so the successor `ReentrantLock.unlock()` wakes
-    /// (`:829-831`) is always a locker. Here the renderer waits on the same
-    /// condition variable as `lock()`: the test parks a renderer and then a
-    /// locker in the kernel, in that order, so the guard's `notify_one`
-    /// reaches the renderer first (Linux queues equal-priority futex waiters
-    /// in arrival order), and requires the locker to get the DWPT.
-    #[cfg(target_os = "linux")]
+    /// `DocumentsWriterPerThread.toString()` takes no lock
+    /// (`DocumentsWriterPerThread.java:736-752`): it returns while another
+    /// thread holds the DWPT, and a locker blocked meanwhile gets the DWPT
+    /// when the guard is dropped (#571).
     #[test]
-    fn dwpt_render_passes_on_the_wake_up_a_blocked_locker_is_owed() {
+    fn dwpt_render_returns_while_a_guard_is_held() {
         let fixture = new_writer(config(2, 16.0));
         let pool = fixture.writer.per_thread_pool();
         let guard = pool.get_and_lock().unwrap();
         let dwpt = Arc::clone(guard.dwpt());
         let expected = guard.to_string();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-
-        let (stat_tx, stat_rx) = std::sync::mpsc::channel();
-        let (rendered_tx, rendered_rx) = std::sync::mpsc::channel();
-        let renderer = {
-            let dwpt = Arc::clone(&dwpt);
-            let stat_tx = stat_tx.clone();
-            thread::spawn(move || {
-                stat_tx.send(own_task_stat()).unwrap();
-                rendered_tx.send(dwpt.to_string()).unwrap();
-            })
-        };
-        await_parked(&dwpt, 1, &stat_rx.recv().unwrap(), deadline);
 
         let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
         let locker = {
             let dwpt = Arc::clone(&dwpt);
             thread::spawn(move || {
-                stat_tx.send(own_task_stat()).unwrap();
                 let guard = DocumentsWriterPerThread::lock(&dwpt);
                 acquired_tx.send(()).unwrap();
                 drop(guard);
             })
         };
-        await_parked(&dwpt, 2, &stat_rx.recv().unwrap(), deadline);
-
-        drop(guard);
-        let rendered = rendered_rx.recv_timeout(Duration::from_secs(10));
-        let acquired = acquired_rx.recv_timeout(Duration::from_secs(10));
-        if acquired.is_err() {
-            // Wake the stranded locker so that no thread outlives the test:
-            // a fresh lock finds the DWPT free and its drop notifies.
-            drop(DocumentsWriterPerThread::lock(&dwpt));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while dwpt.unlock_waiters.load(Ordering::Relaxed) == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the locker never blocked on the held DWPT"
+            );
+            thread::yield_now();
         }
+        let (rendered_tx, rendered_rx) = std::sync::mpsc::channel();
+        let renderer = {
+            let dwpt = Arc::clone(&dwpt);
+            thread::spawn(move || rendered_tx.send(dwpt.to_string()).unwrap())
+        };
+        let rendered = rendered_rx.recv_timeout(Duration::from_secs(10));
+        let acquired_early = acquired_rx.try_recv().is_ok();
+        drop(guard);
         renderer.join().unwrap();
+        acquired_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the blocked locker must get the DWPT once the guard is dropped");
         locker.join().unwrap();
         assert_eq!(
-            rendered.expect("the renderer must finish once the guard is dropped"),
+            rendered.expect("rendering must not wait for the guard"),
             expected
         );
-        acquired.expect("the blocked locker must get the DWPT once the guard is dropped");
-        assert_eq!(dwpt.unlock_waiters.load(Ordering::Relaxed), 0);
+        assert!(!acquired_early, "the DWPT was held while it was rendered");
     }
 
     // -- DocumentsWriterPerThread ------------------------------------------
@@ -9398,5 +9506,121 @@ mod tests {
             "interleaving full flushes with indexing must not lose or duplicate documents"
         );
         assert_eq!(fixture.writer.num_docs(), 0);
+    }
+
+    /// A document whose only field is the indexed string `id`.
+    fn id_doc(id: &str) -> Document {
+        let mut document = Document::new();
+        document.add(crate::document::StringField::new("id", id.to_string(), Store::NO).unwrap());
+        document
+    }
+
+    /// `DocumentsWriterPerThread.toString()` of Lucene 10.6.1 through a
+    /// document that fails, an update, a buffered query, the flush, which
+    /// clears the delete terms and keeps the query, and an abort, which
+    /// clears both.
+    #[test]
+    fn a_writer_renders_as_lucenes_after_a_flush_and_an_abort() {
+        let fixture = new_writer(config(LiveIndexWriterConfig::DISABLE_AUTO_FLUSH, 16.0));
+        let writer = &fixture.writer;
+        let add = |id: &str, replaced: Option<&str>| {
+            let node = replaced.map(|id| DeleteNode::new_term(term("id", id)));
+            writer.update_document(&id_doc(id), node).unwrap();
+        };
+        let fail = || {
+            writer
+                .update_document(&id_doc(&"x".repeat(40_000)), None)
+                .expect_err("an immense term");
+        };
+        let current = || Arc::clone(&writer.per_thread_pool.snapshot()[0]);
+        let mut actual = Vec::new();
+
+        add("0", None);
+        add("1", None);
+        let first = current();
+        actual.push(first.to_string());
+        fail();
+        actual.push(first.to_string());
+        add("2", Some("0"));
+        actual.push(first.to_string());
+        writer
+            .delete_queries(vec![Arc::new(crate::search::TermQuery::new(term(
+                "id", "1",
+            )))])
+            .unwrap();
+        add("3", None);
+        actual.push(first.to_string());
+        writer.flush_all_threads().unwrap();
+        writer.finish_full_flush(true).unwrap();
+        actual.push(first.to_string());
+
+        add("4", None);
+        fail();
+        add("5", Some("4"));
+        let second = current();
+        actual.push(second.to_string());
+        writer.abort().unwrap();
+        actual.push(second.to_string());
+
+        assert_eq!(actual, crate::census_gap_tests::run_index_oracle(&["dwpt"]));
+    }
+
+    /// The packets a flush pushes name their private segment as
+    /// `SegmentCommitInfo.toString()` does, whose `:c` or `:C` tells whether
+    /// the segment was packed into a compound file.
+    #[test]
+    fn a_pushed_packet_names_its_private_segment_as_lucene_does() {
+        #[derive(Default)]
+        struct Packets(Mutex<Vec<String>>);
+
+        impl InfoStream for Packets {
+            fn java_class_name(&self) -> &'static str {
+                "org.apache.lucene.index.RuceneFixIndexOracle$1"
+            }
+
+            fn message(&self, component: &str, message: &str) {
+                if component == "BD" && message.starts_with("push new packet") {
+                    self.0.lock().unwrap().push(message.to_string());
+                }
+            }
+
+            fn is_enabled(&self, component: &str) -> bool {
+                component == "BD"
+            }
+
+            fn close(&self) {}
+        }
+
+        ensure_default_codec();
+        let packets = Arc::new(Packets::default());
+        for compound in [false, true] {
+            let config = crate::index::IndexWriterConfig::new();
+            config
+                .set_merge_policy(Some(crate::index::merge_policy::NoMergePolicy::instance()))
+                .unwrap();
+            config.set_use_compound_file(compound).unwrap();
+            config
+                .set_info_stream(Arc::clone(&packets) as Arc<dyn InfoStream>)
+                .unwrap();
+            let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+            let writer = crate::index::index_writer::IndexWriter::new(dir, config).unwrap();
+            writer.add_document(&id_doc("0")).unwrap();
+            writer.add_document(&id_doc("1")).unwrap();
+            writer
+                .update_document(term("id", "0"), &id_doc("2"))
+                .unwrap();
+            writer
+                .delete_documents_by_queries(vec![Arc::new(crate::search::TermQuery::new(term(
+                    "id", "1",
+                )))])
+                .unwrap();
+            writer.add_document(&id_doc("3")).unwrap();
+            writer.commit().unwrap();
+            writer.close().unwrap();
+        }
+        assert_eq!(
+            *packets.0.lock().unwrap(),
+            crate::census_gap_tests::run_index_oracle(&["packet"])
+        );
     }
 }

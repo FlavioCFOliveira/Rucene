@@ -24,6 +24,7 @@ use std::any::Any;
 use std::cmp::Ordering;
 
 use crate::util::byte_block_pool::hash_bytes;
+use crate::util::java_fmt;
 use crate::util::{BytesRef, BytesRefBuilder};
 
 /// The boxed form of a [`MutableValue`], standing in for Java's `Object`.
@@ -50,7 +51,7 @@ pub enum MutableValueObject {
 impl std::fmt::Display for MutableValueObject {
     /// Renders the value the way `Object.toString()` would.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// `Float`/`Double` follow Java's convention of always showing a decimal point
     /// (`1.0`, not `1`), but the digits come from Rust's shortest round-trip
@@ -61,28 +62,13 @@ impl std::fmt::Display for MutableValueObject {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MutableValueObject::Bool(v) => write!(f, "{}", v),
-            MutableValueObject::Double(v) => write!(f, "{}", java_style_float(*v)),
-            MutableValueObject::Float(v) => write!(f, "{}", java_style_float(f64::from(*v))),
+            MutableValueObject::Double(v) => write!(f, "{}", java_fmt::double_to_string(*v)),
+            MutableValueObject::Float(v) => write!(f, "{}", java_fmt::float_to_string(*v)),
             MutableValueObject::Int(v) => write!(f, "{}", v),
             MutableValueObject::Long(v) => write!(f, "{}", v),
             MutableValueObject::Date(v) => write!(f, "{}", v),
             MutableValueObject::Str(v) => f.write_str(v),
         }
-    }
-}
-
-fn java_style_float(v: f64) -> String {
-    if v.is_nan() {
-        return "NaN".to_string();
-    }
-    if v.is_infinite() {
-        return if v > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
-    let s = format!("{}", v);
-    if s.contains('.') || s.contains('e') || s.contains('E') {
-        s
-    } else {
-        format!("{}.0", s)
     }
 }
 
@@ -965,5 +951,32 @@ mod double_compare_tests {
         let payload_nan = value(f64::from_bits(0x7ff0_0000_0000_0001));
         assert_eq!(negative_nan.compare_same_type(&value(f64::NEG_INFINITY)), 1);
         assert_eq!(payload_nan.compare_same_type(&value(f64::NAN)), 0);
+    }
+}
+
+#[cfg(test)]
+mod to_string_tests {
+    use super::MutableValueObject;
+
+    /// `MutableValue.toString` is `toObject().toString()`: a `Double` or a
+    /// `Float` prints as `Double.toString` and `Float.toString` do. The texts
+    /// were printed by Lucene 10.6.1.
+    #[test]
+    fn floats_and_doubles_render_as_java_does() {
+        for (value, text) in [
+            (f32::from_bits(1), "1.4E-45"),
+            (1.0E-40, "1.0E-40"),
+            (1.1, "1.1"),
+            (1.0E10, "1.0E10"),
+        ] {
+            assert_eq!(MutableValueObject::Float(value).to_string(), text);
+        }
+        for (value, text) in [
+            (f64::from_bits(1), "4.9E-324"),
+            (1.0E-310, "1.0E-310"),
+            (2.0E-323, "2.0E-323"),
+        ] {
+            assert_eq!(MutableValueObject::Double(value).to_string(), text);
+        }
     }
 }

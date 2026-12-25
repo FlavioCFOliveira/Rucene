@@ -104,7 +104,7 @@ impl WriteLineDocBase {
             return Err(LuceneError::illegal_argument("line.file.out must be set"));
         };
         let line_file_out = LineFileOut::open(Path::new(&fname))?;
-        let doc_maker = run_data.get_doc_maker();
+        let doc_maker = Arc::clone(run_data.get_doc_maker());
 
         // init fields
         let f2r = config.get_str("line.fields", None)?;
@@ -189,30 +189,14 @@ impl WriteLineDocBase {
         let mut sb = String::new();
         let mut sufficient = !self.check_sufficient_fields;
         for (i, name) in self.fields_to_write.iter().enumerate() {
-            let text = match doc.get_field(name) {
-                None => String::new(),
-                Some(f) => {
-                    let value = f.string_value().ok_or_else(LuceneError::null_pointer)?;
-                    // `[\t\r\n]+` replaced by " ", then trimmed.
-                    let mut normalized = String::with_capacity(value.len());
-                    let mut in_run = false;
-                    for c in value.chars() {
-                        if c == '\t' || c == '\r' || c == '\n' {
-                            if !in_run {
-                                normalized.push(' ');
-                                in_run = true;
-                            }
-                        } else {
-                            normalized.push(c);
-                            in_run = false;
-                        }
-                    }
-                    jdk::java_trim(&normalized).to_string()
-                }
-            };
-            sb.push_str(&text);
+            let start = sb.len();
+            if let Some(f) = doc.get_field(name) {
+                let value = f.string_value().ok_or_else(LuceneError::null_pointer)?;
+                push_normalized(&mut sb, &value);
+            }
+            let empty = sb.len() == start;
             sb.push(WriteLineDocTask::SEP);
-            sufficient |= !text.is_empty() && self.sufficient_fields[i];
+            sufficient |= !empty && self.sufficient_fields[i];
         }
         if sufficient {
             sb.pop(); // remove redundant last separator
@@ -255,6 +239,44 @@ impl WriteLineDocBase {
         self.doc_size
             .store(jdk::parse_float(params)? as i32, Ordering::SeqCst);
         Ok(())
+    }
+}
+
+/// Appends `matcher.reset(text).replaceAll(" ").trim()`, `matcher` being the
+/// one of `[\t\r\n]+` (`WriteLineDocTask.java:173`).
+///
+/// The text is trimmed first: `trim()` removes the characters up to `' '`,
+/// which are the replaced ones and their replacement alike.
+///
+/// PERF: the text between two runs is copied as a block, and a run is looked
+/// for 64 bytes at a time, so the loop neither decodes characters nor takes
+/// the front end's whole width per byte: its cost followed the address the
+/// linker gave it (rmp #786: +9 % cycles at the same instructions).
+fn push_normalized(sb: &mut String, text: &str) {
+    let is_separator = |b: u8| (b == b'\t') | (b == b'\r') | (b == b'\n');
+    let mut rest = jdk::java_trim(text);
+    sb.reserve(rest.len() + 1);
+    loop {
+        let bytes = rest.as_bytes();
+        let clean = bytes
+            .as_chunks::<64>()
+            .0
+            .iter()
+            .take_while(|chunk| {
+                !chunk
+                    .iter()
+                    .fold(false, |found, &b| found | is_separator(b))
+            })
+            .count()
+            * 64;
+        let Some(run) = bytes[clean..].iter().position(|&b| is_separator(b)) else {
+            sb.push_str(rest);
+            return;
+        };
+        let (before, after) = rest.split_at(clean + run);
+        sb.push_str(before);
+        sb.push(' ');
+        rest = after.trim_start_matches(['\t', '\r', '\n']);
     }
 }
 
@@ -356,5 +378,70 @@ impl PerfTask for WriteLineDocTask {
 
     fn is_instance_of(&self, simple_class_name: &str) -> bool {
         simple_class_name == "WriteLineDocTask"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::push_normalized;
+    use crate::jdk;
+
+    /// The replacement character by character, then `trim()`.
+    fn reference(value: &str) -> String {
+        let mut normalized = String::new();
+        let mut in_run = false;
+        for c in value.chars() {
+            if c == '\t' || c == '\r' || c == '\n' {
+                if !in_run {
+                    normalized.push(' ');
+                    in_run = true;
+                }
+            } else {
+                normalized.push(c);
+                in_run = false;
+            }
+        }
+        jdk::java_trim(&normalized).to_string()
+    }
+
+    /// Texts of every length around the 64-byte blocks, with runs at pseudo
+    /// random places, control characters and characters of 1 to 4 bytes.
+    #[test]
+    fn push_normalized_equals_the_character_loop() {
+        let alphabet = [
+            "a",
+            "b",
+            " ",
+            "\t",
+            "\r",
+            "\n",
+            "\u{1}",
+            "\u{e9}",
+            "\u{2003}",
+            "\u{1f600}",
+            "\t\n",
+        ];
+        let mut state = 0x786_u64;
+        let mut next = |n: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % n
+        };
+        for len in 0..400 {
+            for letters in [0, 40, 400] {
+                let mut text = String::new();
+                while text.len() < len {
+                    // `letters` in proportion to the 11 symbols: rare runs.
+                    text.push_str(match next(letters + alphabet.len()) {
+                        i if i < alphabet.len() => alphabet[i],
+                        _ => "x",
+                    });
+                }
+                let mut sb = String::from("title\t");
+                push_normalized(&mut sb, &text);
+                assert_eq!(sb, format!("title\t{}", reference(&text)), "{text:?}");
+            }
+        }
     }
 }

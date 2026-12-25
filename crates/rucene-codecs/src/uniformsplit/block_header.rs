@@ -146,7 +146,10 @@ impl Accountable for BlockHeader {
     /// Port of `BlockHeader.ramBytesUsed()`: `RAM_USAGE`, the shallow size of
     /// the instance.
     fn ram_bytes_used(&self) -> i64 {
-        RamUsageEstimator::shallow_size_of_instance::<BlockHeader>()
+        // `int linesCount`, `long baseDocsFP`, `long basePositionsFP`, `long
+        // basePayloadsFP`, `int termStatesBaseOffset`, `int middleLineIndex`,
+        // `int middleLineOffset`.
+        RamUsageEstimator::shallow_size_of_declared_instance(&[4, 8, 8, 8, 4, 4, 4])
     }
 }
 

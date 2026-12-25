@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.annotations.Nightly`
-//! (randomizedtesting 2.8.1, `annotations/Nightly.java`).
+//! (randomizedtesting 2.9.2, `annotations/Nightly.java`).
 
 use super::{AnnotationType, TestGroup};
 

@@ -100,6 +100,7 @@ fn fixture() -> Result<Fixture> {
         Arc::new(NullInfoStream),
         None,
         None,
+        Arc::new(rucene::index::index_writer_config::LiveIndexWriterConfig::new(None)),
     )?;
     Ok(Fixture {
         directory,

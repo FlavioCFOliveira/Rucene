@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.GroupEvaluator`
-//! (randomizedtesting 2.8.1, `GroupEvaluator.java`): the enabled state of
+//! (randomizedtesting 2.9.2, `GroupEvaluator.java`): the enabled state of
 //! test groups and the `tests.filter` expression.
 
 use std::sync::Mutex;
@@ -43,7 +43,7 @@ impl TestGroupInfo {
 /// expression: `GroupEvaluator`.
 ///
 /// **Divergence.** Java keys the groups by annotation `Class` in a
-/// `HashMap` (`GroupEvaluator.java:42`), whose iteration order (identity hashes) is not reproducible;
+/// `ConcurrentHashMap` (`GroupEvaluator.java:43`), whose iteration order (identity hashes) is not reproducible;
 /// `appendGroupFilteringOptions` lists the groups' properties in that order.
 /// The port keeps the groups in first-seen order.
 #[derive(Debug, Default)]
@@ -158,9 +158,10 @@ impl GroupEvaluator {
             let g = self.info(ann.annotation_type());
             if !g.enabled {
                 default_state = Some(format!(
-                    "'{}' test group is disabled ({})",
+                    "'{}' test group is not enabled (annotation: {}, sys property: {})",
                     g.name,
-                    annotation_to_string(ann)
+                    annotation_to_string(ann),
+                    g.sys_property
                 ));
                 break;
             }

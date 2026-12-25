@@ -13,7 +13,6 @@ use rucene::search::abstract_vector_similarity_query::{
     vector_similarity_create_weight, vector_similarity_query_visit, AbstractVectorSimilarityQuery,
     AbstractVectorSimilarityQueryImpl,
 };
-use rucene::search::byte_vector_similarity_query::ByteVectorSimilarityQuery;
 use rucene::search::doc_id_set_iterator::AcceptDocs;
 use rucene::search::index_searcher::IndexSearcher;
 use rucene::search::knn::knn_collector_manager::KnnCollectorManager;
@@ -22,6 +21,7 @@ use rucene::search::query_visitor::QueryVisitor;
 use rucene::search::score_mode::ScoreMode;
 use rucene::search::vector_scorer::VectorScorer;
 use rucene::search::weight::Weight;
+use rucene::search::ByteVectorSimilarityQueryAdaptive;
 use rucene::search::Query;
 use rucene_test_framework::util::{LuceneTestCase, TestUtil};
 
@@ -32,7 +32,7 @@ use crate::core_support::{random, unchecked};
 
 /// `TestByteVectorSimilarityQuery extends
 /// BaseVectorSimilarityQueryTestCase<byte[], KnnByteVectorField,
-/// ByteVectorSimilarityQuery>`.
+/// ByteVectorSimilarityQuery.Adaptive>`.
 pub struct ByteVectorSimilarityCase;
 
 /// `TestByteVectorSimilarityQuery`.
@@ -59,7 +59,7 @@ pub fn random_vector_bytes(dim: i32) -> Vec<u8> {
 
 impl VectorSimilarityCase for ByteVectorSimilarityCase {
     type V = Vec<u8>;
-    type Q = ByteVectorSimilarityQuery;
+    type Q = ByteVectorSimilarityQueryAdaptive;
 
     const SIMPLE_NAME: &'static str = "TestByteVectorSimilarityQuery";
 
@@ -101,8 +101,14 @@ impl VectorSimilarityCase for ByteVectorSimilarityCase {
         result_similarity: f32,
         decay: f32,
         filter: Option<Arc<dyn Query>>,
-    ) -> Result<ByteVectorSimilarityQuery> {
-        ByteVectorSimilarityQuery::with_decay(field, vector, result_similarity, decay, filter)
+    ) -> Result<ByteVectorSimilarityQueryAdaptive> {
+        ByteVectorSimilarityQueryAdaptive::with_decay(
+            field,
+            vector,
+            result_similarity,
+            decay,
+            filter,
+        )
     }
 
     fn get_vector_query_with_strategy(
@@ -112,8 +118,8 @@ impl VectorSimilarityCase for ByteVectorSimilarityCase {
         decay: f32,
         filter: Option<Arc<dyn Query>>,
         search_strategy: Option<KnnSearchStrategy>,
-    ) -> Result<ByteVectorSimilarityQuery> {
-        ByteVectorSimilarityQuery::with_strategy(
+    ) -> Result<ByteVectorSimilarityQueryAdaptive> {
+        ByteVectorSimilarityQueryAdaptive::with_strategy(
             field,
             vector,
             result_similarity,
@@ -131,7 +137,7 @@ impl VectorSimilarityCase for ByteVectorSimilarityCase {
         filter: Option<Arc<dyn Query>>,
     ) -> Result<Arc<dyn Query>> {
         Ok(Arc::new(ThrowingByteVectorSimilarityQuery {
-            inner: ByteVectorSimilarityQuery::with_decay(
+            inner: ByteVectorSimilarityQueryAdaptive::with_decay(
                 field,
                 vector,
                 result_similarity,
@@ -152,7 +158,7 @@ impl VectorSimilarityCase for ByteVectorSimilarityCase {
 /// own: `sameClassAs` tells it from a plain `ByteVectorSimilarityQuery`.
 #[derive(Debug, Clone)]
 struct ThrowingByteVectorSimilarityQuery {
-    inner: ByteVectorSimilarityQuery,
+    inner: ByteVectorSimilarityQueryAdaptive,
 }
 
 impl AbstractVectorSimilarityQueryImpl for ThrowingByteVectorSimilarityQuery {

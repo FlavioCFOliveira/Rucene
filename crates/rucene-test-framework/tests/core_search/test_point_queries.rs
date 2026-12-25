@@ -23,7 +23,7 @@ use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
 use rucene::index::multi_doc_values::MultiDocValues;
 use rucene::index::point_values::{MAX_INDEX_DIMENSIONS, MAX_NUM_BYTES};
-use rucene::index::terms::Term;
+use rucene::index::terms::{PrefixCodedTerms, PrefixCodedTermsBuilder, Term};
 use rucene::index::IndexReader;
 use rucene::search::index_searcher::IndexSearcher;
 use rucene::search::point_range_query::DimensionFormatter;
@@ -32,18 +32,23 @@ use rucene::search::{
     MatchNoDocsQuery, PointFormatter, PointInSetQuery, PointRangeQuery, Query, ScoreMode,
 };
 use rucene::util::bkd::BKDConfig;
-use rucene::util::{BytesRef, BytesRefIterator, NumericUtils};
+use rucene::util::{
+    Accountable, BytesRef, BytesRefIterator, NumericUtils, RamUsageEstimator, SizedObject,
+};
 use rucene_test_framework::analysis::MockAnalyzer;
 use rucene_test_framework::index::random_index_writer::RandomIndexWriter;
 use rucene_test_framework::search::FixedBitSetCollector;
 use rucene_test_framework::util::java_exceptions::{expect_throws, rethrow_java};
 use rucene_test_framework::util::lucene_test_case::{Nightly, SuppressCodecs};
+use rucene_test_framework::util::ram_usage_tester::{
+    aligned_shallow_instance_size, JavaNode, ModelBuilder, NodeChild, NodeShape, RamUsageTester,
+};
 use rucene_test_framework::util::{LuceneTestCase, TestUtil};
 
 use crate::core_search::support::static_hook;
 use crate::core_support::{
-    arrays_to_string, assert_array_equals, assert_equals, assert_equals_msg, class_annotated,
-    expect_throws_panic, random, test, verbose, JavaHashSet, IAE,
+    arrays_to_string, assert_array_equals, assert_equals, assert_equals_delta, assert_equals_msg,
+    class_annotated, expect_throws_panic, random, test, verbose, JavaHashSet, IAE,
 };
 
 /// `TestPointQueries`.
@@ -159,6 +164,14 @@ pub fn class_def() -> Arc<Class> {
             test(
                 "testOutOfOrderValuesInPointInSetQuery",
                 test_out_of_order_values_in_point_in_set_query,
+            ),
+            test(
+                "testRamBytesUsedIncludesBoundsArrays",
+                test_ram_bytes_used_includes_bounds_arrays,
+            ),
+            test(
+                "testRamBytesUsedMatchesActualWithinTolerance",
+                test_ram_bytes_used_matches_actual_within_tolerance,
             ),
         ],
         |b| {
@@ -3578,6 +3591,103 @@ fn test_out_of_order_values_in_point_in_set_query() -> Result<()> {
         None,
         Some("values are out of order: saw [2] before [1]"),
         expected.message(),
+    );
+    Ok(())
+}
+
+/// The reference and array fields of a `PointInSetQuery`, package-private in
+/// Java: `sortedPackedPoints` is encoded again from the packed points, whose
+/// first and last are `lowerPoint` and `upperPoint`.
+struct PointInSetFields {
+    sorted_packed_points: PrefixCodedTerms,
+    lower_point: Vec<u8>,
+    upper_point: Vec<u8>,
+}
+
+impl PointInSetFields {
+    fn of(query: &PointInSetQuery) -> Result<Self> {
+        let points = query.get_packed_points()?;
+        let mut builder = PrefixCodedTermsBuilder::new();
+        for point in &points {
+            builder.add_bytes(query.get_field(), &BytesRef::new(point.clone()))?;
+        }
+        Ok(Self {
+            sorted_packed_points: builder.finish(),
+            lower_point: points.first().expect("the query has points").clone(),
+            upper_point: points.last().expect("the query has points").clone(),
+        })
+    }
+}
+
+/// `shallowSizeOfInstance(PointInSetQuery.class)`: `Query.CLASS_NAME_HASH`,
+/// `sortedPackedPoints`, `sortedPackedPointsHashCode`, `field`, `numDims`,
+/// `bytesPerDim`, `ramBytesUsed`, `lowerPoint` and `upperPoint`.
+fn shallow_size_of_point_in_set_query() -> i64 {
+    const REF: i64 = RamUsageEstimator::NUM_BYTES_OBJECT_REF;
+    aligned_shallow_instance_size(&[4, REF, 4, REF, 4, 4, 8, REF, REF])
+}
+
+fn binary_point_in_set_query(values: &[Vec<u8>]) -> Result<Arc<dyn Query>> {
+    BinaryPoint::new_set_query("f", values)
+}
+
+/// Port of `TestPointQueries.testRamBytesUsedIncludesBoundsArrays`.
+fn test_ram_bytes_used_includes_bounds_arrays() -> Result<()> {
+    // The constructor retains lowerPoint and upperPoint for the whole lifetime
+    // of the query; both contribute to ramBytesUsed().
+    let query = binary_point_in_set_query(&[vec![1, 2, 3, 4, 5, 6, 7, 8]])?;
+    let q: &PointInSetQuery = query.as_any().downcast_ref().expect("a PointInSetQuery");
+    let fields = PointInSetFields::of(q)?;
+    let size_of = |o| RamUsageEstimator::size_of_object(Some(o));
+    let expected = shallow_size_of_point_in_set_query()
+        + size_of(SizedObject::String(q.get_field()))
+        + size_of(SizedObject::Accountable(&fields.sorted_packed_points))
+        + size_of(SizedObject::ByteArray(&fields.lower_point))
+        + size_of(SizedObject::ByteArray(&fields.upper_point));
+    assert_equals(&expected, &q.ram_bytes_used());
+    Ok(())
+}
+
+/// Port of `TestPointQueries.testRamBytesUsedMatchesActualWithinTolerance`.
+fn test_ram_bytes_used_matches_actual_within_tolerance() -> Result<()> {
+    let num_points = 10000 + random().next_int_bound(1000);
+    let mut values: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..num_points {
+        let mut value = vec![0; 8];
+        random().next_bytes(&mut value);
+        values.push(value);
+    }
+    let query = binary_point_in_set_query(&values)?;
+    let q: &PointInSetQuery = query.as_any().downcast_ref().expect("a PointInSetQuery");
+    let fields = PointInSetFields::of(q)?;
+    let mut b = ModelBuilder::new();
+    let mut array = |bytes: &[u8]| {
+        NodeChild::Node(b.primitive_array(bytes.as_ptr().cast(), "[B", bytes.len(), 1))
+    };
+    let lower_point = array(&fields.lower_point);
+    let upper_point = array(&fields.upper_point);
+    let model = JavaNode::new(
+        "org.apache.lucene.search.PointInSetQuery",
+        NodeShape::Object {
+            aligned_shallow_size: shallow_size_of_point_in_set_query(),
+            fields: vec![
+                (
+                    "sortedPackedPoints",
+                    NodeChild::Node(b.prefix_coded_terms(&fields.sorted_packed_points)),
+                ),
+                ("field", NodeChild::Node(b.string(q.get_field()))),
+                ("lowerPoint", lower_point),
+                ("upperPoint", upper_point),
+            ],
+        },
+    );
+    let actual_ram_bytes_used = RamUsageTester::ram_used(&*model);
+    let expected_ram_bytes_used = q.ram_bytes_used();
+    // error margin within 5%
+    assert_equals_delta(
+        expected_ram_bytes_used as f64,
+        actual_ram_bytes_used as f64,
+        actual_ram_bytes_used as f64 / 20.0,
     );
     Ok(())
 }

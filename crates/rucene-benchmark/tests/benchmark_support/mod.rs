@@ -292,8 +292,8 @@ impl rucene_benchmark::by_task::feeds::doc_maker::DocMakerClass for FnDocMaker {
         &self.dm
     }
 
-    fn make_document(&self) -> Result<rucene::document::Document> {
-        (self.make)()
+    fn make_document(&self) -> Result<Arc<rucene::document::Document>> {
+        (self.make)().map(Arc::new)
     }
 
     fn as_any(&self) -> &dyn Any {

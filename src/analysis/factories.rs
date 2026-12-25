@@ -12,11 +12,14 @@ use crate::analysis::{
 };
 use crate::error::{LuceneError, LuceneErrorKind, Result};
 use crate::util::attribute::AttributeFactory;
-use crate::util::automaton::case_folding;
+use crate::util::automaton::case_expansion;
 use crate::util::extra::Version;
+use crate::util::java_collections::JavaHashMap;
 use crate::util::java_collections::JavaHashSet;
 use crate::util::resource_loader::{ClassLoader, ClassLoaderUtils, ResourceLoaderAware};
-use crate::util::spi::{load_service_classes, lucene_core_class_loader, ServiceClass};
+use crate::util::spi::{
+    load_service_classes, lucene_core_class_loader, service_configuration_error, ServiceClass,
+};
 
 /// Configuration key naming the Lucene version a factory should behave as.
 ///
@@ -31,14 +34,14 @@ pub const SPI_NAME: &str = "name";
 ///
 /// Equivalent to `org.apache.lucene.analysis.AbstractAnalysisFactory`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java makes this an abstract class every
+/// **Divergence from Lucene 10.6.1.** Java makes this an abstract class every
 /// factory extends, inheriting the `require`/`get` accessors. Rust has no
 /// implementation inheritance, so the port is a struct each factory holds. The
 /// accessors consume the argument they read, exactly as Java's do, so a
 /// leftover argument still signals a misconfiguration.
 #[derive(Clone, Debug)]
 pub struct AbstractAnalysisFactory {
-    original_args: HashMap<String, String>,
+    original_args: JavaHashMap<String>,
     lucene_match_version: Version,
     /// Whether the version was set explicitly, as a schema reader records it
     /// through [`set_explicit_lucene_match_version`](Self::set_explicit_lucene_match_version).
@@ -57,7 +60,7 @@ impl AbstractAnalysisFactory {
     /// Equivalent to `AbstractAnalysisFactory(Map<String, String>)`
     /// (`AbstractAnalysisFactory.java:95-109`), which reads the version with
     /// [`get`](Self::get).
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let original_args = args.clone();
         let lucene_match_version = match Self::get(args, LUCENE_MATCH_VERSION_PARAM) {
             None => Version::LATEST,
@@ -81,7 +84,7 @@ impl AbstractAnalysisFactory {
     /// Returns the arguments the factory was built from, before consumption.
     ///
     /// Equivalent to `getOriginalArgs()`.
-    pub fn get_original_args(&self) -> &HashMap<String, String> {
+    pub fn get_original_args(&self) -> &JavaHashMap<String> {
         &self.original_args
     }
 
@@ -133,7 +136,7 @@ impl AbstractAnalysisFactory {
     /// Returns [`LuceneErrorKind::IllegalArgument`] when the value is not exactly
     /// one UTF-16 code unit long.
     pub fn get_char(
-        args: &mut HashMap<String, String>,
+        args: &mut JavaHashMap<String>,
         name: &str,
         default_value: char,
     ) -> Result<char> {
@@ -161,7 +164,7 @@ impl AbstractAnalysisFactory {
     /// argument, and, for an empty one, [`LuceneErrorKind::StringIndexOutOfBounds`]
     /// with the message of the `StringIndexOutOfBoundsException` `charAt(0)`
     /// throws on JDK 25.0.4, `Index 0 out of bounds for length 0`.
-    pub fn require_char(args: &mut HashMap<String, String>, name: &str) -> Result<u16> {
+    pub fn require_char(args: &mut JavaHashMap<String>, name: &str) -> Result<u16> {
         let value = Self::require(args, name)?;
         value.encode_utf16().next().ok_or_else(|| {
             LuceneError::from(LuceneErrorKind::StringIndexOutOfBounds(
@@ -306,7 +309,7 @@ impl AbstractAnalysisFactory {
             let stream = loader.open_resource(file.trim())?;
             let decoded =
                 crate::util::IOUtils::get_decoding_reader(stream, crate::util::IOUtils::UTF_8)?;
-            let lines = crate::analysis::wordlist_loader::read_lines(&decoded.into_inner());
+            let lines = crate::analysis::wordlist_loader::read_lines(&decoded.read_to_string()?);
             for word in crate::analysis::wordlist_loader::get_snowball_word_set(lines).iter() {
                 // `words.addAll(set)` adds each `char[]` key of the set.
                 let mut word = word.to_vec();
@@ -320,7 +323,7 @@ impl AbstractAnalysisFactory {
     /// Consumes and returns a required argument.
     ///
     /// Equivalent to `require(Map, String)`.
-    pub fn require(args: &mut HashMap<String, String>, name: &str) -> Result<String> {
+    pub fn require(args: &mut JavaHashMap<String>, name: &str) -> Result<String> {
         args.remove(name).ok_or_else(|| {
             LuceneError::illegal_argument(format!(
                 "Configuration Error: missing parameter '{name}'"
@@ -332,212 +335,25 @@ impl AbstractAnalysisFactory {
     ///
     /// Equivalent to `AbstractAnalysisFactory#getPattern`
     /// (`AbstractAnalysisFactory.java:265-277`), which is
-    /// `Pattern.compile(require(args, name))`: a missing argument fails as
-    /// [`require`](Self::require) does, with
-    /// `Configuration Error: missing parameter '<name>'`, and a value that does
-    /// not compile fails with
-    /// `Configuration Error: '<name>' can not be parsed in <SimpleName>`, where
-    /// `<SimpleName>` is `factory_simple_name`.
+    /// `Pattern.compile(require(args, name))`: the pattern compiles, and its
+    /// [`matcher`](crate::analysis::java_regex::JavaPattern::matcher) matches,
+    /// as `java.util.regex` of the JDK 25 that runs Lucene 10.6.1 does.
+    ///
+    /// Java reads the factory's name off `this.getClass().getSimpleName()`;
+    /// this struct is held by the concrete factory and cannot see its type,
+    /// so the factory passes its Java simple name in as
+    /// `factory_simple_name`.
     ///
     /// # Errors
     ///
-    /// Returns [`LuceneErrorKind::IllegalArgument`], with the messages above.
-    ///
-    /// The pattern is written in Java's dialect, and Rust has no
-    /// `java.util.regex`: the port parses it as the JDK 25 that runs Lucene
-    /// 10.5.0 parses it — `\Q…\E` quoting, comments mode, inline flags,
-    /// classes with their unions, intersections and Java's case folding,
-    /// every escape, property and boundary — and compiles the equivalent
-    /// `fancy-regex` 0.19 pattern, with Unicode 16.0 tables on both sides,
-    /// and with no limit on backtracking, as Java's matcher has none. A
-    /// counted repetition the
-    /// engine's automaton cannot hold is compiled for its backtracking VM,
-    /// which repeats with a counter as Java does.
-    /// The translation is measured, not assumed: the fixture
-    /// `RuceneMemberContractsFixture.PATTERN_CORPUS` runs 207 discriminating
-    /// rows — every construct of `Pattern`'s summary table, every inline flag,
-    /// the syntax the two dialects spell differently, and the iteration,
-    /// nesting and one-dialect-only cases — through the real `getPattern`,
-    /// and the portability test
-    /// `pattern_dialect_differences_are_exactly_the_declared_ones` requires
-    /// every row to match Java's matches at Java's positions, save the two
-    /// rows the first item below names.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Seven:
-    ///
-    /// * **A position between the two UTF-16 halves of a supplementary
-    ///   character does not exist here.** Java searches and reports positions
-    ///   in UTF-16 units: after an empty match just before a supplementary
-    ///   character, and after a failed attempt at one, it searches at its low
-    ///   half, where a lone surrogate can match — `x*` over `a😀b` and the
-    ///   empty pattern over `😀` report an extra empty match there (two corpus
-    ///   rows), and `[^😀]b` matches the half before `b`. A Rust string has
-    ///   no such position.
-    /// * **What the regex engine cannot express is refused or differs.**
-    ///   A case-insensitive back reference folds Unicode's simple case folding
-    ///   and only between texts of equal UTF-8 length, where Java folds ASCII
-    ///   only without `UNICODE_CASE`, and compares `Character.toUpperCase` and
-    ///   `toLowerCase` per character with it: `(?i)(é)\1` matches `éÉ` here,
-    ///   `(?iu)(k)\1` does not match `kK` (`K` is U+212A). A look-behind of
-    ///   variable length that needs an atomic group — a possessive
-    ///   quantifier, an atomic group, `\X`, a repeated `\R` — is refused
-    ///   (`fancy-regex` matches a variable-length look-behind only with its
-    ///   automaton). A counted repetition (`{n}`, `{n,}`, `{n,m}` beyond one
-    ///   iteration) of a body that can match the empty string is written
-    ///   with Java's rule that the repetition ends at the first iteration
-    ///   that matches the empty string (`java_regex::empty_loop`), as
-    ///   repetitions over the body's consuming ways, in these shapes:
-    ///   possessively, and over an atomic group or a lone possessive
-    ///   repetition, any arrangement of the body's ways (`(?:a?|b){2,}+`,
-    ///   `(?:x|\b){3}+`, `(?>a|\b){2,3}`, `(?:a*+){9}`); greedily, a body
-    ///   whose empty ways all come after its consuming ways, with a minimum
-    ///   of zero or one or an empty way that matches always (`(?:x|){3000}`,
-    ///   `(?:a?){2,9}`, `(?:a|\b){1,3}`), a body whose first way matches the
-    ///   empty string always (`(?:|x){5}`), and, unbounded, a body with an
-    ///   empty way that matches always (`(?:a?|b){2,}`); lazily, a minimum
-    ///   of zero or one, a first way that matches the empty string always,
-    ///   and empty ways after the consuming ways, one matching always
-    ///   (`(?:a?){2,5}?`); a capturing group over a body without groups,
-    ///   possessively (`(|x){2}+`), greedily with its consuming ways first
-    ///   and an empty way that matches always (`(\d*){2}`) or with its empty
-    ///   way first and no bound (`(|x){2,}`), and lazily with a minimum of
-    ///   zero (`(x|){0,3}?`). A counted repetition inside a consuming way of
-    ///   the body is written as well, where the outer writing keeps it. Any
-    ///   other shape, and any body with a construct the empty way cannot be
-    ///   stated around, is refused, with a description naming the count and
-    ///   the construct: an empty way between two consuming ways
-    ///   (`(?:a?|b){2,5}`), or on each side of one, in a node a sequence of
-    ///   the body goes on after (`(?:(?:\b|x|$)y?){2}+`); an empty way that a condition decides — an
-    ///   anchor, a boundary, a look-around, or the failure of an atomic group
-    ///   or a possessive repetition (`(?:x|\b){3}`, `(?:\b|a){0,3}`,
-    ///   `(?:a*+b?){3}`); a back reference that can match the empty string;
-    ///   a capturing group inside the body that its empty way passes
-    ///   through, that the writing would repeat, or inside an atomic group,
-    ///   a possessive repetition or a body repeated possessively
-    ///   (`(?:(a)|){0,3}+`); a loop over a body that can match the empty
-    ///   string, inside the body, that the empty way passes through
-    ///   (`(?:(?:a?){2}){3}`, `(?:(?:a?)*){2}`) or that the writing would copy
-    ///   with another such loop inside it; an atomic group or a possessive
-    ///   repetition that can match the empty string inside another; and a
-    ///   capturing group over the body
-    ///   that is repeated lazily (`(x|){2,3}?`), that a back reference names
-    ///   (`(a?){3}\1`), or whose empty way comes first (`(|x){3}`).
-    ///   `fancy-regex` cannot compare the position where an iteration began
-    ///   with the position where it ended, and leaves a counted repetition
-    ///   only at its count or by backtracking, so
-    ///   these shapes would need the count of iterations across two
-    ///   repetitions, or a group written in two places, or copies whose
-    ///   number grows exponentially with the depth of nesting, and Java keeps a
-    ///   group that an atomic group or a possessive repetition recorded when
-    ///   the rest of the pattern then fails, where `fancy-regex` restores it;
-    ///   the engine's own
-    ///   repetition, which checks for an empty iteration only when unbounded
-    ///   and past its minimum, would match differently — `(?:(?=b)|\w){3} `
-    ///   over `ab ab` matches nothing in Java and `ab ` in `fancy-regex` —
-    ///   or take time in proportion to the count where Java answers at once. A counted
-    ///   repetition too large for the engine's automaton, such as
-    ///   `(?<=\p{L}{1000})b`, is refused when it lies in a look-behind or is
-    ///   one of these shapes (elsewhere the VM runs it), and so is a pattern
-    ///   nested in 64 groups or 250 classes, the engine's own nesting limits.
-    ///   A capturing group that only matches the empty string, repeated
-    ///   greedily by `*` or `{0,n}`, never runs here, where Java runs it for
-    ///   the captures made in its look-arounds and discards its own.
-    /// * **Matcher state.** Java's `\G` anchors at the end of the previous
-    ///   match, and its `\b{g}` measures grapheme clusters from there (on the
-    ///   JDK, a match that starts after a line terminator measures them from
-    ///   elsewhere still: `.\b{g}` over `\r\u{308}\u{308}` reports a boundary
-    ///   between the two marks). The compiled pattern has no matcher: `\G`
-    ///   anchors where the search starts, and `\b{g}` reports the boundaries
-    ///   of the whole input, which is what Java reports for `\b{g}` alone.
-    ///   A caller that iterates matches as Java does (the fifth item) differs
-    ///   from Java only after an empty match for `\G`, and after a match for
-    ///   `\b{g}`.
-    /// * **`CANON_EQ` set inline.** Java accepts `(?c)` and its classes then
-    ///   match canonically equivalent sequences (`(?c)[é]` matches
-    ///   `e\u{301}`); here `(?c)` has no effect.
-    /// * **Iterating matches differs where an empty match starts at the end of
-    ///   a non-empty one.** Java's `Matcher.find()` resumes where the previous
-    ///   match ended, one character further only after an empty match
-    ///   (`Matcher.java:770-786`), so it reports an empty match that starts
-    ///   where a non-empty match ended, the one at the end of input included:
-    ///   `\s*` over `a b` finds `""`, `" "`, `""`, `""`.
-    ///   `fancy_regex::Regex::find_iter` drops such a match and finds `""`,
-    ///   `" "`, `""` (`fancy-regex-0.19.2/src/lib.rs:257-277`). A caller that
-    ///   iterates matches — a `PatternTokenizer`-style loop — must reproduce
-    ///   Java's rule itself: loop over [`fancy_regex::Regex::find_from_pos`],
-    ///   resuming at each match's end and one character further after an
-    ///   empty match, as the portability test does.
-    /// * **The factory names itself.** Java reads the name off
-    ///   `this.getClass().getSimpleName()`; this struct is held by the
-    ///   concrete factory and cannot see its type, so the factory passes its
-    ///   Java simple name in.
-    /// * **The cause is the port's diagnostic.** Java attaches the
-    ///   `PatternSyntaxException` as the cause of the
-    ///   `IllegalArgumentException` (`AbstractAnalysisFactory.java:266-276`).
-    ///   The message is Java's, and the cause is
-    ///   [`LuceneErrorKind::IllegalArgument`] — `PatternSyntaxException` extends
-    ///   `IllegalArgumentException` — carrying the port parser's description,
-    ///   index and pattern laid out as `PatternSyntaxException.getMessage()`
-    ///   lays them out, or the engine's own diagnostic for a pattern it
-    ///   refuses; the descriptions follow Java's but are not asserted equal.
+    /// [`LuceneErrorKind::IllegalArgument`]: a missing argument fails as
+    /// [`require`](Self::require) does, with `Configuration Error: missing
+    /// parameter '<name>'`, and a value that does not compile fails with
+    /// `Configuration Error: '<name>' can not be parsed in <SimpleName>`,
+    /// whose cause is the `PatternSyntaxException` (an
+    /// `IllegalArgumentException`) with its message.
     pub fn get_pattern(
-        args: &mut HashMap<String, String>,
-        name: &str,
-        factory_simple_name: &str,
-    ) -> Result<fancy_regex::Regex> {
-        let value = Self::require(args, name)?;
-        let can_not_be_parsed = |cause: String| {
-            LuceneError::illegal_argument_with_cause(
-                format!("Configuration Error: '{name}' can not be parsed in {factory_simple_name}"),
-                std::sync::Arc::new(LuceneError::illegal_argument(cause)),
-            )
-        };
-        let translation = crate::analysis::java_regex::translate_for_engine(&value, false)
-            .map_err(|syntax| can_not_be_parsed(syntax.to_string()))?;
-        // Java's matcher has no backtracking limit, and neither has the
-        // compiled pattern.
-        let compile = |pattern: &str| {
-            fancy_regex::RegexBuilder::new(pattern)
-                .backtrack_limit(usize::MAX)
-                .build()
-        };
-        match compile(&translation.pattern) {
-            Ok(regex) => Ok(regex),
-            Err(engine) => {
-                // A counted repetition the engine's automaton cannot hold is
-                // run by its VM instead (see `translate_for_engine`).
-                let counted_in_vm = crate::analysis::java_regex::translate_for_engine(&value, true)
-                    .map_err(|syntax| can_not_be_parsed(syntax.to_string()))?
-                    .pattern;
-                if counted_in_vm != translation.pattern {
-                    if let Ok(regex) = compile(&counted_in_vm) {
-                        return Ok(regex);
-                    }
-                }
-                Err(can_not_be_parsed(engine.to_string()))
-            }
-        }
-    }
-
-    /// [`get_pattern`](Self::get_pattern) for a caller that runs the pattern
-    /// with a `java.util.regex.Matcher`: the same `getPattern(Map, String)`,
-    /// returning the compiled pattern as a
-    /// [`JavaPattern`](crate::analysis::java_regex::JavaPattern), whose
-    /// [`matcher`](crate::analysis::java_regex::JavaPattern::matcher) reports
-    /// groups in UTF-16 indices and expands replacements as Java's does
-    /// (`PatternTokenizerFactory`, `PatternReplaceFilterFactory` and the other
-    /// pattern factories of `lucene/analysis/common`).
-    ///
-    /// Equivalent to `AbstractAnalysisFactory.getPattern(Map, String)`; what
-    /// [`get_pattern`](Self::get_pattern) declares holds here too.
-    ///
-    /// # Errors
-    ///
-    /// As [`get_pattern`](Self::get_pattern): the `IllegalArgumentException`
-    /// `Configuration Error: '<name>' can not be parsed in <factory>`, its
-    /// cause the port's diagnostic.
-    pub fn get_java_pattern(
-        args: &mut HashMap<String, String>,
+        args: &mut JavaHashMap<String>,
         name: &str,
         factory_simple_name: &str,
     ) -> Result<crate::analysis::java_regex::JavaPattern> {
@@ -563,7 +379,7 @@ impl AbstractAnalysisFactory {
     /// Returns [`LuceneErrorKind::IllegalArgument`] when the argument is missing
     /// or matches none of `allowed_values`.
     pub fn require_one_of(
-        args: &mut HashMap<String, String>,
+        args: &mut JavaHashMap<String>,
         name: &str,
         allowed_values: &[&str],
         case_sensitive: bool,
@@ -589,14 +405,14 @@ impl AbstractAnalysisFactory {
     /// Consumes and returns an optional argument.
     ///
     /// Equivalent to `AbstractAnalysisFactory.get(Map, String)`.
-    pub fn get(args: &mut HashMap<String, String>, name: &str) -> Option<String> {
+    pub fn get(args: &mut JavaHashMap<String>, name: &str) -> Option<String> {
         args.remove(name)
     }
 
     /// Consumes an optional argument, falling back to `default_val`.
     ///
     /// Equivalent to the overload `AbstractAnalysisFactory.get(Map, String, String)`.
-    pub fn get_or(args: &mut HashMap<String, String>, name: &str, default_val: &str) -> String {
+    pub fn get_or(args: &mut JavaHashMap<String>, name: &str, default_val: &str) -> String {
         args.remove(name).unwrap_or_else(|| default_val.to_string())
     }
 
@@ -618,7 +434,7 @@ impl AbstractAnalysisFactory {
     /// `Configuration Error: '<name>' value must be one of [a, b]`, when the
     /// argument matches none of `allowed_values`.
     pub fn get_one_of(
-        args: &mut HashMap<String, String>,
+        args: &mut JavaHashMap<String>,
         name: &str,
         allowed_values: &[&str],
         default_val: Option<&str>,
@@ -653,7 +469,7 @@ impl AbstractAnalysisFactory {
     /// and the `NumberFormatException` (an `IllegalArgumentException`, see
     /// [`LuceneError::is_illegal_argument_exception`]) `Integer.parseInt`
     /// throws, `For input string: "<value>"`, when it is not an `int`.
-    pub fn require_int(args: &mut HashMap<String, String>, name: &str) -> Result<i32> {
+    pub fn require_int(args: &mut JavaHashMap<String>, name: &str) -> Result<i32> {
         let value = Self::require(args, name)?;
         parse_int(&value)
     }
@@ -666,11 +482,7 @@ impl AbstractAnalysisFactory {
     ///
     /// Returns what [`require_int`](Self::require_int) returns for a value
     /// that is not an `int`.
-    pub fn get_int(
-        args: &mut HashMap<String, String>,
-        name: &str,
-        default_val: i32,
-    ) -> Result<i32> {
+    pub fn get_int(args: &mut JavaHashMap<String>, name: &str, default_val: i32) -> Result<i32> {
         match args.remove(name) {
             None => Ok(default_val),
             Some(value) => parse_int(&value),
@@ -686,7 +498,7 @@ impl AbstractAnalysisFactory {
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`] when the argument is missing.
-    pub fn require_boolean(args: &mut HashMap<String, String>, name: &str) -> Result<bool> {
+    pub fn require_boolean(args: &mut JavaHashMap<String>, name: &str) -> Result<bool> {
         let value = Self::require(args, name)?;
         Ok(parse_boolean(&value))
     }
@@ -696,7 +508,7 @@ impl AbstractAnalysisFactory {
     /// Equivalent to `AbstractAnalysisFactory.getBoolean(Map, String, boolean)`,
     /// which never fails: `Boolean.parseBoolean` maps every value other than
     /// `"true"` (in any case) to `false`.
-    pub fn get_boolean(args: &mut HashMap<String, String>, name: &str, default_val: bool) -> bool {
+    pub fn get_boolean(args: &mut JavaHashMap<String>, name: &str, default_val: bool) -> bool {
         match args.remove(name) {
             None => default_val,
             Some(value) => parse_boolean(&value),
@@ -713,7 +525,7 @@ impl AbstractAnalysisFactory {
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`] when the argument is missing,
     /// and what [`get_float`](Self::get_float) returns when it is not a float.
-    pub fn require_float(args: &mut HashMap<String, String>, name: &str) -> Result<f32> {
+    pub fn require_float(args: &mut JavaHashMap<String>, name: &str) -> Result<f32> {
         let value = Self::require(args, name)?;
         parse_float(&value)
     }
@@ -732,11 +544,7 @@ impl AbstractAnalysisFactory {
     /// [`LuceneError::is_illegal_argument_exception`]) Java throws, with its
     /// message: `empty String` for a value that trims to nothing,
     /// `For input string: "<value>"` otherwise.
-    pub fn get_float(
-        args: &mut HashMap<String, String>,
-        name: &str,
-        default_val: f32,
-    ) -> Result<f32> {
+    pub fn get_float(args: &mut JavaHashMap<String>, name: &str, default_val: f32) -> Result<f32> {
         match args.remove(name) {
             None => Ok(default_val),
             Some(value) => parse_float(&value),
@@ -750,7 +558,7 @@ impl AbstractAnalysisFactory {
     /// `[^,\s]+` — so commas and the ASCII whitespace `\s` stands for both
     /// separate them — gathered into a `java.util.HashSet`, iterated in
     /// Java's order; a value with no item yields `None`, as Java's `null`.
-    pub fn get_set(args: &mut HashMap<String, String>, name: &str) -> Option<JavaHashSet> {
+    pub fn get_set(args: &mut JavaHashMap<String>, name: &str) -> Option<JavaHashSet> {
         let value = args.remove(name)?;
         let mut set: Option<JavaHashSet> = None;
         let is_separator =
@@ -800,10 +608,11 @@ pub fn java_equals_ignore_case(a: &str, b: &str) -> bool {
                 if x == y {
                     continue;
                 }
-                let upper_x = case_folding::to_upper_case(x as i32);
-                let upper_y = case_folding::to_upper_case(y as i32);
+                let upper_x = case_expansion::to_upper_case(x as i32);
+                let upper_y = case_expansion::to_upper_case(y as i32);
                 if upper_x == upper_y
-                    || case_folding::to_lower_case(upper_x) == case_folding::to_lower_case(upper_y)
+                    || case_expansion::to_lower_case(upper_x)
+                        == case_expansion::to_lower_case(upper_y)
                 {
                     continue;
                 }
@@ -1168,7 +977,7 @@ pub enum SPINameField {
 
 /// The public `Map<String, String>` constructor of an analysis factory class,
 /// returning the factory as a `T` (`dyn TokenizerFactory` and its siblings).
-pub type AnalysisFactoryConstructor<T> = fn(&mut HashMap<String, String>) -> Result<Arc<T>>;
+pub type AnalysisFactoryConstructor<T> = fn(&mut JavaHashMap<String>) -> Result<Arc<T>>;
 
 /// The class of an analysis factory, as a `META-INF/services` line names it
 /// and as `AnalysisSPILoader` holds it.
@@ -1259,13 +1068,9 @@ impl<T: ?Sized> std::fmt::Debug for AnalysisFactoryClass<T> {
 /// [`load_service_classes`]) for [`AnalysisFactoryClass`]es and instantiates
 /// them on demand with their argument map.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `ServiceConfigurationError` has
-/// no [`LuceneError`] counterpart; the errors Java raises as one are
-/// [`LuceneErrorKind::IllegalArgument`] here (with Java's message, and its cause
-/// as [`LuceneErrorKind::IllegalArgument`]). And Java keeps the original
-/// names in `Set.copyOf(originalNames)`, an immutable set whose iteration
-/// order is unspecified (it varies from one JVM run to the next); this port
-/// keeps them in registration order, which
+/// Java keeps the original names in `Set.copyOf(originalNames)`, an immutable
+/// set whose iteration order is unspecified (it varies from one JVM run to
+/// the next); this port keeps them in registration order, which
 /// [`available_services`](Self::available_services) and the lookup error
 /// report.
 pub struct AnalysisSPILoader<T: ?Sized> {
@@ -1338,13 +1143,12 @@ impl<T: ?Sized + 'static> AnalysisSPILoader<T> {
     ///
     /// # Errors
     ///
-    /// Returns, standing in for Java's `ServiceConfigurationError` and with
-    /// its message, [`LuceneErrorKind::IllegalArgument`] when a class has
-    /// no usable `NAME` field (the cause is what
-    /// [`lookup_spi_name`](Self::lookup_spi_name) returned), and
-    /// [`LuceneErrorKind::IllegalArgument`] when a name is not a valid SPI name,
-    /// when the scan reaches a class that is not of this factory type, or
-    /// when the lookup keys and the original names disagree in number.
+    /// Returns a `java.util.ServiceConfigurationError`, as
+    /// [`LuceneErrorKind::Unchecked`], when a class has no usable `NAME` field
+    /// (the cause is what [`lookup_spi_name`](Self::lookup_spi_name)
+    /// returned), when a name is not a valid SPI name, when the scan reaches a
+    /// class that is not of this factory type, or when the lookup keys and
+    /// the original names disagree in number.
     pub fn reload(&mut self, classloader: &Arc<ClassLoader>) -> Result<()> {
         let mut services = self.services.clone();
         let mut original_names = self.original_names.clone();
@@ -1353,22 +1157,26 @@ impl<T: ?Sized + 'static> AnalysisSPILoader<T> {
         {
             let (_, service) = provider?;
             let original_name = Self::lookup_spi_name(service).map_err(|cause| {
-                LuceneError::illegal_argument_with_cause(
+                service_configuration_error(
                     format!(
                         "The class name {} has no service name field: [public static final \
                          String NAME]",
                         service.get_name()
                     ),
-                    Arc::new(cause),
+                    Some(cause),
                 )
             })?;
             let name = original_name.to_lowercase();
             if !Self::is_valid_name(original_name) {
-                return Err(LuceneError::illegal_argument(format!(
-                    "The name {original_name} for {} is invalid: Allowed characters are (English) \
-                     alphabet, digits, and underscore. It should be started with an alphabet.",
-                    service.get_name()
-                )));
+                return Err(service_configuration_error(
+                    format!(
+                        "The name {original_name} for {} is invalid: Allowed characters are \
+                         (English) alphabet, digits, and underscore. It should be started with \
+                         an alphabet.",
+                        service.get_name()
+                    ),
+                    None,
+                ));
             }
             // only add the first one for each name, later services will be
             // ignored; this allows to place services before others in the
@@ -1382,8 +1190,9 @@ impl<T: ?Sized + 'static> AnalysisSPILoader<T> {
         // make sure that the number of lookup keys is same to the number of
         // original names
         if services.len() != original_names.len() {
-            return Err(LuceneError::illegal_argument(
+            return Err(service_configuration_error(
                 "Service lookup key set is inconsistent with original name set!".to_string(),
+                None,
             ));
         }
         self.services = services;
@@ -1422,7 +1231,7 @@ impl<T: ?Sized + 'static> AnalysisSPILoader<T> {
     /// # Errors
     ///
     /// Returns whatever those two return.
-    pub fn new_instance(&self, name: &str, args: &mut HashMap<String, String>) -> Result<Arc<T>> {
+    pub fn new_instance(&self, name: &str, args: &mut JavaHashMap<String>) -> Result<Arc<T>> {
         let service = self.lookup_class(name)?;
         Self::new_factory_class_instance(&service, args)
     }
@@ -1470,17 +1279,14 @@ impl<T: ?Sized + 'static> AnalysisSPILoader<T> {
     /// # Errors
     ///
     /// Returns, for a class without a public `NAME` field, the
-    /// `NoSuchFieldException("NAME")` Java throws, as [`LuceneErrorKind::Other`]
-    /// with its message `NAME` ([`LuceneError`] has no reflective exception,
-    /// as for `CommandLineUtil`'s), and for a field that does not qualify
+    /// `NoSuchFieldException("NAME")` Java throws, as
+    /// [`LuceneErrorKind::Unchecked`], and for a field that does not qualify
     /// [`LuceneErrorKind::IllegalState`] with `No SPI name defined.`.
     pub fn lookup_spi_name(service: &AnalysisFactoryClass<T>) -> Result<&'static str> {
         match service.spi_name_field() {
             SPINameField::Declared(name) => Ok(name),
             SPINameField::Unsuitable => Err(LuceneError::illegal_state("No SPI name defined.")),
-            SPINameField::Missing => Err(LuceneError::from(LuceneErrorKind::Other(
-                "NAME".to_string(),
-            ))),
+            SPINameField::Missing => Err(LuceneError::unchecked(NO_SUCH_FIELD_EXCEPTION, "NAME")),
         }
     }
 
@@ -1500,13 +1306,13 @@ impl<T: ?Sized + 'static> AnalysisSPILoader<T> {
     /// [`LuceneErrorKind::NoSuchMethod`] `getConstructor(Map.class)` throws, whose
     /// message is `<class>.<init>(java.util.Map)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java wraps a checked exception the
+    /// **Divergence from Lucene 10.6.1.** Java wraps a checked exception the
     /// constructor throws in a `RuntimeException`; a factory's `Map`
     /// constructor declares none, and the port returns the constructor's
     /// error as it is.
     pub fn new_factory_class_instance(
         clazz: &AnalysisFactoryClass<T>,
-        args: &mut HashMap<String, String>,
+        args: &mut JavaHashMap<String>,
     ) -> Result<Arc<T>> {
         match clazz.map_constructor {
             Some(constructor) => constructor(args),
@@ -1525,6 +1331,9 @@ impl<T: ?Sized + 'static> AnalysisSPILoader<T> {
     }
 }
 
+/// The binary name of the exception `Class.getField` throws.
+const NO_SUCH_FIELD_EXCEPTION: &str = "java.lang.NoSuchFieldException";
+
 /// The `IllegalStateException(e)` the three `findSPIName` methods throw for
 /// what [`AnalysisSPILoader::lookup_spi_name`] threw: its message is
 /// `e.toString()`, and `e` is its cause.
@@ -1532,9 +1341,6 @@ fn find_spi_name_failure(cause: LuceneError) -> LuceneError {
     let message = match &cause {
         __lerr if let LuceneErrorKind::IllegalState { message, .. } = &__lerr.kind => {
             format!("java.lang.IllegalStateException: {message}")
-        }
-        __lerr if let LuceneErrorKind::Other(message) = &__lerr.kind => {
-            format!("java.lang.NoSuchFieldException: {message}")
         }
         other => other.to_string(),
     };
@@ -1623,7 +1429,7 @@ static CHAR_FILTER_LOADER: LazyLock<RwLock<AnalysisSPILoader<dyn CharFilterFacto
 /// Returns whatever [`AnalysisSPILoader::new_instance`] returns.
 pub fn tokenizer_for_name(
     name: &str,
-    args: &mut HashMap<String, String>,
+    args: &mut JavaHashMap<String>,
 ) -> Result<Arc<dyn TokenizerFactory>> {
     let class = tokenizer_lookup_class(name)?;
     AnalysisSPILoader::new_factory_class_instance(&class, args)
@@ -1698,7 +1504,7 @@ pub fn reload_tokenizers(classloader: &Arc<ClassLoader>) -> Result<()> {
 /// Returns whatever [`AnalysisSPILoader::new_instance`] returns.
 pub fn token_filter_for_name(
     name: &str,
-    args: &mut HashMap<String, String>,
+    args: &mut JavaHashMap<String>,
 ) -> Result<Arc<dyn TokenFilterFactory>> {
     let class = token_filter_lookup_class(name)?;
     AnalysisSPILoader::new_factory_class_instance(&class, args)
@@ -1768,7 +1574,7 @@ pub fn reload_token_filters(classloader: &Arc<ClassLoader>) -> Result<()> {
 /// Returns whatever [`AnalysisSPILoader::new_instance`] returns.
 pub fn char_filter_for_name(
     name: &str,
-    args: &mut HashMap<String, String>,
+    args: &mut JavaHashMap<String>,
 ) -> Result<Arc<dyn CharFilterFactory>> {
     let class = char_filter_lookup_class(name)?;
     AnalysisSPILoader::new_factory_class_instance(&class, args)
@@ -1901,7 +1707,8 @@ mod parse_exception_tests {
     /// is that `ParseException`.
     #[test]
     fn an_unparsable_match_version_wraps_the_parse_exception_as_java_does() {
-        let mut args = HashMap::from([(LUCENE_MATCH_VERSION_PARAM.to_string(), "x.y".to_string())]);
+        let mut args =
+            JavaHashMap::from_iter([(LUCENE_MATCH_VERSION_PARAM.to_string(), "x.y".to_string())]);
         let expected = "failed to parse lenient version string \"x.y\": Failed to parse major \
                         version from \"X\" (got: X.Y)";
         match AbstractAnalysisFactory::new(&mut args) {
@@ -1957,7 +1764,7 @@ mod spi_tests {
         }
     }
 
-    fn test_factory(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenizerFactory>> {
+    fn test_factory(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenizerFactory>> {
         Ok(Arc::new(TestTokenizerFactory {
             base: AbstractAnalysisFactory::new(args)?,
         }))
@@ -1989,7 +1796,7 @@ mod spi_tests {
         assert!(available_token_filters().is_empty());
         assert!(available_char_filters().is_empty());
 
-        let mut args = HashMap::from([("maxTokenLength".to_string(), "7".to_string())]);
+        let mut args = JavaHashMap::from_iter([("maxTokenLength".to_string(), "7".to_string())]);
         let factory = tokenizer_for_name("Standard", &mut args).unwrap();
         assert_eq!(
             factory.java_class_name(),
@@ -2004,7 +1811,7 @@ mod spi_tests {
     /// `SpiOracle` A9: Java printed `Unknown parameters: {foo=bar, zap=1}`.
     #[test]
     fn a_leftover_argument_is_reported_as_the_map() {
-        let mut leftovers = HashMap::from([
+        let mut leftovers = JavaHashMap::from_iter([
             ("maxTokenLength".to_string(), "7".to_string()),
             ("foo".to_string(), "bar".to_string()),
             ("zap".to_string(), "1".to_string()),
@@ -2023,7 +1830,7 @@ mod spi_tests {
     /// with the loader's message and an empty list.
     #[test]
     fn an_unregistered_name_fails_with_the_loaders_message() {
-        match token_filter_for_name("lowercase", &mut HashMap::new()) {
+        match token_filter_for_name("lowercase", &mut JavaHashMap::new()) {
             Err(ref __lerr)
                 if let LuceneErrorKind::IllegalArgument { message, .. } = &__lerr.kind =>
             {
@@ -2090,9 +1897,7 @@ mod spi_tests {
                 SPINameField::Missing,
                 "The class name org.example.Refused has no service name field: [public static \
                  final String NAME]",
-                Some(LuceneError::from(LuceneErrorKind::Other(
-                    "NAME".to_string(),
-                ))),
+                Some(LuceneError::unchecked(NO_SUCH_FIELD_EXCEPTION, "NAME")),
             ),
             (
                 SPINameField::Unsuitable,
@@ -2126,12 +1931,20 @@ mod spi_tests {
             );
             let error = loader.reload(&refused).unwrap_err();
             match (&error.kind, &expected_cause) {
-                (LuceneErrorKind::IllegalArgument { message, .. }, None) => {
+                (
+                    LuceneErrorKind::Unchecked {
+                        class: "java.util.ServiceConfigurationError",
+                        message: Some(message),
+                        cause: None,
+                    },
+                    None,
+                ) => {
                     assert_eq!(message, expected)
                 }
                 (
-                    LuceneErrorKind::IllegalArgument {
-                        message,
+                    LuceneErrorKind::Unchecked {
+                        class: "java.util.ServiceConfigurationError",
+                        message: Some(message),
                         cause: Some(cause),
                     },
                     Some(want),
@@ -2176,7 +1989,7 @@ mod spi_tests {
         .unwrap();
         // `AnalysisOracle` (pass I): the `UnsupportedOperationException`'s
         // cause is `java.lang.NoSuchMethodException: <class>.<init>(java.util.Map)`.
-        match loader.new_instance("NOMAP", &mut HashMap::new()) {
+        match loader.new_instance("NOMAP", &mut JavaHashMap::new()) {
             Err(error)
                 if matches!(
                     error.kind,
@@ -2210,7 +2023,7 @@ mod spi_tests {
             other => panic!("expected the missing-constructor error, got {other:?}"),
         }
         let mut args =
-            HashMap::from([(LUCENE_MATCH_VERSION_PARAM.to_string(), "9.0.0".to_string())]);
+            JavaHashMap::from_iter([(LUCENE_MATCH_VERSION_PARAM.to_string(), "9.0.0".to_string())]);
         let made = loader.new_instance("mytok", &mut args).unwrap();
         assert_eq!(made.java_class_name(), "org.example.TestTokenizerFactory");
         assert!(made.create().is_ok(), "Java printed explicit=false");
@@ -2257,7 +2070,11 @@ mod spi_tests {
     fn assert_not_a_subtype(service: &str, result: Result<()>) {
         match result {
             Err(ref __lerr)
-                if let LuceneErrorKind::IllegalArgument { message, .. } = &__lerr.kind =>
+                if let LuceneErrorKind::Unchecked {
+                    class: "java.util.ServiceConfigurationError",
+                    message: Some(message),
+                    ..
+                } = &__lerr.kind =>
             {
                 assert_eq!(
                     *message,
@@ -2314,8 +2131,8 @@ mod spi_tests {
 mod accessor_tests {
     use super::*;
 
-    fn one(name: &str, value: &str) -> HashMap<String, String> {
-        HashMap::from([(name.to_string(), value.to_string())])
+    fn one(name: &str, value: &str) -> JavaHashMap<String> {
+        JavaHashMap::from_iter([(name.to_string(), value.to_string())])
     }
 
     /// The message of an `IllegalArgumentException`, `NumberFormatException`
@@ -2355,7 +2172,7 @@ mod accessor_tests {
     fn get_class_arg_is_the_class_argument_or_the_class_name() {
         let with_class = AbstractAnalysisFactory::new(&mut one("class", "foo.Bar")).unwrap();
         assert_eq!(with_class.get_class_arg("MiscOracle$F"), "foo.Bar");
-        let without = AbstractAnalysisFactory::new(&mut HashMap::new()).unwrap();
+        let without = AbstractAnalysisFactory::new(&mut JavaHashMap::new()).unwrap();
         assert_eq!(without.get_class_arg("MiscOracle$F"), "MiscOracle$F");
     }
 
@@ -2443,7 +2260,9 @@ mod accessor_tests {
             );
         }
         assert_eq!(
-            message(AbstractAnalysisFactory::require_int(&mut HashMap::new(), "i").unwrap_err()),
+            message(
+                AbstractAnalysisFactory::require_int(&mut JavaHashMap::new(), "i").unwrap_err()
+            ),
             "Configuration Error: missing parameter 'i'"
         );
     }
@@ -2603,31 +2422,36 @@ mod accessor_tests {
 #[cfg(test)]
 mod get_pattern_tests {
     use super::*;
+    use crate::analysis::java_regex::JavaPattern;
 
-    fn compile(pattern: &str) -> Result<fancy_regex::Regex> {
-        let mut args = HashMap::from([("pattern".to_string(), pattern.to_string())]);
+    fn compile(pattern: &str) -> Result<JavaPattern> {
+        let mut args = JavaHashMap::from_iter([("pattern".to_string(), pattern.to_string())]);
         AbstractAnalysisFactory::get_pattern(&mut args, "pattern", "ProbeFactory")
     }
 
-    /// The matches `Matcher.find()` reports, as `<code-point start>:<match>`:
-    /// each search resumes at the previous match's end, one character further
-    /// after an empty match.
-    fn find_all(regex: &fancy_regex::Regex, text: &str) -> Vec<String> {
+    /// The matches `Matcher.find()` reports, as `<start>:<match>`.
+    fn find_all(pattern: &JavaPattern, text: &str) -> Vec<String> {
+        find_all_groups(pattern, text)
+            .into_iter()
+            .map(|groups| groups[0].clone().expect("a match"))
+            .collect()
+    }
+
+    /// The groups of each match `Matcher.find()` reports, as
+    /// `<start>:<text>`, `None` for a group that is not set.
+    fn find_all_groups(pattern: &JavaPattern, text: &str) -> Vec<Vec<Option<String>>> {
+        let mut matcher = pattern.matcher(&text.encode_utf16().collect::<Vec<_>>());
         let mut found = Vec::new();
-        let mut from = 0;
-        while let Some(m) = regex.find_from_pos(text, from).expect("no engine error") {
-            found.push(format!(
-                "{}:{}",
-                text[..m.start()].chars().count(),
-                m.as_str()
-            ));
-            from = m.end();
-            if m.start() == m.end() {
-                match text[from..].chars().next() {
-                    Some(c) => from += c.len_utf8(),
-                    None => break,
-                }
-            }
+        while matcher.find() {
+            found.push(
+                (0..=matcher.group_count() as i32)
+                    .map(|group| {
+                        let text = matcher.group(group).unwrap()?;
+                        let start = matcher.start_group(group).unwrap();
+                        Some(format!("{start}:{}", String::from_utf16_lossy(&text)))
+                    })
+                    .collect(),
+            );
         }
         found
     }
@@ -2643,18 +2467,11 @@ mod get_pattern_tests {
         let words = "lorem ipsum ".repeat(100_000);
         assert!(find_all(&compile(r"\bzzz\b").unwrap(), &words).is_empty());
         let long = "b".repeat(2_000_000) + "a";
-        assert_eq!(
-            compile("a$")
-                .unwrap()
-                .find(&long)
-                .unwrap()
-                .map(|m| m.start()),
-            Some(2_000_000)
-        );
+        assert_eq!(find_all(&compile("a$").unwrap(), &long), ["2000000:a"]);
     }
 
-    /// Java repeats a node with a counter whatever the count; the engine's
-    /// automaton refused each of these, and its VM runs them. Java oracle
+    /// Java repeats a node with a counter whatever the count, larger than an
+    /// automaton holds. Java oracle
     /// (`scratchpad/auditH/regex/a_lim.py` through `RegexOracle.java`, over
     /// `aaa`): `\p{L}{1000}` `OK|`, `(?i)a{1,100000}` `OK|0:616161`,
     /// `a{0,1000000}` `OK|0:616161,3:`, `a{2147483647}` `OK|`,
@@ -2792,77 +2609,63 @@ mod get_pattern_tests {
             ("(?:(a)|){3}", "aab", vec!["0:aa 1:a", "2: -", "3: -"]),
         ] {
             let regex = compile(pattern).unwrap_or_else(|e| panic!("{pattern}: {e}"));
-            let mut found = Vec::new();
-            let mut from = 0;
-            while let Some(caps) = regex.captures_from_pos(text, from).unwrap() {
-                let m = caps.get(0).unwrap();
-                let g = caps
-                    .get(1)
-                    .map_or("-".to_string(), |g| format!("{}:{}", g.start(), g.as_str()));
-                found.push(format!("{}:{} {g}", m.start(), m.as_str()));
-                from = if m.start() == m.end() {
-                    m.end() + 1
-                } else {
-                    m.end()
-                };
-                if from > text.len() {
-                    break;
-                }
-            }
+            let found: Vec<String> = find_all_groups(&regex, text)
+                .iter()
+                .map(|groups| {
+                    let group = groups[1].as_deref().unwrap_or("-");
+                    format!("{} {group}", groups[0].as_deref().expect("a match"))
+                })
+                .collect();
             assert_eq!(found, expected, "{pattern} over {text:?}");
         }
     }
 
-    /// The shapes Java's rule cannot be written for are refused, naming the
-    /// count and the construct, rather than run with the engine's own
-    /// repetition, which answers `ab ` for `(?:(?=b)|\w){3} ` over `ab ab`
-    /// where Java (`scratchpad/auditI/CapOracle.java`, `p_ex.py`) finds
-    /// nothing.
+    /// Counted loops whose empty way a condition decides, lies between
+    /// consuming ways, or passes through a group or another loop. Expected:
+    /// what JDK 25.0.5 printed, the match and each group as `<start>:<text>`.
     #[test]
-    fn an_empty_loop_the_translation_cannot_write_is_refused() {
-        let conditional =
-            "an empty match that an anchor, a boundary, a look-around, an atomic group \
-                           or a possessive repetition decides";
-        for (pattern, count, construct) in [
-            ("(?:a?|b){2,5}", "{2,5}", "an empty match between two of its consuming ways"),
-            ("(?:a?|b){2,5}?", "{2,5}?", "an empty match between two of its consuming ways"),
-            ("(?:(?:\\b|x|$)y?){2}+", "{2}+", "an empty match between two of its consuming ways"),
-            ("(?<!y)(?:x|(?=x)){24}(?=b)", "{24}", conditional),
-            ("(?:(?=b)|\\w){3} ", "{3}", conditional),
-            ("(?:x|\\b){3}", "{3}", conditional),
-            // Inside a consuming way of a loop the translation writes.
-            ("(?:x(?:x|\\b){3}|){0,3}", "{3}", conditional),
-            ("(?:\\b|a){0,3}", "{0,3}", conditional),
-            ("(?:a*+b?){3}", "{3}", conditional),
-            ("(a?){3}\\1", "{3}", "a capturing group a back reference names"),
-            ("(x|){2,3}?", "{2,3}?", "a capturing group repeated lazily"),
-            ("(|x){3}", "{3}", "a capturing group that tries its empty match first"),
-            ("(?:(a?)|b){3}", "{3}", "a capturing group inside it"),
-            ("(?:(a)|){0,3}+b", "{0,3}+", "a capturing group inside it"),
-            ("(?>(a)|){2}", "{2}", "a capturing group inside it"),
-            ("(?:(?:a?)*){2}", "{2}", "a loop over a body that can match the empty string inside it"),
-            ("(?:(?:a?){2}){0,3}", "{0,3}", "a loop over a body that can match the empty string inside it"),
-            ("(?:x(?:y(?:a?){2}|){2}|){2,3}?", "{2,3}?", "a loop over a body that can match the empty string inside it"),
-            ("(?>(?>(?>a?)|b?)|c?){2}", "{2}", "an atomic group or a possessive repetition that can match the empty string inside another"),
-            ("(a)(?:\\1|x){2,}", "{2,}", "a back reference"),
-        ] {
-            let construct = format!(
-                "{count} of a body that can match the empty string, with {construct}"
-            );
-            match compile(pattern) {
-                Err(ref __lerr) if let LuceneErrorKind::IllegalArgument { message, cause: Some(cause) } = &__lerr.kind => {
-                    assert_eq!(
-                        message,
-                        "Configuration Error: 'pattern' can not be parsed in ProbeFactory"
-                    );
-                    let cause = cause.to_string();
-                    assert!(
-                        cause.contains(&format!("Counted repetition {construct}, which this port's regular expression engine cannot end at its first empty iteration")),
-                        "{pattern}: {cause}"
-                    );
-                }
-                other => panic!("{pattern}: expected the refusal, got {other:?}"),
-            }
+    fn a_counted_loop_with_a_conditional_empty_way_matches_as_java() {
+        let rows: &[(&str, &str, &[&str])] = &[
+            ("(?:a?|b){2,5}", "aabab", &["0:aa", "2:", "3:a", "4:", "5:"]),
+            ("(?:a?|b){2,5}?", "aab", &["0:aa", "2:", "3:"]),
+            ("(?:(?:\\b|x|$)y?){2}+", "xy x", &["0:", "2:", "3:", "4:"]),
+            ("(?<!y)(?:x|(?=x)){24}(?=b)", "xxxb", &[]),
+            ("(?:(?=b)|\\w){3} ", "ab ab", &[]),
+            ("(?:x|\\b){3}", "xa b", &["0:", "2:", "3:", "4:"]),
+            (
+                "(?:x(?:x|\\b){3}|){0,3}",
+                "xxxa x",
+                &["0:", "1:", "2:", "3:", "4:", "5:x", "6:"],
+            ),
+            ("(?:\\b|a){0,3}", "aa a", &["0:", "1:a", "2:", "3:", "4:"]),
+            ("(?:a*+b?){3}", "aabab", &["0:aabab", "5:"]),
+            ("(a?){3}\\1", "aaaa", &["0:aaaa 2:a", "4: 4:"]),
+            ("(x|){2,3}?", "xxx", &["0:xx 1:x", "2:x 3:", "3: 3:"]),
+            ("(|x){3}", "xx", &["0: 0:", "1: 1:", "2: 2:"]),
+            ("(?:(a?)|b){3}", "aab", &["0:aa 2:", "2: 2:", "3: 3:"]),
+            ("(?:(a)|){0,3}+b", "aab", &["0:aab 1:a"]),
+            ("(?>(a)|){2}", "aa", &["0:aa 1:a", "2: -"]),
+            ("(?:(?:a?)*){2}", "aa", &["0:aa", "2:"]),
+            ("(?:(?:a?){2}){0,3}", "aaaaa", &["0:aaaaa", "5:"]),
+            (
+                "(?:x(?:y(?:a?){2}|){2}|){2,3}?",
+                "xyaay",
+                &["0:xyaay", "5:"],
+            ),
+            ("(?>(?>(?>a?)|b?)|c?){2}", "abc", &["0:a", "1:", "2:", "3:"]),
+            ("(a)(?:\\1|x){2,}", "aaxa", &["0:aaxa 0:a"]),
+        ];
+        for &(pattern, text, expected) in rows {
+            let regex = compile(pattern).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+            let found: Vec<String> = find_all_groups(&regex, text)
+                .iter()
+                .map(|groups| {
+                    let groups: Vec<&str> =
+                        groups.iter().map(|g| g.as_deref().unwrap_or("-")).collect();
+                    groups.join(" ")
+                })
+                .collect();
+            assert_eq!(found, expected, "{pattern} over {text:?}");
         }
     }
 }

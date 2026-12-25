@@ -44,7 +44,7 @@ nocfs	asserting1	none/top	ok	0 hits
 nocfs	asserting1	none/count	ok	0
 nocfs	asserting1	knn/top	ok	5 hits 106:3f23d70a 158:3f088889 181:3ef83e10 215:3ef83e10 276:3ef0f0f1
 nocfs	asserting1	knn/count	ok	5
-nocfs	asserting1	knn/explain	ok	true 3f23d70a within top 5 docs
+nocfs	asserting1	knn/explain	ok	true 3f23d70a Within top 5 doc(s)
 nocfs	asserting1	asserting/top	ok	22 hits 177:3fdc61f0 220:3fc00381 227:3fc00381 0:3faa1d8f 7:3faa1d8f 263:3faa1d8f 34:3f98b360 41:3f98b360 48:3f98b360 55:3f98b360
 nocfs	asserting1	asserting/count	ok	22
 nocfs	asserting1	asserting/explain	ok	true 3fdc61f0 weight(body:w7 in 27) [BM25Similarity], result of:
@@ -104,7 +104,7 @@ nocfs	asserting2	none/top	ok	0 hits
 nocfs	asserting2	none/count	ok	0
 nocfs	asserting2	knn/top	ok	5 hits 106:3f23d70a 158:3f088889 181:3ef83e10 215:3ef83e10 276:3ef0f0f1
 nocfs	asserting2	knn/count	ok	5
-nocfs	asserting2	knn/explain	ok	true 3f23d70a within top 5 docs
+nocfs	asserting2	knn/explain	ok	true 3f23d70a Within top 5 doc(s)
 nocfs	asserting2	asserting/top	ok	22 hits 177:3fdc61f0 220:3fc00381 227:3fc00381 0:3faa1d8f 7:3faa1d8f 263:3faa1d8f 34:3f98b360 41:3f98b360 48:3f98b360 55:3f98b360
 nocfs	asserting2	asserting/count	ok	22
 nocfs	asserting2	asserting/explain	ok	true 3fdc61f0 weight(body:w7 in 27) [BM25Similarity], result of:
@@ -164,7 +164,7 @@ nocfs	asserting3	none/top	ok	0 hits
 nocfs	asserting3	none/count	ok	0
 nocfs	asserting3	knn/top	ok	5 hits 106:3f23d70a 158:3f088889 181:3ef83e10 215:3ef83e10 276:3ef0f0f1
 nocfs	asserting3	knn/count	ok	5
-nocfs	asserting3	knn/explain	ok	true 3f23d70a within top 5 docs
+nocfs	asserting3	knn/explain	ok	true 3f23d70a Within top 5 doc(s)
 nocfs	asserting3	asserting/top	ok	22 hits 177:3fdc61f0 220:3fc00381 227:3fc00381 0:3faa1d8f 7:3faa1d8f 263:3faa1d8f 34:3f98b360 41:3f98b360 48:3f98b360 55:3f98b360
 nocfs	asserting3	asserting/count	ok	22
 nocfs	asserting3	asserting/explain	ok	true 3fdc61f0 weight(body:w7 in 27) [BM25Similarity], result of:
@@ -224,7 +224,7 @@ nocfs	scorer	none/top	ok	0 hits
 nocfs	scorer	none/count	ok	0
 nocfs	scorer	knn/top	ok	5 hits 106:3f23d70a 158:3f088889 181:3ef83e10 215:3ef83e10 276:3ef0f0f1
 nocfs	scorer	knn/count	ok	5
-nocfs	scorer	knn/explain	ok	true 3f23d70a within top 5 docs
+nocfs	scorer	knn/explain	ok	true 3f23d70a Within top 5 doc(s)
 nocfs	scorer	asserting/top	ok	22 hits 177:3fdc61f0 220:3fc00381 227:3fc00381 0:3faa1d8f 7:3faa1d8f 263:3faa1d8f 34:3f98b360 41:3f98b360 48:3f98b360 55:3f98b360
 nocfs	scorer	asserting/count	ok	22
 nocfs	scorer	asserting/explain	ok	true 3fdc61f0 weight(body:w7 in 27) [BM25Similarity], result of:
@@ -282,7 +282,7 @@ nocfs	random_sim	none/top	ok	0 hits
 nocfs	random_sim	none/count	ok	0
 nocfs	random_sim	knn/top	ok	5 hits 106:3f23d70a 158:3f088889 181:3ef83e10 215:3ef83e10 276:3ef0f0f1
 nocfs	random_sim	knn/count	ok	5
-nocfs	random_sim	knn/explain	ok	true 3f23d70a within top 5 docs
+nocfs	random_sim	knn/explain	ok	true 3f23d70a Within top 5 doc(s)
 nocfs	random_sim	asserting/top	ok	22 hits 177:403309fc 220:401d08bf 227:401d08bf 0:400cdac9 7:400cdac9 263:400cdac9 34:400007a2 41:400007a2 48:400007a2 55:400007a2
 nocfs	random_sim	asserting/count	ok	22
 nocfs	random_sim	asserting/explain	ok	true 403309fc weight(body:w7 in 27) [AssertingSimilarity], result of:
@@ -416,7 +416,7 @@ cfs	asserting1	none/top	ok	0 hits
 cfs	asserting1	none/count	ok	0
 cfs	asserting1	knn/top	ok	5 hits 106:3f23d70a 158:3f088889 181:3ef83e10 215:3ef83e10 276:3ef0f0f1
 cfs	asserting1	knn/count	ok	5
-cfs	asserting1	knn/explain	ok	true 3f23d70a within top 5 docs
+cfs	asserting1	knn/explain	ok	true 3f23d70a Within top 5 doc(s)
 cfs	asserting1	asserting/top	ok	22 hits 177:3fdc61f0 220:3fc00381 227:3fc00381 0:3faa1d8f 7:3faa1d8f 263:3faa1d8f 34:3f98b360 41:3f98b360 48:3f98b360 55:3f98b360
 cfs	asserting1	asserting/count	ok	22
 cfs	asserting1	asserting/explain	ok	true 3fdc61f0 weight(body:w7 in 27) [BM25Similarity], result of:
@@ -476,7 +476,7 @@ cfs	asserting2	none/top	ok	0 hits
 cfs	asserting2	none/count	ok	0
 cfs	asserting2	knn/top	ok	5 hits 106:3f23d70a 158:3f088889 181:3ef83e10 215:3ef83e10 276:3ef0f0f1
 cfs	asserting2	knn/count	ok	5
-cfs	asserting2	knn/explain	ok	true 3f23d70a within top 5 docs
+cfs	asserting2	knn/explain	ok	true 3f23d70a Within top 5 doc(s)
 cfs	asserting2	asserting/top	ok	22 hits 177:3fdc61f0 220:3fc00381 227:3fc00381 0:3faa1d8f 7:3faa1d8f 263:3faa1d8f 34:3f98b360 41:3f98b360 48:3f98b360 55:3f98b360
 cfs	asserting2	asserting/count	ok	22
 cfs	asserting2	asserting/explain	ok	true 3fdc61f0 weight(body:w7 in 27) [BM25Similarity], result of:
@@ -536,7 +536,7 @@ cfs	asserting3	none/top	ok	0 hits
 cfs	asserting3	none/count	ok	0
 cfs	asserting3	knn/top	ok	5 hits 106:3f23d70a 158:3f088889 181:3ef83e10 215:3ef83e10 276:3ef0f0f1
 cfs	asserting3	knn/count	ok	5
-cfs	asserting3	knn/explain	ok	true 3f23d70a within top 5 docs
+cfs	asserting3	knn/explain	ok	true 3f23d70a Within top 5 doc(s)
 cfs	asserting3	asserting/top	ok	22 hits 177:3fdc61f0 220:3fc00381 227:3fc00381 0:3faa1d8f 7:3faa1d8f 263:3faa1d8f 34:3f98b360 41:3f98b360 48:3f98b360 55:3f98b360
 cfs	asserting3	asserting/count	ok	22
 cfs	asserting3	asserting/explain	ok	true 3fdc61f0 weight(body:w7 in 27) [BM25Similarity], result of:
@@ -596,7 +596,7 @@ cfs	scorer	none/top	ok	0 hits
 cfs	scorer	none/count	ok	0
 cfs	scorer	knn/top	ok	5 hits 106:3f23d70a 158:3f088889 181:3ef83e10 215:3ef83e10 276:3ef0f0f1
 cfs	scorer	knn/count	ok	5
-cfs	scorer	knn/explain	ok	true 3f23d70a within top 5 docs
+cfs	scorer	knn/explain	ok	true 3f23d70a Within top 5 doc(s)
 cfs	scorer	asserting/top	ok	22 hits 177:3fdc61f0 220:3fc00381 227:3fc00381 0:3faa1d8f 7:3faa1d8f 263:3faa1d8f 34:3f98b360 41:3f98b360 48:3f98b360 55:3f98b360
 cfs	scorer	asserting/count	ok	22
 cfs	scorer	asserting/explain	ok	true 3fdc61f0 weight(body:w7 in 27) [BM25Similarity], result of:
@@ -654,7 +654,7 @@ cfs	random_sim	none/top	ok	0 hits
 cfs	random_sim	none/count	ok	0
 cfs	random_sim	knn/top	ok	5 hits 106:3f23d70a 158:3f088889 181:3ef83e10 215:3ef83e10 276:3ef0f0f1
 cfs	random_sim	knn/count	ok	5
-cfs	random_sim	knn/explain	ok	true 3f23d70a within top 5 docs
+cfs	random_sim	knn/explain	ok	true 3f23d70a Within top 5 doc(s)
 cfs	random_sim	asserting/top	ok	22 hits 177:403309fc 220:401d08bf 227:401d08bf 0:400cdac9 7:400cdac9 263:400cdac9 34:400007a2 41:400007a2 48:400007a2 55:400007a2
 cfs	random_sim	asserting/count	ok	22
 cfs	random_sim	asserting/explain	ok	true 403309fc weight(body:w7 in 27) [AssertingSimilarity], result of:
@@ -743,7 +743,7 @@ cfs	small	dummy_total	ok	22
 cfs	small	disabling_no_match	err	java.lang.NullPointerException	Cannot invoke "org.apache.lucene.search.ScorerSupplier.get(long)" because "this.val$scorerSupplier" is null
 cfs	small	bulk_wrapper_iterate	ok	24 2:3f81e3cd 3:3f716b1c 15:3fef8fdb 22:3fef8fdb 29:3fef8fdb 36:3f6db49a 37:3f5e82d0 43:3f6db49a 44:3f5e82d0 50:3f6db49a 51:3f5e82d0 58:3fdcccc7 65:3fdcccc7 71:3fdcccc7 95:3fd1e12b 114:3fcea6d6 138:3fa20212 144:3fa20212
 cfs	small	bulk_wrapper_advance	ok	50 51 2147483647 2147483647
-ctx	context	next	ok	7701796066904398090
+ctx	context	next	ok	3923970704277753837
 sim	random0	id	ok	IB SPL-LZ(0.3)
 sim	random0	body	ok	DFR I(ne)L1
 sim	random0	tv	ok	F2EXP
@@ -837,55 +837,55 @@ sim	random123456789	toString	ok	RandomSimilarity(queryNorm=true): {tv=DFR I(F)L1
 sim	random123456789	next	ok	1687937037493770139
 sim	asserting	toString	ok	Asserting(BM25(k1=1.2,b=0.75))
 nocfs	new_searcher	plain0	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
-nocfs	new_searcher	plain1	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
-nocfs	new_searcher	plain2	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=true maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
-nocfs	new_searcher	plain3	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=true maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
+nocfs	new_searcher	plain1	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=true maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
+nocfs	new_searcher	plain2	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
+nocfs	new_searcher	plain3	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	plain4	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	plain5	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
-nocfs	new_searcher	plain6	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=true maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
-nocfs	new_searcher	plain7	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=true maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
+nocfs	new_searcher	plain6	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
+nocfs	new_searcher	plain7	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	plain8	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	plain9	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	plain10	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	plain11	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=true maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	no_wrap0	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
-nocfs	new_searcher	no_assert0	ok	plain same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
-nocfs	new_searcher	inter0	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
-nocfs	new_searcher	intra0	ok	plain same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
+nocfs	new_searcher	no_assert0	ok	plain same leaves=3 maxDoc=310 numDocs=309 timeout=true maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
+nocfs	new_searcher	inter0	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=true maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
+nocfs	new_searcher	intra0	ok	plain same leaves=3 maxDoc=310 numDocs=309 timeout=true maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	none0	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	no_wrap1	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	no_assert1	ok	plain same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
-nocfs	new_searcher	inter1	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=true maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
+nocfs	new_searcher	inter1	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	intra1	ok	plain same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
-nocfs	new_searcher	none1	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
+nocfs	new_searcher	none1	ok	asserting wrapped leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	no_wrap2	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
-nocfs	new_searcher	no_assert2	ok	plain same leaves=3 maxDoc=310 numDocs=309 timeout=true maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
-nocfs	new_searcher	inter2	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=true maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
-nocfs	new_searcher	intra2	ok	plain same leaves=3 maxDoc=310 numDocs=309 timeout=true maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
+nocfs	new_searcher	no_assert2	ok	plain same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
+nocfs	new_searcher	inter2	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
+nocfs	new_searcher	intra2	ok	plain same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	none2	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	no_wrap3	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	no_assert3	ok	plain same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	inter3	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	intra3	ok	plain same leaves=3 maxDoc=310 numDocs=309 timeout=true maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
 nocfs	new_searcher	none3	ok	asserting same leaves=3 maxDoc=310 numDocs=309 timeout=false maybeCache=true slices=[0:0-2147483647 1:0-2147483647 2:0-2147483647 ]
-nocfs	new_searcher	next	ok	1882806726941124786
-nocfs	wrap_reader	directory0	ok	composite leaves=3 maxDoc=310 numDocs=309 w7=22
+nocfs	new_searcher	next	ok	387744891988088079
+nocfs	wrap_reader	directory0	ok	directory leaves=3 maxDoc=310 numDocs=309 w7=22
 nocfs	wrap_reader	leaf0	ok	leaf leaves=1 maxDoc=150 numDocs=150 w7=14
-nocfs	wrap_reader	directory1	ok	composite leaves=3 maxDoc=310 numDocs=309 w7=22
+nocfs	wrap_reader	directory1	ok	directory leaves=3 maxDoc=310 numDocs=309 w7=22
 nocfs	wrap_reader	leaf1	ok	leaf leaves=1 maxDoc=150 numDocs=150 w7=14
 nocfs	wrap_reader	directory2	ok	composite leaves=3 maxDoc=310 numDocs=309 w7=22
 nocfs	wrap_reader	leaf2	ok	leaf leaves=1 maxDoc=150 numDocs=150 w7=14
 nocfs	wrap_reader	directory3	ok	composite leaves=3 maxDoc=310 numDocs=309 w7=22
 nocfs	wrap_reader	leaf3	ok	leaf leaves=1 maxDoc=150 numDocs=150 w7=14
-nocfs	wrap_reader	directory4	ok	directory leaves=3 maxDoc=310 numDocs=309 w7=22
+nocfs	wrap_reader	directory4	ok	composite leaves=3 maxDoc=310 numDocs=309 w7=22
 nocfs	wrap_reader	leaf4	ok	leaf leaves=1 maxDoc=150 numDocs=150 w7=14
-nocfs	wrap_reader	directory5	ok	composite leaves=3 maxDoc=310 numDocs=309 w7=22
+nocfs	wrap_reader	directory5	ok	directory leaves=3 maxDoc=310 numDocs=309 w7=22
 nocfs	wrap_reader	leaf5	ok	leaf leaves=1 maxDoc=150 numDocs=150 w7=14
 nocfs	wrap_reader	directory6	ok	composite leaves=3 maxDoc=310 numDocs=309 w7=22
 nocfs	wrap_reader	leaf6	ok	leaf leaves=1 maxDoc=150 numDocs=150 w7=14
-nocfs	wrap_reader	directory7	ok	directory leaves=3 maxDoc=310 numDocs=309 w7=22
+nocfs	wrap_reader	directory7	ok	composite leaves=3 maxDoc=310 numDocs=309 w7=22
 nocfs	wrap_reader	leaf7	ok	leaf leaves=1 maxDoc=150 numDocs=150 w7=14
-nocfs	wrap_reader	directory8	ok	composite leaves=3 maxDoc=310 numDocs=309 w7=22
+nocfs	wrap_reader	directory8	ok	directory leaves=3 maxDoc=310 numDocs=309 w7=22
 nocfs	wrap_reader	leaf8	ok	leaf leaves=1 maxDoc=150 numDocs=150 w7=14
 nocfs	wrap_reader	directory9	ok	directory leaves=3 maxDoc=310 numDocs=309 w7=22
 nocfs	wrap_reader	leaf9	ok	leaf leaves=1 maxDoc=150 numDocs=150 w7=14
@@ -909,53 +909,53 @@ nocfs	wrap_reader	maybe16	ok	directory leaves=3 maxDoc=310 numDocs=309 w7=22
 nocfs	wrap_reader	maybe17	ok	directory leaves=3 maxDoc=310 numDocs=309 w7=22
 nocfs	wrap_reader	maybe18	ok	directory leaves=3 maxDoc=310 numDocs=309 w7=22
 nocfs	wrap_reader	maybe19	ok	directory leaves=3 maxDoc=310 numDocs=309 w7=22
-nocfs	wrap_reader	next	ok	-902774450806835151
+nocfs	wrap_reader	next	ok	1121207065495732437
 nocfs	qu_check	term	ok	pass
-nocfs	qu_check	term/next	ok	-5421417846664176405
+nocfs	qu_check	term/next	ok	-855177033571854840
 nocfs	qu_check	should	ok	pass
-nocfs	qu_check	should/next	ok	-4013672400767132450
+nocfs	qu_check	should/next	ok	2029976844013320627
 nocfs	qu_check	must_should	ok	pass
-nocfs	qu_check	must_should/next	ok	-2687358463040063112
+nocfs	qu_check	must_should/next	ok	-4948872576364138082
 nocfs	qu_check	must_filter	ok	pass
-nocfs	qu_check	must_filter/next	ok	6582798577213824741
+nocfs	qu_check	must_filter/next	ok	-199696919318653456
 nocfs	qu_check	should_not	ok	pass
-nocfs	qu_check	should_not/next	ok	-972665041469751218
+nocfs	qu_check	should_not/next	ok	-7686233268242768788
 nocfs	qu_check	phrase	ok	pass
-nocfs	qu_check	phrase/next	ok	-2838766412589483319
+nocfs	qu_check	phrase/next	ok	-7425001769770747256
 nocfs	qu_check	prefix	ok	pass
-nocfs	qu_check	prefix/next	ok	-5525817708371752241
+nocfs	qu_check	prefix/next	ok	-466383738192107561
 nocfs	qu_check	wildcard	ok	pass
-nocfs	qu_check	wildcard/next	ok	-2164996932202953902
+nocfs	qu_check	wildcard/next	ok	-416102863146239116
 nocfs	qu_check	point_range	ok	pass
-nocfs	qu_check	point_range/next	ok	-2166460434984409361
+nocfs	qu_check	point_range/next	ok	2463863744544795784
 nocfs	qu_check	exists	err	java.lang.AssertionError	query collected 51 but advance(50) got to 50 expected:<51> but was:<50>
-nocfs	qu_check	exists/next	ok	-6028560556305669696
+nocfs	qu_check	exists/next	ok	1114009684258846876
 nocfs	qu_check	constant	ok	pass
-nocfs	qu_check	constant/next	ok	8469228098842297918
+nocfs	qu_check	constant/next	ok	9172861693074151722
 nocfs	qu_check	boost	ok	pass
-nocfs	qu_check	boost/next	ok	-7739511957399525051
+nocfs	qu_check	boost/next	ok	12924389922084371
 nocfs	qu_check	dismax	ok	pass
-nocfs	qu_check	dismax/next	ok	-924975933260027452
+nocfs	qu_check	dismax/next	ok	8859348110422000496
 nocfs	qu_check	all	err	java.lang.AssertionError	query collected 51 but advance(50) got to 50 expected:<51> but was:<50>
-nocfs	qu_check	all/next	ok	2729367417937755850
+nocfs	qu_check	all/next	ok	-4803688266142440021
 nocfs	qu_check	none	ok	pass
-nocfs	qu_check	none/next	ok	-973911806537903113
+nocfs	qu_check	none/next	ok	-4546419451344826023
 nocfs	qu_check	knn	err	java.lang.AssertionError	query's last doc was 65 but advance(66) got to 99
-nocfs	qu_check	knn/next	ok	8512836842361142337
+nocfs	qu_check	knn/next	ok	-1801593183469687450
 nocfs	qu_check	asserting	ok	pass
-nocfs	qu_check	asserting/next	ok	-1410437360590161524
+nocfs	qu_check	asserting/next	ok	5242295543967958675
 nocfs	qu_check	random_approx	ok	pass
-nocfs	qu_check	random_approx/next	ok	3113063630184228444
+nocfs	qu_check	random_approx/next	ok	-7446039587372952157
 nocfs	qu_check	block_score	ok	pass
-nocfs	qu_check	block_score/next	ok	-6276153101170789410
+nocfs	qu_check	block_score/next	ok	-6993963628947788365
 nocfs	qu_check	disabling_bulk	err	java.lang.NullPointerException	Cannot invoke "org.apache.lucene.search.ScorerSupplier.get(long)" because "this.val$scorerSupplier" is null
-nocfs	qu_check	disabling_bulk/next	ok	3893544209719391853
+nocfs	qu_check	disabling_bulk/next	ok	-3540054984045042950
 nocfs	qu_check	null_searcher	ok	pass
 nocfs	check_hits	hit_collector	ok	pass
-nocfs	check_hits	hit_collector/next	ok	-4557066722824285629
+nocfs	check_hits	hit_collector/next	ok	-6289559277255024821
 nocfs	check_hits	hit_collector_wrong	err	java.lang.AssertionError	Simple: w7 expected:<[0, 7, 34, 41, 48, 55, 76, 87, 93, 100, 107, 112, 119, 127, 177, 220, 227, 263, 276, 283, 290, 297, 309]> but was:<[0, 7, 34, 41, 48, 55, 76, 87, 93, 100, 107, 112, 119, 127, 177, 220, 227, 263, 276, 283, 290, 297]>
 nocfs	check_hits	hits	ok	pass
-nocfs	check_hits	hits/next	ok	-2507566549822600913
+nocfs	check_hits	hits/next	ok	-2965474382378653219
 nocfs	check_hits	hits_wrong	err	java.lang.AssertionError	w7 expected:<[0, 7, 34, 41, 48, 55, 76, 87, 93, 100, 107, 112, 119, 127, 177, 220, 227, 263, 276, 283, 290, 297, 309]> but was:<[0, 7, 34, 41, 48, 55, 76, 87, 93, 100, 107, 112, 119, 127, 177, 220, 227, 263, 276, 283, 290, 297]>
 nocfs	check_hits	doc_ids	ok	pass
 nocfs	check_hits	doc_ids_count	err	java.lang.AssertionError	m nr of hits expected:<10> but was:<1>
@@ -1028,7 +1028,7 @@ nocfs	check_hits	top_scores/block_score	ok	pass
 nocfs	check_hits	explanations/disabling_bulk	ok	pass
 nocfs	check_hits	matches/disabling_bulk	ok	pass
 nocfs	check_hits	top_scores/disabling_bulk	ok	pass
-nocfs	check_hits	explanations/next	ok	1490301162865944154
+nocfs	check_hits	explanations/next	ok	-3200453055716674526
 nocfs	verify	shallow	ok	pass
 nocfs	verify	shallow_wrong	err	java.lang.AssertionError	expected:<0.10000000149011612> but was:<1.0>
 nocfs	verify	sum	ok	pass
@@ -1059,7 +1059,7 @@ nocfs	scorer_branch	asserting_identity	err	java.lang.AssertionError	<null>
 nocfs	scorer_branch	nested	ok	3faa1d8f
 nocfs	scorer_branch	nested_range	err	java.lang.AssertionError	Scorable.score() must not be called inside collect(DocIdStream) or collectRange() since the scorer is not positioned on individual documents during batch collection
 nocfs	scorer_branch	search	ok	22 hits;41 hits;22 hits;
-nocfs	scorer_branch	next	ok	3852050599904813758
+nocfs	scorer_branch	next	ok	-1557896988172740247
 nocfs	sorted_search	explanation/num/term	ok	22 hits | doc=34 score=NaN shardIndex=-1 fields=[-39] | doc=297 score=NaN shardIndex=-1 fields=[-38] | doc=227 score=NaN shardIndex=-1 fields=[-33] | doc=119 score=NaN shardIndex=-1 fields=[-28] | doc=48 score=NaN shardIndex=-1 fields=[-26]
 nocfs	sorted_search	scores/num/term	ok	22 hits | doc=34 score=1.1929741 shardIndex=-1 fields=[-39] | doc=297 score=1.08219 shardIndex=-1 fields=[-38] | doc=227 score=1.5001069 shardIndex=-1 fields=[-33] | doc=119 score=0.9902333 shardIndex=-1 fields=[-28] | doc=48 score=1.1929741 shardIndex=-1 fields=[-26]
 nocfs	sorted_search	after/num/term	ok	22 hits | doc=119 score=NaN shardIndex=-1 fields=[-28] | doc=48 score=NaN shardIndex=-1 fields=[-26] | doc=263 score=NaN shardIndex=-1 fields=[-14]
@@ -1166,4 +1166,4 @@ nocfs	sorted_search	zero_hits	err	java.lang.IllegalArgumentException	numHits mus
 nocfs	sorted_search	explanation_zero_hits	err	java.lang.IllegalArgumentException	numHits must be > 0; please use TotalHitCountCollector if you just need the total hit count
 nocfs	sorted_search	explanation_lie	err	java.lang.AssertionError	expected:<1.3290270566940308> but was:<2.3290271759033203>
 nocfs	sorted_search	plain_lie	ok	22 hits | doc=34 score=NaN shardIndex=-1 fields=[-39] | doc=297 score=NaN shardIndex=-1 fields=[-38] | doc=227 score=NaN shardIndex=-1 fields=[-33]
-nocfs	sorted_search	next	ok	-370459159885696479
+nocfs	sorted_search	next	ok	4809542763278387959

@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestSeedParameterOptional`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): the `seed` parameter
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): the `seed` parameter
 //! of a test name is optional without repetitions.
 
 use std::collections::HashSet;

@@ -87,8 +87,9 @@ impl fmt::Display for DistributionLL {
 /// Equivalent to `org.apache.lucene.search.similarities.DistributionSPL`.
 /// Unlike the DFR family, the natural logarithm is used.
 ///
-/// As Lucene warns, this model returns infinite scores for very small term
-/// frequencies and negative scores for very large ones.
+/// As Lucene warns, this model may return very large (effectively infinite)
+/// scores for very small term frequencies. A score is never below positive
+/// zero, which is what a very large term frequency tends to.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DistributionSPL;
 
@@ -113,6 +114,10 @@ impl Distribution for DistributionSPL {
     /// [`Lambda`](super::Lambda) implementations guarantee by nudging a
     /// lambda of exactly `1` off the singularity; so does this port, in debug
     /// builds.
+    ///
+    /// The result is `Math.max(0.0, -Math.log(fraction))` (Lucene 10.6.0):
+    /// rounding can make the fraction exactly `1`, whose negated logarithm is
+    /// `-0.0`, and the bound turns it into `0.0`. A `NaN` stays `NaN`.
     fn score(&self, stats: &BasicStats, tfn: f64, lambda: f64) -> f64 {
         debug_assert!(lambda != 1.0);
         let _ = stats;
@@ -137,7 +142,9 @@ impl Distribution for DistributionSPL {
             };
         }
 
-        -((pow - lambda) / (1.0 - lambda)).ln()
+        let fraction = (pow - lambda) / (1.0 - lambda);
+        // Clamp to avoid negative scores due to floating-point rounding errors
+        java_math::max_f64(0.0, -fraction.ln())
     }
 }
 
@@ -145,5 +152,34 @@ impl fmt::Display for DistributionSPL {
     /// Renders the distribution name, as `DistributionSPL.toString()` does.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SPL")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn score(tfn: f64, lambda: f64) -> f64 {
+        DistributionSPL::new().score(&BasicStats::new("field", 1.0), tfn, lambda)
+    }
+
+    /// The inputs whose fraction rounds to exactly `1`: the negated logarithm
+    /// is `-0.0`, which `Math.max(0.0, …)` turns into `0.0`.
+    #[test]
+    fn spl_score_is_never_negative_zero() {
+        for (tfn, lambda) in [(1e-20, 0.5), (1.0, 1.0f64.next_down())] {
+            let score = score(tfn, lambda);
+            assert_eq!(
+                0.0f64.to_bits(),
+                score.to_bits(),
+                "tfn={tfn} lambda={lambda}"
+            );
+        }
+    }
+
+    #[test]
+    fn spl_score_of_nan_is_nan() {
+        assert!(score(f64::NAN, 0.5).is_nan());
+        assert!(score(1.0, f64::NAN).is_nan());
     }
 }

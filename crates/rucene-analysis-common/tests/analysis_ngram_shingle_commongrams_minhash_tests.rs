@@ -3298,6 +3298,53 @@ fn fsf_test_with_graph_input() -> Result<()> {
         &["fuz bar", "bar baz"],
     )
 }
+
+fn fsf_test_position_increment_after_skipped_graph_token() -> Result<()> {
+    // 2-gram shingle cannot be formed starting a "Wi-Fi", so the next branch
+    // starting at "Wi" should have a position increment of 1, not 0.
+    let ts: Box<dyn TokenStream> = boxed(CannedTokenStream::new(vec![
+        Token::with_offsets("Secure", 0, 6),
+        Token::with_pos_len("Wi-Fi", 1, 7, 12, 2),
+        Token::with_pos_inc("Wi", 0, 7, 9),
+        Token::with_pos_inc("Fi", 1, 10, 12),
+    ]));
+
+    B::assert_token_stream_contents_pos_increments(
+        &mut FixedShingleFilter::new(ts, 2)?,
+        &["Secure Wi-Fi", "Secure Wi", "Wi Fi"],
+        &[1, 0, 1],
+    )
+}
+
+fn fsf_test_first_shingle_position_increment_after_skipped_graph_token() -> Result<()> {
+    // Special case of previous test: "Wi-Fi" is the first token in the input
+    // stream. So first output token is emitted from branch starting at "Wi"
+    // which should have a position increment of 1, not 0.
+    let ts: Box<dyn TokenStream> = boxed(CannedTokenStream::new(vec![
+        Token::with_pos_len("Wi-Fi", 1, 0, 5, 2),
+        Token::with_pos_inc("Wi", 0, 0, 2),
+        Token::with_pos_inc("Fi", 1, 3, 5),
+    ]));
+
+    let mut filter = FixedShingleFilter::new(ts, 2)?;
+    let pos_inc = |filter: &FixedShingleFilter| {
+        filter
+            .attribute_source()
+            .get_attribute_interface::<dyn PositionIncrementAttribute>()
+            .expect("posIncAtt")
+            .get_position_increment()
+    };
+
+    filter.reset()?;
+    Assert::assert_true(filter.increment_token()?);
+    Assert::assert_equals_str(None, Some("Wi Fi"), Some(&support::term(&filter)));
+    Assert::assert_equals(1, pos_inc(&filter));
+    Assert::assert_false(filter.increment_token()?);
+    filter.end()?;
+    Assert::assert_equals(1, pos_inc(&filter));
+    filter.close()
+}
+
 fn fixed_shingle_filter_class() -> Arc<Class> {
     btstc_class("org.apache.lucene.analysis.shingle.TestFixedShingleFilter")
         .method(t("testBiGramFilter", fsf_test_bi_gram_filter))
@@ -3331,6 +3378,14 @@ fn fixed_shingle_filter_class() -> Arc<Class> {
         ))
         .method(t("testParameterLimits", fsf_test_parameter_limits))
         .method(t("testWithGraphInput", fsf_test_with_graph_input))
+        .method(t(
+            "testPositionIncrementAfterSkippedGraphToken",
+            fsf_test_position_increment_after_skipped_graph_token,
+        ))
+        .method(t(
+            "testFirstShinglePositionIncrementAfterSkippedGraphToken",
+            fsf_test_first_shingle_position_increment_after_skipped_graph_token,
+        ))
         .build()
 }
 
@@ -4502,7 +4557,7 @@ fn create_token_stream(
     with_rotation: bool,
 ) -> Result<Box<dyn TokenStream>> {
     let tokenizer = create_mock_shingle_tokenizer(shingle_size, Some(shingles))?;
-    let mut lshffargs = std::collections::HashMap::new();
+    let mut lshffargs = rucene::util::java_collections::JavaHashMap::new();
     lshffargs.insert("hashCount".to_string(), hash_count.to_string());
     lshffargs.insert("bucketCount".to_string(), bucket_count.to_string());
     lshffargs.insert("hashSetSize".to_string(), hash_set_size.to_string());

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Convert Lucene's Unicode tokenization test classes to Rust.
 
-Lucene 10.5.0's test framework ships two generated classes under
+Lucene 10.6.1's test framework ships two generated classes under
 `org.apache.lucene.tests.analysis.standard`:
 
 * `WordBreakTestUnicode_12_1_0` (from `WordBreakTest.txt`): one
@@ -19,7 +19,7 @@ must decode without an unpaired surrogate), and writes the same public
 
     python3 tools/gen/standard_unicode_tests.py [JAVA_DIR] [OUT_DIR] [--check]
 
-`JAVA_DIR` defaults to the local Lucene 10.5.0 clone's
+`JAVA_DIR` defaults to the local Lucene 10.6.1 clone's
 `lucene/test-framework/src/java/org/apache/lucene/tests/analysis/standard`;
 `--check` compares instead of writing and exits 1 on a difference.
 """
@@ -37,7 +37,7 @@ from java_source import (  # noqa: E402
 )
 
 DEFAULT_JAVA_DIR = (
-    "/tmp/lucene1050/lucene/test-framework/src/java/org/apache/lucene/tests/analysis/standard"
+    "/tmp/lucene1061/lucene/test-framework/src/java/org/apache/lucene/tests/analysis/standard"
 )
 DEFAULT_OUT_DIR = "crates/rucene-test-framework/src/analysis/standard"
 

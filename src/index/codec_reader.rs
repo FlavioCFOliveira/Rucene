@@ -459,6 +459,26 @@ pub mod final_members {
         }
     }
 
+    /// Equivalent to `CodecReader.getFloatVectorValues(String, DataAccessHint)`.
+    ///
+    /// # Errors
+    ///
+    /// As [`float_vector_values`].
+    pub fn float_vector_values_with_access<R: CodecReader + ?Sized>(
+        reader: &R,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        reader.core().ensure_open()?;
+        if !has_vectors(reader, field, VectorEncoding::FLOAT32) {
+            return Ok(None);
+        }
+        match reader.get_vector_reader()? {
+            Some(vectors) => vectors.get_float_vector_values_with_access(field, access),
+            None => Ok(None),
+        }
+    }
+
     /// Equivalent to `CodecReader.getByteVectorValues(String)`
     /// (`index/CodecReader.java:247-259`).
     ///

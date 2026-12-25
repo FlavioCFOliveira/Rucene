@@ -91,6 +91,10 @@ impl CompoundWordTokenFilterBaseSubclass for DictionaryCompoundWordTokenFilterSu
 /// "Donaudampfschiff" even when you only enter "schiff". It uses a
 /// brute-force algorithm to achieve this.
 ///
+/// Each extracted subword has the token type
+/// [`TOKEN_TYPE_SUBWORD`](super::compound_word_token_filter_base::TOKEN_TYPE_SUBWORD);
+/// the compound word keeps its own type.
+///
 /// Equivalent to `org.apache.lucene.analysis.compound.DictionaryCompoundWordTokenFilter`;
 /// its constructors are [`new_dictionary_compound_word_token_filter`],
 /// [`new_dictionary_compound_word_token_filter_with_sizes`] and the

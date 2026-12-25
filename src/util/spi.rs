@@ -116,6 +116,18 @@ impl<S: ?Sized> std::fmt::Debug for NamedSPIProvider<S> {
     }
 }
 
+/// `new java.util.ServiceConfigurationError(message[, cause])`.
+pub(crate) fn service_configuration_error(
+    message: String,
+    cause: Option<LuceneError>,
+) -> LuceneError {
+    LuceneError::from(LuceneErrorKind::Unchecked {
+        class: "java.util.ServiceConfigurationError",
+        message: Some(message),
+        cause: cause.map(Arc::new),
+    })
+}
+
 /// Lists the provider classes of `service` that `loader` can see, in the
 /// order `java.util.ServiceLoader.load(service, loader)` yields them.
 ///
@@ -125,16 +137,12 @@ impl<S: ?Sized> std::fmt::Debug for NamedSPIProvider<S> {
 /// [`ClassLoader::get_resources`] returns them (the parents' first), with a
 /// class name seen earlier in the same scan skipped. Each item is the class
 /// name and its class object. Java refuses three providers with a
-/// `ServiceConfigurationError`, reported here as
-/// [`LuceneErrorKind::IllegalArgument`] with its message (the port has no
-/// `ServiceConfigurationError`; see the SPI loaders for that stand-in): a
+/// `java.util.ServiceConfigurationError`, a [`LuceneErrorKind::Unchecked`]: a
 /// class the loader cannot find, `<service>: Provider <class> not found`; a
 /// class object that is not a `C`, `<service>: <class> not a subtype`; and a
 /// class without a public no-argument constructor, `<service>: <class>
 /// Unable to get public no-arg constructor`, whose cause is the
-/// `NoSuchMethodException` `<class>.<init>()`, carried as
-/// [`LuceneErrorKind::NoSuchMethod`] with that message in
-/// [`LuceneErrorKind::IllegalArgument`].
+/// `NoSuchMethodException` `<class>.<init>()`.
 /// The items are produced in order and Java's iterator is lazy, so a caller
 /// that stops at the first error sees exactly the providers Java's would.
 /// Java oracle (`scratchpad/auditH/oracle/AuditHOracle.java`):
@@ -154,19 +162,21 @@ pub fn load_service_classes<'a, C: Any>(
         .map(move |provider| {
             let class_name = provider.class_name();
             if !provider.is_found() {
-                return Err(LuceneError::illegal_argument(format!(
-                    "{service}: Provider {class_name} not found"
-                )));
+                return Err(service_configuration_error(
+                    format!("{service}: Provider {class_name} not found"),
+                    None,
+                ));
             }
             let Some(class) = provider.class::<C>() else {
-                return Err(LuceneError::illegal_argument(format!(
-                    "{service}: {class_name} not a subtype"
-                )));
+                return Err(service_configuration_error(
+                    format!("{service}: {class_name} not a subtype"),
+                    None,
+                ));
             };
             if !provider.has_public_no_arg_constructor() {
-                return Err(LuceneError::illegal_argument_with_cause(
+                return Err(service_configuration_error(
                     format!("{service}: {class_name} Unable to get public no-arg constructor"),
-                    Arc::new(LuceneError::from(LuceneErrorKind::NoSuchMethod(format!(
+                    Some(LuceneError::from(LuceneErrorKind::NoSuchMethod(format!(
                         "{class_name}.<init>()"
                     )))),
                 ));
@@ -244,8 +254,8 @@ impl<S: NamedSPI + ?Sized + 'static> NamedSPILoader<S> {
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`] when a new provider's name is
-    /// not a legal service name, or when the scan reaches a provider that is
-    /// not of this SPI (Java's `ServiceConfigurationError`).
+    /// not a legal service name, and the `ServiceConfigurationError` of
+    /// [`load_service_classes`] when the scan reaches a provider it refuses.
     pub fn reload(&mut self, classloader: &Arc<ClassLoader>) -> Result<()> {
         let mut services = self.services.clone();
         let mut names = self.names.clone();
@@ -672,7 +682,11 @@ mod tests {
         let clazz = ServiceClass::new(SVC, Arc::clone(&wrong));
         match NamedSPILoader::<Named>::new(&clazz, None) {
             Err(ref __lerr)
-                if let LuceneErrorKind::IllegalArgument { message, .. } = &__lerr.kind =>
+                if let LuceneErrorKind::Unchecked {
+                    class: "java.util.ServiceConfigurationError",
+                    message: Some(message),
+                    ..
+                } = &__lerr.kind =>
             {
                 assert_eq!(message, "org.example.Svc: org.example.Wrong not a subtype")
             }
@@ -693,7 +707,11 @@ mod tests {
     fn assert_not_a_subtype(service: &str, result: Result<()>) {
         match result {
             Err(ref __lerr)
-                if let LuceneErrorKind::IllegalArgument { message, .. } = &__lerr.kind =>
+                if let LuceneErrorKind::Unchecked {
+                    class: "java.util.ServiceConfigurationError",
+                    message: Some(message),
+                    ..
+                } = &__lerr.kind =>
             {
                 assert_eq!(
                     *message,
@@ -851,7 +869,11 @@ mod tests {
         );
         match NamedSPILoader::<Named>::new(&ServiceClass::new(SVC, missing), None) {
             Err(ref __lerr)
-                if let LuceneErrorKind::IllegalArgument { message, .. } = &__lerr.kind =>
+                if let LuceneErrorKind::Unchecked {
+                    class: "java.util.ServiceConfigurationError",
+                    message: Some(message),
+                    ..
+                } = &__lerr.kind =>
             {
                 assert_eq!(
                     message,
@@ -874,8 +896,9 @@ mod tests {
         );
         match NamedSPILoader::<Named>::new(&ServiceClass::new(SVC, no_constructor), None) {
             Err(ref __lerr)
-                if let LuceneErrorKind::IllegalArgument {
-                    message,
+                if let LuceneErrorKind::Unchecked {
+                    class: "java.util.ServiceConfigurationError",
+                    message: Some(message),
                     cause: Some(cause),
                 } = &__lerr.kind =>
             {

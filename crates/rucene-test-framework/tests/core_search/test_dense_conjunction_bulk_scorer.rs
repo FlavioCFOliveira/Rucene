@@ -6,18 +6,20 @@
 //! lists are passed as one member list, plain iterators first, in the order
 //! of the Java lists (`dense` below).
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use std::sync::Arc;
 
 use randomizedtesting::jdk::reflect::Class;
 use randomizedtesting::junit::Assert;
 use rucene::error::Result;
+use rucene::search::constant_score_scorer::ConstantScoreScorer;
 use rucene::search::doc_id_set_iterator as disi;
 use rucene::search::scorable::Scorable;
+use rucene::search::scorer::ScorerAsTwoPhaseIterator;
 use rucene::search::{
     BulkScorer, CollectionError, CollectionResult, ConjunctionMember, DenseConjunctionBulkScorer,
-    DocIdSetIterator, DocIdStream, FilterDocIdSetIterator, LeafCollector, TwoPhaseIterator,
-    NO_MORE_DOCS, WINDOW_SIZE,
+    DocIdSetIterator, DocIdStream, FilterDocIdSetIterator, LeafCollector, ScoreMode,
+    TwoPhaseIterator, NO_MORE_DOCS, WINDOW_SIZE,
 };
 use rucene::util::bit_set::{BitSet, BitSetIterator};
 use rucene::util::{Bits, FixedBitSet};
@@ -79,6 +81,26 @@ pub fn class_def() -> Arc<Class> {
             test(
                 "testMixedRangeIntersectionTwoPhase2",
                 test_mixed_range_intersection_two_phase2,
+            ),
+            test(
+                "testTwoPhaseDefaultRunEndIsPartitionInvariant",
+                test_two_phase_default_run_end_is_partition_invariant,
+            ),
+            test(
+                "testTwoPhaseIteratorsOrderedByMatchCost",
+                test_two_phase_iterators_ordered_by_match_cost,
+            ),
+            test(
+                "testLongRunWithLiveDocsIsScannedOnce",
+                test_long_run_with_live_docs_is_scanned_once,
+            ),
+            test(
+                "testLongRunWithSparseClauseIsScannedOnce",
+                test_long_run_with_sparse_clause_is_scanned_once,
+            ),
+            test(
+                "testApplyMaskOverrideIsReachedThroughTheWrappers",
+                test_apply_mask_override_is_reached_through_the_wrappers,
             ),
         ],
     )
@@ -997,5 +1019,347 @@ fn test_mixed_range_intersection_two_phase2() -> Result<()> {
         &(expected.cardinality() as i32),
         &count(&mut *scorer, None)?,
     );
+    Ok(())
+}
+
+/// The anonymous `TwoPhaseIterator(DocIdSetIterator.all(maxDoc))` of the tests
+/// below: it relies on the default `docIDRunEnd()` and counts its `matches()`
+/// calls.
+struct PredicateTwoPhase {
+    approximation: Disi,
+    matching: fn(i32) -> bool,
+    match_cost: f32,
+    calls: Arc<AtomicI32>,
+}
+
+impl PredicateTwoPhase {
+    fn over_all(max_doc: i32, matching: fn(i32) -> bool, match_cost: f32) -> Self {
+        Self {
+            approximation: Box::new(disi::all(max_doc).expect("maxDoc is not negative")),
+            matching,
+            match_cost,
+            calls: Arc::default(),
+        }
+    }
+}
+
+impl TwoPhaseIterator for PredicateTwoPhase {
+    fn approximation(&mut self) -> &mut dyn DocIdSetIterator {
+        &mut *self.approximation
+    }
+
+    fn approximation_ref(&self) -> &dyn DocIdSetIterator {
+        &*self.approximation
+    }
+
+    fn matches(&mut self) -> Result<bool> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        Ok((self.matching)(self.approximation.doc_id()))
+    }
+
+    fn match_cost(&self) -> f32 {
+        self.match_cost
+    }
+}
+
+/// A two-phase clause that relies on the default `docIDRunEnd()`, which reports
+/// no matching run, because the current approximation doc is only a candidate
+/// until `matches()` confirms it, must produce the same matches however the doc
+/// space is split into scoring windows. That partition invariance is what
+/// intra-segment search concurrency relies on: a segment scored in one pass and
+/// the same segment scored as adjacent sub-ranges must agree. A per-doc
+/// (width-1) partition is the strongest such split and forces every window to
+/// go through `matches()` confirmation rather than the `collectRange` fast
+/// path, which must never collect an unconfirmed doc.
+fn test_two_phase_default_run_end_is_partition_invariant() -> Result<()> {
+    let max_doc = 5_000;
+    // The approximation is positioned on every doc; matches() confirms a non-trivial subset.
+    let matching = |doc: i32| doc % 3 != 0;
+    let new_two_phase_scorer = || {
+        dense(
+            vec![],
+            vec![Box::new(PredicateTwoPhase::over_all(
+                max_doc, matching, 1.0,
+            ))],
+            max_doc,
+        )
+    };
+
+    let mut expected = FixedBitSet::new(max_doc as usize);
+    for doc in 0..max_doc {
+        if matching(doc) {
+            expected.set(doc as usize);
+        }
+    }
+
+    // Whole range in one pass.
+    let single_pass = collect_result(&mut *new_two_phase_scorer()?, max_doc, None)?;
+    assert_equals(&expected, &single_pass);
+
+    // Same range as adjacent width-1 windows must collect exactly the same docs.
+    let mut per_doc = FixedBitSet::new(max_doc as usize);
+    let mut scorer = new_two_phase_scorer()?;
+    let mut collector = ResultCollector {
+        result: &mut per_doc,
+    };
+    for doc in 0..max_doc {
+        scorer
+            .score(&mut collector, None, doc, doc + 1)
+            .map_err(CollectionError::into_lucene_error)?;
+    }
+    assert_equals(&expected, &per_doc);
+    Ok(())
+}
+
+/// When two two-phase clauses tie on approximation cost, the scorer must still
+/// confirm the clause with the cheaper `matchCost()` first, so that it thins
+/// out candidates before the more expensive confirmation runs. The clauses are
+/// passed to the constructor with the expensive one first, so any observed
+/// ordering comes purely from the `matchCost` tie-break.
+fn test_two_phase_iterators_ordered_by_match_cost() -> Result<()> {
+    let max_doc = 100_000;
+
+    // A plain (non-two-phase) leading clause that matches every other doc.
+    let lead = bsi(&Arc::new(stepped(max_doc, 0, max_doc, 2)))?;
+
+    // Cheap to confirm, and selective: only matches 1 in 8 candidates.
+    let cheap = PredicateTwoPhase::over_all(max_doc, |doc| doc % 8 == 0, 1.0);
+    // Expensive to confirm, and matches everything it's asked about.
+    let expensive = PredicateTwoPhase::over_all(max_doc, |_| true, 1000.0);
+    let cheap_calls = Arc::clone(&cheap.calls);
+    let expensive_calls = Arc::clone(&expensive.calls);
+
+    let mut scorer = dense(
+        vec![lead],
+        vec![Box::new(expensive), Box::new(cheap)],
+        max_doc,
+    )?;
+    let result = collect_result(&mut *scorer, max_doc, None)?;
+    assert_equals(&stepped(max_doc, 0, max_doc, 8), &result);
+
+    // The cheap clause runs first and thins out the candidate set, so the expensive clause, even
+    // though it matches every candidate it's asked about, gets confirmed less often. Without the
+    // matchCost tie-break, both clauses tie on approximation cost and the expensive one would be
+    // confirmed just as often as the cheap one.
+    let (cheap_calls, expensive_calls) = (
+        cheap_calls.load(Ordering::Relaxed),
+        expensive_calls.load(Ordering::Relaxed),
+    );
+    Assert::assert_true_msg(
+        &format!(
+            "expensive matchCost clause should be confirmed less often than the cheap one: cheap={cheap_calls} expensive={expensive_calls}"
+        ),
+        expensive_calls < cheap_calls,
+    );
+    Ok(())
+}
+
+fn test_long_run_with_live_docs_is_scanned_once() -> Result<()> {
+    let max_doc = 1 << 20;
+    let clause = Arc::new(ScanCountingBitSet::all_set(max_doc));
+    let mut accept_docs = FixedBitSet::new(max_doc as usize);
+    accept_docs.set_range(0, max_doc as usize);
+    accept_docs.clear(max_doc as usize / 2);
+    let mut scorer = dense(
+        vec![Box::new(BitSetIterator::new(
+            Arc::clone(&clause) as Arc<dyn BitSet>,
+            i64::from(max_doc),
+        )?)],
+        vec![],
+        max_doc,
+    )?;
+    assert_equals(&(max_doc - 1), &count(&mut *scorer, Some(&accept_docs))?);
+    // Windows are WINDOW_SIZE docs because of deleted docs, the run must not be rescanned for
+    // every window.
+    clause.assert_scanned_at_most(2 * i64::from(max_doc));
+    Ok(())
+}
+
+fn test_long_run_with_sparse_clause_is_scanned_once() -> Result<()> {
+    let max_doc = 1 << 20;
+    let clause1 = Arc::new(ScanCountingBitSet::all_set(max_doc));
+    let clause2 = Arc::new(stepped(max_doc, 0, max_doc, 2));
+    let mut scorer = dense(
+        vec![
+            Box::new(BitSetIterator::new(
+                Arc::clone(&clause1) as Arc<dyn BitSet>,
+                i64::from(max_doc),
+            )?),
+            bsi_cost(&clause2, clause2.cardinality() as i64)?,
+        ],
+        vec![],
+        max_doc,
+    )?;
+    assert_equals(&(max_doc / 2), &count(&mut *scorer, None)?);
+    // Windows are WINDOW_SIZE docs because clause2 has no long runs, the run of clause1 must not
+    // be rescanned for every window.
+    clause1.assert_scanned_at_most(2 * i64::from(max_doc));
+    Ok(())
+}
+
+/// A `BitSet` that counts how many bits `nextClearBit(int, int)` scans.
+#[derive(Debug)]
+struct ScanCountingBitSet {
+    inner: FixedBitSet,
+    scanned_bits: AtomicI64,
+}
+
+impl ScanCountingBitSet {
+    fn all_set(length: i32) -> Self {
+        let mut inner = FixedBitSet::new(length as usize);
+        inner.set_range(0, length as usize);
+        Self {
+            inner,
+            scanned_bits: AtomicI64::new(0),
+        }
+    }
+
+    fn assert_scanned_at_most(&self, max: i64) {
+        let scanned = self.scanned_bits.load(Ordering::Relaxed);
+        Assert::assert_true_msg(&format!("scanned {scanned} bits"), scanned <= max);
+    }
+}
+
+impl Bits for ScanCountingBitSet {
+    fn get(&self, index: usize) -> bool {
+        self.inner.get(index)
+    }
+
+    fn length(&self) -> usize {
+        self.inner.length()
+    }
+}
+
+impl std::fmt::Display for ScanCountingBitSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ScanCountingBitSet")
+    }
+}
+
+impl rucene::util::Accountable for ScanCountingBitSet {
+    fn ram_bytes_used(&self) -> i64 {
+        rucene::util::Accountable::ram_bytes_used(&self.inner)
+    }
+}
+
+impl BitSet for ScanCountingBitSet {
+    fn set(&mut self, i: usize) {
+        self.inner.set(i);
+    }
+
+    fn get_and_set(&mut self, i: usize) -> bool {
+        self.inner.get_and_set(i)
+    }
+
+    fn clear(&mut self, i: usize) {
+        self.inner.clear(i);
+    }
+
+    fn clear_range(&mut self, start_index: usize, end_index: usize) {
+        self.inner.clear_range(start_index, end_index);
+    }
+
+    fn cardinality(&self) -> usize {
+        self.inner.cardinality()
+    }
+
+    fn approximate_cardinality(&self) -> usize {
+        BitSet::approximate_cardinality(&self.inner)
+    }
+
+    fn prev_set_bit(&self, index: i32) -> i32 {
+        BitSet::prev_set_bit(&self.inner, index)
+    }
+
+    fn next_set_bit_in_range(&self, start: i32, end: i32) -> i32 {
+        BitSet::next_set_bit_in_range(&self.inner, start, end)
+    }
+
+    fn next_clear_bit_in_range(&self, start: i32, upper_bound: i32) -> i32 {
+        let res = BitSet::next_clear_bit_in_range(&self.inner, start, upper_bound);
+        let end = if res == NO_MORE_DOCS {
+            upper_bound
+        } else {
+            res + 1
+        };
+        self.scanned_bits
+            .fetch_add(i64::from(end - start), Ordering::Relaxed);
+        res
+    }
+}
+
+/// A clause that overrides both bulk methods and counts the calls to each.
+struct CountingBulkTwoPhase {
+    inner: PredicateTwoPhase,
+    masks: Arc<AtomicI32>,
+    loads: Arc<AtomicI32>,
+}
+
+impl TwoPhaseIterator for CountingBulkTwoPhase {
+    fn approximation(&mut self) -> &mut dyn DocIdSetIterator {
+        self.inner.approximation()
+    }
+
+    fn approximation_ref(&self) -> &dyn DocIdSetIterator {
+        self.inner.approximation_ref()
+    }
+
+    fn matches(&mut self) -> Result<bool> {
+        self.inner.matches()
+    }
+
+    fn match_cost(&self) -> f32 {
+        self.inner.match_cost()
+    }
+
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.loads.fetch_add(1, Ordering::Relaxed);
+        self.inner.into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn apply_mask(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.masks.fetch_add(1, Ordering::Relaxed);
+        self.inner.apply_mask(up_to, bit_set, offset)
+    }
+}
+
+/// Not in Lucene: a trailing two-phase clause is confirmed through its own
+/// `applyMask` in every window, and never loaded with `intoBitSet`, through a
+/// `Box<dyn TwoPhaseIterator>` and through the two-phase view of a scorer.
+fn test_apply_mask_override_is_reached_through_the_wrappers() -> Result<()> {
+    let max_doc = 5 * WINDOW_SIZE;
+    for through_scorer in [false, true] {
+        let masks = Arc::new(AtomicI32::new(0));
+        let loads = Arc::new(AtomicI32::new(0));
+        let clause: Tpi = Box::new(CountingBulkTwoPhase {
+            inner: PredicateTwoPhase::over_all(max_doc, |doc| doc % 5 != 0, 1.0),
+            masks: Arc::clone(&masks),
+            loads: Arc::clone(&loads),
+        });
+        let member = if through_scorer {
+            let scorer = ConstantScoreScorer::from_two_phase(0.0, ScoreMode::COMPLETE, clause);
+            ConjunctionMember::from_two_phase(Box::new(ScorerAsTwoPhaseIterator::new(Box::new(
+                scorer,
+            ))))
+        } else {
+            ConjunctionMember::from_two_phase(Box::new(clause))
+        };
+        let lead = Arc::new(stepped(max_doc, 0, max_doc, 2));
+        let mut scorer = DenseConjunctionBulkScorer::new(
+            vec![ConjunctionMember::from_iterator(bsi(&lead)?), member],
+            max_doc,
+            0.0,
+        )?;
+        let actual = collect_result(&mut scorer, max_doc, None)?;
+        let mut expected = FixedBitSet::new(max_doc as usize);
+        for doc in (0..max_doc).step_by(2) {
+            if doc % 5 != 0 {
+                expected.set(doc as usize);
+            }
+        }
+        assert_equals(&expected, &actual);
+        assert_equals(&5, &masks.load(Ordering::Relaxed));
+        assert_equals(&0, &loads.load(Ordering::Relaxed));
+    }
     Ok(())
 }

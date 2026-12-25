@@ -18,7 +18,6 @@
 //! Factory for `CJKBigramFilter`, ported from
 //! `org.apache.lucene.analysis.cjk.CJKBigramFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -26,6 +25,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::TokenStream;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::cjk_bigram_filter::{
     new_cjk_bigram_filter_with_unigrams, HAN, HANGUL, HIRAGANA, KATAKANA,
@@ -69,7 +69,7 @@ impl CJKBigramFilterFactory {
     /// What `AbstractAnalysisFactory` raises, and
     /// `IllegalArgumentException("Unknown parameters: ...")` for arguments
     /// left over.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let mut flags = 0;
         if AbstractAnalysisFactory::get_boolean(args, "han", true) {
@@ -118,7 +118,7 @@ impl CJKBigramFilterFactory {
         )
     }
 
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

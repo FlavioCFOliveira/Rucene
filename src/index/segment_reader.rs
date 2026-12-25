@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use crate::codecs::compound::CompoundDirectory;
 use crate::codecs::doc_values::{
-    BinaryDocValues, DocValuesProducer, NumericDocValues, SortedDocValues, SortedNumericDocValues,
-    SortedSetDocValues,
+    non_null, BinaryDocValues, DocValuesProducer, NumericDocValues, SortedDocValues,
+    SortedNumericDocValues, SortedSetDocValues,
 };
 use crate::codecs::knn_vectors::KnnVectorsReader;
 use crate::codecs::norms::NormsProducer;
@@ -34,6 +34,9 @@ use crate::index::index_reader::{
     EnsureOpen, IndexReaderCore, StoredFields,
 };
 use crate::index::leaf_reader::{LeafMetaData, LeafReader, TermVectors};
+use crate::index::overlay_binary_doc_values::OverlayBinaryDocValues;
+use crate::index::overlay_numeric_doc_values::OverlayNumericDocValues;
+use crate::index::overlay_sorted_numeric_doc_values::OverlaySortedNumericDocValues;
 use crate::index::{
     BinaryDocValues as IndexBinaryDocValues, ByteVectorValues,
     DocValuesSkipper as IndexDocValuesSkipper, DocValuesType, FieldInfo, FieldInfos,
@@ -63,7 +66,7 @@ pub struct SegmentCoreReaders {
     term_vectors_reader_orig: RwLock<Option<Box<dyn TermVectorsReader>>>,
     points_reader: RwLock<Option<Arc<dyn PointsReader>>>,
     knn_vectors_reader: RwLock<Option<Arc<dyn KnnVectorsReader>>>,
-    cfs_reader: RwLock<Option<Box<dyn CompoundDirectory>>>,
+    cfs_reader: RwLock<Option<Arc<dyn CompoundDirectory>>>,
     segment: String,
     core_field_infos: FieldInfos,
     ref_count: AtomicI32,
@@ -93,7 +96,6 @@ impl SegmentCoreReaders {
         si: &SegmentCommitInfo,
         context: &dyn IOContext,
     ) -> Result<Self> {
-        let dir: &dyn Directory = shared_dir.as_ref();
         let codec = si
             .info
             .codec()
@@ -102,14 +104,14 @@ impl SegmentCoreReaders {
         // `catch (EOFException | FileNotFoundException e)` and `catch
         // (NoSuchFileException e)` around the whole body, the compound reader
         // included (`SegmentCoreReaders.java:81-146`).
-        let wrap = |error: LuceneError| Self::wrap_missing_file_error(dir, error);
-        let cfs_reader: Option<Box<dyn CompoundDirectory>> = if si.info.get_use_compound_file() {
-            Some(
+        let wrap = |error: LuceneError| Self::wrap_missing_file_error(shared_dir.as_ref(), error);
+        let cfs_reader: Option<Arc<dyn CompoundDirectory>> = if si.info.get_use_compound_file() {
+            Some(Arc::from(
                 codec
                     .compound_format()
                     .get_compound_reader(shared_dir, &si.info)
                     .map_err(wrap)?,
-            )
+            ))
         } else {
             None
         };
@@ -130,22 +132,15 @@ impl SegmentCoreReaders {
         };
 
         let result: Result<()> = (|| {
-            let cfs_dir_guard = core
-                .cfs_reader
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let cfs_dir: &dyn Directory = if let Some(cfs) = cfs_dir_guard.as_ref() {
-                cfs.as_ref()
-            } else {
-                dir
-            };
+            let cfs_dir = core.cfs_dir(shared_dir);
 
-            core.core_field_infos = codec
-                .field_infos_format()
-                .read(cfs_dir, &si.info, "", context)?;
+            core.core_field_infos =
+                codec
+                    .field_infos_format()
+                    .read(cfs_dir.as_ref(), &si.info, "", context)?;
 
             let segment_read_state = crate::codecs::state::SegmentReadState::new(
-                cfs_dir,
+                Arc::clone(&cfs_dir),
                 &si.info,
                 &core.core_field_infos,
                 context,
@@ -176,7 +171,7 @@ impl SegmentCoreReaders {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 Some(codec.stored_fields_format().fields_reader(
-                    cfs_dir,
+                    &cfs_dir,
                     &si.info,
                     &core.core_field_infos,
                     context,
@@ -188,7 +183,7 @@ impl SegmentCoreReaders {
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
                     Some(codec.term_vectors_format().vectors_reader(
-                        cfs_dir,
+                        cfs_dir.as_ref(),
                         &si.info,
                         &core.core_field_infos,
                         context,
@@ -215,7 +210,6 @@ impl SegmentCoreReaders {
                 ));
             }
 
-            drop(cfs_dir_guard);
             Ok(())
         })();
 
@@ -227,6 +221,25 @@ impl SegmentCoreReaders {
         }
         result.map_err(wrap)?;
         Ok(core)
+    }
+
+    /// The directory the core files are read from: the compound reader when the
+    /// segment uses one, `dir` otherwise (`cfsDir`, `SegmentCoreReaders.java`
+    /// and `SegmentReader.initDocValuesProducer`).
+    ///
+    /// It is shared, so that a reader may keep it, as Java's readers keep the
+    /// reference they get. Closing the core closes the compound reader in
+    /// place, whoever still holds it.
+    fn cfs_dir(&self, dir: &Arc<dyn Directory>) -> Arc<dyn Directory> {
+        match self
+            .cfs_reader
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            Some(cfs) => Arc::clone(cfs) as Arc<dyn Directory>,
+            None => Arc::clone(dir),
+        }
     }
 
     /// The `catch` clauses of the constructor (`SegmentCoreReaders.java:
@@ -350,7 +363,7 @@ impl SegmentCoreReaders {
                 close_lock(&self.term_vectors_reader_orig, |reader| reader.close())
             }),
             IOUtils::closeable(|| close_lock(&self.fields_reader_orig, |reader| reader.close())),
-            IOUtils::closeable(|| close_lock(&self.cfs_reader, |reader| reader.close())),
+            IOUtils::closeable(|| close_lock_shared(&self.cfs_reader, |reader| reader.close())),
             IOUtils::closeable(|| {
                 close_lock_shared(&self.norms_producer, |producer| producer.close())
             }),
@@ -506,7 +519,7 @@ impl SegmentDocValues {
         &self,
         gen: i64,
         si: &SegmentCommitInfo,
-        dir: &dyn Directory,
+        dir: &Arc<dyn Directory>,
         infos: &FieldInfos,
     ) -> Result<Arc<dyn DocValuesProducer>> {
         let _monitor = self
@@ -550,22 +563,22 @@ impl SegmentDocValues {
     fn new_doc_values_producer(
         &self,
         si: &SegmentCommitInfo,
-        dir: &dyn Directory,
+        dir: &Arc<dyn Directory>,
         gen: i64,
         infos: &FieldInfos,
     ) -> Result<Arc<RefCount<Arc<SharedDocValuesProducer>>>> {
-        let (dv_dir, segment_suffix): (&dyn Directory, String) = if gen == -1 {
+        let (dv_dir, segment_suffix) = if gen == -1 {
             (dir, String::new())
         } else {
             // Gen'd files are written outside the compound file, so use the
             // segment info's own directory.
-            (&*si.info.directory, radix36(gen))
+            (&si.info.directory, radix36(gen))
         };
 
         // The read state lists only the fields relevant to this generation;
         // its context is `IOContext.DEFAULT` (`SegmentDocValues.java:48-49`).
         let state = crate::codecs::state::SegmentReadState::with_suffix(
-            dv_dir,
+            Arc::clone(dv_dir),
             &si.info,
             infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -709,7 +722,8 @@ impl DocValuesProducer for SharedDocValuesProducer {
 // SegmentDocValuesProducer
 // -----------------------------------------------------------------------------
 
-/// Composite doc-values producer used when a segment has doc-values updates.
+/// Encapsulates multiple producers when there are doc-values updates as one
+/// producer.
 ///
 /// Equivalent to `org.apache.lucene.index.SegmentDocValuesProducer`.
 #[derive(Debug, Clone)]
@@ -718,142 +732,278 @@ pub struct SegmentDocValuesProducer {
     // producers that reference it.
     #[allow(dead_code)]
     seg_doc_values: Arc<SegmentDocValues>,
-    dv_producers_by_field: HashMap<i32, Arc<dyn DocValuesProducer>>,
+    /// One entry per field: the producers for that field, newest generation
+    /// first, authoritative base last.
+    dv_producers_by_field: HashMap<i32, Arc<[Arc<dyn DocValuesProducer>]>>,
+    /// Every distinct producer, once each. Java's set is an
+    /// `IdentityHashMap`'s, whose order no caller can rely on; this one keeps
+    /// the order they were opened in.
+    dv_producers: Vec<Arc<dyn DocValuesProducer>>,
     dv_gens: Vec<i64>,
 }
 
+/// The constructor state of [`SegmentDocValuesProducer`]: the fields its
+/// private `getProducer(long, FieldInfos)` and `openOverlay(FieldInfo, long[])`
+/// read and fill.
+struct ProducerOpener<'a> {
+    si: &'a SegmentCommitInfo,
+    dir: &'a Arc<dyn Directory>,
+    core_infos: &'a FieldInfos,
+    seg_doc_values: &'a Arc<SegmentDocValues>,
+    /// The producers opened for this reader, keyed by generation, so each
+    /// generation is opened (and ref-counted) once.
+    opened_by_gen: HashMap<i64, Arc<dyn DocValuesProducer>>,
+    dv_producers: Vec<Arc<dyn DocValuesProducer>>,
+    dv_gens: Vec<i64>,
+}
+
+impl ProducerOpener<'_> {
+    /// Opens the producer for one generation, opening (and ref-counting) each
+    /// generation at most once per reader.
+    ///
+    /// Equivalent to the private `getProducer(long, FieldInfos)`.
+    fn get_producer(&mut self, gen: i64, infos: &FieldInfos) -> Result<Arc<dyn DocValuesProducer>> {
+        if let Some(producer) = self.opened_by_gen.get(&gen) {
+            return Ok(Arc::clone(producer));
+        }
+        let producer = self
+            .seg_doc_values
+            .get_doc_values_producer(gen, self.si, self.dir, infos)?;
+        self.opened_by_gen.insert(gen, Arc::clone(&producer));
+        self.dv_gens.push(gen);
+        self.dv_producers.push(Arc::clone(&producer));
+        Ok(producer)
+    }
+
+    /// [`get_producer`](Self::get_producer) for a generation that holds one
+    /// field: the producer sees only the one field info it wrote.
+    fn get_field_producer(
+        &mut self,
+        gen: i64,
+        fi: FieldInfo,
+    ) -> Result<Arc<dyn DocValuesProducer>> {
+        self.get_producer(gen, &FieldInfos::new(vec![fi])?)
+    }
+
+    /// Builds the ordered producer stack (newest delta first, base last) for an
+    /// overlay field from its `{baseGen, deltaGenNewestFirst...}` generations
+    /// (see [`SegmentCommitInfo::get_doc_values_overlay`]).
+    ///
+    /// Equivalent to the private `openOverlay(FieldInfo, long[])`.
+    fn open_overlay(
+        &mut self,
+        fi: &FieldInfo,
+        overlay: &[i64],
+    ) -> Result<Arc<[Arc<dyn DocValuesProducer>]>> {
+        let core_infos = self.core_infos;
+        let base_gen = overlay[0];
+        let mut producers = Vec::with_capacity(overlay.len());
+        for &gen in &overlay[1..] {
+            producers
+                .push(self.get_field_producer(gen, SegmentDocValuesProducer::with_gen(fi, gen)?)?);
+        }
+        if base_gen == -1 {
+            // A field that only updates created has no core column.
+            if core_infos.field_info(&fi.name).is_some() {
+                producers.push(self.get_producer(-1, core_infos)?);
+            }
+        } else {
+            producers.push(
+                self.get_field_producer(
+                    base_gen,
+                    SegmentDocValuesProducer::with_gen(fi, base_gen)?,
+                )?,
+            );
+        }
+        Ok(producers.into())
+    }
+}
+
 impl SegmentDocValuesProducer {
-    /// Creates a composite producer that merges the base doc-values producer
-    /// with per-generation producers for updated fields.
+    /// Creates a new producer that handles updated doc-values fields.
+    ///
+    /// `core_infos` are the field infos of the segment, `all_infos` all of them
+    /// including the updated ones, and `seg_doc_values` the producer map.
+    ///
+    /// # Errors
+    ///
+    /// Propagates whatever opening a generation raises, once the generations
+    /// opened before it are released.
     pub fn new(
         si: &SegmentCommitInfo,
-        dir: &dyn Directory,
+        dir: &Arc<dyn Directory>,
         core_infos: &FieldInfos,
         all_infos: &FieldInfos,
         seg_doc_values: &Arc<SegmentDocValues>,
     ) -> Result<Self> {
         let mut dv_producers_by_field = HashMap::new();
-        let mut dv_gens: Vec<i64> = Vec::new();
-        let mut base_producer: Option<Arc<dyn DocValuesProducer>> = None;
+        let mut opener = ProducerOpener {
+            si,
+            dir,
+            core_infos,
+            seg_doc_values,
+            opened_by_gen: HashMap::new(),
+            dv_producers: Vec::new(),
+            dv_gens: Vec::new(),
+        };
 
-        let result: Result<Self> = (|| {
+        let result: Result<()> = (|| {
             for fi in all_infos.iter() {
                 if fi.doc_values_type == DocValuesType::NONE {
                     continue;
                 }
-
-                if fi.doc_values_gen == -1 {
-                    if base_producer.is_none() {
-                        let producer =
-                            seg_doc_values.get_doc_values_producer(-1, si, dir, core_infos)?;
-                        dv_gens.push(-1);
-                        base_producer = Some(producer);
-                    }
-                    dv_producers_by_field
-                        .insert(fi.number, Arc::clone(base_producer.as_ref().unwrap()));
-                } else {
-                    debug_assert!(!dv_gens.contains(&fi.doc_values_gen));
-                    let field_infos = FieldInfos::new(vec![fi.clone()])?;
-                    let producer = seg_doc_values.get_doc_values_producer(
-                        fi.doc_values_gen,
-                        si,
-                        dir,
-                        &field_infos,
-                    )?;
-                    dv_gens.push(fi.doc_values_gen);
-                    dv_producers_by_field.insert(fi.number, producer);
-                }
+                let producers: Arc<[Arc<dyn DocValuesProducer>]> =
+                    if let Some(overlay) = si.get_doc_values_overlay(fi.number) {
+                        // incremental update: overlay the sparse delta generations over the base
+                        opener.open_overlay(fi, &overlay)?
+                    } else if fi.doc_values_gen == -1 {
+                        // the base producer gets the original fieldinfos it wrote (shared across
+                        // all base fields)
+                        Arc::new([opener.get_producer(-1, core_infos)?])
+                    } else {
+                        // otherwise, producer sees only the one fieldinfo it wrote
+                        Arc::new([opener.get_field_producer(fi.doc_values_gen, fi.clone())?])
+                    };
+                dv_producers_by_field.insert(fi.number, producers);
             }
-
-            Ok(Self {
-                seg_doc_values: Arc::clone(seg_doc_values),
-                dv_producers_by_field,
-                dv_gens: dv_gens.clone(),
-            })
+            Ok(())
         })();
 
-        if result.is_err() {
+        if let Err(mut error) = result {
             // Mirror Java's try/catch: if opening any per-generation producer
             // fails, decrement reference counts for the producers we already
             // opened so that they are closed and removed from the cache.
-            let _ = seg_doc_values.dec_ref(&dv_gens);
+            if let Err(suppressed) = seg_doc_values.dec_ref(&opener.dv_gens) {
+                error.add_suppressed(suppressed);
+            }
+            return Err(error);
         }
-        result
+        Ok(Self {
+            seg_doc_values: Arc::clone(seg_doc_values),
+            dv_producers_by_field,
+            dv_producers: opener.dv_producers,
+            dv_gens: opener.dv_gens,
+        })
+    }
+
+    /// A copy of `fi` with its doc-values generation set to `gen`, so the codec
+    /// reads the right generation's files.
+    ///
+    /// Equivalent to the package-private static `withGen(FieldInfo, long)`.
+    ///
+    /// # Errors
+    ///
+    /// As [`FieldInfo::new_full`].
+    pub(crate) fn with_gen(fi: &FieldInfo, gen: i64) -> Result<FieldInfo> {
+        // The constructor copies the attributes (`new HashMap<>(fi.attributes())`)
+        // and checks the consistency of the new generation.
+        FieldInfo::new_full(
+            fi.name.clone(),
+            fi.number,
+            fi.has_term_vectors(),
+            fi.omits_norms(),
+            fi.has_payloads(),
+            fi.index_options,
+            fi.doc_values_type,
+            fi.doc_values_skip_index_type,
+            gen,
+            fi.attributes(),
+            fi.point_dimension_count,
+            fi.point_index_dimension_count,
+            fi.point_num_bytes,
+            fi.vector_dimension,
+            fi.vector_encoding,
+            fi.vector_similarity_function,
+            fi.soft_deletes_field,
+            fi.is_parent_field,
+        )
     }
 
     /// Returns the doc-values generations used by this producer.
     pub fn dv_gens(&self) -> &[i64] {
         &self.dv_gens
     }
+
+    /// The producers of `field`, newest generation first and base last.
+    fn producers(&self, field: &FieldInfo) -> Result<&[Arc<dyn DocValuesProducer>]> {
+        let producers = self.dv_producers_by_field.get(&field.number);
+        debug_assert!(producers.is_some());
+        Ok(producers.ok_or_else(LuceneError::null_pointer)?)
+    }
+
+    /// The one producer of a field whose values are never overlaid.
+    ///
+    /// Sorted and sorted-set values and skippers are never overlaid: only
+    /// numeric, binary, and sorted-numeric values can be updated in place, so
+    /// these always have a single producer.
+    ///
+    /// Equivalent to the private `single(FieldInfo)`.
+    fn single(&self, field: &FieldInfo) -> Result<&Arc<dyn DocValuesProducer>> {
+        let producers = self.dv_producers_by_field.get(&field.number);
+        debug_assert!(
+            producers.is_some_and(|producers| producers.len() == 1),
+            "field is not a single-generation field: {}",
+            field.name
+        );
+        // `producers[0]`: every array holds at least one producer.
+        producers
+            .and_then(|producers| producers.first())
+            .ok_or_else(LuceneError::null_pointer)
+    }
 }
 
 impl DocValuesProducer for SegmentDocValuesProducer {
     fn get_numeric(&self, field: &FieldInfo) -> Result<Option<Box<dyn NumericDocValues>>> {
-        {
-            debug_assert!(self.dv_producers_by_field.contains_key(&field.number));
-            self.dv_producers_by_field
-                .get(&field.number)
-                .ok_or_else(LuceneError::null_pointer)?
-                .get_numeric(field)
+        let producers = self.producers(field)?;
+        if let [producer] = producers {
+            return producer.get_numeric(field);
         }
+        let mut layers = Vec::with_capacity(producers.len());
+        for producer in producers {
+            layers.push(non_null(producer.get_numeric(field)?, field)?);
+        }
+        Ok(Some(Box::new(OverlayNumericDocValues::new(layers))))
     }
 
     fn get_binary(&self, field: &FieldInfo) -> Result<Option<Box<dyn BinaryDocValues>>> {
-        {
-            debug_assert!(self.dv_producers_by_field.contains_key(&field.number));
-            self.dv_producers_by_field
-                .get(&field.number)
-                .ok_or_else(LuceneError::null_pointer)?
-                .get_binary(field)
+        let producers = self.producers(field)?;
+        if let [producer] = producers {
+            return producer.get_binary(field);
         }
+        let mut layers = Vec::with_capacity(producers.len());
+        for producer in producers {
+            layers.push(non_null(producer.get_binary(field)?, field)?);
+        }
+        Ok(Some(Box::new(OverlayBinaryDocValues::new(layers))))
     }
 
     fn get_sorted(&self, field: &FieldInfo) -> Result<Option<Box<dyn SortedDocValues>>> {
-        {
-            debug_assert!(self.dv_producers_by_field.contains_key(&field.number));
-            self.dv_producers_by_field
-                .get(&field.number)
-                .ok_or_else(LuceneError::null_pointer)?
-                .get_sorted(field)
-        }
+        self.single(field)?.get_sorted(field)
     }
 
     fn get_sorted_numeric(
         &self,
         field: &FieldInfo,
     ) -> Result<Option<Box<dyn SortedNumericDocValues>>> {
-        {
-            debug_assert!(self.dv_producers_by_field.contains_key(&field.number));
-            self.dv_producers_by_field
-                .get(&field.number)
-                .ok_or_else(LuceneError::null_pointer)?
-                .get_sorted_numeric(field)
+        let producers = self.producers(field)?;
+        if let [producer] = producers {
+            return producer.get_sorted_numeric(field);
         }
+        OverlaySortedNumericDocValues::from(field, producers).map(Some)
     }
 
     fn get_sorted_set(&self, field: &FieldInfo) -> Result<Option<Box<dyn SortedSetDocValues>>> {
-        {
-            debug_assert!(self.dv_producers_by_field.contains_key(&field.number));
-            self.dv_producers_by_field
-                .get(&field.number)
-                .ok_or_else(LuceneError::null_pointer)?
-                .get_sorted_set(field)
-        }
+        self.single(field)?.get_sorted_set(field)
     }
 
-    /// Equivalent to `SegmentDocValuesProducer.getSkipper(FieldInfo)`
-    /// (`index/SegmentDocValuesProducer.java:126-131`): the answer of the
-    /// producer serving the field, `None` included.
+    /// Equivalent to `SegmentDocValuesProducer.getSkipper(FieldInfo)`: the
+    /// answer of the producer serving the field, `None` included.
     fn get_skipper(&self, field: &FieldInfo) -> Result<Option<Box<dyn DocValuesSkipper>>> {
-        debug_assert!(self.dv_producers_by_field.contains_key(&field.number));
-        self.dv_producers_by_field
-            .get(&field.number)
-            .ok_or_else(LuceneError::null_pointer)?
-            .get_skipper(field)
+        self.single(field)?.get_skipper(field)
     }
 
     fn check_integrity(&self) -> Result<()> {
-        for producer in self.dv_producers_by_field.values() {
+        for producer in &self.dv_producers {
             producer.check_integrity()?;
         }
         Ok(())
@@ -1173,7 +1323,6 @@ impl SegmentReader {
         let max_doc = segment_info.info.max_doc()?;
         let si = segment_info.java_clone(); // `this.si = si.clone()` (`SegmentReader.java:83`)
         let original_si = segment_info;
-        let dir: &dyn Directory = &*original_si.info.directory;
 
         // `si.info.getIndexSort()`, `null` for a segment without an index
         // sort (`SegmentReader.java:85-90`).
@@ -1207,7 +1356,7 @@ impl SegmentReader {
                         .codec()
                         .ok_or_else(crate::error::LuceneError::null_pointer)?;
                     Some(SharedBits::new(codec.live_docs_format().read_live_docs(
-                        dir,
+                        original_si_for_closure.info.directory.as_ref(),
                         &original_si_for_closure,
                         &*READONCE_IO_CONTEXT,
                     )?))
@@ -1227,24 +1376,15 @@ impl SegmentReader {
                     live_docs.as_ref()
                 ));
 
-                let cfs_dir_guard = core_readers
-                    .cfs_reader
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let cfs_dir: &dyn Directory = if let Some(cfs) = cfs_dir_guard.as_ref() {
-                    cfs.as_ref()
-                } else {
-                    dir
-                };
+                let cfs_dir = core_readers.cfs_dir(&original_si_for_closure.info.directory);
 
                 let (doc_values_producer, doc_values_gens) = Self::init_doc_values_producer(
                     &original_si_for_closure,
-                    cfs_dir,
+                    &cfs_dir,
                     &core_readers,
                     &field_infos,
                     &seg_doc_values,
                 )?;
-                drop(cfs_dir_guard);
 
                 // The two helpers are anonymous inner classes in Java, whose
                 // `addClosedListener` calls this reader's `ensureOpen()`
@@ -1370,25 +1510,15 @@ impl SegmentReader {
                     &*READONCE_IO_CONTEXT,
                 )?;
 
-                let dir: &dyn Directory = &*original_si_for_closure.info.directory;
-                let cfs_dir_guard = core_readers
-                    .cfs_reader
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let cfs_dir: &dyn Directory = if let Some(cfs) = cfs_dir_guard.as_ref() {
-                    cfs.as_ref()
-                } else {
-                    dir
-                };
+                let cfs_dir = core_readers.cfs_dir(&original_si_for_closure.info.directory);
 
                 let (doc_values_producer, doc_values_gens) = Self::init_doc_values_producer(
                     &original_si_for_closure,
-                    cfs_dir,
+                    &cfs_dir,
                     &core_readers,
                     &field_infos,
                     &seg_doc_values,
                 )?;
-                drop(cfs_dir_guard);
 
                 // The two helpers are anonymous inner classes in Java, whose
                 // `addClosedListener` calls this reader's `ensureOpen()`
@@ -1452,7 +1582,7 @@ impl SegmentReader {
     #[allow(clippy::type_complexity)]
     fn init_doc_values_producer(
         si: &SegmentCommitInfo,
-        dir: &dyn Directory,
+        dir: &Arc<dyn Directory>,
         core: &SegmentCoreReaders,
         field_infos: &FieldInfos,
         seg_doc_values: &Arc<SegmentDocValues>,
@@ -1617,6 +1747,35 @@ impl SegmentReader {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(guard.as_ref().map(Arc::clone))
+    }
+}
+
+impl SegmentReader {
+    /// `hasFloatVectors(field) ? values : null` of
+    /// `CodecReader.getFloatVectorValues`, where `values` reads them from the
+    /// segment's vectors reader.
+    fn float_vector_values(
+        &self,
+        field: &str,
+        values: impl FnOnce(&dyn KnnVectorsReader) -> Result<Option<Box<dyn FloatVectorValues>>>,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        self.ensure_open()?;
+        // false if the field does not exist or does not index float vectors
+        let has_float_vectors = self.field_infos.field_info(field).is_some_and(|fi| {
+            fi.vector_dimension != 0 && fi.vector_encoding == VectorEncoding::FLOAT32
+        });
+        if !has_float_vectors {
+            return Ok(None);
+        }
+        let guard = self
+            .core_readers
+            .knn_vectors_reader
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.as_ref() {
+            Some(reader) => values(reader.as_ref()),
+            None => Ok(None),
+        }
     }
 }
 
@@ -1829,24 +1988,18 @@ impl LeafReader for SegmentReader {
     }
 
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>> {
-        self.ensure_open()?;
-        let fi = self.field_infos.field_info(field);
-        if fi.is_none()
-            || fi.unwrap().vector_dimension == 0
-            || fi.unwrap().vector_encoding != VectorEncoding::FLOAT32
-        {
-            return Ok(None);
-        }
-        let guard = self
-            .core_readers
-            .knn_vectors_reader
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(reader) = guard.as_ref() {
-            reader.get_float_vector_values(field)
-        } else {
-            Ok(None)
-        }
+        self.float_vector_values(field, |reader| reader.get_float_vector_values(field))
+    }
+
+    /// `CodecReader.getFloatVectorValues(String, DataAccessHint)`, `final`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        self.float_vector_values(field, |reader| {
+            reader.get_float_vector_values_with_access(field, access)
+        })
     }
 
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
@@ -2397,6 +2550,80 @@ mod shared_bits_tests {
     use crate::error::LuceneErrorKind;
     use crate::util::FixedBitSet;
 
+    /// Regression (#763): the handles over a segment's live docs hand
+    /// `applyMask` to the live docs, dense and sparse, instead of testing the
+    /// mask document by document: the result is the per-document one, and a
+    /// mask with bits past `maxDoc` meets the overrides' refusal.
+    #[test]
+    fn shared_live_docs_apply_their_own_mask() {
+        use crate::util::{DenseLiveDocs, SparseFixedBitSet, SparseLiveDocs};
+        let max_doc = 5000usize;
+        let mut live = FixedBitSet::new(max_doc);
+        live.set_range(0, max_doc);
+        let mut deleted = SparseFixedBitSet::new(max_doc).unwrap();
+        for doc in (0..max_doc).step_by(37) {
+            live.clear(doc);
+            deleted.set(doc);
+        }
+        let expected = |offset: usize, len: usize| -> Vec<usize> {
+            (0..len)
+                .filter(|i| i % 3 == 0 && !(i + offset).is_multiple_of(37))
+                .collect()
+        };
+        /// Live docs whose per-document `get` is never asked.
+        #[derive(Debug)]
+        struct NoGet(Box<dyn Bits>, usize);
+        impl Bits for NoGet {
+            fn get(&self, index: usize) -> bool {
+                panic!("get({index}) asked while masking")
+            }
+            fn length(&self) -> usize {
+                self.1
+            }
+            fn apply_mask(&self, bit_set: &mut FixedBitSet, offset: usize) -> Result<()> {
+                self.0.apply_mask(bit_set, offset)
+            }
+        }
+        for bits in [
+            Box::new(DenseLiveDocs::builder(live.clone(), max_doc).build()) as Box<dyn Bits>,
+            Box::new(SparseLiveDocs::builder(deleted.clone(), max_doc).build()),
+        ] {
+            let shared = SharedBits::new(Box::new(NoGet(bits, max_doc)));
+            let mut mask = FixedBitSet::new(1000);
+            (0..1000).step_by(3).for_each(|i| mask.set(i));
+            shared.apply_mask(&mut mask, 100).unwrap();
+            let left: Vec<usize> = (0..1000).filter(|&i| mask.get(i)).collect();
+            assert_eq!(left, expected(100, 1000));
+        }
+        let both: [Box<dyn Bits>; 2] = [
+            Box::new(DenseLiveDocs::builder(live, max_doc).build()),
+            Box::new(SparseLiveDocs::builder(deleted, max_doc).build()),
+        ];
+        for bits in both {
+            let shared = SharedBits::new(bits);
+            let handles: [Box<dyn Bits>; 2] = [
+                Box::new(shared.clone()),
+                Box::new(SharedLiveDocs(Arc::clone(&shared.0))),
+            ];
+            for handle in handles {
+                for (offset, len) in [(0, max_doc), (100, 1000), (4990, 10), (70, 64)] {
+                    let mut mask = FixedBitSet::new(len);
+                    (0..len).step_by(3).for_each(|i| mask.set(i));
+                    handle.apply_mask(&mut mask, offset).unwrap();
+                    let left: Vec<usize> = (0..len).filter(|&i| mask.get(i)).collect();
+                    assert_eq!(left, expected(offset, len), "offset {offset}, len {len}");
+                }
+                let mut past = FixedBitSet::new(64);
+                past.set(20);
+                let error = handle.apply_mask(&mut past, max_doc - 10).unwrap_err();
+                assert!(
+                    matches!(error.kind, LuceneErrorKind::IllegalArgument { .. }),
+                    "{error:?}"
+                );
+            }
+        }
+    }
+
     /// A segment's live docs answer `applyMask` with `FixedBitSet.applyMask`,
     /// which refuses a mask with bits past the live docs
     /// (`FixedBitSet.java:898-908`): `Some bits are set beyond the end of live
@@ -2918,7 +3145,7 @@ mod tests {
             }))
         }
 
-        fn finish_merge(&mut self) -> Result<()> {
+        fn finish_merge(&self) -> Result<()> {
             self.inner.finish_merge()
         }
 
@@ -3199,7 +3426,7 @@ mod tests {
 
         fn fields_reader(
             &self,
-            directory: &dyn Directory,
+            directory: &Arc<dyn Directory>,
             segment_info: &SegmentInfo,
             field_infos: &FieldInfos,
             context: &dyn IOContext,

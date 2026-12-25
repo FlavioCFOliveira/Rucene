@@ -25,7 +25,7 @@ use randomizedtesting::RandomizedContext;
 use rucene::analysis::{CharReader, TokenStream, Tokenizer, TokenizerLogic};
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::{AttributeFactory, AttributeSource};
-use rucene::util::automaton::case_folding;
+use rucene::util::automaton::case_expansion;
 use rucene::util::automaton::operations::DEFAULT_DETERMINIZE_WORK_LIMIT;
 use rucene::util::automaton::{CharacterRunAutomaton, Operations, RegExp};
 
@@ -198,7 +198,7 @@ impl MockTokenizerLogic {
     /// `normalize(int)`.
     fn normalize(&self, c: i32) -> i32 {
         if self.lower_case {
-            case_folding::to_lower_case(c)
+            case_expansion::to_lower_case(c)
         } else {
             c
         }

@@ -1,6 +1,6 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestMethodProvider`,
 //! `AnnotatedMethodProvider`, `JUnit4MethodProvider` and
-//! `JUnit3MethodProvider` (randomizedtesting 2.8.1).
+//! `JUnit3MethodProvider` (randomizedtesting 2.9.2).
 
 use std::sync::Arc;
 

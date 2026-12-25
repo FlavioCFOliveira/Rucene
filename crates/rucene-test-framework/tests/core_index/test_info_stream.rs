@@ -177,7 +177,9 @@ fn test_merge_small_index() -> Result<()> {
     let mut found_init = false;
     let mut flushed_count = 0;
     let mut merged_count = 0;
-    for message in info_stream.lock().unwrap_or_else(|p| p.into_inner()).iter() {
+    // `synchronized (infoStream) { ... }`: the loop and the assertions run under the lock.
+    let messages = info_stream.lock().unwrap_or_else(|p| p.into_inner());
+    for message in messages.iter() {
         // we don't want to be printing full diagnostics every time a segment is mentioned in the log,
         // only when it is first flushed
         if message.contains("diagnostics") {
@@ -198,5 +200,6 @@ fn test_merge_small_index() -> Result<()> {
     Assert::assert_true_msg("init message not found", found_init);
     assert_equals(&2, &flushed_count);
     assert_equals(&1, &merged_count);
+    drop(messages);
     Ok(())
 }

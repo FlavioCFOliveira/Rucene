@@ -293,7 +293,7 @@ fn sort_on_add_indices_random_in(
                 if dense || doc_id % 2 == 0 {
                     doc.add(KnnFloatVectorField::with_euclidean(
                         "vector",
-                        &[doc_id as f32],
+                        [doc_id as f32],
                     )?);
                 }
                 doc.add(NumericDocValuesField::new(

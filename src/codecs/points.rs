@@ -560,7 +560,6 @@ mod tests {
 
         let dir: Arc<dyn crate::store::Directory> =
             Arc::new(crate::store::ByteBuffersDirectory::default());
-        let dir_ref: &dyn crate::store::Directory = &*dir;
         let context = &*crate::store::DEFAULT_IO_CONTEXT;
         let field_infos = FieldInfos::default();
         let segment_info = crate::codecs::tests::test_segment_info("test", 10);
@@ -577,7 +576,7 @@ mod tests {
             matches!(format.fields_writer(&write_state), Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::UnsupportedOperation { .. }))
         );
 
-        let read_state = SegmentReadState::new(dir_ref, &segment_info, &field_infos, context);
+        let read_state = SegmentReadState::new(dir.clone(), &segment_info, &field_infos, context);
         let _reader = format.fields_reader(&read_state).unwrap();
     }
 }

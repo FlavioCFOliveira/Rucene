@@ -604,7 +604,7 @@ fn read_with_rucene(
 ) -> Vec<String> {
     let directory: Arc<dyn Directory> = Arc::new(FSDirectory::open(dir).expect("directory"));
     let context = &*DEFAULT_IO_CONTEXT;
-    let read_state = SegmentReadState::new(&*directory, segment_info, field_infos, context);
+    let read_state = SegmentReadState::new(directory.clone(), segment_info, field_infos, context);
     let codec = ensure_codec();
     if !field_infos.iter().any(|info| info.vector_dimension != 0) {
         return Vec::new();

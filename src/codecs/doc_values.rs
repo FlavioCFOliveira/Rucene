@@ -23,8 +23,7 @@ use crate::error::{LuceneError, Result};
 
 pub use crate::index::doc_values::{
     BinaryDocValues, DocValues, DocValuesIterator, DocValuesSkipper, EmptyBinaryDocValues,
-    EmptyDocValuesProducer, EmptyNumericDocValues, EmptySortedDocValues,
-    EmptySortedNumericDocValues, EmptySortedSetDocValues, NumericDocValues,
+    EmptyDocValuesProducer, EmptyNumericDocValues, EmptySortedDocValues, NumericDocValues,
     SingletonSortedNumericDocValues, SingletonSortedSetDocValues, SortedDocValues,
     SortedNumericDocValues, SortedSetDocValues,
 };
@@ -820,7 +819,7 @@ mod tests {
 
     #[test]
     fn empty_sorted_numeric_doc_values_counts_one_value() {
-        let mut values = EmptySortedNumericDocValues::new();
+        let mut values = DocValues::empty_sorted_numeric();
         assert!(!values.advance_exact(0).unwrap());
         // `singleton(emptyNumeric()).docValueCount()` is `1`.
         assert_eq!(values.doc_value_count().unwrap(), 1);
@@ -828,7 +827,7 @@ mod tests {
 
     #[test]
     fn empty_sorted_set_doc_values_has_empty_dictionary() {
-        let mut values = EmptySortedSetDocValues::new();
+        let mut values = DocValues::empty_sorted_set();
         assert!(!values.advance_exact(0).unwrap());
         assert_eq!(values.get_value_count().unwrap(), 0);
         assert_eq!(values.lookup_ord(0).unwrap().length, 0);
@@ -874,7 +873,6 @@ mod tests {
 
         let dir: Arc<dyn crate::store::Directory> =
             Arc::new(crate::store::ByteBuffersDirectory::default());
-        let dir_ref: &dyn crate::store::Directory = &*dir;
         let context = &*crate::store::DEFAULT_IO_CONTEXT;
         let field_infos = FieldInfos::default();
         let segment_info = crate::codecs::tests::test_segment_info("test", 10);
@@ -888,7 +886,7 @@ mod tests {
         );
         let _consumer = format.fields_consumer(&state).unwrap();
 
-        let read_state = SegmentReadState::new(dir_ref, &segment_info, &field_infos, context);
+        let read_state = SegmentReadState::new(dir.clone(), &segment_info, &field_infos, context);
         let _producer = format.fields_producer(&read_state).unwrap();
     }
 }

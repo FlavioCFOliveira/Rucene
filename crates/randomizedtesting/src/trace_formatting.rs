@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TraceFormatting`
-//! (randomizedtesting 2.8.1, `TraceFormatting.java`).
+//! (randomizedtesting 2.9.2, `TraceFormatting.java`).
 
 use crate::jdk::exception::{StackTraceElement, Throwable};
 

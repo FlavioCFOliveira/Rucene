@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.SeedDecorator`
-//! (randomizedtesting 2.8.1, `SeedDecorator.java`).
+//! (randomizedtesting 2.9.2, `SeedDecorator.java`).
 
 /// Modifies the initial seed of a `Randomness` (see the `SeedDecorators`
 /// annotation): `SeedDecorator`.

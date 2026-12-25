@@ -21,10 +21,10 @@
 //! # Where the expected bytes come from
 //!
 //! Each `LUCENE_*` table holds the vector files of the segment a real Lucene
-//! 10.5.0 `IndexWriter.forceMerge(1)` wrote for the documents of
+//! 10.6.1 `IndexWriter.forceMerge(1)` wrote for the documents of
 //! [`vec_doc`]: the output of `MergedVectorsFixture` in
 //! `tests/fixtures/java-codec-harness`
-//! (`java -cp lucene-core-10.5.0.jar MergedVectorsFixture.java <dir>
+//! (`java -cp lucene-core-10.6.1.jar MergedVectorsFixture.java <dir>
 //! <default|sq|hnswsq|sq-then-hnswsq> <true|false|graph>`).
 //! A segment id is random, so a forced merge here cannot reproduce Lucene's;
 //! those comparisons skip the sixteen id bytes of the header and the CRC of
@@ -82,7 +82,17 @@ use rucene::search::{
 use rucene::store::{ByteBuffersDirectory, Directory, DEFAULT_IO_CONTEXT};
 use rucene::util::Version;
 
+/// Registers the codec and fixes `lucene.useScalarFMA` to `false`.
+///
+/// `Constants.HAS_FAST_SCALAR_FMA` depends on the processor, and a fused
+/// multiply-add changes the quantized vectors Lucene writes. The recorded
+/// checksums are those of Lucene with `-Dlucene.useScalarFMA=false`; the
+/// environment variable is this port's form of that system property. It is
+/// set before any vector computation reads the constant, which is evaluated
+/// once.
 fn ensure_codec() {
+    static PIN: std::sync::Once = std::sync::Once::new();
+    PIN.call_once(|| std::env::set_var("lucene.useScalarFMA", "false"));
     let _ = rucene::codecs::register_codec("Lucene104", Lucene104Codec::new());
 }
 
@@ -241,7 +251,7 @@ impl Codec for SwitchingCodec {
 }
 
 // ---------------------------------------------------------------------------
-// Lucene 10.5.0 reference files (MergedVectorsFixture)
+// Lucene 10.6.1 reference files (MergedVectorsFixture)
 // ---------------------------------------------------------------------------
 
 /// Vector files of the merged segment, case `default false`.
@@ -370,45 +380,45 @@ const LUCENE_SQ_NO_DELETIONS: &[(&str, &str)] = &[
 const LUCENE_SQ_DELETIONS: &[(&str, &str)] = &[
     (
         "_2_Lucene104ScalarQuantizedVectorsFormat_0.vec",
-        "3fd76c171d4c7563656e653939466c6174566563746f7273466f726d61744461746100000000878a\
-         a2302188325d88880697c5233853274c7563656e653130345363616c61725175616e74697a656456\
+        "3fd76c171d4c7563656e653939466c6174566563746f7273466f726d617444617461000000002f01\
+         1839796a868130a0ff4db57f9d27274c7563656e653130345363616c61725175616e74697a656456\
          6563746f7273466f726d61745f300000000000000000000000000000000000000000000000000000\
          0000000000000000000000000000803f000000400000004000004040000020400000a04000006040\
          00c802c603c505c30000000000000000000000000000000000000000000000000000000000000000\
          00008040000000c00000010000000100ff7f0000ffff000000000000000000000000000000000000\
-         00000000000000000000000000000000c02893e800000000000000008b0f0886",
+         00000000000000000000000000000000c02893e80000000000000000f211d298",
     ),
     (
         "_2_Lucene104ScalarQuantizedVectorsFormat_0.vemf",
-        "3fd76c171d4c7563656e653939466c6174566563746f7273466f726d61744d65746100000000878a\
-         a2302188325d88880697c5233853274c7563656e653130345363616c61725175616e74697a656456\
+        "3fd76c171d4c7563656e653939466c6174566563746f7273466f726d61744d657461000000002f01\
+         1839796a868130a0ff4db57f9d27274c7563656e653130345363616c61725175616e74697a656456\
          6563746f7273466f726d61745f300100000001000000000000008001200204000000ffffffffffff\
          ffff0000000000000000ffffff020000000000000000000000a001080204000000ffffffffffffff\
          ff0000000000000000ffffff030000000100000000000000c001100202000000d000000000000000\
          0e00000000000000000009de000000000000001000000000000000000000803f0000000000000000\
          0000000000000000000400000001000000000000008002000100000000feffffffffffffff000000\
-         0000000000ffffffffffffffc02893e80000000000000000e8891bae",
+         0000000000ffffffffffffffc02893e80000000000000000bcaead58",
     ),
     (
         "_2_Lucene104ScalarQuantizedVectorsFormat_0.vemq",
         "3fd76c17294c7563656e653130345363616c61725175616e74697a6564566563746f7273466f726d\
-         61744d65746100000000878aa2302188325d88880697c5233853274c7563656e653130345363616c\
+         61744d657461000000002f011839796a868130a0ff4db57f9d27274c7563656e653130345363616c\
          61725175616e74697a6564566563746f7273466f726d61745f30010000000100000000000000026c\
          480400000020400000104000003541ffffffffffffffff0000000000000000ffffff030000000100\
-         00000000000002b40124020000008040000000c00000a041d8000000000000000e00000000000000\
+         00000000000002b40124020000000040000080bf0000a040d8000000000000000e00000000000000\
          000009e6000000000000001000000000000000000000803f00000000000000000000000000000000\
          0004000000010000000000000001e8010000feffffffffffffff0000000000000000ffffffffffff\
-         ffc02893e80000000000000000c4d9d13b",
+         ffc02893e8000000000000000024092b11",
     ),
     (
         "_2_Lucene104ScalarQuantizedVectorsFormat_0.veq",
         "3fd76c17294c7563656e653130345363616c61725175616e74697a6564566563746f7273466f726d\
-         61744461746100000000878aa2302188325d88880697c5233853274c7563656e653130345363616c\
+         617444617461000000002f011839796a868130a0ff4db57f9d27274c7563656e653130345363616c\
          61725175616e74697a6564566563746f7273466f726d61745f30000000ff000020c00000a0bf0000\
          fa40ff00000000ff000000bf000080be0000a03eff000000ff000000803e0000003f0000a03eff00\
-         0000ff000000a03f000020400000fa40ff00000000ff000080c0000000400000a041ff0000000000\
-         000000000000000000000000000000000000010000000100ff7f0000ffff0000c02893e800000000\
-         0000000079cb94e9",
+         0000ff000000a03f000020400000fa40ff00000000ff000000c00000803f0000a040ff000000ff00\
+         000080bf000000400000a040ff0000000000010000000100ff7f0000ffff0000c02893e800000000\
+         00000000ef808d76",
     ),
 ];
 
@@ -421,14 +431,14 @@ const LUCENE_SQ_DELETIONS: &[(&str, &str)] = &[
 fn vec_doc(i: i32, deletable: bool) -> Document {
     let mut doc = Document::new();
     doc.add(StoredField::new_string("id", format!("doc-{i}")).unwrap());
-    doc.add(KnnFloatVectorField::with_euclidean("f", &[i as f32, 1.0 + i as f32 * 0.5]).unwrap());
-    doc.add(KnnByteVectorField::with_euclidean("b", &[i as u8, (200 - i) as u8]).unwrap());
+    doc.add(KnnFloatVectorField::with_euclidean("f", [i as f32, 1.0 + i as f32 * 0.5]).unwrap());
+    doc.add(KnnByteVectorField::with_euclidean("b", [i as u8, (200 - i) as u8]).unwrap());
     if i % 2 == 0 {
         // Java's `-i` is an `int`, so document 0 stores +0.0, not -0.0.
-        doc.add(KnnFloatVectorField::with_euclidean("s", &[i as f32 * 2.0, (-i) as f32]).unwrap());
+        doc.add(KnnFloatVectorField::with_euclidean("s", [i as f32 * 2.0, (-i) as f32]).unwrap());
     }
     if deletable && (i == 1 || i == 4) {
-        doc.add(KnnFloatVectorField::with_euclidean("del", &[1.0]).unwrap());
+        doc.add(KnnFloatVectorField::with_euclidean("del", [1.0]).unwrap());
     }
     doc
 }
@@ -800,7 +810,7 @@ fn graph_doc(i: i32) -> Document {
     doc.add(
         KnnFloatVectorField::with_euclidean(
             "f",
-            &[
+            [
                 ((i * 7919) % 1009) as f32 / 7.0,
                 ((i * 104729) % 1013) as f32 / 11.0,
             ],
@@ -808,7 +818,7 @@ fn graph_doc(i: i32) -> Document {
         .unwrap(),
     );
     doc.add(
-        KnnByteVectorField::with_euclidean("b", &[((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
+        KnnByteVectorField::with_euclidean("b", [((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
             .unwrap(),
     );
     doc
@@ -836,7 +846,7 @@ fn wide_graph_doc(i: i32) -> Document {
         .collect();
     doc.add(KnnFloatVectorField::with_euclidean("f", &f).unwrap());
     doc.add(
-        KnnByteVectorField::with_euclidean("b", &[((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
+        KnnByteVectorField::with_euclidean("b", [((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
             .unwrap(),
     );
     doc
@@ -1161,14 +1171,14 @@ fn a_merged_field_no_source_holds_fails_the_merge_without_a_panic() {
         let writer = IndexWriter::new(Arc::clone(&dir), config()).unwrap();
         for i in 0..2 {
             let mut doc = Document::new();
-            doc.add(KnnFloatVectorField::with_euclidean("v", &[i as f32, 1.0]).unwrap());
-            doc.add(KnnFloatVectorField::with_euclidean("w", &[1.0, i as f32]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("v", [i as f32, 1.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("w", [1.0, i as f32]).unwrap());
             writer.add_document(&doc).unwrap();
         }
         writer.commit().unwrap();
         for i in 0..2 {
             let mut doc = Document::new();
-            doc.add(KnnFloatVectorField::with_euclidean("w", &[i as f32, 2.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("w", [i as f32, 2.0]).unwrap());
             writer.add_document(&doc).unwrap();
         }
         writer.commit().unwrap();
@@ -1291,14 +1301,14 @@ fn segments_that_do_not_share_their_vector_fields_merge() {
         let writer = IndexWriter::new(Arc::clone(&dir), config).unwrap();
         for i in 0..2 {
             let mut doc = Document::new();
-            doc.add(KnnFloatVectorField::with_euclidean("v1", &[i as f32, 1.0]).unwrap());
-            doc.add(KnnFloatVectorField::with_euclidean("v2", &[1.0, i as f32]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("v1", [i as f32, 1.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("v2", [1.0, i as f32]).unwrap());
             writer.add_document(&doc).unwrap();
         }
         writer.commit().unwrap();
         for i in 0..2 {
             let mut doc = Document::new();
-            doc.add(KnnFloatVectorField::with_euclidean("v1", &[i as f32, 2.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("v1", [i as f32, 2.0]).unwrap());
             writer.add_document(&doc).unwrap();
         }
         writer.commit().unwrap();
@@ -1344,8 +1354,8 @@ fn force_merged_vectors_of_the_quantized_format_are_lucenes() {
 /// Merging segments with deleted documents writes Lucene's files byte for
 /// byte: the deleted vectors are left out, every survivor takes its merged
 /// document id, the `del` field keeps an entry with no vector, and the
-/// quantized format recomputes its centroid from every vector, deleted ones
-/// included, as `calculateCentroid` does.
+/// quantized format recomputes its centroid from the live vectors alone, as
+/// `calculateCentroid` does since GITHUB#16764.
 #[test]
 fn merged_vectors_without_the_deleted_documents_are_lucenes_byte_for_byte() {
     ensure_codec();
@@ -1386,7 +1396,7 @@ fn flush_doc(i: i32) -> Document {
     doc.add(
         KnnFloatVectorField::with_euclidean(
             "f",
-            &[
+            [
                 ((i * 7919) % 1009) as f32 / 7.0,
                 ((i * 104729) % 1013) as f32 / 11.0,
             ],
@@ -1396,7 +1406,7 @@ fn flush_doc(i: i32) -> Document {
     doc.add(
         KnnFloatVectorField::new(
             "c",
-            &[
+            [
                 ((i * 31) % 97) as f32 + 1.0,
                 ((i * 17) % 89) as f32 / 3.0 + 0.5,
                 ((i * 13) % 83) as f32 / 7.0 + 0.25,
@@ -1406,7 +1416,7 @@ fn flush_doc(i: i32) -> Document {
         .unwrap(),
     );
     doc.add(
-        KnnByteVectorField::with_euclidean("b", &[((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
+        KnnByteVectorField::with_euclidean("b", [((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
             .unwrap(),
     );
     doc.add(NumericDocValuesField::new("sort", -i64::from(i)));

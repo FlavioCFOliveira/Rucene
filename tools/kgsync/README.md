@@ -3,7 +3,7 @@
 `kgsync` keeps the `rucene` roadmap's knowledge graph (`rmp graph`) equal to the
 sources. The graph answers three questions:
 
-1. **What the reference library is made of.** Every module of Apache Lucene Core 10.5.0
+1. **What the reference library is made of.** Every module of Apache Lucene Core 10.6.1
    and of the other reference projects. For each module: its packages, files, types and
    members, from the **javac AST**. The test surface is included where the graph has one.
 2. **What the `rucene` crate is made of.** Its crates, files, module paths and items,

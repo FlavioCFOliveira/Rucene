@@ -20,7 +20,6 @@
 //! Factory for `ArabicStemFilter`, ported from
 //! `org.apache.lucene.analysis.ar.ArabicStemFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -28,6 +27,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::TokenStream;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::arabic_stem_filter::new_arabic_stem_filter;
 use crate::spi::check_unknown_parameters;
@@ -63,7 +63,7 @@ impl ArabicStemFilterFactory {
     /// # Errors
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] returns, and `IllegalArgumentException` for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         check_unknown_parameters(args)?;
         Ok(Self { base })
@@ -98,7 +98,7 @@ impl ArabicStemFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

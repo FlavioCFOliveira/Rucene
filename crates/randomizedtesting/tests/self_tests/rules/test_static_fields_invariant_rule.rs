@@ -1,10 +1,10 @@
 //! Port of `com.carrotsearch.randomizedtesting.rules.TestStaticFieldsInvariantRule`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0).
+//! (randomized-runner 2.9.2 test sources, Apache-2.0).
 //!
-//! On JDK 25 the Java class fails three of its tests: the rule cannot
-//! measure `Base.classRules`, a JUnit `RuleChain` whose `ArrayList` lives in
-//! a module it may not open, and reports that instead of the sizes. The port
-//! fails the same way (the estimator's `RuleChain` case).
+//! Three of its tests assume a JVM before Java 9 (`ignoreAfterJava9`): the
+//! rule cannot measure `Base.classRules`, a JUnit `RuleChain` whose
+//! `ArrayList` lives in a module it may not open. The port stands for JDK 25,
+//! whose `Class` has `getModule`, so they fail the same assumption.
 //!
 //! **Divergence.** `Base.assumeNotNestedRule` is an instance of an anonymous
 //! `TestRule` without fields, which Java's estimator measures
@@ -18,7 +18,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use randomizedtesting::annotations::{Scope, ThreadLeakScope};
 use randomizedtesting::jdk::reflect::{modifier, Class, Field, Method, Value};
-use randomizedtesting::junit::{BeforeClass, ClassRule, Ignore, RuleChain};
+use randomizedtesting::junit::{BeforeClass, ClassRule, RuleChain};
 use randomizedtesting::rules::StaticFieldsInvariantRule;
 use randomizedtesting::RandomizedTest;
 
@@ -60,6 +60,8 @@ static FIELD2: Slot = Mutex::new(Value::Null);
 static FIELD3: Slot = Mutex::new(Value::Null);
 static FIELD5: LazyLock<Value> = LazyLock::new(|| Value::primitive_array("long", 1024));
 static REF: Slot = Mutex::new(Value::Null);
+/// `FailsJava9.field0`.
+static HOLDER: Slot = Mutex::new(Value::Null);
 
 fn get(m: &'static Slot) -> impl Fn() -> Value + Send + Sync + 'static {
     move || m.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -136,7 +138,28 @@ static MULTIPLE_REFERENCES: LazyLock<Arc<Class>> = LazyLock::new(|| {
         .build()
 });
 
-/// `FailsJava9`'s `Holder`: assumes `Paths.get(".")` is a JVM-internal class.
+/// `Holder`: a `Path` of the JVM-internal class `sun.nio.fs.UnixPath`, whose
+/// fields no other module may read. The estimator reports any Rust object it
+/// has no layout for that way.
+struct Holder {
+    _path: std::path::PathBuf,
+}
+
+impl Holder {
+    /// `Holder()`: assumes that `Paths.get(".")` is a JVM-internal class,
+    /// which it is on JDK 25.
+    fn new() -> Holder {
+        let name = "sun.nio.fs.UnixPath";
+        RandomizedTest::assume_true_msg(
+            &format!("java.nio.file.Path is not implemented by internal class in this JVM: {name}"),
+            name.starts_with("sun.") || name.starts_with("jdk."),
+        );
+        Holder {
+            _path: std::path::PathBuf::from("."),
+        }
+    }
+}
+
 static FAILS_JAVA9: LazyLock<Arc<Class>> = LazyLock::new(|| {
     nested(O, "FailsJava9")
         .extends(&BASE)
@@ -144,16 +167,24 @@ static FAILS_JAVA9: LazyLock<Arc<Class>> = LazyLock::new(|| {
         .field(static_field(
             "field0",
             "com.carrotsearch.randomizedtesting.rules.TestStaticFieldsInvariantRule$Holder",
-            &FIELD0,
+            &HOLDER,
         ))
         .method(private_setup(|| {
-            RandomizedTest::assume_true_msg(
-                "java.nio.file.Path is not implemented by internal class in this JVM",
-                false,
+            set(
+                &HOLDER,
+                Value::object(
+                    Holder::new(),
+                    "com.carrotsearch.randomizedtesting.rules.TestStaticFieldsInvariantRule$Holder",
+                ),
             );
         }))
         .build()
 });
+
+/// `ignoreAfterJava9()`: `Class.getModule` exists on JDK 25.
+fn ignore_after_java9() {
+    RandomizedTest::assume_true_msg("Won't work on Java9+", false);
+}
 
 /// `TestStaticFieldsInvariantRule extends WithNestedTestClass`.
 pub fn classes() -> Vec<Arc<Class>> {
@@ -161,14 +192,17 @@ pub fn classes() -> Vec<Arc<Class>> {
         .extends(&WITH_NESTED)
         .constructor(unit())
         .method(test("testReferencesCountedMultipleTimes", || {
+            ignore_after_java9();
             let failures = run_tests(std::slice::from_ref(&*MULTIPLE_REFERENCES)).get_failures();
             assert_that_list(failures).is_empty();
         }))
         .method(test("testPassingUnderThreshold", || {
+            ignore_after_java9();
             let failures = run_tests(std::slice::from_ref(&*SMALLER)).get_failures();
             assert_that_list(failures).is_empty();
         }))
         .method(test("testFailingAboveThreshold", || {
+            ignore_after_java9();
             let failures = run_tests(std::slice::from_ref(&*EXCEEDING)).get_failures();
             assert_that_list(failures.iter().map(|f| f.to_string())).has_size(1);
             assert_that_str(failures[0].trace())
@@ -178,15 +212,13 @@ pub fn classes() -> Vec<Arc<Class>> {
                 .contains(".field3")
                 .does_not_contain(".field5");
         }))
-        .method(
-            test("testJava9Jigsaw", || {
-                let failures = run_tests(std::slice::from_ref(&*FAILS_JAVA9)).get_failures();
-                assert_that_list(failures.iter().map(|f| f.to_string())).has_size(1);
-                assert_that_str(failures[0].trace())
-                    .contains("sizes cannot be measured due to security restrictions or Java 9")
-                    .contains(".field0");
-            })
-            .annotate(Ignore::new()),
-        )
+        .method(test("testJava9Jigsaw", || {
+            // `Class.getModule` exists on JDK 25: the assumption holds.
+            let failures = run_tests(std::slice::from_ref(&*FAILS_JAVA9)).get_failures();
+            assert_that_list(failures.iter().map(|f| f.to_string())).has_size(1);
+            assert_that_str(failures[0].trace())
+                .contains("sizes cannot be measured due to security restrictions or Java 9")
+                .contains(".field0");
+        }))
         .build()]
 }

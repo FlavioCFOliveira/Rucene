@@ -204,6 +204,10 @@ fn a_start_term_past_the_dead_state_fails_as_java_does() {
 /// Java's enums share the query's one `NFARunAutomaton`
 /// (`CompiledAutomaton.java:88,257,486-492`): the states one enum determinizes
 /// are numbered in the query's automaton, where the next enum finds them.
+///
+/// The counts are those of Java's `dStateToOrd` on Lucene 10.6.1. `getSize()`
+/// does not show them: it is the length of the `dStates` array, 10 from the
+/// start (`NFARunAutomaton.java:78,115-117`).
 #[test]
 fn enums_of_one_query_share_its_nfa_cache() {
     let compiled = CompiledAutomaton::new(nfa_suffix(), false, false, false).unwrap();
@@ -212,16 +216,21 @@ fn enums_of_one_query_share_its_nfa_cache() {
         compiled.clone().nfa_run_automaton.as_ref().unwrap(),
         &nfa
     ));
-    let initial = nfa.size();
+    let states = || nfa.d_state_views().len();
+    assert_eq!((states(), nfa.size()), (1, 10), "Java: before any enum");
     let (_reader, terms) = field_terms();
     let first = drain(terms.intersect(&compiled, None).unwrap());
-    let after_intersect = nfa.size();
-    assert!(
-        after_intersect > initial,
-        "the enum determinized states in the query's automaton ({initial} -> {after_intersect})"
+    assert_eq!(
+        (states(), nfa.size()),
+        (4, 10),
+        "Java: the enum determinized states in the query's automaton"
     );
     let second =
         drain(AutomatonTermsEnum::new(terms.iterator().unwrap(), compiled.clone()).unwrap());
     assert_eq!(first, second);
-    assert!(nfa.size() >= after_intersect);
+    assert_eq!(
+        (states(), nfa.size()),
+        (4, 10),
+        "Java: the second enum finds every state it needs"
+    );
 }

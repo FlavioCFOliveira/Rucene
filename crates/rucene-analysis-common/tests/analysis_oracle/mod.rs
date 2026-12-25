@@ -69,12 +69,13 @@
 pub mod jvm_fixture;
 
 use std::any::TypeId;
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
+
+use jvm_fixture::{LuceneVersion, DEFAULT_LUCENE};
 
 use randomizedtesting::jdk::exception::Throwable;
 use rucene::analysis::factories::{
@@ -89,6 +90,7 @@ use rucene::analysis::tokenattributes::{
 };
 use rucene::analysis::{Analyzer, CharReader, StringCharReader, TokenStream};
 use rucene::error::{LuceneError, Result};
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ClasspathResourceLoader, ResourceLoader};
 use rucene::util::{AttributeSource, BytesRef};
 use rucene_analysis_common::analysis::custom::custom_analyzer::CustomAnalyzer;
@@ -258,7 +260,7 @@ impl Chain {
             Some(dir) => CustomAnalyzer::builder_with_config_dir(dir)?,
         };
         for (kind, name, params) in &self.elements {
-            let mut params: HashMap<String, String> = params.iter().cloned().collect();
+            let mut params: JavaHashMap<String> = params.iter().cloned().collect();
             match kind {
                 ElementKind::CharFilter => builder.add_char_filter_map(name, &mut params)?,
                 ElementKind::Tokenizer => builder.with_tokenizer_map(name, &mut params)?,
@@ -273,7 +275,7 @@ impl Chain {
         let loader = self.loader()?;
         let mut factories = Factories::default();
         for (kind, name, params) in &self.elements {
-            let mut params: HashMap<String, String> = params.iter().cloned().collect();
+            let mut params: JavaHashMap<String> = params.iter().cloned().collect();
             match kind {
                 ElementKind::CharFilter => {
                     let mut f = char_filter_for_name(name, &mut params)?;
@@ -538,8 +540,10 @@ impl Spec {
 /// `SimpleName#key=value` entries (`AnalysisOracle.attributes`, `extra=`).
 pub type ExtraPrinter = fn(&AttributeSource) -> Vec<String>;
 
-/// A set of specs over one corpus, compared with Lucene 10.5.0.
+/// A set of specs over one corpus, compared with Lucene ([`DEFAULT_LUCENE`],
+/// or the version of [`Oracle::lucene`]).
 pub struct Oracle {
+    lucene: LuceneVersion,
     corpus: Vec<Vec<u16>>,
     specs: Vec<Spec>,
     extras: Vec<(TypeId, &'static str, Option<ExtraPrinter>)>,
@@ -549,6 +553,7 @@ impl Oracle {
     /// An oracle over `corpus` (UTF-16 inputs; see [`corpus`]).
     pub fn new(corpus: Vec<Vec<u16>>) -> Oracle {
         Oracle {
+            lucene: DEFAULT_LUCENE,
             corpus,
             specs: Vec::new(),
             // `ConcatenateGraphFilter.BytesRefBuilderTermAttribute` reflects
@@ -559,6 +564,12 @@ impl Oracle {
                 None,
             )],
         }
+    }
+
+    /// Runs Lucene's side on `lucene` instead of [`DEFAULT_LUCENE`].
+    pub fn lucene(&mut self, lucene: LuceneVersion) -> &mut Oracle {
+        self.lucene = lucene;
+        self
     }
 
     /// Adds a spec.
@@ -623,7 +634,8 @@ impl Oracle {
             N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::write(&path, self.spec_file()).expect("write the spec file");
-        let (ok, stdout, stderr) = run_java(&[path.to_string_lossy().as_ref()]);
+        let (ok, stdout, stderr) =
+            run_java_file_on(self.lucene, &fixture(), &[path.to_string_lossy().as_ref()]);
         let _ = std::fs::remove_file(&path);
         assert!(ok, "AnalysisOracle.java failed:\n{}", java_errors(&stderr));
         stdout
@@ -960,7 +972,8 @@ pub fn compare(java: &str, rust: &str, oracle: &Oracle) -> std::result::Result<(
         }
     }
     Err(format!(
-        "Rucene's analysis differs from Lucene 10.5.0's in {differing} spec(s):\n{report}"
+        "Rucene's analysis differs from Lucene {}'s in {differing} spec(s):\n{report}",
+        oracle.lucene
     ))
 }
 
@@ -1056,20 +1069,6 @@ pub fn ensure_spi() {
 // Java
 // ---------------------------------------------------------------------------
 
-/// A Lucene 10.5.0 jar of the local Maven repository.
-fn lucene_jar(artifact: &str) -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home).join(format!(
-        ".m2/repository/org/apache/lucene/{artifact}/10.5.0/{artifact}-10.5.0.jar"
-    ));
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
-}
-
 /// `AnalysisOracle.java`, the Java side of the harness.
 pub fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(
@@ -1086,12 +1085,21 @@ pub fn run_java(args: &[&str]) -> (bool, String, String) {
 }
 
 /// Runs the Java source file `source` with `args` as a single source file
-/// on the class path `lucene-core` + `lucene-analysis-common`: `(success,
-/// stdout, stderr)`.
+/// on the class path `lucene-core` + `lucene-analysis-common` of
+/// [`DEFAULT_LUCENE`]: `(success, stdout, stderr)`.
 pub fn run_java_file(source: &Path, args: &[&str]) -> (bool, String, String) {
+    run_java_file_on(DEFAULT_LUCENE, source, args)
+}
+
+/// [`run_java_file`] on `lucene`.
+pub fn run_java_file_on(
+    lucene: LuceneVersion,
+    source: &Path,
+    args: &[&str],
+) -> (bool, String, String) {
     let class_path = std::env::join_paths([
-        lucene_jar("lucene-core"),
-        lucene_jar("lucene-analysis-common"),
+        jvm_fixture::jar(lucene, "lucene-core"),
+        jvm_fixture::jar(lucene, "lucene-analysis-common"),
     ])
     .expect("a class path");
     let output = jvm_fixture::launch(

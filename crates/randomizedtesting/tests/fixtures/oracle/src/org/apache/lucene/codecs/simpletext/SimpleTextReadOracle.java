@@ -63,7 +63,7 @@ import org.apache.lucene.util.Bits;
 import org.apache.lucene.util.BytesRef;
 
 /**
- * Prints what Lucene 10.5.0 reads from an index written with {@code SimpleTextCodec}: every leaf's
+ * Prints what Lucene reads from an index written with {@code SimpleTextCodec}: every leaf's
  * field infos, live docs, terms and postings (positions, offsets, payloads, an advance schedule and
  * the impacts), norms, stored fields, term vectors, doc values and their skippers, points and kNN
  * vectors with a nearest-neighbour search. {@code crates/rucene-codecs/tests/simpletext_oracle.rs}

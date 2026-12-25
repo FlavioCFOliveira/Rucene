@@ -29,7 +29,6 @@
 mod analysis_oracle;
 mod support;
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -46,6 +45,7 @@ use rucene::analysis::{
 };
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::{AttributeFactory, AttributeSource};
+use rucene::util::java_collections::JavaHashMap;
 use rucene_analysis_common::analysis::custom::custom_analyzer::CustomAnalyzer;
 use rucene_analysis_common::analysis::miscellaneous::drop_if_flagged_filter::new_drop_if_flagged_filter;
 use rucene_analysis_common::analysis::miscellaneous::protected_term_filter::new_protected_term_filter;
@@ -151,7 +151,7 @@ impl TokenizerFactory for NoTermTokenizerFactory {
 
 /// `NoTermTokenizerFactory(Map<String, String>)`.
 fn new_no_term_tokenizer_factory(
-    args: &mut HashMap<String, String>,
+    args: &mut JavaHashMap<String>,
 ) -> Result<Arc<dyn TokenizerFactory>> {
     AbstractAnalysisFactory::new(args)?;
     if !args.is_empty() {

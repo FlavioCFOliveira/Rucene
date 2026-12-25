@@ -1,4 +1,4 @@
-//! This crate ports Apache Lucene 10.5.0 `lucene/memory` to Rust: a
+//! This crate ports Apache Lucene 10.6.1 `lucene/memory` to Rust: a
 //! high-performance single-document main memory Apache Lucene fulltext search
 //! index (package `org.apache.lucene.index.memory`).
 //!

@@ -45,13 +45,7 @@ fn reader(values: &[i64]) -> Arc<dyn LeafReader> {
 }
 
 fn java_doc_maps() -> String {
-    let jar = Path::new(&std::env::var("HOME").unwrap())
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
+    let jar = jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/rucene/codec/\
          MultiSorterTieFixture.java",

@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.timeouts.Test018TimeoutStacks`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0).
+//! (randomized-runner 2.9.2 test sources, Apache-2.0).
 //!
 //! **Divergence.** The test asserts that the suite-timeout dump in the log
 //! shows the stack of each leaked thread, through the frame

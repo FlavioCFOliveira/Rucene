@@ -147,7 +147,7 @@ fn create_test_norms_document(
     norms_prop_val: bool,
     set_body_norms_prop: bool,
     body_norms_val: bool,
-) -> Result<Document> {
+) -> Result<Arc<Document>> {
     let mut props = Properties::new();
     props.set_property(
         "analyzer",

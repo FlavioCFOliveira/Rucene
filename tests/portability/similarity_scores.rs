@@ -14,6 +14,10 @@
 //!   bits and text. The four reports are compared line by line: the same
 //!   reader over the same index must agree exactly, and each side's report on
 //!   its own index must agree with the other side's on its own index.
+//! * `StableTflSimilarity` (since Lucene 10.6.0) reads no statistics: its
+//!   scores and explanations over term lengths, norms, frequencies, boosts
+//!   and parameters are compared with Lucene 10.6.1's directly
+//!   (`StableTflScoresOracle.java`).
 //! * Positive control: Rucene writes a perturbed corpus (document 0 gains the
 //!   body token `w7` and the keyword `zebra`); its report must differ from
 //!   Lucene's report on `L` in the scores, not in the document counts.
@@ -40,12 +44,12 @@ use rucene::search::{
     AxiomaticF1LOG, AxiomaticF2EXP, AxiomaticF2LOG, AxiomaticF3EXP, AxiomaticF3LOG, BM25Similarity,
     BasicModelG, BasicModelIF, BasicModelIn, BasicModelIne, BooleanQueryBuilder, BooleanSimilarity,
     ClassicSimilarity, CollectionStatistics, DFISimilarity, DFRSimilarity, DistributionLL,
-    DistributionSPL, IBSimilarity, IndependenceChiSquared, IndependenceSaturated,
+    DistributionSPL, Explanation, IBSimilarity, IndependenceChiSquared, IndependenceSaturated,
     IndependenceStandardized, IndexSearcher, IndriDirichletSimilarity, LMDirichletSimilarity,
     LMJelinekMercerSimilarity, LambdaDF, LambdaTTF, MultiSimilarity, NoNormalization,
     NormalizationH1, NormalizationH2, NormalizationH3, NormalizationZ, Occur,
     PerFieldSimilarityWrapper, PhraseQuery, Query, RawTFSimilarity, SimScorer, Similarity,
-    TermQuery, TermStatistics, TotalHits, TotalHitsRelation,
+    StableTflSimilarity, TermQuery, TermStatistics, TotalHits, TotalHitsRelation,
 };
 use rucene::store::{Directory, FSDirectory};
 use rucene::util::BytesRef;
@@ -458,15 +462,7 @@ fn write_all(root: &Path, perturbed: bool) {
 // ---------------------------------------------------------------------------
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 /// Runs `SimilarityScoresFixture <mode> <root>`: `(success, stdout, stderr)`.
@@ -715,4 +711,87 @@ fn similarity_scores_and_explanations_match_lucene() {
         failures.len(),
         failures.join("\n\n")
     );
+}
+
+// ---------------------------------------------------------------------------
+// StableTflSimilarity
+// ---------------------------------------------------------------------------
+
+/// `StableTflScoresOracle.report`.
+fn stable_tfl_report(
+    out: &mut String,
+    name: &str,
+    similarity: &StableTflSimilarity,
+    boost: f32,
+    lengths: &[usize],
+) {
+    const FREQS: [f32; 4] = [1.0, 2.0, 10.0, 1000.0];
+    let terms: Vec<TermStatistics> = lengths
+        .iter()
+        .map(|&length| TermStatistics::new(bytes(&"a".repeat(length)), 3, 3).unwrap())
+        .collect();
+    let stats = CollectionStatistics::new("field", 4, 4, 3003, 2000).unwrap();
+    let scorer = similarity.scorer(boost, &stats, &terms);
+    writeln!(out, "query {name}").unwrap();
+    for norm in 0..=255u8 {
+        write!(out, "{norm}").unwrap();
+        for freq in FREQS {
+            let score = scorer.score(freq, i64::from(norm as i8));
+            write!(out, " {:x}", score.to_bits()).unwrap();
+        }
+        out.push('\n');
+    }
+    for norm in [0u8, 1, 40, 100, 200, 255] {
+        for freq in FREQS {
+            let freq = Explanation::matched(freq, "freq", vec![]);
+            write!(out, "{}", scorer.explain(&freq, i64::from(norm as i8))).unwrap();
+        }
+    }
+}
+
+#[test]
+fn stable_tfl_scores_and_explanations_match_lucene_10_6_1() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/java-stable-tfl/StableTflScoresOracle.java");
+    let output = jvm_fixture::launch(
+        Command::new("java")
+            // `java_math::pow` reproduces `Math.pow` without HotSpot's LIBM
+            // intrinsics (its declared divergence).
+            .arg("-XX:+UnlockDiagnosticVMOptions")
+            .arg("-XX:-UseLibmIntrinsic")
+            .arg("-cp")
+            .arg(jvm_fixture::jar(jvm_fixture::LUCENE_10_6_1, "lucene-core"))
+            .arg(source),
+    )
+    .output()
+    .expect("a JDK is required to run the Lucene oracle");
+    assert!(
+        output.status.success(),
+        "{}",
+        java_errors(&String::from_utf8_lossy(&output.stderr))
+    );
+    let lucene = String::from_utf8(output.stdout).unwrap();
+
+    let mut rucene = String::new();
+    let parameters = [
+        (1.2, 0.917),
+        (0.0, 0.0),
+        (0.5, 0.25),
+        (f32::from_bits(1), i32::MAX as f32),
+    ];
+    for (k1, c) in parameters {
+        let similarity = StableTflSimilarity::with_parameters(k1, c).unwrap();
+        writeln!(rucene, "similarity {similarity}").unwrap();
+        for length in 1..=64 {
+            let name = format!("length {length}");
+            stable_tfl_report(&mut rucene, &name, &similarity, 1.0, &[length]);
+        }
+        for boost in [1.0f32, 2.5, 0.3] {
+            let name = format!("terms boost {boost:?}");
+            stable_tfl_report(&mut rucene, &name, &similarity, boost, &[14, 11, 1, 64, 5]);
+        }
+    }
+    if let Some(difference) = diff("Lucene", &lucene, "Rucene", &rucene) {
+        panic!("{difference}");
+    }
 }

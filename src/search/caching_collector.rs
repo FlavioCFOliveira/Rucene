@@ -3,10 +3,12 @@
 
 #![deny(unsafe_code)]
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::error::{LuceneError, Result};
-use crate::index::LeafReaderContext;
+use crate::index::multi_reader::get_top_level_context;
+use crate::index::{IndexReaderContext, LeafReaderContext};
 use crate::search::collection_terminated_exception::CollectionResult;
 use crate::search::collector::{Collector, LeafCollector, SimpleCollector, SimpleCollectorImpl};
 use crate::search::scorable::Scorable;
@@ -82,33 +84,135 @@ impl SimpleCollectorImpl for NoOpCollector {
 /// Equivalent to the fields Java splits between `CachingCollector`
 /// (`cached`), `NoScoreCachingCollector` (`contexts`, `docs`,
 /// `maxDocsToCache`) and `ScoreCachingCollector` (`scores`).
-struct CachingState {
-    cached: bool,
+///
+/// In Java a
+/// [`CachingCollectorManager`](crate::search::CachingCollectorManager) keeps a
+/// reference to each `CachingCollector` the search uses. The search owns its
+/// collectors here, so what the manager reads of them is this state, which the
+/// two share. `cached` is an atomic, for Java's `volatile`; the lists are
+/// behind a lock, which the collection takes twice per leaf, when the leaf
+/// starts and when it finishes, and never per document.
+pub(crate) struct CachingState {
+    /// Java's `volatile boolean cached`. The `Release` store and the `Acquire`
+    /// load give its happens-before edge; nothing depends on the total order
+    /// of several volatile accesses.
+    cached: AtomicBool,
     cache_scores: bool,
+    lists: Mutex<CachedLists>,
+}
+
+/// The lists of a [`CachingState`], one entry per collected leaf.
+struct CachedLists {
     max_docs_to_cache: i32,
-    /// The ordinals of the leaves that were collected; `None` once the cache
-    /// has been invalidated.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java keeps the `LeafReaderContext`
-    /// objects themselves and re-uses them in `replay`. This port's
-    /// [`Collector::get_leaf_collector`] receives a borrowed context that
-    /// cannot outlive the call, and a leaf context is not clonable — cloning
-    /// one would mint a new identity — so the ordinal in the top-level leaves
-    /// array is recorded instead and [`CachingCollector::replay`] takes those
-    /// leaves. The contexts replayed are the very same objects Java would have
-    /// stored.
-    ords: Option<Vec<i32>>,
-    docs: Option<Vec<Vec<i32>>>,
-    /// The cached scores, present only for the score-caching variant.
-    scores: Option<Vec<Vec<f32>>>,
+    /// The leaves that were collected; `None` once the cache has been
+    /// invalidated.
+    contexts: Option<Vec<Arc<CachedContext>>>,
+    /// The documents of each leaf that finished; `None` once the cache has
+    /// been invalidated.
+    docs: Option<Vec<Arc<[i32]>>>,
+    /// The scores of each leaf that finished; stays empty for the variant that
+    /// caches no scores.
+    scores: Vec<Arc<[f32]>>,
+}
+
+/// A leaf that was collected.
+struct CachedContext {
+    /// Another handle onto the context the search passed, with the same
+    /// identity.
+    context: LeafReaderContext,
+    /// Keeps the reader context tree alive for as long as the cache: in Java a
+    /// leaf context has a strong reference to its parent, here a weak one.
+    /// `None` when the leaf is itself the top-level context.
+    _top_level: Option<Arc<dyn IndexReaderContext>>,
+}
+
+impl CachedContext {
+    fn new(context: &LeafReaderContext) -> Self {
+        Self {
+            context: context.clone(),
+            _top_level: IndexReaderContext::parent(context)
+                .and_then(|parent| parent.upgrade())
+                .map(get_top_level_context),
+        }
+    }
+}
+
+/// `List.get(int)`, whose failure is Java's `IndexOutOfBoundsException`.
+fn list_get<T>(list: &[T], index: usize) -> Result<&T> {
+    list.get(index).ok_or_else(|| {
+        LuceneError::unchecked(
+            "java.lang.IndexOutOfBoundsException",
+            format!("Index {index} out of bounds for length {}", list.len()),
+        )
+    })
 }
 
 impl CachingState {
+    fn lists(&self) -> MutexGuard<'_, CachedLists> {
+        self.lists.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Equivalent to `NoScoreCachingCollector.invalidate()`.
-    fn invalidate(&mut self) {
-        self.max_docs_to_cache = -1;
-        self.ords = None;
-        self.docs = None;
+    fn invalidate(&self) {
+        let mut lists = self.lists();
+        lists.max_docs_to_cache = -1;
+        lists.contexts = None;
+        lists.docs = None;
+    }
+
+    /// Equivalent to `CachingCollector.isCached()`.
+    pub(crate) fn is_cached(&self) -> bool {
+        self.cached.load(Ordering::Acquire)
+    }
+
+    /// Equivalent to `NoScoreCachingCollector.replay(Collector)`.
+    pub(crate) fn replay(&self, other: &mut dyn Collector) -> CollectionResult<()> {
+        if !self.is_cached() {
+            return Err(LuceneError::illegal_state(
+                "cannot replay: cache was cleared because too much RAM was required".to_string(),
+            )
+            .into());
+        }
+        // The lists are copied, one reference count per leaf, so that the lock
+        // is not held while `other` collects.
+        let (contexts, docs, scores) = {
+            let lists = self.lists();
+            // A concurrent collection may have invalidated the cache since the
+            // test above; Java then reads a `null` list.
+            let (Some(contexts), Some(docs)) = (&lists.contexts, &lists.docs) else {
+                return Err(LuceneError::null_pointer().into());
+            };
+            (contexts.clone(), docs.clone(), lists.scores.clone())
+        };
+        debug_assert_eq!(docs.len(), contexts.len());
+
+        for (i, cached) in contexts.iter().enumerate() {
+            let mut collector = other.get_leaf_collector(&cached.context)?;
+            // A leaf whose collection failed has a context and no documents.
+            let cached_docs = list_get(&docs, i)?;
+            if self.cache_scores {
+                // Equivalent to `ScoreCachingCollector.collect(LeafCollector,
+                // int)`, which — unlike the no-score variant — does not call
+                // `finish()`.
+                let cached_scores = list_get(&scores, i)?;
+                debug_assert_eq!(cached_docs.len(), cached_scores.len());
+                let mut scorer = CachedScorable::default();
+                collector.set_scorer(&mut scorer)?;
+                for (&doc, &score) in cached_docs.iter().zip(cached_scores.iter()) {
+                    scorer.score = score;
+                    collector.collect(doc, &mut scorer)?;
+                }
+            } else {
+                // Equivalent to
+                // `NoScoreCachingCollector.collect(LeafCollector, int)`.
+                let mut scorer = NoScorable;
+                for &doc in cached_docs.iter() {
+                    collector.collect(doc, &mut scorer)?;
+                }
+                collector.finish()?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -126,7 +230,7 @@ impl CachingState {
 /// scores are cached. If the result set is large this can easily be a very
 /// substantial amount of RAM.
 ///
-/// **Divergence from Lucene 10.5.0.** Java models the two variants as a
+/// **Divergence from Lucene 10.6.1.** Java models the two variants as a
 /// subclass pair that override three methods — `scoreMode()`, the per-leaf
 /// buffering and the replay. Rust has no implementation inheritance, so both
 /// live in this one type and the variant is the presence of the score cache.
@@ -134,15 +238,14 @@ impl CachingState {
 /// are unchanged.
 pub struct CachingCollector<C: Collector> {
     inner: C,
-    state: CachingState,
+    state: Arc<CachingState>,
 }
 
 impl<C: Collector> std::fmt::Debug for CachingCollector<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CachingCollector")
-            .field("cached", &self.state.cached)
+            .field("cached", &self.state.is_cached())
             .field("cache_scores", &self.state.cache_scores)
-            .field("max_docs_to_cache", &self.state.max_docs_to_cache)
             .finish_non_exhaustive()
     }
 }
@@ -177,6 +280,16 @@ impl CachingCollector<SimpleCollector<NoOpCollector>> {
 }
 
 impl<C: Collector> CachingCollector<C> {
+    /// The wrapped collector, Java's `in` field.
+    pub(crate) fn into_inner(self) -> C {
+        self.inner
+    }
+
+    /// The cache of this collector, which outlives it.
+    pub(crate) fn state(&self) -> Arc<CachingState> {
+        Arc::clone(&self.state)
+    }
+
     /// Creates a caching collector that wraps `other` and caches documents, and
     /// optionally scores, up to the given RAM threshold.
     ///
@@ -202,14 +315,16 @@ impl<C: Collector> CachingCollector<C> {
     pub fn create(other: C, cache_scores: bool, max_docs_to_cache: i32) -> Self {
         Self {
             inner: other,
-            state: CachingState {
-                cached: true,
+            state: Arc::new(CachingState {
+                cached: AtomicBool::new(true),
                 cache_scores,
-                max_docs_to_cache,
-                ords: Some(Vec::new()),
-                docs: Some(Vec::new()),
-                scores: if cache_scores { Some(Vec::new()) } else { None },
-            },
+                lists: Mutex::new(CachedLists {
+                    max_docs_to_cache,
+                    contexts: Some(Vec::new()),
+                    docs: Some(Vec::new()),
+                    scores: Vec::new(),
+                }),
+            }),
         }
     }
 
@@ -217,7 +332,7 @@ impl<C: Collector> CachingCollector<C> {
     ///
     /// Equivalent to the `final CachingCollector.isCached()`.
     pub fn is_cached(&self) -> bool {
-        self.state.cached
+        self.state.is_cached()
     }
 
     /// Replays the cached doc IDs, and their scores when they were cached, to
@@ -227,79 +342,15 @@ impl<C: Collector> CachingCollector<C> {
     /// instance does not cache scores, then no scorer is set on `other` and
     /// scores are not replayed.
     ///
-    /// `leaves` must be the top-level leaves of the reader this collector
-    /// collected — [`IndexSearcher::get_leaf_contexts`](crate::search::IndexSearcher::get_leaf_contexts)
-    /// — because the leaves that were collected are recalled by ordinal; see the
-    /// divergence noted on the cache.
-    ///
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::IllegalState`](crate::error::LuceneErrorKind::IllegalState) when this collector is not cached,
     /// that is, when the RAM limits were too low for the number of documents
     /// and scores to cache; that is the `IllegalStateException` Java throws.
-    /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) when `leaves` does not hold a
-    /// leaf that was collected. Propagates whatever the replayed collector
+    /// Propagates whatever the replayed collector
     /// fails with, including its early-termination signal.
-    pub fn replay(
-        &mut self,
-        other: &mut dyn Collector,
-        leaves: &[Arc<LeafReaderContext>],
-    ) -> CollectionResult<()> {
-        if !self.is_cached() {
-            return Err(LuceneError::illegal_state(
-                "cannot replay: cache was cleared because too much RAM was required".to_string(),
-            )
-            .into());
-        }
-        let ords = self
-            .state
-            .ords
-            .as_ref()
-            .expect("INVARIANT: a cached CachingCollector has not been invalidated");
-        let docs = self
-            .state
-            .docs
-            .as_ref()
-            .expect("INVARIANT: a cached CachingCollector has not been invalidated");
-        debug_assert_eq!(docs.len(), ords.len());
-
-        for i in 0..ords.len() {
-            let ord = ords[i];
-            // `contexts.get(...)`: `IndexOutOfBoundsException`.
-            let context = leaves.get(ord as usize).ok_or_else(|| {
-                LuceneError::unchecked(
-                    "java.lang.IndexOutOfBoundsException",
-                    format!("Index {ord} out of bounds for length {}", leaves.len()),
-                )
-            })?;
-            let mut collector = other.get_leaf_collector(context)?;
-            match self.state.scores.as_ref() {
-                Some(scores) => {
-                    // Equivalent to `ScoreCachingCollector.collect(LeafCollector,
-                    // int)`, which — unlike the no-score variant — does not call
-                    // `finish()`.
-                    let cached_docs = &docs[i];
-                    let cached_scores = &scores[i];
-                    debug_assert_eq!(cached_docs.len(), cached_scores.len());
-                    let mut scorer = CachedScorable::default();
-                    collector.set_scorer(&mut scorer)?;
-                    for j in 0..cached_docs.len() {
-                        scorer.score = cached_scores[j];
-                        collector.collect(cached_docs[j], &mut scorer)?;
-                    }
-                }
-                None => {
-                    // Equivalent to
-                    // `NoScoreCachingCollector.collect(LeafCollector, int)`.
-                    let mut scorer = NoScorable;
-                    for doc in &docs[i] {
-                        collector.collect(*doc, &mut scorer)?;
-                    }
-                    collector.finish()?;
-                }
-            }
-        }
-        Ok(())
+    pub fn replay(&self, other: &mut dyn Collector) -> CollectionResult<()> {
+        self.state.replay(other)
     }
 }
 
@@ -310,17 +361,20 @@ impl<C: Collector> Collector for CachingCollector<C> {
     ) -> CollectionResult<Box<dyn LeafCollector + 'a>> {
         let Self { inner, state } = self;
         let inner = inner.get_leaf_collector(context)?;
-        if state.max_docs_to_cache >= 0 {
-            if let Some(ords) = state.ords.as_mut() {
-                ords.push(context.ord());
+        let max_docs_to_cache = {
+            let mut lists = state.lists();
+            if lists.max_docs_to_cache >= 0 {
+                if let Some(contexts) = lists.contexts.as_mut() {
+                    contexts.push(Arc::new(CachedContext::new(context)));
+                }
             }
-            let max_docs_to_cache = state.max_docs_to_cache;
-            let cache_scores = state.cache_scores;
+            lists.max_docs_to_cache
+        };
+        if max_docs_to_cache >= 0 {
             Ok(Box::new(CachingLeafCollector::new(
                 inner,
                 state,
                 max_docs_to_cache,
-                cache_scores,
             )))
         } else {
             Ok(inner)
@@ -353,7 +407,7 @@ impl<C: Collector> Collector for CachingCollector<C> {
 /// explicit borrow.
 struct CachingLeafCollector<'a> {
     inner: Box<dyn LeafCollector + 'a>,
-    state: &'a mut CachingState,
+    state: &'a CachingState,
     max_docs_to_cache: i32,
     /// The buffer of collected doc IDs; `None` once this leaf overflowed.
     docs: Option<Vec<i32>>,
@@ -369,9 +423,8 @@ impl<'a> CachingLeafCollector<'a> {
     /// and to its score-caching subclass's constructor.
     fn new(
         inner: Box<dyn LeafCollector + 'a>,
-        state: &'a mut CachingState,
+        state: &'a CachingState,
         max_docs_to_cache: i32,
-        cache_scores: bool,
     ) -> Self {
         let capacity = max_docs_to_cache.clamp(0, INITIAL_ARRAY_SIZE) as usize;
         Self {
@@ -379,7 +432,7 @@ impl<'a> CachingLeafCollector<'a> {
             state,
             max_docs_to_cache,
             docs: Some(vec![0; capacity]),
-            scores: if cache_scores {
+            scores: if state.cache_scores {
                 Some(vec![0.0; capacity])
             } else {
                 None
@@ -404,7 +457,7 @@ impl<'a> CachingLeafCollector<'a> {
         self.docs = None;
         self.scores = None;
         self.doc_count = -1;
-        self.state.cached = false;
+        self.state.cached.store(false, Ordering::Release);
     }
 
     /// Equivalent to `NoScoreCachingLeafCollector.buffer(int)` and its override.
@@ -429,20 +482,20 @@ impl<'a> CachingLeafCollector<'a> {
 
     /// Equivalent to `NoScoreCachingLeafCollector.cachedDocs()`:
     /// `docs == null ? null : ArrayUtil.copyOfSubArray(docs, 0, docCount)`.
-    fn cached_docs(&self) -> Option<Vec<i32>> {
+    fn cached_docs(&self) -> Option<Arc<[i32]>> {
         self.docs
             .as_ref()
-            .map(|docs| docs[..self.doc_count as usize].to_vec())
+            .map(|docs| Arc::from(&docs[..self.doc_count as usize]))
     }
 
     /// Equivalent to `ScoreCachingLeafCollector.cachedScores()`:
     /// `docs == null ? null : ArrayUtil.copyOfSubArray(scores, 0, docCount)`;
     /// `None` too for the variant that caches no scores.
-    fn cached_scores(&self) -> Option<Vec<f32>> {
+    fn cached_scores(&self) -> Option<Arc<[f32]>> {
         self.docs.as_ref()?;
         self.scores
             .as_ref()
-            .map(|scores| scores[..self.doc_count as usize].to_vec())
+            .map(|scores| Arc::from(&scores[..self.doc_count as usize]))
     }
 
     /// Equivalent to `NoScoreCachingLeafCollector.postCollect()` and its
@@ -450,15 +503,17 @@ impl<'a> CachingLeafCollector<'a> {
     /// when [`has_cache`](Self::has_cache) holds, so `cachedDocs()` is never
     /// `null` here.
     fn post_collect(&mut self) {
-        let cached_docs = self.cached_docs().unwrap_or_default();
-        self.state.max_docs_to_cache -= cached_docs.len() as i32;
-        if let Some(docs) = self.state.docs.as_mut() {
+        let Some(cached_docs) = self.cached_docs() else {
+            return;
+        };
+        let cached_scores = self.cached_scores();
+        let mut lists = self.state.lists();
+        lists.max_docs_to_cache -= cached_docs.len() as i32;
+        if let Some(docs) = lists.docs.as_mut() {
             docs.push(cached_docs);
         }
-        if let Some(cached_scores) = self.cached_scores() {
-            if let Some(scores) = self.state.scores.as_mut() {
-                scores.push(cached_scores);
-            }
+        if let Some(cached_scores) = cached_scores {
+            lists.scores.push(cached_scores);
         }
     }
 }

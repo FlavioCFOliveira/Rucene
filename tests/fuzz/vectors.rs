@@ -435,7 +435,7 @@ fn read_everything_unguarded(
     fixture: &Fixture,
 ) {
     let context = &*DEFAULT_IO_CONTEXT;
-    let state = SegmentReadState::new(&**directory, info, field_infos, context);
+    let state = SegmentReadState::new(directory.clone(), info, field_infos, context);
     let Ok(reader) = codec().knn_vectors_format().fields_reader(&state) else {
         return;
     };
@@ -674,7 +674,7 @@ fn every_fixture_reads_back_exactly() {
     for fixture in fixtures() {
         let (directory, info, field_infos) = build(&fixture);
         let context = &*DEFAULT_IO_CONTEXT;
-        let state = SegmentReadState::new(&*directory, &info, &field_infos, context);
+        let state = SegmentReadState::new(directory.clone(), &info, &field_infos, context);
         let reader: Box<dyn KnnVectorsReader> = codec()
             .knn_vectors_format()
             .fields_reader(&state)

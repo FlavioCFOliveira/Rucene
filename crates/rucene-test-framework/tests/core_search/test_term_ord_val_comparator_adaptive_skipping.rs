@@ -26,11 +26,11 @@ use rucene::search::sort::{Sort, SortField, SortFieldType};
 use rucene::search::top_field_collector_manager::TopFieldCollectorManager;
 use rucene::search::{DocIdSetIterator, TopFieldDocs, NO_MORE_DOCS};
 use rucene::util::BytesRef;
-use rucene_test_framework::util::lucene_test_case::TestDirectory;
+use rucene_test_framework::util::lucene_test_case::{SuppressCodecs, TestDirectory};
 use rucene_test_framework::util::LuceneTestCase;
 
 use crate::core_search::support::{close_dir, tq};
-use crate::core_support::{assert_equals, assert_equals_msg, class, random, test};
+use crate::core_support::{assert_equals, assert_equals_msg, class_annotated, random, test};
 
 const SORT_FIELD_SKIP: &str = "sort.skip";
 const SORT_FIELD_NO_SKIP: &str = "sort.noskip";
@@ -42,7 +42,7 @@ const TOTAL_HITS_THRESHOLD: i32 = 1;
 
 /// `TestTermOrdValComparatorAdaptiveSkipping`.
 pub fn class_def() -> Arc<Class> {
-    class(
+    class_annotated(
         "org.apache.lucene.search.comparators.TestTermOrdValComparatorAdaptiveSkipping",
         vec![
             test(
@@ -66,6 +66,11 @@ pub fn class_def() -> Arc<Class> {
                 test_adaptive_disabling_does_not_fire_for_clustered_data,
             ),
         ],
+        |b| {
+            b.annotate(SuppressCodecs {
+                value: vec!["SimpleText".to_string()],
+            })
+        },
     )
 }
 

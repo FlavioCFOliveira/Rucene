@@ -673,6 +673,10 @@ impl SlotComparator for LongValuesComparator {
         self.inner.disable_skipping();
     }
 
+    fn disable_leaf_skipping(&mut self, leaf: &mut LongValuesLeaf) {
+        self.inner.disable_leaf_skipping(&mut leaf.leaf);
+    }
+
     /// `getLeafComparator(context)`: a new holder, and a
     /// `LongLeafComparator(context)` whose `getNumericDocValues` returns
     /// `asNumericDocValues(holder)`.

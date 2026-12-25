@@ -153,7 +153,10 @@ impl DoubleValuesSource for FullPrecisionFloatVectorSimilarityValuesSource {
             Some(other) => {
                 self.field_name == other.field_name
                     && self.vector_similarity_function == other.vector_similarity_function
-                    && self.query_vector == other.query_vector
+                    && crate::util::java_collections::java_arrays_equals_floats(
+                        &self.query_vector,
+                        &other.query_vector,
+                    )
             }
             None => false,
         }

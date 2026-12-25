@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use crate::error::{LuceneError, Result};
 use crate::index::{
-    DocValuesType, IndexReaderContext, IntersectVisitor, LeafReaderContext, NumericDocValues,
-    PointTree, PointValues, Relation,
+    DocValues, IndexReaderContext, IntersectVisitor, LeafReader, LeafReaderContext,
+    NumericDocValues, PointTree, PointValues, Relation,
 };
 use crate::search::abstract_doc_id_set_iterator::AbstractDocIdSetIterator;
 use crate::search::constant_score_scorer_supplier::ConstantScoreScorerSupplier;
@@ -19,6 +19,7 @@ use crate::search::field_comparator::SortValue;
 use crate::search::field_exists_query::FieldExistsQuery;
 use crate::search::index_searcher::IndexSearcher;
 use crate::search::match_all_docs_query::MatchAllDocsQuery;
+use crate::search::match_no_docs_query::MatchNoDocsQuery;
 use crate::search::numeric_doc_values_range_query::NumericDocValuesRangeQuery;
 use crate::search::pruning::Pruning;
 use crate::search::query::Query;
@@ -26,7 +27,7 @@ use crate::search::query_visitor::QueryVisitor;
 use crate::search::scorable::SimpleScorable;
 use crate::search::score_mode::ScoreMode;
 use crate::search::scorer_supplier::ScorerSupplier;
-use crate::search::sort::{MissingValue, SortField, SortFieldKind, SortFieldType};
+use crate::search::sort::{MissingValue, Sort, SortField, SortFieldKind, SortFieldType};
 use crate::search::two_phase_iterator::ScorerIterator;
 use crate::search::weight::Weight;
 use crate::util::{ArrayUtil, ByteArrayComparator, NumericUtils};
@@ -490,32 +491,24 @@ impl IndexSortSortedNumericDocValuesRangeQuery {
     /// Returns the single-valued numeric doc values of the field, when the
     /// field is single-valued.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java calls
-    /// `DocValues.unwrapSingleton(DocValues.getSortedNumeric(reader, field))`,
-    /// which returns the wrapped numeric values whenever the sorted-numeric
-    /// view is a `SingletonSortedNumericDocValues`.
-    /// [`DocValues::unwrap_singleton_numeric`](crate::index::DocValues::unwrap_singleton_numeric)
-    /// cannot recover the wrapped values from a trait object and always returns
-    /// `None`, so the singleton case is instead recognised from the field's
-    /// doc-values type: a `NUMERIC` field is exactly the case in which
-    /// `DocValues.getSortedNumeric` wraps `reader.getNumericDocValues(field)`.
-    /// A `SORTED_NUMERIC` field that a codec happens to expose as a singleton
-    /// is therefore not recognised, so the optimization applies less often and
-    /// the query falls back; the fallback matches the same documents, so the
-    /// hits are unchanged.
+    /// Equivalent to
+    /// `DocValues.unwrapSingleton(DocValues.getSortedNumeric(reader, field))`.
     fn single_valued_numeric(
         context: &LeafReaderContext,
         field: &str,
     ) -> Result<Option<Box<dyn NumericDocValues>>> {
-        let reader = context.leaf_reader();
-        let field_infos = reader.get_field_infos();
-        let Some(info) = field_infos.field_info(field) else {
-            return Ok(None);
-        };
-        if info.get_doc_values_type() != DocValuesType::NUMERIC {
-            return Ok(None);
-        }
-        reader.get_numeric_doc_values(field)
+        DocValues::unwrap_singleton_numeric(DocValues::get_sorted_numeric(
+            context.leaf_reader().as_ref(),
+            field,
+        )?)
+    }
+
+    /// The primary sort field of the segment when it is this query's field:
+    /// `Sort.getPrimarySortField(reader)` followed by the test on its name that
+    /// each caller makes.
+    fn primary_sort_field(&self, reader: &dyn LeafReader) -> Option<SortField> {
+        Sort::get_primary_sort_field(reader)
+            .filter(|sort_field| sort_field.field() == Some(self.get_field()))
     }
 
     /// Equivalent to the private
@@ -526,17 +519,10 @@ impl IndexSortSortedNumericDocValuesRangeQuery {
         delegate: Box<dyn DocIdSetIterator>,
     ) -> Result<Option<IteratorAndCount>> {
         let reader = context.leaf_reader();
-        let meta = reader.get_meta_data();
-        let Some(index_sort) = meta.sort() else {
+        let Some(primary_sort_field) = self.primary_sort_field(reader.as_ref()) else {
             return Ok(None);
         };
-        let Some(first) = index_sort.fields().first() else {
-            return Ok(None);
-        };
-        if first.field() != Some(self.get_field()) {
-            return Ok(None);
-        }
-        let reverse = first.reverse();
+        let reverse = primary_sort_field.reverse();
         let Some(points) = reader.get_point_values(self.get_field())? else {
             return Ok(None);
         };
@@ -628,6 +614,12 @@ impl IndexSortSortedNumericDocValuesRangeQuery {
         if self.lower_value() > self.upper_value() {
             return Ok(Some(IteratorAndCount::empty()));
         }
+        if context.leaf_reader().get_meta_data().has_blocks() {
+            // With blocks only the parent documents are sorted, so neither the
+            // doc values nor the points follow the doc-ID order and the
+            // shortcuts below don't apply.
+            return Ok(None);
+        }
         let Some(numeric_values) = Self::single_valued_numeric(context, self.get_field())? else {
             return Ok(None);
         };
@@ -636,18 +628,10 @@ impl IndexSortSortedNumericDocValuesRangeQuery {
         {
             return Ok(Some(it_and_count));
         }
-        let reader = context.leaf_reader();
-        let meta = reader.get_meta_data();
-        let Some(index_sort) = meta.sort() else {
+        let Some(sort_field) = self.primary_sort_field(context.leaf_reader().as_ref()) else {
             return Ok(None);
         };
-        let Some(sort_field) = index_sort.fields().first() else {
-            return Ok(None);
-        };
-        if sort_field.field() != Some(self.get_field()) {
-            return Ok(None);
-        }
-        let sort_field_type = get_sort_field_type(sort_field);
+        let sort_field_type = get_sort_field_type(&sort_field);
         // The index sort optimization is only supported for INT and LONG.
         if sort_field_type != SortFieldType::Int && sort_field_type != SortFieldType::Long {
             return Ok(None);
@@ -656,7 +640,7 @@ impl IndexSortSortedNumericDocValuesRangeQuery {
             return Ok(None);
         };
         self.doc_id_set_iterator(
-            sort_field,
+            &sort_field,
             sort_field_type,
             context,
             numeric_values as Box<dyn DocIdSetIterator>,
@@ -820,68 +804,68 @@ impl ConstantScoreWeightImpl for IndexSortRangeWeight {
     }
 
     fn count(&self, context: &LeafReaderContext) -> Result<i32> {
-        if !context.reader().has_deletions() {
+        let reader = context.leaf_reader();
+        // With blocks only the parent documents are sorted, so neither the doc
+        // values nor the points follow the doc-ID order and the shortcuts below
+        // don't apply.
+        if !context.reader().has_deletions() && !reader.get_meta_data().has_blocks() {
             if self.query.lower_value() > self.query.upper_value() {
                 return Ok(0);
             }
-            let reader = context.leaf_reader();
             let field = self.query.get_field();
             // First use the BKD optimization when possible.
             let numeric_values =
                 IndexSortSortedNumericDocValuesRangeQuery::single_valued_numeric(context, field)?;
+            let single_valued = numeric_values.is_some();
             let point_values = reader.get_point_values(field)?;
             let points_cover_all_docs = match point_values.as_ref() {
                 Some(values) => values.doc_count()? == reader.max_doc(),
                 None => false,
             };
-            let mut it_and_count = None;
             if points_cover_all_docs {
-                if let Some(numeric_values) = numeric_values {
-                    it_and_count = self.query.doc_id_set_iterator_from_bkd(
-                        context,
-                        numeric_values as Box<dyn DocIdSetIterator>,
-                    )?;
-                }
-            }
-            if let Some(it_and_count) = it_and_count.as_ref() {
-                if it_and_count.count != -1 {
-                    return Ok(it_and_count.count);
+                // Java passes the numeric values even when they are `null`:
+                // only the count of the result is read here, never its
+                // iterator.
+                let delegate: Box<dyn DocIdSetIterator> = match numeric_values {
+                    Some(numeric_values) => numeric_values,
+                    None => Box::new(empty()),
+                };
+                if let Some(it_and_count) =
+                    self.query.doc_id_set_iterator_from_bkd(context, delegate)?
+                {
+                    if it_and_count.count != -1 {
+                        return Ok(it_and_count.count);
+                    }
                 }
             }
 
-            // Then use the index sort optimization when possible.
-            let meta = reader.get_meta_data();
-            if let Some(index_sort) = meta.sort() {
-                if let Some(sort_field) = index_sort.fields().first() {
-                    if sort_field.field() == Some(field) {
-                        let sort_field_type = get_sort_field_type(sort_field);
-                        // The index sort optimization is only supported for INT
-                        // and LONG.
-                        if sort_field_type == SortFieldType::Int
-                            || sort_field_type == SortFieldType::Long
+            // Then use the index sort optimization when possible. The index sort
+            // only reflects one value per document, so it can't be used for the
+            // count when a document has several values.
+            if single_valued {
+                if let Some(sort_field) = self.query.primary_sort_field(reader.as_ref()) {
+                    let sort_field_type = get_sort_field_type(&sort_field);
+                    // The index sort optimization is only supported for INT and
+                    // LONG.
+                    if sort_field_type == SortFieldType::Int
+                        || sort_field_type == SortFieldType::Long
+                    {
+                        let missing = missing_long_value(&sort_field);
+                        // Either all documents have doc values, or the missing
+                        // value falls outside the range.
+                        if points_cover_all_docs
+                            || missing < self.query.lower_value()
+                            || missing > self.query.upper_value()
                         {
-                            let missing = missing_long_value(sort_field);
-                            // Either all documents have doc values, or the
-                            // missing value falls outside the range.
-                            if points_cover_all_docs
-                                || missing < self.query.lower_value()
-                                || missing > self.query.upper_value()
-                            {
-                                if let Some(numeric_values) =
-                                    IndexSortSortedNumericDocValuesRangeQuery::single_valued_numeric(
-                                        context, field,
-                                    )?
-                                {
-                                    let it_and_count = self.query.doc_id_set_iterator(
-                                        sort_field,
-                                        sort_field_type,
-                                        context,
-                                        numeric_values as Box<dyn DocIdSetIterator>,
-                                    )?;
-                                    if it_and_count.count != -1 {
-                                        return Ok(it_and_count.count);
-                                    }
-                                }
+                            // The delegate is only iterated, never counted.
+                            let it_and_count = self.query.doc_id_set_iterator(
+                                &sort_field,
+                                sort_field_type,
+                                context,
+                                Box::new(empty()),
+                            )?;
+                            if it_and_count.count != -1 {
+                                return Ok(it_and_count.count);
                             }
                         }
                     }
@@ -926,8 +910,16 @@ impl Query for IndexSortSortedNumericDocValuesRangeQuery {
         let effective = rewritten_fallback
             .clone()
             .unwrap_or_else(|| Arc::clone(&self.fallback_query));
-        if effective.as_any().is::<MatchAllDocsQuery>() {
-            return Ok(Some(Arc::new(MatchAllDocsQuery::instance())));
+        // This query matches the same documents as its fallback, so if the
+        // fallback simplifies to a terminal query - match-all, match-none, or
+        // field-exists (such as a range covering every value of a sparse field)
+        // - the index-sort optimization adds nothing and it is returned
+        // directly.
+        if effective.as_any().is::<MatchAllDocsQuery>()
+            || effective.as_any().is::<MatchNoDocsQuery>()
+            || effective.as_any().is::<FieldExistsQuery>()
+        {
+            return Ok(Some(effective));
         }
         match rewritten_fallback {
             None => Ok(None),

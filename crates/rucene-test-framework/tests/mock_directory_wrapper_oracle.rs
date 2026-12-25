@@ -1434,3 +1434,90 @@ fn crash_closes_slow_closing_inputs() {
     let d = d;
     d.close().unwrap();
 }
+
+/// The mock wrappers answer `isEfficientFor` as their delegate does, and throw
+/// once closed, as `MockIndexInputWrapper.isEfficientFor` of Lucene 10.6.1:
+/// `ensureOpen(); ensureAccessible(); return in.isEfficientFor(context);`.
+#[test]
+fn mock_inputs_forward_is_efficient_for_while_open() {
+    /// Efficient for sequential contexts only.
+    struct Sequential(Box<dyn IndexInput>);
+    impl DataInput for Sequential {
+        fn read_byte(&mut self) -> Result<u8> {
+            self.0.read_byte()
+        }
+        fn to_java_string(&self) -> std::borrow::Cow<'_, str> {
+            self.0.to_java_string()
+        }
+        fn read_bytes(&mut self, b: Option<&mut [u8]>, offset: usize, len: usize) -> Result<()> {
+            self.0.read_bytes(b, offset, len)
+        }
+        fn skip_bytes(&mut self, num_bytes: i64) -> Result<()> {
+            self.0.skip_bytes(num_bytes)
+        }
+    }
+    impl IndexInput for Sequential {
+        fn close(&mut self) -> Result<()> {
+            self.0.close()
+        }
+        fn file_pointer(&self) -> Result<i64> {
+            self.0.file_pointer()
+        }
+        fn length(&self) -> i64 {
+            self.0.length()
+        }
+        fn seek(&mut self, pos: i64) -> Result<()> {
+            self.0.seek(pos)
+        }
+        fn slice(&self, d: &str, offset: i64, length: i64) -> Result<Box<dyn IndexInput>> {
+            self.0.slice(d, offset, length)
+        }
+        fn clone_input(&self) -> Result<Box<dyn IndexInput>> {
+            self.0.clone_input()
+        }
+        fn resource_description(&self) -> &str {
+            self.0.resource_description()
+        }
+        fn is_efficient_for(&self, context: &dyn IOContext) -> bool {
+            rucene::store::hints_of::<DataAccessHint>(context) == [&DataAccessHint::Sequential]
+        }
+    }
+
+    let d = mdw(5);
+    d.set_check_index_on_close(false);
+    let mut out = d.get_delegate().create_output("e", default()).unwrap();
+    out.write_bytes(&bytes(4, 1), 0, 4).unwrap();
+    out.close().unwrap();
+    let delegate = || -> Box<dyn IndexInput> {
+        Box::new(Sequential(
+            d.get_delegate().open_input("e", default()).unwrap(),
+        ))
+    };
+    let inputs: [Box<dyn IndexInput>; 3] = [
+        Box::new(MockIndexInputWrapper::new(&d, "e", delegate(), None, false)),
+        Box::new(SlowClosingMockIndexInputWrapper::new(
+            &d,
+            "e",
+            delegate(),
+            false,
+        )),
+        Box::new(SlowOpeningMockIndexInputWrapper::new(&d, "e", delegate(), false).unwrap()),
+    ];
+    let sequential = default().with_hints(&[Arc::new(DataAccessHint::Sequential)]);
+    let random = default().with_hints(&[Arc::new(DataAccessHint::Random)]);
+    for mut input in inputs {
+        assert!(input.is_efficient_for(&*sequential));
+        assert!(!input.is_efficient_for(&*random));
+        input.close().unwrap();
+        let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            input.is_efficient_for(&*sequential)
+        }))
+        .unwrap_err();
+        let error = rucene::util::concurrent::panic_to_error(&*closed);
+        assert!(
+            format!("{error:?}").contains("RuntimeException")
+                || format!("{error:?}").contains("AlreadyClosed"),
+            "{error:?}"
+        );
+    }
+}

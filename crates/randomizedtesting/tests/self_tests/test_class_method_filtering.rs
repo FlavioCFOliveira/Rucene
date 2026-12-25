@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestClassMethodFiltering`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): global class and
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): global class and
 //! method filters.
 
 use std::sync::{Arc, LazyLock, Mutex};

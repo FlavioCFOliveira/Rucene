@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.MixWithSuiteName`
-//! (randomizedtesting 2.8.1, `MixWithSuiteName.java`).
+//! (randomizedtesting 2.9.2, `MixWithSuiteName.java`).
 
 use crate::jdk::lang::string_hash_code;
 use crate::seed_decorator::SeedDecorator;

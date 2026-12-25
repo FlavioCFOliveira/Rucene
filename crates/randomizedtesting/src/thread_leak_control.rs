@@ -1,10 +1,10 @@
 //! Port of `com.carrotsearch.randomizedtesting.ThreadLeakControl`
-//! (randomizedtesting 2.8.1, `ThreadLeakControl.java`), with
+//! (randomizedtesting 2.9.2, `ThreadLeakControl.java`), with
 //! `ThreadLeakError` and `UncaughtExceptionError`: thread-leak detection,
 //! test and suite timeouts, and uncaught exceptions as failures.
 //!
 //! **Divergences.**
-//! * Leaked threads are interrupted (`ThreadLeakControl.java:793`) through
+//! * Leaked threads are interrupted (`ThreadLeakControl.java:803`) through
 //!   the interruption model of
 //!   [`crate::jdk::thread`]: a thread that does not block in that module
 //!   (or check its flag) cannot be interrupted, as a Java thread spinning
@@ -12,9 +12,9 @@
 //! * A thread's stack trace is empty (see [`crate::jdk::thread`]), so the
 //!   leak messages show `at (empty stack)` where Java lists frames, and the
 //!   timeout warnings use the thread list instead of a JVM thread dump
-//!   (`ThreadLeakControl.java:704`).
+//!   (`ThreadLeakControl.java:714`).
 //! * The set of threads is Java's `HashSet<Thread>`, whose iteration order
-//!   (identity hashes) is not reproducible (`ThreadLeakControl.java:732`,
+//!   (identity hashes) is not reproducible (`ThreadLeakControl.java:742`,
 //!   `:782`); the port iterates in start order.
 
 use std::collections::BTreeSet;
@@ -157,6 +157,10 @@ impl ThreadFilter for KnownSystemThread {
                 | "MemoryPoolMXBean notification dispatcher"
                 | "AWT-AppKit"
                 | "process reaper"
+                // `CompletableFuture`'s delayed executor thread (JDK < 25), and
+                // the same thread as JDK 25 renamed it.
+                | "CompletableFutureDelayScheduler"
+                | "ForkJoinPool.commonPool-delayScheduler"
         ) || name.contains("Poller SunPKCS11")
     }
 }

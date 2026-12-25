@@ -242,7 +242,7 @@ impl Lucene104PostingsWriter {
         let mut pay_out: Option<Box<dyn IndexOutput>> = None;
         let mut payload_bytes = Vec::new();
 
-        let build_result: Result<()> = (|| {
+        let build_result = IOUtils::try_block(|| -> Result<()> {
             let d = doc_out.insert(dir.create_output(&doc_name, context)?);
             write_index_header(meta_out.as_mut(), META_CODEC, version, &id, suffix)?;
             write_index_header(d.as_mut(), DOC_CODEC, version, &id, suffix)?;
@@ -262,7 +262,7 @@ impl Lucene104PostingsWriter {
                 }
             }
             Ok(())
-        })();
+        });
 
         if let Err(error) = build_result {
             // `IOUtils.closeWhileHandlingException(metaOut, docOut, posOut,
@@ -271,7 +271,7 @@ impl Lucene104PostingsWriter {
                 [Some(meta_out), doc_out, pos_out, pay_out]
                     .map(|o| o.map(|mut o| move || o.close())),
             )?;
-            return Err(error);
+            return Err(error.rethrow());
         }
         let doc_out = doc_out.expect("INVARIANT: the try block created the doc output");
 

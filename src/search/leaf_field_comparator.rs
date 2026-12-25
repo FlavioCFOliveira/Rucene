@@ -30,7 +30,7 @@ use crate::search::scorable::Scorable;
 ///
 /// # Adaptation: where the [`Scorable`] lives
 ///
-/// **Divergence from Lucene 10.5.0.** In Java a leaf comparator keeps the
+/// **Divergence from Lucene 10.6.1.** In Java a leaf comparator keeps the
 /// [`Scorable`] handed to `setScorer(Scorable)` in a field and reads it back
 /// from `compareBottom`, `copy` and `compareTop`; `FieldComparator.RelevanceComparator`
 /// is exactly such a comparator. That is an alias: the bulk scorer driving
@@ -156,6 +156,18 @@ pub trait LeafFieldComparator {
     fn set_hits_threshold_reached(&mut self) -> Result<()> {
         Ok(())
     }
+
+    /// Informs this leaf comparator that document skipping should be disabled
+    /// for this segment.
+    ///
+    /// Equivalent to `LeafFieldComparator.disableSkipping()`, a no-op by
+    /// default. [`TopFieldCollector`](crate::search::TopFieldCollector) calls
+    /// it when the search sort is a prefix of *this segment's* index sort: the
+    /// collector then terminates early by itself, and any skipping work in the
+    /// comparator is redundant. The decision is made per segment, because a
+    /// [`MultiReader`](crate::index::MultiReader) may combine segments with
+    /// different index sorts.
+    fn disable_skipping(&mut self) {}
 }
 
 impl<T: LeafFieldComparator + ?Sized> LeafFieldComparator for &mut T {
@@ -185,5 +197,9 @@ impl<T: LeafFieldComparator + ?Sized> LeafFieldComparator for &mut T {
 
     fn set_hits_threshold_reached(&mut self) -> Result<()> {
         (**self).set_hits_threshold_reached()
+    }
+
+    fn disable_skipping(&mut self) {
+        (**self).disable_skipping();
     }
 }

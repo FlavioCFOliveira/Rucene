@@ -6,7 +6,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use crate::error::Result;
+use crate::error::{LuceneError, Result};
 use crate::index::{DocIndexIterator, FieldInfo, LeafReaderContext, QueryTimeout};
 use crate::search::abstract_knn_vector_query::{
     knn_vector_query_rewrite, AbstractKnnVectorQuery, AbstractKnnVectorQueryImpl,
@@ -382,36 +382,15 @@ impl KnnCollectorManager for SeededCollectorManager<'_> {
         visit_limit: i32,
         search_strategy: Option<&KnnSearchStrategy>,
         ctx: &LeafReaderContext,
-    ) -> Result<Box<dyn KnnCollector>> {
+    ) -> Result<Option<Box<dyn KnnCollector>>> {
         let mut seed_collector =
             TopScoreDocCollectorManager::new(self.k, None, i32::MAX)?.new_collector()?;
         let leaf_reader = ctx.leaf_reader();
         {
-            let mut leaf_collector = match seed_collector.get_leaf_collector(ctx) {
-                Ok(leaf_collector) => leaf_collector,
-                Err(CollectionError::CollectionTerminated) => {
-                    // Java's `getLeafCollector` returns a collector here; the
-                    // port signals "no document of interest in this leaf" with
-                    // the same exception the searcher catches, so there is
-                    // nothing to collect.
-                    return self.knn_collector_manager.0.new_collector(
-                        visit_limit,
-                        search_strategy,
-                        ctx,
-                    );
-                }
-                Err(CollectionError::Lucene(error)) => return Err(error),
-                Err(CollectionError::TimeExceeded) => {
-                    // The searcher aborts the whole query on a timeout; there
-                    // is nothing to seed with, so fall back to the plain
-                    // collector.
-                    return self.knn_collector_manager.0.new_collector(
-                        visit_limit,
-                        search_strategy,
-                        ctx,
-                    );
-                }
-            };
+            // Outside Java's `try`: whatever it throws leaves this method.
+            let mut leaf_collector = seed_collector
+                .get_leaf_collector(ctx)
+                .map_err(uncaught_collection_error)?;
             if let Some(seed_weight) = &self.seed_weight {
                 if let Some(mut scorer) = seed_weight.bulk_scorer(ctx)? {
                     let live_docs = leaf_reader.get_live_docs();
@@ -422,9 +401,8 @@ impl KnnCollectorManager for SeededCollectorManager<'_> {
                         NO_MORE_DOCS,
                     ) {
                         Ok(_) => {}
-                        Err(CollectionError::CollectionTerminated)
-                        | Err(CollectionError::TimeExceeded) => {}
-                        Err(CollectionError::Lucene(error)) => return Err(error),
+                        Err(CollectionError::CollectionTerminated) => {}
+                        Err(error) => return Err(uncaught_collection_error(error)),
                     }
                 }
             }
@@ -457,6 +435,22 @@ impl KnnCollectorManager for SeededCollectorManager<'_> {
         self.knn_collector_manager
             .0
             .new_collector(visit_limit, Some(&strategy), ctx)
+    }
+}
+
+/// The error a method that can only fail with a [`LuceneError`] reports for a
+/// control-flow exception Java lets propagate out of it.
+fn uncaught_collection_error(error: CollectionError) -> LuceneError {
+    match error {
+        CollectionError::CollectionTerminated => LuceneError::unchecked_with_message(
+            "org.apache.lucene.search.CollectionTerminatedException",
+            None,
+        ),
+        CollectionError::TimeExceeded => LuceneError::unchecked(
+            "org.apache.lucene.search.TimeLimitingBulkScorer$TimeExceededException",
+            "TimeLimit Exceeded",
+        ),
+        CollectionError::Lucene(error) => error,
     }
 }
 

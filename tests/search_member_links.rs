@@ -701,7 +701,7 @@ fn a_patience_query_stops_once_the_queue_saturates() {
     let docs = (0..2000u64)
         .map(|i| {
             let mut doc = Document::new();
-            doc.add(KnnFloatVectorField::with_euclidean("v", &vector(i)).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("v", vector(i)).unwrap());
             doc
         })
         .collect();

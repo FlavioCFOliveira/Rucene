@@ -1,41 +1,50 @@
-//! The front end of `java.util.regex.Pattern`, translated to `fancy-regex`.
+//! `java.util.regex` over UTF-16 units: `Pattern` ([`JavaPattern`]) and
+//! `Matcher` ([`JavaMatcher`]).
 //!
 //! `AbstractAnalysisFactory.getPattern` compiles its argument with
-//! `java.util.regex.Pattern.compile`, and Rust has no `java.util.regex`. This
-//! module parses a pattern in Java's dialect, as the JDK 25 that runs Lucene
-//! 10.5.0 parses it, and writes an equivalent pattern in the dialect of
-//! `fancy-regex` 0.19, whose character classes are those of `regex-syntax`
-//! 0.8 (Unicode 16.0, as the JDK's). Java's meaning is spelled out in the
-//! output rather than left to `fancy-regex`: every literal, class, property,
-//! anchor and boundary becomes an explicit class or look-around, and no
-//! `fancy-regex` flag is used but the case-insensitive back reference.
+//! `java.util.regex.Pattern.compile`, and Rust has no `java.util.regex`. The
+//! parser reads a pattern in Java's dialect, as the JDK 25 that runs Lucene
+//! 10.6.1 reads it. The parse follows the order in which the JDK reads a
+//! pattern, because that order is observable: `\Q…\E` is replaced by escapes
+//! before the parse, comments mode skips whitespace and `#` comments wherever
+//! the parser looks ahead, a run of literals is one "slice" whose case
+//! folding differs from a lone literal's, and the characters below U+0100 of
+//! a class accumulate in one set that every intersection of the class refers
+//! to, so characters added after an `&&` count in it too.
 //!
-//! The parser is written from the `java.util.regex.Pattern` Javadoc and from
-//! the behaviour the JDK shows on probes: the oracle `RegexOracle.java` of rmp
-//! task #243 runs each construct through `Pattern.compile` and
-//! `Matcher.find`, `DumpData.java` dumps the character data of `tables`, and
-//! `NameData.java` the character names of `names`. OpenJDK's source (GPL
-//! with the Classpath Exception) was not copied. The parse follows the order in which the JDK reads a pattern,
-//! because that order is observable: `\Q…\E` is replaced by escapes before
-//! the parse, comments mode skips whitespace and `#` comments wherever the
-//! parser looks ahead, a run of literals is one "slice" whose case folding
-//! differs from a lone literal's, and the characters below U+0100 of a class
-//! accumulate in one set that every intersection of the class refers to, so
-//! characters added after an `&&` count in it too.
+//! **Two engines.** Every pattern has a program of the `engine` module, a
+//! backtracking matcher that takes the steps of the JDK's. A pattern built
+//! only of constructs whose meaning `fancy-regex` shares (see
+//! `same_in_fancy_regex`, which holds the argument) also has a translation
+//! for it, whose character classes are those of `regex-syntax` 0.8 (Unicode
+//! 16.0, as the JDK's) and in which every literal, class, property, anchor
+//! and boundary is spelled out as an explicit class or look-around. That
+//! translation runs over an input without surrogates, where characters and
+//! UTF-16 units are the same positions; any other pattern, and any other
+//! input, runs on the units engine.
 //!
-//! What `fancy-regex` cannot express, and the pattern therefore cannot
-//! reproduce, is declared on
-//! [`AbstractAnalysisFactory::get_pattern`](crate::analysis::factories::AbstractAnalysisFactory::get_pattern).
+//! OpenJDK's source (GPL with the Classpath Exception) was read as the
+//! specification and not copied; `tables`, `unicode_tables` and `names` hold
+//! Unicode data read from the JDK through its API.
 
+mod canonical;
+mod classes;
+mod engine;
+#[cfg(test)]
+mod jdk_oracle;
 mod matcher;
 mod names;
 mod tables;
+mod unicode;
+mod unicode_tables;
 
 pub use matcher::JavaMatcher;
 
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::sync::{Arc, OnceLock};
+
+use engine::Program;
 
 /// `Pattern.UNIX_LINES`, `(?d)`.
 pub const UNIX_LINES: u32 = 0x01;
@@ -57,17 +66,28 @@ pub const UNICODE_CHARACTER_CLASS: u32 = 0x100;
 /// The largest repetition count, `Pattern`'s `MAX_REPS`.
 const MAX_REPS: u32 = 0x7FFF_FFFF;
 
-/// The nesting of groups at which `fancy-regex` refuses a pattern (its
-/// `MAX_RECURSION`); every group of the Java pattern is a group of the
-/// translation, so a pattern nested this deep cannot be translated.
-const MAX_GROUP_DEPTH: usize = 64;
+/// The nesting of groups and of classes at which a pattern is refused with
+/// Java's "Stack overflow during pattern compilation".
+///
+/// The JDK refuses a pattern whose nesting overflows the compiling thread's
+/// stack; with its default stack that is about a thousand groups or four
+/// thousand classes. A Rust program cannot catch the overflow, so the depth
+/// is counted instead.
+const MAX_NESTING: usize = 4096;
 
-/// The nesting of classes at which `regex-syntax`, which parses the classes of
-/// `fancy-regex`, refuses a pattern (its default `nest_limit`).
-const MAX_CLASS_DEPTH: usize = 250;
+/// The number of `(` and `[` from which a pattern is compiled on a thread of
+/// its own, with [`COMPILE_STACK`] bytes of stack: the parser recurses once
+/// per nested group or class.
+const NESTED: usize = 200;
 
-/// The description of a pattern nested deeper than the engine allows.
-const TOO_DEEP: &str = "Pattern nested deeper than this port's regular expression engine allows";
+/// A stack [`MAX_NESTING`] levels fit in.
+const COMPILE_STACK: usize = 128 << 20;
+
+/// `Pattern`'s description of a pattern nested too deep.
+const STACK_OVERFLOW: &str = "Stack overflow during pattern compilation";
+
+/// The surrogates.
+const SURROGATES: (u32, u32) = (0xD800, 0xDFFF);
 
 /// Every code point, as a class range.
 const ANY: &str = r"\x{0}-\x{10FFFF}";
@@ -105,44 +125,20 @@ impl fmt::Display for PatternSyntaxError {
 
 impl std::error::Error for PatternSyntaxError {}
 
-impl PatternSyntaxError {
-    /// The error of a pattern the engine refuses after its translation: Java
-    /// compiles it, so the refusal is this port's, at no index.
-    fn engine_refusal(regex: &str, engine: &fancy_regex::Error) -> Self {
-        Self {
-            description: engine.to_string(),
-            index: -1,
-            pattern: regex.to_string(),
-        }
-    }
-}
-
-/// A compiled `java.util.regex.Pattern`, for the `Matcher.matches()` a
-/// caller runs over whole inputs.
+/// A compiled `java.util.regex.Pattern`.
 ///
-/// Equivalent to `Pattern.compile(String, int)` followed by
-/// `pattern.matcher(input).matches()`: the translation of the pattern (see
-/// `translate_for_engine`) is anchored at both ends of the input, so a
-/// match must span the whole input, as `matches()` requires. The dialect
-/// differences the translation cannot reproduce are declared on
-/// [`AbstractAnalysisFactory::get_pattern`](crate::analysis::factories::AbstractAnalysisFactory::get_pattern).
-///
-/// A clone shares everything it holds with the original (each field is
-/// shared or copied), as a Java `Matcher` refers to its `Pattern`.
+/// Equivalent to `Pattern.compile(String, int)`. A clone shares everything it
+/// holds with the original (each field is shared or copied), as a Java
+/// `Matcher` refers to its `Pattern`.
 #[derive(Debug, Clone)]
 pub struct JavaPattern {
     regex: Arc<str>,
     flags: u32,
-    /// The translation anchored at both ends, which only `matches()` runs:
-    /// built on its first use and shared by every clone (see
-    /// [`whole_regex`](Self::whole_regex)).
-    whole: Arc<OnceLock<fancy_regex::Regex>>,
-    find: fancy_regex::Regex,
-    /// A pattern matching wherever `find` can match (see
-    /// [`may_match_from`](Self::may_match_from)); `None` when the
-    /// translation has no such pattern. Derived on the first search and
-    /// shared by every clone, so a pattern never searched costs nothing.
-    precheck: Arc<OnceLock<Option<Precheck>>>,
+    /// The graph of nodes every input can be matched with.
+    program: Arc<Program>,
+    /// The translation an input without surrogates is matched with, for the
+    /// patterns that have one.
+    fast: Option<Fast>,
     /// The number of capturing groups, `Matcher.groupCount()`.
     group_count: usize,
     /// The named groups and their numbers, `Pattern.namedGroups()`.
@@ -153,66 +149,42 @@ pub struct JavaPattern {
     named_groups: Arc<HashMap<String, usize>>,
 }
 
-impl JavaPattern {
-    /// Compiles `regex` with `flags` (the `Pattern` flag constants of this
-    /// module, such as [`CASE_INSENSITIVE`] and [`UNICODE_CASE`]).
-    ///
-    /// Equivalent to `Pattern.compile(String, int)`; `Pattern.compile(String)`
-    /// is `flags` 0.
-    ///
-    /// # Errors
-    ///
-    /// A [`PatternSyntaxError`] where `Pattern.compile` throws
-    /// `PatternSyntaxException`, or where the pattern needs a construct the
-    /// translation or the engine cannot reproduce.
-    pub fn compile(regex: &str, flags: u32) -> Result<Self, PatternSyntaxError> {
+/// A pattern in `fancy-regex`.
+#[derive(Debug, Clone)]
+pub(crate) struct Fast {
+    find: fancy_regex::Regex,
+    /// The translation anchored at both ends, which only `matches()` runs:
+    /// built on its first use and shared by every clone (see
+    /// [`whole_regex`](Self::whole_regex)).
+    whole: Arc<OnceLock<fancy_regex::Regex>>,
+    /// A pattern matching wherever `find` can match (see
+    /// [`may_match_from`](Self::may_match_from)); `None` when the
+    /// translation has no such pattern. Derived on the first search and
+    /// shared by every clone, so a pattern never searched costs nothing.
+    precheck: Arc<OnceLock<Option<Precheck>>>,
+}
+
+impl Fast {
+    /// Compiles a translation; `None` when the engine refuses it, as it does
+    /// a repetition its automaton cannot hold or groups nested too deep: the
+    /// pattern then runs on the units engine alone.
+    fn new(translation: &str) -> Option<Self> {
+        let find = fancy_regex::RegexBuilder::new(translation)
+            .backtrack_limit(usize::MAX)
+            .build()
+            .ok()?;
         // PERF: `Pattern.compile` builds one node tree for `find()` and
         // `matches()`. The engine needs two programs, and the anchored one
         // is built on the first `matches()` (most callers only `find()`).
         // What is checked here instead is that it parses: the anchors add a
         // group, so a translation nested to the engine's limit parses
-        // unanchored but not anchored, and `compile` refuses it as before.
-        let build = |pattern: &str| -> Result<fancy_regex::Regex, fancy_regex::Error> {
-            let find = fancy_regex::RegexBuilder::new(pattern)
-                .backtrack_limit(usize::MAX)
-                .build()?;
-            fancy_regex::Expr::parse_tree(&whole_pattern(pattern))?;
-            Ok(find)
-        };
-        let translation = translate_for_engine_with_flags(regex, flags, false)?;
-        let find = match build(&translation.pattern) {
-            Ok(compiled) => compiled,
-            Err(engine) => {
-                // A counted repetition the engine's automaton cannot hold is
-                // run by its VM instead (see `translate_for_engine`).
-                let counted_in_vm = translate_for_engine_with_flags(regex, flags, true)?.pattern;
-                match build(&counted_in_vm) {
-                    Ok(compiled) if counted_in_vm != translation.pattern => compiled,
-                    _ => return Err(PatternSyntaxError::engine_refusal(regex, &engine)),
-                }
-            }
-        };
-        Ok(Self {
-            regex: Arc::from(regex),
-            flags,
-            whole: Arc::new(OnceLock::new()),
+        // unanchored but not anchored.
+        fancy_regex::Expr::parse_tree(&whole_pattern(translation)).ok()?;
+        Some(Self {
             find,
+            whole: Arc::new(OnceLock::new()),
             precheck: Arc::new(OnceLock::new()),
-            group_count: translation.group_count,
-            named_groups: Arc::new(translation.named_groups),
         })
-    }
-
-    /// The number of capturing groups of this pattern, what
-    /// `pattern.matcher(input).groupCount()` answers.
-    pub fn group_count(&self) -> usize {
-        self.group_count
-    }
-
-    /// The named capturing groups of this pattern and their numbers,
-    /// `Pattern.namedGroups()`.
-    pub fn named_groups(&self) -> &HashMap<String, usize> {
-        &self.named_groups
     }
 
     /// The compiled pattern a [`JavaMatcher`] searches with.
@@ -224,11 +196,10 @@ impl JavaPattern {
     /// built from the translation `find` runs on the first call.
     ///
     /// The anchored form adds only the two anchors to a translation the
-    /// engine already took and `compile` checked to parse, so the engine can
+    /// engine already took and `new` checked to parse, so the engine can
     /// refuse it only for its automaton size limit (10 MiB), when the
     /// unanchored automaton sits within a few states of that limit. That
-    /// build is retried without the size limit: `Pattern.compile` accepted
-    /// the pattern, so `matches()` must answer rather than fail.
+    /// build is retried without the size limit.
     pub(crate) fn whole_regex(&self) -> &fancy_regex::Regex {
         self.whole.get_or_init(|| {
             let anchored = whole_pattern(self.find.as_str());
@@ -241,7 +212,7 @@ impl JavaPattern {
                         .delegate_size_limit(usize::MAX)
                         .build()
                 })
-                .expect("INVARIANT: the anchored translation parses (checked by `compile`)")
+                .expect("INVARIANT: the anchored translation parses (checked by `new`)")
         })
     }
 
@@ -279,6 +250,110 @@ impl JavaPattern {
                 .expect("INVARIANT: the pre-check pattern runs no backtracking engine"),
             None => true,
         }
+    }
+}
+
+/// What [`JavaPattern::compile`] makes of a pattern.
+struct Compiled {
+    program: Program,
+    /// The `fancy-regex` translation, when both engines agree on the pattern.
+    translation: Option<String>,
+    group_count: usize,
+    named_groups: HashMap<String, usize>,
+}
+
+/// Compiles the code points of a pattern: `Pattern.compile()`.
+fn compile(chars: Vec<u32>, flags: u32) -> ParseResult<Compiled> {
+    let mut parser = Parser::new(chars);
+    parser.flags0 = if flags & UNICODE_CHARACTER_CLASS != 0 {
+        flags | UNICODE_CASE
+    } else {
+        flags
+    };
+    let node = parser.compile()?;
+    let group_count = parser.capturing_group_count - 1;
+    let translation = same_in_fancy_regex(&node, false, false).then(|| {
+        let mut emitter = Emitter {
+            bits: &parser.bits,
+            out: String::new(),
+        };
+        emitter.node(&node);
+        emitter.out
+    });
+    Ok(Compiled {
+        program: Program::new(&node, &parser.bits, parser.has_supplementary),
+        translation,
+        group_count,
+        named_groups: parser.named_groups,
+    })
+}
+
+impl JavaPattern {
+    /// Compiles `regex` with `flags` (the `Pattern` flag constants of this
+    /// module, such as [`CASE_INSENSITIVE`] and [`UNICODE_CASE`]).
+    ///
+    /// Equivalent to `Pattern.compile(String, int)`; `Pattern.compile(String)`
+    /// is `flags` 0.
+    ///
+    /// # Errors
+    ///
+    /// A [`PatternSyntaxError`] where `Pattern.compile` throws
+    /// `PatternSyntaxException`, and, with [`CANON_EQ`], for a character with
+    /// more than twelve combining marks, where it throws
+    /// `OutOfMemoryError("Pattern too complex")`.
+    pub fn compile(regex: &str, flags: u32) -> Result<Self, PatternSyntaxError> {
+        let chars: Vec<u32> = if flags & CANON_EQ != 0 {
+            let units: Vec<u16> = regex.encode_utf16().collect();
+            canonical::normalize(&units).map_err(|canonical::TooComplex| PatternSyntaxError {
+                description: "Pattern too complex".to_string(),
+                index: -1,
+                pattern: regex.to_string(),
+            })?
+        } else {
+            regex.chars().map(ch).collect()
+        };
+        let opened = chars.iter().filter(|&&c| c == ch('(') || c == ch('['));
+        let compiled = if opened.count() < NESTED {
+            compile(chars, flags)?
+        } else {
+            std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(COMPILE_STACK)
+                    .spawn_scoped(scope, || compile(chars, flags))
+                    .map(|thread| match thread.join() {
+                        Ok(compiled) => compiled,
+                        Err(panic) => std::panic::resume_unwind(panic),
+                    })
+            })
+            // Without the memory for the stack, the pattern overflows it.
+            .unwrap_or_else(|_| {
+                Err(PatternSyntaxError {
+                    description: STACK_OVERFLOW.to_string(),
+                    index: -1,
+                    pattern: regex.to_string(),
+                })
+            })?
+        };
+        Ok(Self {
+            regex: Arc::from(regex),
+            flags,
+            program: Arc::new(compiled.program),
+            fast: compiled.translation.as_deref().and_then(Fast::new),
+            group_count: compiled.group_count,
+            named_groups: Arc::new(compiled.named_groups),
+        })
+    }
+
+    /// The number of capturing groups of this pattern, what
+    /// `pattern.matcher(input).groupCount()` answers.
+    pub fn group_count(&self) -> usize {
+        self.group_count
+    }
+
+    /// The named capturing groups of this pattern and their numbers,
+    /// `Pattern.namedGroups()`.
+    pub fn named_groups(&self) -> &HashMap<String, usize> {
+        &self.named_groups
     }
 
     /// Creates a matcher that will match `input` against this pattern.
@@ -359,38 +434,46 @@ impl JavaPattern {
 
     /// Whether the whole of `input` matches this pattern, as
     /// `pattern.matcher(input).matches()` answers.
-    ///
-    /// # Panics
-    ///
-    /// When the engine fails at run time, which it cannot with no
-    /// backtracking limit; Java's matcher would overflow its stack instead.
     pub fn matches(&self, input: &str) -> bool {
-        self.whole_regex()
-            .is_match(input)
-            .expect("INVARIANT: the engine has no backtracking limit")
+        match &self.fast {
+            Some(fast) if !has_supplementary(input) => fast
+                .whole_regex()
+                .is_match(input)
+                .expect("INVARIANT: the engine has no backtracking limit"),
+            _ => self
+                .matcher(&input.encode_utf16().collect::<Vec<_>>())
+                .matches(),
+        }
     }
 
     /// The groups of the first match in `input`, as
     /// `pattern.matcher(input).find()` followed by `group(i)` for every `i`
     /// up to `groupCount()` answers: `None` when `find()` returns false;
     /// otherwise the text of each group (index 0 the whole match), `None` for
-    /// a group that did not participate. The translation keeps every group
-    /// of the Java pattern, in order.
-    ///
-    /// # Panics
-    ///
-    /// As [`matches`](Self::matches).
+    /// a group that did not participate. Half of a surrogate pair, which a
+    /// Rust string cannot hold, reads as U+FFFD; [`matcher`](Self::matcher)
+    /// gives the units.
     pub fn find_groups(&self, input: &str) -> Option<Vec<Option<String>>> {
-        let captures = self
-            .find
-            .captures(input)
-            .expect("INVARIANT: the engine has no backtracking limit")?;
-        Some(
-            (0..captures.len())
-                .map(|i| captures.get(i).map(|m| m.as_str().to_string()))
-                .collect(),
-        )
+        if let (Some(fast), false) = (&self.fast, has_supplementary(input)) {
+            let captures = fast
+                .find
+                .captures(input)
+                .expect("INVARIANT: the engine has no backtracking limit")?;
+            return Some(
+                (0..captures.len())
+                    .map(|i| captures.get(i).map(|m| m.as_str().to_string()))
+                    .collect(),
+            );
+        }
+        let mut matcher = self.matcher(&input.encode_utf16().collect::<Vec<_>>());
+        matcher.find().then(|| matcher.group_texts())
     }
+}
+
+/// Whether a string holds a supplementary character, two UTF-16 units: a
+/// character of four UTF-8 bytes.
+fn has_supplementary(input: &str) -> bool {
+    input.bytes().any(|byte| byte >= 0xF0)
 }
 
 /// A pre-check: a necessary condition for a match of the translation from a
@@ -611,122 +694,6 @@ fn is_plain(expr: &fancy_regex::Expr) -> bool {
     }
 }
 
-/// A translation: the pattern the engine runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Translation {
-    /// The `fancy-regex` pattern.
-    pub(crate) pattern: String,
-    /// The number of capturing groups of the Java pattern, which the
-    /// translation keeps in order.
-    pub(crate) group_count: usize,
-    /// The named capturing groups of the Java pattern and their numbers.
-    pub(crate) named_groups: HashMap<String, usize>,
-}
-
-/// The description of a refused counted repetition of a body that can match
-/// the empty string (see [`empty_loop`]).
-fn empty_loop_refusal(min: u32, max: u32, greed: Greed, why: Untranslatable) -> String {
-    let count = match (min, max) {
-        (min, MAX_REPS) => format!("{{{min},}}"),
-        (min, max) if min == max => format!("{{{min}}}"),
-        (min, max) => format!("{{{min},{max}}}"),
-    };
-    let greed = match greed {
-        Greed::Greedy => "",
-        Greed::Lazy => "?",
-        Greed::Possessive => "+",
-    };
-    format!(
-        "Counted repetition {count}{greed} of a body that can match the empty string, with {}, \
-         which this port's regular expression engine cannot end at its first empty iteration",
-        why.construct()
-    )
-}
-
-/// Translates a `java.util.regex` pattern into a `fancy-regex` pattern that
-/// matches the same text, with what the engine needs to know to run it (see
-/// [`Translation`]).
-///
-/// Equivalent to the parse `Pattern.compile(regex)` makes, with no flags set.
-///
-/// When `counts_in_vm`, every counted repetition (`{n}`, `{n,}`, `{n,m}`)
-/// whose body cannot match the empty string, outside a look-behind, is
-/// written so that the backtracking VM of `fancy-regex` runs it with a
-/// counter. `fancy-regex` hands every part of a pattern without look-arounds
-/// or back references to the automaton of `regex-automata`, which writes a
-/// counted repetition out as that many copies of its body and refuses an
-/// automaton past its size limit: `\p{L}{1000}` and `a{2147483647}` are
-/// refused, where Java's `Pattern` repeats a node with a counter whatever the
-/// count. An empty look-ahead, which always matches and consumes nothing,
-/// appended to the body makes the repetition one the VM runs itself, with its
-/// `RepeatGr` and `RepeatNg` counters, in a program of constant size. A
-/// look-behind keeps the automaton form, as `fancy-regex` matches a
-/// look-behind of variable length only with its automaton. A counted
-/// repetition of a body that can match the empty string is first rewritten
-/// with Java's rule for an empty iteration (see [`empty_loop`]), as
-/// repetitions over the body's consuming ways, which are then written in the
-/// same way.
-///
-/// # Errors
-///
-/// Returns a [`PatternSyntaxError`] where `Pattern.compile` throws
-/// `PatternSyntaxException`, and where the pattern needs a construct this
-/// translation does not reproduce (see the module documentation), among them
-/// a counted repetition of a body that can match the empty string in a shape
-/// [`empty_loop`] cannot write with Java's rule, refused with a description
-/// naming its count and the construct, at no index (`-1`).
-pub(crate) fn translate_for_engine(
-    regex: &str,
-    counts_in_vm: bool,
-) -> Result<Translation, PatternSyntaxError> {
-    translate_for_engine_with_flags(regex, 0, counts_in_vm)
-}
-
-/// [`translate_for_engine`] for `Pattern.compile(regex, flags)`: the parse
-/// starts with `flags` in effect, as Java's `Pattern(String, int)` sets
-/// `flags0 = flags` before compiling, adding `UNICODE_CASE` when
-/// `UNICODE_CHARACTER_CLASS` is set.
-///
-/// # Errors
-///
-/// As [`translate_for_engine`].
-fn translate_for_engine_with_flags(
-    regex: &str,
-    flags: u32,
-    counts_in_vm: bool,
-) -> Result<Translation, PatternSyntaxError> {
-    let mut parser = Parser::new(regex);
-    parser.flags0 = if flags & UNICODE_CHARACTER_CLASS != 0 {
-        flags | UNICODE_CASE
-    } else {
-        flags
-    };
-    let mut node = parser.compile()?;
-    never_matching_references(&mut node, parser.capturing_group_count - 1);
-    let mut referenced = Vec::new();
-    referenced_groups(&node, &mut referenced);
-    if let Err((min, max, greed, why)) = rewrite_empty_loops(&mut node, &mut 0, &referenced) {
-        return Err(PatternSyntaxError {
-            description: empty_loop_refusal(min, max, greed, why),
-            index: -1,
-            pattern: regex.to_string(),
-        });
-    }
-    let mut emitter = Emitter {
-        bits: &parser.bits,
-        group_count: parser.capturing_group_count - 1,
-        counts_in_vm,
-        look_behind_depth: 0,
-        out: String::new(),
-    };
-    emitter.node(&node);
-    Ok(Translation {
-        pattern: emitter.out,
-        group_count: parser.capturing_group_count - 1,
-        named_groups: parser.named_groups,
-    })
-}
-
 // ---------------------------------------------------------------------------
 // The parsed pattern
 // ---------------------------------------------------------------------------
@@ -734,8 +701,9 @@ fn translate_for_engine_with_flags(
 /// A predicate over one code point: a literal, a class, a property or `.`.
 #[derive(Debug, Clone)]
 enum Pred {
-    /// An explicit set of code points.
-    Set(CharSet),
+    /// An explicit set of code points, and whether Java's predicate is a
+    /// `BmpCharPredicate` (see [`Pred::is_bmp`]).
+    Set(CharSet, bool),
     /// A class of `regex-syntax`, brackets included.
     Class(String),
     /// The characters below U+0100 a class accumulates, by index into
@@ -774,7 +742,28 @@ impl Pred {
         for &(lo, hi) in ranges {
             set.add_range(lo, hi);
         }
-        Pred::Set(set)
+        Pred::Set(set, true)
+    }
+
+    /// An explicit set whose predicate is no `BmpCharPredicate`.
+    fn wide(ranges: &[(u32, u32)]) -> Self {
+        match Pred::ranges(ranges) {
+            Pred::Set(set, _) => Pred::Set(set, false),
+            pred => pred,
+        }
+    }
+
+    /// Whether Java's predicate is a `BmpCharPredicate`, one that holds no
+    /// supplementary character and no surrogate by construction. A pattern
+    /// with a predicate that is not starts no match inside a surrogate pair.
+    fn is_bmp(&self) -> bool {
+        match self {
+            Pred::Set(_, bmp) => *bmp,
+            Pred::Class(_) | Pred::Not(_) => false,
+            Pred::Bits(_) => true,
+            Pred::Union(members) => members.iter().all(Pred::is_bmp),
+            Pred::And(left, right) => left.is_bmp() && right.is_bmp(),
+        }
     }
 
     fn chars(chars: &str) -> Self {
@@ -782,7 +771,7 @@ impl Pred {
         for c in chars.chars() {
             set.add(c as u32);
         }
-        Pred::Set(set)
+        Pred::Set(set, true)
     }
 }
 
@@ -803,8 +792,40 @@ enum GroupKind {
     Atomic,
     LookAhead,
     NegativeLookAhead,
-    LookBehind,
-    NegativeLookBehind,
+    LookBehind {
+        negative: bool,
+        /// Whether the pattern holds a supplementary character or a surrogate
+        /// from the group on, so that Java steps back by code point
+        /// (`BehindS`).
+        supplementary: bool,
+    },
+}
+
+/// How a slice compares characters: `Slice`, `SliceI` or `SliceU`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fold {
+    None,
+    Ascii,
+    Unicode,
+}
+
+/// A zero-width assertion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Assertion {
+    /// `^` and `\A`.
+    Begin,
+    /// `\z`.
+    End,
+    /// `^` in `MULTILINE` mode, `unix` under `UNIX_LINES`.
+    Caret { unix: bool },
+    /// `$`, or `\Z` when not `multiline`.
+    Dollar { unix: bool, multiline: bool },
+    /// `\G`.
+    LastMatch,
+    /// `\b` (`both`) or `\B`, of Unicode's word characters or ASCII's.
+    Bound { both: bool, unicode: bool },
+    /// `\b{g}`.
+    GraphemeBound,
 }
 
 /// A node of the parsed pattern.
@@ -813,6 +834,10 @@ enum Node {
     Empty,
     /// One code point.
     Char(Pred),
+    /// A class or a property under `CANON_EQ`, Java's `NFCCharProperty`.
+    Canonical(Pred),
+    /// A run of literals, two or more.
+    Slice(Vec<u32>, Fold),
     Sequence(Vec<Node>),
     Alternation(Vec<Node>),
     Group(GroupKind, Box<Node>),
@@ -821,39 +846,20 @@ enum Node {
         min: u32,
         max: u32,
         greed: Greed,
+        /// Whether it was written without a maximum: `*`, `+`, `{n,}`.
+        open: bool,
     },
-    /// A back reference to a group number, case-insensitive when `casei`.
+    /// A back reference to a group number, case-insensitive when `casei` is
+    /// set, by Unicode's case mappings when that is true.
     BackRef {
         group: usize,
-        casei: bool,
+        casei: Option<bool>,
     },
     /// `\R`, Java's `LineEnding`.
     LineEnding,
     /// `\X`, Java's `XGrapheme`.
     Grapheme,
-    /// A zero-width assertion, already written in `fancy-regex` syntax.
-    Assertion(String),
-}
-
-impl Node {
-    /// Whether the node only ever matches the empty string.
-    fn is_zero_width(&self) -> bool {
-        match self {
-            Node::Empty | Node::Assertion(_) => true,
-            Node::Group(kind, body) => match kind {
-                GroupKind::LookAhead
-                | GroupKind::NegativeLookAhead
-                | GroupKind::LookBehind
-                | GroupKind::NegativeLookBehind => true,
-                _ => body.is_zero_width(),
-            },
-            Node::Sequence(nodes) | Node::Alternation(nodes) => {
-                nodes.iter().all(Node::is_zero_width)
-            }
-            Node::Repeat { body, max, .. } => *max == 0 || body.is_zero_width(),
-            Node::Char(_) | Node::BackRef { .. } | Node::LineEnding | Node::Grapheme => false,
-        }
-    }
+    Assertion(Assertion),
 }
 
 // ---------------------------------------------------------------------------
@@ -888,6 +894,51 @@ impl CharSet {
         }
         self.ranges.splice(at..until, [(lo, hi)]);
     }
+
+    /// The characters below U+0100 a `BitClass` holds.
+    fn of_bits(bits: &[bool; 256]) -> Self {
+        let mut set = Self::default();
+        for (c, &present) in (0..).zip(bits) {
+            if present {
+                set.add(c);
+            }
+        }
+        set
+    }
+
+    /// Every code point, surrogates included, the set does not hold.
+    fn complement(&self) -> Self {
+        let mut ranges = Vec::with_capacity(self.ranges.len() + 1);
+        let mut from = 0;
+        for &(lo, hi) in &self.ranges {
+            if from < lo {
+                ranges.push((from, lo - 1));
+            }
+            from = hi + 1;
+        }
+        if from <= 0x10FFFF {
+            ranges.push((from, 0x10FFFF));
+        }
+        Self { ranges }
+    }
+
+    fn intersection(&self, other: &Self) -> Self {
+        let mut ranges = Vec::new();
+        let (mut a, mut b) = (0, 0);
+        while let (Some(&(lo1, hi1)), Some(&(lo2, hi2))) = (self.ranges.get(a), other.ranges.get(b))
+        {
+            let (lo, hi) = (lo1.max(lo2), hi1.min(hi2));
+            if lo <= hi {
+                ranges.push((lo, hi));
+            }
+            if hi1 < hi2 {
+                a += 1;
+            } else {
+                b += 1;
+            }
+        }
+        Self { ranges }
+    }
 }
 
 /// `Character.toUpperCase(int)` and `Character.toLowerCase(int)` of `c`.
@@ -921,14 +972,12 @@ fn to_lower(c: u32) -> u32 {
     case_of(c).1
 }
 
-/// Every code point `c` with `Character.toLowerCase(Character.toUpperCase(c))
-/// == lower`: what Java's Unicode-case comparison of one character
+/// `lower` and every code point `c` with
+/// `Character.toLowerCase(Character.toUpperCase(c)) == lower`: what Java's Unicode-case comparison of one character
 /// (`SingleU`, and each character of a `SliceU`) accepts.
 fn unicode_case_set(lower: u32) -> CharSet {
     let mut set = CharSet::default();
-    if to_lower(to_upper(lower)) == lower {
-        set.add(lower);
-    }
+    set.add(lower);
     for row in tables::CASE_MAPPINGS.as_chunks::<3>().0 {
         if to_lower(row[1]) == lower {
             set.add(row[0]);
@@ -990,6 +1039,11 @@ fn is_low_surrogate(c: u32) -> bool {
     (0xDC00..=0xDFFF).contains(&c)
 }
 
+/// `Pattern.isSupplementary(int)`: a supplementary character or a surrogate.
+fn is_supplementary(c: u32) -> bool {
+    c > 0xFFFF || is_high_surrogate(c) || is_low_surrogate(c)
+}
+
 const fn ch(c: char) -> u32 {
     c as u32
 }
@@ -1015,21 +1069,26 @@ struct Parser {
     named_groups: HashMap<String, usize>,
     /// The `BitClass` of every class parsed: its characters below U+0100.
     bits: Vec<[bool; 256]>,
-    /// How many groups, and how many classes, enclose the cursor.
-    group_depth: usize,
-    class_depth: usize,
+    /// How many groups and classes enclose the cursor.
+    depth: usize,
+    /// Java's `hasSupplementary`: whether an attempt to match must not start
+    /// inside a surrogate pair.
+    has_supplementary: bool,
 }
 
 type ParseResult<T> = Result<T, PatternSyntaxError>;
 
 impl Parser {
-    fn new(regex: &str) -> Self {
-        let code_points: Vec<u32> = regex.chars().map(|c| c as u32).collect();
+    fn new(code_points: Vec<u32>) -> Self {
         let mut temp = remove_qe_quoting(&code_points);
         let pattern_length = temp.len();
         temp.extend([0, 0]);
         Self {
-            pattern: regex.to_string(),
+            has_supplementary: code_points.iter().any(|&c| is_supplementary(c)),
+            pattern: code_points
+                .iter()
+                .map(|&c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect(),
             temp,
             pattern_length,
             cursor: 0,
@@ -1037,8 +1096,7 @@ impl Parser {
             capturing_group_count: 1,
             named_groups: HashMap::new(),
             bits: Vec::new(),
-            group_depth: 0,
-            class_depth: 0,
+            depth: 0,
         }
     }
 
@@ -1051,6 +1109,31 @@ impl Parser {
             description: description.into(),
             index: self.cursor as i64 - 1,
             pattern: self.pattern.clone(),
+        }
+    }
+
+    /// Enters a nested group or class.
+    fn enter(&mut self) -> ParseResult<()> {
+        self.depth += 1;
+        if self.depth > MAX_NESTING {
+            return Err(self.error(STACK_OVERFLOW));
+        }
+        Ok(())
+    }
+
+    /// `newCharProperty(CharPredicate)`.
+    fn char_property(&mut self, pred: Pred) -> Node {
+        self.has_supplementary |= !pred.is_bmp();
+        Node::Char(pred)
+    }
+
+    /// A class or a property outside a class: `NFCCharProperty` under
+    /// `CANON_EQ`.
+    fn class_property(&mut self, pred: Pred) -> Node {
+        if self.has(CANON_EQ) {
+            Node::Canonical(pred)
+        } else {
+            self.char_property(pred)
         }
     }
 
@@ -1151,6 +1234,11 @@ impl Parser {
             if self.peek() == ch(')') {
                 return Err(self.error("Unmatched closing ')'"));
             }
+            if self.cursor == self.pattern_length + 1
+                && self.at(self.pattern_length - 1) == ch('\\')
+            {
+                return Err(self.error("Unescaped trailing backslash"));
+            }
             return Err(self.error("Unexpected internal error"));
         }
         Ok(node)
@@ -1183,11 +1271,15 @@ impl Parser {
                     Some(node) => node,
                     None => continue,
                 },
-                '[' => Node::Char(self.clazz(true)?),
+                '[' => {
+                    let class = self.clazz(true)?;
+                    self.class_property(class)
+                }
                 '\\' => {
                     let c = self.next_escaped();
                     if c == ch('p') || c == ch('P') {
-                        Node::Char(self.property(c == ch('P'))?)
+                        let property = self.property(c == ch('P'))?;
+                        self.class_property(property)
                     } else {
                         self.unread();
                         self.atom()?
@@ -1195,18 +1287,13 @@ impl Parser {
                 }
                 '^' => {
                     self.next();
-                    if self.has(MULTILINE) {
-                        if self.has(UNIX_LINES) {
-                            Node::Assertion(r"(?:\A|(?<=\n))(?!\z)".to_string())
-                        } else {
-                            Node::Assertion(
-                                r"(?:\A|(?<=[\n\x{85}\x{2028}\x{2029}])|(?<=\r)(?!\n))(?!\z)"
-                                    .to_string(),
-                            )
+                    Node::Assertion(if self.has(MULTILINE) {
+                        Assertion::Caret {
+                            unix: self.has(UNIX_LINES),
                         }
                     } else {
-                        Node::Assertion(r"\A".to_string())
-                    }
+                        Assertion::Begin
+                    })
                 }
                 '$' => {
                     self.next();
@@ -1214,12 +1301,14 @@ impl Parser {
                 }
                 '.' => {
                     self.next();
+                    // Java's `.` alone lets a match start inside a pair: it
+                    // does not go through `newCharProperty`.
                     Node::Char(if self.has(DOTALL) {
-                        Pred::class(r"[\x{0}-\x{10FFFF}]")
+                        Pred::wide(&[(0, 0x10FFFF)])
                     } else if self.has(UNIX_LINES) {
                         Pred::chars("\n").not()
                     } else {
-                        Pred::class(LINE_TERMINATORS).not()
+                        Pred::chars("\n\r\u{85}\u{2028}\u{2029}").not()
                     })
                 }
                 '|' | ')' => break,
@@ -1251,30 +1340,9 @@ impl Parser {
 
     /// `$`, or `\Z` when not `multiline`: Java's `Dollar` and `UnixDollar`.
     fn dollar(&self, multiline: bool) -> Node {
-        Node::Assertion(match (self.has(UNIX_LINES), multiline) {
-            (true, true) => r"(?=\n|\z)".to_string(),
-            (true, false) => r"(?=\n?\z)".to_string(),
-            // Before any line terminator, or at the end; never between `\r`
-            // and `\n`.
-            (false, true) => format!(r"(?:\z|(?={LINE_TERMINATORS}))(?!(?<=\r)\n)"),
-            // At the end, or before a line terminator, `\r\n` included, that
-            // ends the input; never between `\r` and `\n`.
-            //
-            //
-            // PERF: the look-ahead accepts what `(?=(?:\r\n|T)?\z)` accepts
-            // (`T` the line terminators): the end, one terminator then the
-            // end, or `\r\n` then the end. Each single character sits in an
-            // atomic group, which changes nothing (one character matches at
-            // most one way, so there is nothing to backtrack into) and nests
-            // no deeper than that form's `(?:`, but makes the body a construct
-            // `fancy-regex` compiles itself, matching the class natively.
-            // That form's body went whole to a regex-automata engine, whose
-            // non-ASCII class costs a UTF-8 automaton build on every compile:
-            // about 19 µs of the 34 µs of `oes$` (profile of task #546,
-            // round 3).
-            (false, false) => {
-                format!(r"(?=(?>{LINE_TERMINATORS})?\z|\r(?>\n)\z)(?!(?<=\r)\n)")
-            }
+        Node::Assertion(Assertion::Dollar {
+            unix: self.has(UNIX_LINES),
+            multiline,
         })
     }
 
@@ -1302,18 +1370,21 @@ impl Parser {
                             self.unread();
                             break;
                         }
-                        return Ok(Node::Char(self.property(escaped == ch('P'))?));
+                        let property = self.property(escaped == ch('P'))?;
+                        return Ok(self.class_property(property));
                     }
                     self.unread();
                     prev = self.cursor;
-                    match self.escape(false, buffer.is_empty())? {
+                    match self.escape(false, buffer.is_empty(), false)? {
                         Escape::Char(value) => {
                             buffer.push(value);
                             c = self.peek();
                             continue;
                         }
                         Escape::Node(node) if buffer.is_empty() => return Ok(node),
-                        Escape::Pred(pred) if buffer.is_empty() => return Ok(Node::Char(pred)),
+                        Escape::Pred(pred) if buffer.is_empty() => {
+                            return Ok(self.char_property(pred))
+                        }
                         _ => {
                             // Not a character: parsed again on its own.
                             self.cursor = prev;
@@ -1330,13 +1401,20 @@ impl Parser {
             }
         }
         Ok(match buffer.len() {
-            0 => Node::Empty,
-            1 => Node::Char(self.single(buffer[0])),
-            _ => Node::Sequence(
-                buffer
-                    .iter()
-                    .map(|&c| Node::Char(self.slice_char(c)))
-                    .collect(),
+            // As in Java, an empty slice that a quantifier can repeat: the
+            // second one of `a{2}{3}` does.
+            0 => Node::Slice(buffer, Fold::None),
+            1 => {
+                let single = self.single(buffer[0]);
+                self.char_property(single)
+            }
+            _ => Node::Slice(
+                buffer,
+                match (self.has(CASE_INSENSITIVE), self.has(UNICODE_CASE)) {
+                    (false, _) => Fold::None,
+                    (true, false) => Fold::Ascii,
+                    (true, true) => Fold::Unicode,
+                },
             ),
         })
     }
@@ -1348,47 +1426,34 @@ impl Parser {
                 let upper = to_upper(c);
                 let lower = to_lower(upper);
                 if upper != lower {
-                    return Pred::Set(unicode_case_set(lower));
+                    return Pred::Set(unicode_case_set(lower), false);
                 }
             } else if c < 0x80 && is_ascii_alpha(c) {
                 let mut set = CharSet::default();
                 set.add(ascii_to_lower(c));
                 set.add(ascii_to_upper(c));
-                return Pred::Set(set);
+                return Pred::Set(set, true);
             }
         }
         let mut set = CharSet::default();
         set.add(c);
-        Pred::Set(set)
-    }
-
-    /// One character of a run of literals: Java's `SliceI` or `SliceU`.
-    fn slice_char(&self, c: u32) -> Pred {
-        let mut set = CharSet::default();
-        if self.has(CASE_INSENSITIVE) {
-            if self.has(UNICODE_CASE) {
-                return Pred::Set(unicode_case_set(to_lower(to_upper(c))));
-            }
-            set.add(ascii_to_lower(c));
-            set.add(ascii_to_upper(c));
-        }
-        set.add(c);
-        Pred::Set(set)
+        Pred::Set(set, !is_supplementary(c))
     }
 
     /// A quantifier after `node`, if any.
     fn closure(&mut self, node: Node) -> ParseResult<Node> {
         let c = self.peek();
-        let (min, max) = match char::from_u32(c).unwrap_or('\u{FFFD}') {
-            '?' => (0, 1),
-            '*' => (0, MAX_REPS),
-            '+' => (1, MAX_REPS),
+        let (min, max, open) = match char::from_u32(c).unwrap_or('\u{FFFD}') {
+            '?' => (0, 1, false),
+            '*' => (0, MAX_REPS, true),
+            '+' => (1, MAX_REPS, true),
             '{' => {
                 let first = self.at(self.cursor + 1);
+                // The error's index is past the character after the brace.
+                self.skip();
                 if !is_ascii_digit(first) {
                     return Err(self.error("Illegal repetition"));
                 }
-                self.skip();
                 let mut digit = first;
                 let mut cmin: u64 = 0;
                 loop {
@@ -1402,11 +1467,13 @@ impl Parser {
                     }
                 }
                 let mut cmax = cmin;
+                let mut open = false;
                 let mut c = digit;
                 if c == ch(',') {
                     c = self.read();
                     cmax = u64::from(MAX_REPS);
-                    if c != ch('}') {
+                    open = c == ch('}');
+                    if !open {
                         cmax = 0;
                         while is_ascii_digit(c) {
                             cmax = cmax * 10 + u64::from(c - ch('0'));
@@ -1424,7 +1491,7 @@ impl Parser {
                     return Err(self.error("Illegal repetition range"));
                 }
                 self.unread();
-                (cmin as u32, cmax as u32)
+                (cmin as u32, cmax as u32, open)
             }
             _ => return Ok(node),
         };
@@ -1443,52 +1510,39 @@ impl Parser {
             min,
             max,
             greed,
+            open,
         })
     }
 
     /// A parenthesised group, or `None` for a group that only sets flags.
     fn group0(&mut self) -> ParseResult<Option<Node>> {
-        self.group_depth += 1;
-        if self.group_depth >= MAX_GROUP_DEPTH {
-            return Err(self.error(TOO_DEEP));
-        }
+        self.enter()?;
         let group = self.group_body();
-        self.group_depth -= 1;
+        self.depth -= 1;
         group
     }
 
     fn group_body(&mut self) -> ParseResult<Option<Node>> {
         let save = self.flags0;
-        let mut c = self.next();
-        let kind = if c == ch('?') {
-            c = self.next();
+        let mut behind_start = None;
+        let kind = if self.next() == ch('?') {
+            // The character after the `?`, whitespace included.
+            let c = self.skip();
             match char::from_u32(c).unwrap_or('\u{FFFD}') {
-                ':' => {
-                    self.next();
-                    GroupKind::NonCapturing
-                }
-                '=' => {
-                    self.next();
-                    GroupKind::LookAhead
-                }
-                '!' => {
-                    self.next();
-                    GroupKind::NegativeLookAhead
-                }
-                '>' => {
-                    self.next();
-                    GroupKind::Atomic
-                }
+                ':' => GroupKind::NonCapturing,
+                '=' => GroupKind::LookAhead,
+                '!' => GroupKind::NegativeLookAhead,
+                '>' => GroupKind::Atomic,
                 '<' => {
-                    c = self.next();
-                    if c == ch('=') {
-                        self.next();
-                        GroupKind::LookBehind
-                    } else if c == ch('!') {
-                        self.next();
-                        GroupKind::NegativeLookBehind
+                    let c = self.read();
+                    if c == ch('=') || c == ch('!') {
+                        behind_start = Some(self.cursor);
+                        GroupKind::LookBehind {
+                            negative: c == ch('!'),
+                            supplementary: false,
+                        }
                     } else {
-                        let name = self.group_name()?;
+                        let name = self.group_name(c)?;
                         if self.named_groups.contains_key(&name) {
                             return Err(self.error(format!(
                                 "Named capturing group <{name}> is already defined"
@@ -1500,7 +1554,9 @@ impl Parser {
                         GroupKind::Named(name)
                     }
                 }
+                '$' | '@' => return Err(self.error("Unknown group type")),
                 _ => {
+                    self.unread();
                     self.add_flags();
                     let c = self.read();
                     if c == ch(')') {
@@ -1518,19 +1574,30 @@ impl Parser {
             GroupKind::Capturing
         };
         let body = self.expr()?;
+        let kind = match (kind, behind_start) {
+            (GroupKind::LookBehind { negative, .. }, Some(start)) => {
+                if !Program::study_look_behind(&body, &self.bits).max_valid {
+                    return Err(
+                        self.error("Look-behind group does not have an obvious maximum length")
+                    );
+                }
+                GroupKind::LookBehind {
+                    negative,
+                    supplementary: self.temp[start..self.pattern_length]
+                        .iter()
+                        .any(|&c| is_supplementary(c)),
+                }
+            }
+            (kind, _) => kind,
+        };
         self.accept(')', "Unclosed group")?;
-        if matches!(kind, GroupKind::LookBehind | GroupKind::NegativeLookBehind)
-            && !has_obvious_maximum_length(&body)
-        {
-            return Err(self.error("Look-behind group does not have an obvious maximum length"));
-        }
         self.flags0 = save;
         Ok(Some(Node::Group(kind, Box::new(body))))
     }
 
-    /// A group name, `[a-zA-Z][a-zA-Z0-9]*`, and the `>` after it.
-    fn group_name(&mut self) -> ParseResult<String> {
-        let first = self.read();
+    /// A group name, `[a-zA-Z][a-zA-Z0-9]*`, from its `first` character on,
+    /// and the `>` after it.
+    fn group_name(&mut self, first: u32) -> ParseResult<String> {
         if !is_ascii_alpha(first) {
             return Err(self.error("capturing group name does not start with a Latin letter"));
         }
@@ -1576,8 +1643,9 @@ impl Parser {
         }
     }
 
-    /// An escape, the backslash at the cursor.
-    fn escape(&mut self, in_class: bool, create: bool) -> ParseResult<Escape> {
+    /// An escape, the backslash at the cursor. `is_range` tells one that
+    /// bounds a range of a class, where `\v` is the vertical tab alone.
+    fn escape(&mut self, in_class: bool, create: bool, is_range: bool) -> ParseResult<Escape> {
         let c = self.skip();
         let unicode = self.has(UNICODE_CHARACTER_CLASS);
         let class = |pred: Pred| Ok(Escape::Pred(pred));
@@ -1593,10 +1661,10 @@ impl Parser {
                 }
                 return Ok(Escape::NotChar);
             }
-            'A' if !in_class => return Ok(Escape::Node(Node::Assertion(r"\A".to_string()))),
+            'A' if !in_class => return Ok(Escape::Node(Node::Assertion(Assertion::Begin))),
             'B' if !in_class => return Ok(Escape::Node(self.boundary(false))),
             'D' => return class(digit(unicode).not()),
-            'G' if !in_class => return Ok(Escape::Node(Node::Assertion(r"\G".to_string()))),
+            'G' if !in_class => return Ok(Escape::Node(Node::Assertion(Assertion::LastMatch))),
             'H' => return class(horizontal_space().not()),
             'N' => return self.named_character().map(Escape::Char),
             'R' if !in_class => return Ok(Escape::Node(Node::LineEnding)),
@@ -1611,7 +1679,7 @@ impl Parser {
                     let after_brace = self.cursor;
                     if self.skip() == ch('g') {
                         if self.read() == ch('}') {
-                            return Ok(Escape::Node(Node::Assertion(grapheme_boundary())));
+                            return Ok(Escape::Node(Node::Assertion(Assertion::GraphemeBound)));
                         }
                         return unsupported(self);
                     }
@@ -1628,7 +1696,8 @@ impl Parser {
                 if self.read() != ch('<') {
                     return Err(self.error("\\k is not followed by '<' for named capturing group"));
                 }
-                let name = self.group_name()?;
+                let first = self.read();
+                let name = self.group_name(first)?;
                 let Some(&group) = self.named_groups.get(&name) else {
                     return Err(
                         self.error(format!("named capturing group <{name}> does not exist"))
@@ -1636,7 +1705,7 @@ impl Parser {
                 };
                 return Ok(Escape::Node(Node::BackRef {
                     group,
-                    casei: self.has(CASE_INSENSITIVE),
+                    casei: self.has(CASE_INSENSITIVE).then_some(self.has(UNICODE_CASE)),
                 }));
             }
             'n' => return Ok(Escape::Char(0x0A)),
@@ -1644,10 +1713,11 @@ impl Parser {
             's' => return class(space(unicode)),
             't' => return Ok(Escape::Char(0x09)),
             'u' => return self.unicode_escape().map(Escape::Char),
+            'v' if is_range => return Ok(Escape::Char(0x0B)),
             'v' => return class(vertical_space()),
             'w' => return class(word(unicode)),
             'x' => return self.hex_escape().map(Escape::Char),
-            'z' if !in_class => return Ok(Escape::Node(Node::Assertion(r"\z".to_string()))),
+            'z' if !in_class => return Ok(Escape::Node(Node::Assertion(Assertion::End))),
             _ => {}
         }
         if c < 0x80 && is_ascii_alpha(c) {
@@ -1751,7 +1821,7 @@ impl Parser {
             if c == ch('}') {
                 break;
             }
-            if self.cursor > self.pattern_length {
+            if self.cursor >= self.pattern_length {
                 return Err(self.error("Unclosed character name escape sequence"));
             }
         }
@@ -1778,28 +1848,15 @@ impl Parser {
         }
         Node::BackRef {
             group: group as usize,
-            casei: self.has(CASE_INSENSITIVE),
+            casei: self.has(CASE_INSENSITIVE).then_some(self.has(UNICODE_CASE)),
         }
     }
 
-    /// `\b` (`both`) or `\B`: Java's `Bound`.
-    ///
-    /// A position is a boundary where exactly one of the characters around it
-    /// is a word character: `\w` (Unicode's under `UNICODE_CHARACTER_CLASS`),
-    /// or a non-spacing mark that ends a run of non-spacing marks after a
-    /// letter or digit. Java walks back over that run one UTF-16 unit at a
-    /// time and stops at a surrogate, so the base and the marks before the
-    /// last one must lie in the Basic Multilingual Plane.
+    /// `\b` (`both`) or `\B`.
     fn boundary(&self, both: bool) -> Node {
-        let word = Emitter::class_of(&word(self.has(UNICODE_CHARACTER_CLASS)), &self.bits);
-        let base = r"[[\p{gc=L}\p{gc=Nd}]&&[\x{0}-\x{FFFF}]]";
-        let mark = r"[\p{gc=Mn}&&[\x{0}-\x{FFFF}]]";
-        let left = format!(r"(?<={word}|{base}{mark}+)");
-        let right = format!(r"(?={word}|\p{{gc=Mn}}(?<={base}{mark}*\p{{gc=Mn}}))");
-        Node::Assertion(if both {
-            format!("(?:{left}(?!{right})|(?!{left}){right})")
-        } else {
-            format!("(?:{left}{right}|(?!{left})(?!{right}))")
+        Node::Assertion(Assertion::Bound {
+            both,
+            unicode: self.has(UNICODE_CHARACTER_CLASS),
         })
     }
 
@@ -1830,6 +1887,7 @@ impl Parser {
             char::from_u32(c).map(String::from).unwrap_or_default()
         };
         let pred = self.family(&name)?;
+        self.has_supplementary |= complement;
         Ok(if complement { pred.not() } else { pred })
     }
 
@@ -1870,12 +1928,9 @@ impl Parser {
 
     /// A character class, the cursor on its `[`: Java's `clazz`.
     fn clazz(&mut self, consume: bool) -> ParseResult<Pred> {
-        self.class_depth += 1;
-        if self.class_depth >= MAX_CLASS_DEPTH {
-            return Err(self.error(TOO_DEEP));
-        }
+        self.enter()?;
         let class = self.class_body(consume);
-        self.class_depth -= 1;
+        self.depth -= 1;
         class
     }
 
@@ -1990,8 +2045,9 @@ impl Parser {
             if c == ch('p') || c == ch('P') {
                 return self.property(c == ch('P')).map(Some);
             }
+            let is_range = self.at(self.cursor + 1) == ch('-');
             self.unread();
-            match self.escape(true, true)? {
+            match self.escape(true, true, is_range)? {
                 Escape::Char(value) => c = value,
                 Escape::Pred(pred) => return Ok(Some(pred)),
                 Escape::Node(_) | Escape::NotChar => {
@@ -2010,7 +2066,7 @@ impl Parser {
                 self.next();
                 let mut m = self.peek();
                 if m == ch('\\') {
-                    m = match self.escape(true, false)? {
+                    m = match self.escape(true, false, true)? {
                         Escape::Char(value) => value,
                         _ => return Err(self.error("Illegal character range")),
                     };
@@ -2076,1290 +2132,215 @@ impl Parser {
                 }
             }
         }
-        Pred::Set(set)
+        // Java's `Range` on one side of the surrogates is a `BmpCharPredicate`.
+        let bmp = hi < 0xD800 || lo > 0xDFFF && hi < 0x10000;
+        Pred::Set(set, bmp && !self.has(CASE_INSENSITIVE))
     }
 }
 
-/// Whether Java's `TreeInfo` finds a node deterministic: no alternation and
-/// no repetition of variable count, look-arounds aside, which Java does not
-/// study.
-fn is_deterministic(node: &Node) -> bool {
-    match node {
-        Node::Alternation(_) => false,
-        Node::Repeat { body, min, max, .. } => min == max && is_deterministic(body),
-        Node::Sequence(nodes) => nodes.iter().all(is_deterministic),
-        Node::Group(
-            GroupKind::LookAhead
-            | GroupKind::NegativeLookAhead
-            | GroupKind::LookBehind
-            | GroupKind::NegativeLookBehind,
-            _,
-        ) => true,
-        Node::Group(_, body) => is_deterministic(body),
-        Node::Empty
-        | Node::Char(_)
-        | Node::BackRef { .. }
-        | Node::LineEnding
-        | Node::Grapheme
-        | Node::Assertion(_) => true,
-    }
-}
-
-/// Whether Java bounds the length of a look-behind's body.
+/// Whether `fancy-regex` and `java.util.regex` find the same matches, with
+/// the same groups, for `node` over an input without surrogates.
+/// `repeated` tells a node inside a repetition, and `behind` one inside a
+/// look-behind.
 ///
-/// Java refuses a look-behind that contains, outside a nested look-around, a
-/// back reference, or a group repeated by anything but `?` and not
-/// possessively whose body has alternatives or a repetition of variable
-/// count, or whose longest match times the repetition's maximum exceeds
-/// `MAX_REPS` (an unbounded repetition of a body longer than one character,
-/// a body with `\X`): the cases observed on the JDK, which repeats such a
-/// group with its `Loop` node or cannot bound the group's length.
-fn has_obvious_maximum_length(node: &Node) -> bool {
+/// Both engines try the ways of a pattern in the same order (alternatives
+/// from left to right, a greedy repetition's longest way first, a lazy one's
+/// shortest) and keep the first that matches, so they agree wherever a
+/// construct has the same ways in both. The constructs accepted here do:
+///
+/// * a character, a slice, an alternative and an anchor or a boundary, whose
+///   conditions the translation spells out; characters are units in such an
+///   input, so no position exists in one engine only;
+/// * a group, except a capturing group that Java captures outside the order
+///   above: inside a look-around, an atomic group or a possessive repetition,
+///   Java keeps what it captured when the rest of the pattern then fails;
+/// * a look-behind whose repetitions are short, so that the bounds Java
+///   computes for its length do not wrap, and where a part `fancy-regex`
+///   runs by itself stands only in a branch of one length: beside a part of
+///   varying length `fancy-regex` tries a single length (`(?<=(?<=b)b?)`
+///   matches after `bb` alone, where Java also matches after `b`);
+/// * a repetition of a body that cannot match the empty string: Java's rule
+///   for an empty iteration then never applies. Java gives an atomic group,
+///   an iteration of a possessive repetition, and the iterations of a group
+///   with one way at each position no second way, which are the ways the
+///   translation leaves too — except for a possessive minimum above one,
+///   whose first iterations the translation could give back. A greedy
+///   capturing repetition inside another repetition is left out: once the
+///   rest has matched, Java writes its group again, over later iterations.
+///   So is a repeated group with one way at each position that holds another
+///   capturing group: Java's `GroupCurly` gives back iterations of its own
+///   group only, and the inner group keeps what a dropped iteration captured
+///   (`((.)b)*.b` over `abab` leaves group 2 at the second `a`).
+///
+/// `\R`, `\X`, `\G`, `\b{g}`, back references and the classes of `CANON_EQ`
+/// run on the units engine alone.
+fn same_in_fancy_regex(node: &Node, repeated: bool, behind: bool) -> bool {
     match node {
-        Node::BackRef { .. } => false,
-        Node::Group(
-            GroupKind::LookAhead
-            | GroupKind::NegativeLookAhead
-            | GroupKind::LookBehind
-            | GroupKind::NegativeLookBehind,
-            _,
-        ) => true,
-        Node::Group(_, body) => has_obvious_maximum_length(body),
-        Node::Sequence(nodes) | Node::Alternation(nodes) => {
-            nodes.iter().all(has_obvious_maximum_length)
+        Node::Empty | Node::Char(_) | Node::Slice(..) => true,
+        Node::Canonical(_) | Node::BackRef { .. } | Node::LineEnding | Node::Grapheme => false,
+        Node::Assertion(assertion) => {
+            !matches!(assertion, Assertion::LastMatch | Assertion::GraphemeBound)
         }
+        Node::Sequence(nodes) | Node::Alternation(nodes) => nodes
+            .iter()
+            .all(|node| same_in_fancy_regex(node, repeated, behind)),
+        Node::Group(kind, body) => match kind {
+            GroupKind::Capturing | GroupKind::Named(_) | GroupKind::NonCapturing => {
+                same_in_fancy_regex(body, repeated, behind)
+            }
+            GroupKind::Atomic | GroupKind::LookAhead | GroupKind::NegativeLookAhead => {
+                !contains_capture(body) && same_in_fancy_regex(body, repeated, behind)
+            }
+            GroupKind::LookBehind { .. } => {
+                !contains_capture(body)
+                    && looks_behind_alike(body)
+                    && same_in_fancy_regex(body, repeated, true)
+            }
+        },
         Node::Repeat {
             body,
             min,
             max,
             greed,
+            ..
         } => {
-            let group_loop = matches!(
+            let capturing = matches!(
                 **body,
-                Node::Group(
-                    GroupKind::Capturing | GroupKind::Named(_) | GroupKind::NonCapturing,
-                    _
-                )
-            ) && !(*min == 0 && *max == 1)
-                && *greed != Greed::Possessive
-                && (!is_deterministic(body)
-                    || max_length(body)
-                        .is_none_or(|length| length * u64::from(*max) > u64::from(MAX_REPS)));
-            !group_loop && has_obvious_maximum_length(body)
-        }
-        Node::Empty | Node::Char(_) | Node::LineEnding | Node::Grapheme | Node::Assertion(_) => {
-            true
+                Node::Group(GroupKind::Capturing | GroupKind::Named(_), _)
+            );
+            *max > 0
+                && !matches_empty(body)
+                && !(behind && *max > MAX_REPEAT_BEHIND)
+                && (*greed != Greed::Possessive || *min <= 1 && !contains_capture(body))
+                && !(repeated && capturing && *greed == Greed::Greedy && min < max)
+                && !keeps_dropped_captures(body, *min, *max)
+                && same_in_fancy_regex(body, true, behind)
         }
     }
 }
 
-/// The longest match of a node, in characters, as Java's `TreeInfo` bounds
-/// it; `None` when unbounded.
-fn max_length(node: &Node) -> Option<u64> {
+/// Whether each branch of a look-behind has one length or holds nothing
+/// `fancy-regex` runs outside its automaton.
+fn looks_behind_alike(body: &Node) -> bool {
+    match body {
+        Node::Alternation(nodes) => nodes.iter().all(looks_behind_alike),
+        Node::Group(GroupKind::NonCapturing, body) => looks_behind_alike(body),
+        Node::Sequence(nodes) if nodes.len() == 1 => looks_behind_alike(&nodes[0]),
+        _ => !runs_alone(body) || fixed_length(body).is_some(),
+    }
+}
+
+/// Whether the translation of `node` holds a look-around or an atomic group.
+fn runs_alone(node: &Node) -> bool {
+    match node {
+        Node::Assertion(assertion) => !matches!(assertion, Assertion::Begin | Assertion::End),
+        Node::Group(kind, body) => {
+            !matches!(
+                kind,
+                GroupKind::Capturing | GroupKind::Named(_) | GroupKind::NonCapturing
+            ) || runs_alone(body)
+        }
+        Node::Repeat { body, greed, .. } => *greed == Greed::Possessive || runs_alone(body),
+        Node::Sequence(nodes) | Node::Alternation(nodes) => nodes.iter().any(runs_alone),
+        _ => false,
+    }
+}
+
+/// The number of characters `node` matches, when it always matches as many.
+fn fixed_length(node: &Node) -> Option<u64> {
     match node {
         Node::Empty | Node::Assertion(_) => Some(0),
         Node::Char(_) => Some(1),
-        Node::LineEnding => Some(2),
-        Node::Grapheme | Node::BackRef { .. } => None,
+        Node::Slice(chars, _) => Some(chars.len() as u64),
+        Node::Sequence(nodes) => nodes.iter().map(fixed_length).sum(),
+        Node::Alternation(nodes) => {
+            let mut lengths = nodes.iter().map(fixed_length);
+            let first = lengths.next()??;
+            lengths.all(|length| length == Some(first)).then_some(first)
+        }
         Node::Group(
-            GroupKind::LookAhead
-            | GroupKind::NegativeLookAhead
-            | GroupKind::LookBehind
-            | GroupKind::NegativeLookBehind,
+            GroupKind::LookAhead | GroupKind::NegativeLookAhead | GroupKind::LookBehind { .. },
             _,
         ) => Some(0),
-        Node::Group(_, body) => max_length(body),
-        Node::Sequence(nodes) => nodes
-            .iter()
-            .try_fold(0u64, |total, n| Some(total.saturating_add(max_length(n)?))),
-        Node::Alternation(nodes) => nodes
-            .iter()
-            .try_fold(0u64, |longest, n| Some(longest.max(max_length(n)?))),
-        Node::Repeat { body, max, .. } => {
-            max_length(body).map(|length| length.saturating_mul(u64::from(*max)))
-        }
+        Node::Group(_, body) => fixed_length(body),
+        Node::Repeat { body, min, max, .. } => fixed_length(body)?
+            .checked_mul(u64::from(*min))
+            .filter(|_| min == max),
+        Node::BackRef { .. } | Node::Canonical(_) | Node::LineEnding | Node::Grapheme => None,
     }
 }
 
-/// The shortest match of a node, in characters: `0` when it can match the
-/// empty string.
-fn min_length(node: &Node) -> u64 {
+/// Whether a repetition of `body` runs as Java's `GroupCurly` and holds a
+/// capturing group besides `body` itself.
+fn keeps_dropped_captures(body: &Node, min: u32, max: u32) -> bool {
+    match body {
+        Node::Group(_, inner) => (min, max) != (0, 1) && contains_capture(inner) && one_way(inner),
+        _ => false,
+    }
+}
+
+/// Whether `Node.study` finds `node` deterministic: it matches in one way at
+/// each position. The constructs [`same_in_fancy_regex`] refuses are not told
+/// apart.
+fn one_way(node: &Node) -> bool {
     match node {
-        Node::Empty | Node::Assertion(_) | Node::BackRef { .. } => 0,
-        Node::Char(_) | Node::LineEnding | Node::Grapheme => 1,
+        Node::Sequence(nodes) => nodes.iter().all(one_way),
+        Node::Alternation(nodes) => nodes.len() < 2 && nodes.iter().all(one_way),
         Node::Group(
-            GroupKind::LookAhead
-            | GroupKind::NegativeLookAhead
-            | GroupKind::LookBehind
-            | GroupKind::NegativeLookBehind,
+            GroupKind::LookAhead | GroupKind::NegativeLookAhead | GroupKind::LookBehind { .. },
             _,
-        ) => 0,
-        Node::Group(_, body) => min_length(body),
-        Node::Sequence(nodes) => nodes
-            .iter()
-            .fold(0u64, |total, n| total.saturating_add(min_length(n))),
-        Node::Alternation(nodes) => nodes.iter().map(min_length).min().unwrap_or(0),
-        Node::Repeat { body, min, .. } => min_length(body).saturating_mul(u64::from(*min)),
+        ) => true,
+        Node::Group(_, body) => one_way(body),
+        Node::Repeat { body, min, max, .. } => min == max && one_way(body),
+        _ => true,
     }
 }
 
-/// Whether a repetition is a counted repetition of a body that can match the
-/// empty string without only matching it: every repetition but `?`, `*`, `+`
-/// and their spellings `{0,1}`, `{1}`, `{0,}` and `{1,}`. `?`, `{0,1}` and
-/// `{1}` try the body once, as Java does; `*`, `+`, `{0,}` and `{1,}` are
-/// left to the engine's own repetition.
-fn is_counted_empty_loop(body: &Node, min: u32, max: u32) -> bool {
-    let counted = !(max <= 1 || (max == MAX_REPS && min <= 1));
-    counted && !body.is_zero_width() && min_length(body) == 0
-}
+/// The longest repetition inside a look-behind that `fancy-regex` runs.
+const MAX_REPEAT_BEHIND: u32 = 255;
 
-/// Why [`empty_loop`] cannot write a counted repetition of a body that can
-/// match the empty string with Java's rule for an empty iteration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Untranslatable {
-    /// The repetition could only end below its minimum through an empty way
-    /// that a condition decides: an anchor, a boundary, a look-around, or the
-    /// failure of an atomic group or a possessive repetition.
-    ConditionalEmpty,
-    /// A back reference that can match the empty string, which it does or
-    /// not by what its group captured.
-    BackReference,
-    /// A capturing group inside the body that the empty way passes through,
-    /// that the writing would repeat, that lies inside an atomic group or a
-    /// possessive repetition — or inside a body repeated possessively — or
-    /// inside a capturing group over the body.
-    CapturingGroup,
-    /// An empty way between two consuming ways of the body, in a repetition
-    /// bounded above, or below a minimum of two or more when lazy.
-    EmptyBetweenConsuming,
-    /// A loop over a body that can match the empty string, inside the body,
-    /// that the empty way passes through, or that the writing would copy
-    /// with another such loop inside it (see [`rewrite_empty_loops`]).
-    NestedEmptyLoop,
-    /// An atomic group or a possessive `?` that can match the empty string,
-    /// inside another, whose writing would copy the inner one.
-    NestedAtomic,
-    /// A capturing group over the body, repeated lazily with a positive
-    /// minimum.
-    LazyCapture,
-    /// A capturing group over the body that a back reference names, repeated
-    /// greedily or lazily.
-    ReferencedCapture,
-    /// A capturing group over a body whose empty way comes first, repeated
-    /// greedily up to a bound.
-    CaptureEmptyFirst,
-}
-
-impl Untranslatable {
-    /// The construct, as the refusal names it.
-    fn construct(self) -> &'static str {
-        match self {
-            Untranslatable::ConditionalEmpty => {
-                "an empty match that an anchor, a boundary, a look-around, an atomic group or a \
-                 possessive repetition decides"
-            }
-            Untranslatable::BackReference => "a back reference",
-            Untranslatable::CapturingGroup => "a capturing group inside it",
-            Untranslatable::EmptyBetweenConsuming => {
-                "an empty match between two of its consuming ways"
-            }
-            Untranslatable::NestedEmptyLoop => {
-                "a loop over a body that can match the empty string inside it"
-            }
-            Untranslatable::NestedAtomic => {
-                "an atomic group or a possessive repetition that can match the empty string \
-                 inside another"
-            }
-            Untranslatable::LazyCapture => "a capturing group repeated lazily",
-            Untranslatable::ReferencedCapture => "a capturing group a back reference names",
-            Untranslatable::CaptureEmptyFirst => {
-                "a capturing group that tries its empty match first"
-            }
-        }
-    }
-}
-
-/// A counted repetition [`rewrite_empty_loops`] refused: its count, its
-/// greed and why.
-type Refusal = (u32, u32, Greed, Untranslatable);
-
-/// Rewrites, outermost first and in the order of the pattern, every counted
-/// repetition of a body that can match the empty string
-/// ([`is_counted_empty_loop`]) as the nodes [`empty_loop`] writes for it,
-/// look-arounds included, then the repetitions inside what it wrote; the
-/// first it cannot write is returned. `groups` counts the capturing groups
-/// before `node`, in the order Java numbers them.
-///
-/// A counted repetition inside the body of another is written where the
-/// outer one's writing keeps it, inside a consuming way; where the empty way
-/// passes through it, the outer one is refused ([`ways`]). The outer writing
-/// may copy such an inner repetition, but not one that has another inside
-/// it: copies at each level of nesting would grow the pattern exponentially
-/// with the depth, where Java's grows with it.
-fn rewrite_empty_loops(
-    node: &mut Node,
-    groups: &mut usize,
-    referenced: &[usize],
-) -> Result<(), Refusal> {
+/// Whether `node` can match the empty string: a repetition of it can have an
+/// empty iteration.
+fn matches_empty(node: &Node) -> bool {
     match node {
-        Node::Repeat {
-            body,
-            min,
-            max,
-            greed,
-        } if is_counted_empty_loop(body, *min, *max) => {
-            let refusal = |why| (*min, *max, *greed, why);
-            // The number of a capturing group over the body, if it is one.
-            let mut rewritten =
-                empty_loop(body, *min, *max, *greed, *groups + 1, referenced).map_err(refusal)?;
-            if copies_a_nested_loop(body, &rewritten) {
-                return Err(refusal(Untranslatable::NestedEmptyLoop));
-            }
-            rewrite_empty_loops(&mut rewritten, groups, referenced)?;
-            *node = rewritten;
-            Ok(())
-        }
-        Node::Repeat { body, .. } => rewrite_empty_loops(body, groups, referenced),
-        Node::Group(kind, body) => {
-            if matches!(kind, GroupKind::Capturing | GroupKind::Named(_)) {
-                *groups += 1;
-            }
-            rewrite_empty_loops(body, groups, referenced)
-        }
-        Node::Sequence(nodes) | Node::Alternation(nodes) => {
-            for n in nodes {
-                rewrite_empty_loops(n, groups, referenced)?;
-            }
-            Ok(())
-        }
-        Node::Empty
-        | Node::Char(_)
-        | Node::BackRef { .. }
-        | Node::LineEnding
-        | Node::Grapheme
-        | Node::Assertion(_) => Ok(()),
+        Node::Empty | Node::Assertion(_) | Node::BackRef { .. } => true,
+        Node::Slice(chars, _) => chars.is_empty(),
+        Node::Char(_) | Node::Canonical(_) | Node::LineEnding | Node::Grapheme => false,
+        Node::Group(
+            GroupKind::LookAhead | GroupKind::NegativeLookAhead | GroupKind::LookBehind { .. },
+            _,
+        ) => true,
+        Node::Group(_, body) => matches_empty(body),
+        Node::Sequence(nodes) => nodes.iter().all(matches_empty),
+        Node::Alternation(nodes) => nodes.iter().any(matches_empty),
+        Node::Repeat { body, min, .. } => *min == 0 || matches_empty(body),
     }
 }
 
-/// Whether `rewritten`, the writing of a counted repetition over `body`,
-/// holds more copies than `body` of a counted repetition of a body that can
-/// match the empty string that has another inside it (see
-/// [`rewrite_empty_loops`]).
-fn copies_a_nested_loop(body: &Node, rewritten: &Node) -> bool {
-    fn nested(node: &Node, out: &mut Vec<String>) {
-        if let Node::Repeat { body, min, max, .. } = node {
-            if is_counted_empty_loop(body, *min, *max) && contains_counted_empty_loop(body) {
-                out.push(format!("{node:?}"));
-            }
+/// The characters one character of a slice accepts: Java's `Slice`, `SliceI`
+/// or `SliceU`.
+fn slice_char(c: u32, fold: Fold) -> CharSet {
+    let mut set = CharSet::default();
+    match fold {
+        Fold::None => {}
+        Fold::Ascii => {
+            set.add(ascii_to_lower(c));
+            set.add(ascii_to_upper(c));
         }
-        match node {
-            Node::Group(_, body) | Node::Repeat { body, .. } => nested(body, out),
-            Node::Sequence(nodes) | Node::Alternation(nodes) => {
-                for n in nodes {
-                    nested(n, out);
-                }
-            }
-            Node::Empty
-            | Node::Char(_)
-            | Node::BackRef { .. }
-            | Node::LineEnding
-            | Node::Grapheme
-            | Node::Assertion(_) => {}
-        }
+        Fold::Unicode => return unicode_case_set(to_lower(to_upper(c))),
     }
-    let mut inner = Vec::new();
-    nested(body, &mut inner);
-    if inner.is_empty() {
-        return false;
-    }
-    let (before, after) = (format!("{body:?}"), format!("{rewritten:?}"));
-    inner
-        .iter()
-        .any(|loop_| after.matches(loop_.as_str()).count() > before.matches(loop_.as_str()).count())
+    set.add(c);
+    set
 }
 
-/// Whether a counted repetition of a body that can match the empty string
-/// lies inside `node`, look-arounds included.
-fn contains_counted_empty_loop(node: &Node) -> bool {
-    match node {
-        Node::Repeat { body, min, max, .. } => {
-            is_counted_empty_loop(body, *min, *max) || contains_counted_empty_loop(body)
-        }
-        Node::Group(_, body) => contains_counted_empty_loop(body),
-        Node::Sequence(nodes) | Node::Alternation(nodes) => {
-            nodes.iter().any(contains_counted_empty_loop)
-        }
-        Node::Empty
-        | Node::Char(_)
-        | Node::BackRef { .. }
-        | Node::LineEnding
-        | Node::Grapheme
-        | Node::Assertion(_) => false,
-    }
-}
-
-/// Replaces each back reference to a group the pattern does not have with a
-/// class that matches nothing.
-///
-/// Java compiles such a reference, and it never matches: `BackRef.match`
-/// fails when the group was not allocated (`Pattern.java`, `BackRef`). It
-/// therefore never matches the empty string either, so a repetition of it is
-/// not a loop over a body that can match the empty string. The emitter writes
-/// the same class for it; the parse, which checks look-behinds as Java does,
-/// has already seen it as the reference it is.
-fn never_matching_references(node: &mut Node, group_count: usize) {
-    match node {
-        Node::BackRef { group, .. } if *group > group_count || *group == 0 => {
-            *node = Node::Char(Pred::class(r"[^\x{0}-\x{10FFFF}]"));
-        }
-        Node::Group(_, body) | Node::Repeat { body, .. } => {
-            never_matching_references(body, group_count)
-        }
-        Node::Sequence(nodes) | Node::Alternation(nodes) => {
-            for n in nodes {
-                never_matching_references(n, group_count);
-            }
-        }
-        Node::Empty
-        | Node::Char(_)
-        | Node::BackRef { .. }
-        | Node::LineEnding
-        | Node::Grapheme
-        | Node::Assertion(_) => {}
-    }
-}
-
-/// The group numbers the back references of `node` name, look-arounds
-/// included.
-fn referenced_groups(node: &Node, out: &mut Vec<usize>) {
-    match node {
-        Node::BackRef { group, .. } => out.push(*group),
-        Node::Group(_, body) | Node::Repeat { body, .. } => referenced_groups(body, out),
-        Node::Sequence(nodes) | Node::Alternation(nodes) => {
-            for n in nodes {
-                referenced_groups(n, out);
-            }
-        }
-        Node::Empty | Node::Char(_) | Node::LineEnding | Node::Grapheme | Node::Assertion(_) => {}
-    }
-}
-
-/// Whether `node` holds a capturing group, look-arounds included.
+/// Whether `node` holds a capturing group.
 fn contains_capture(node: &Node) -> bool {
     match node {
         Node::Group(GroupKind::Capturing | GroupKind::Named(_), _) => true,
         Node::Group(_, body) | Node::Repeat { body, .. } => contains_capture(body),
         Node::Sequence(nodes) | Node::Alternation(nodes) => nodes.iter().any(contains_capture),
-        Node::Empty
-        | Node::Char(_)
-        | Node::BackRef { .. }
-        | Node::LineEnding
-        | Node::Grapheme
-        | Node::Assertion(_) => false,
-    }
-}
-
-/// Whether `node` holds a back reference, look-arounds included.
-fn contains_back_reference(node: &Node) -> bool {
-    match node {
-        Node::BackRef { .. } => true,
-        Node::Group(_, body) | Node::Repeat { body, .. } => contains_back_reference(body),
-        Node::Sequence(nodes) | Node::Alternation(nodes) => {
-            nodes.iter().any(contains_back_reference)
-        }
-        Node::Empty | Node::Char(_) | Node::LineEnding | Node::Grapheme | Node::Assertion(_) => {
-            false
-        }
-    }
-}
-
-/// The capturing groups of `node`, in the order Java numbers them, each as
-/// the text of its subtree: a writing that keeps every group once, in its
-/// place, gives the same list.
-fn capture_fingerprint(node: &Node, out: &mut Vec<String>) {
-    match node {
-        Node::Group(GroupKind::Capturing | GroupKind::Named(_), body) => {
-            out.push(format!("{node:?}"));
-            capture_fingerprint(body, out);
-        }
-        Node::Group(_, body) | Node::Repeat { body, .. } => capture_fingerprint(body, out),
-        Node::Sequence(nodes) | Node::Alternation(nodes) => {
-            for n in nodes {
-                capture_fingerprint(n, out);
-            }
-        }
-        Node::Empty
-        | Node::Char(_)
-        | Node::BackRef { .. }
-        | Node::LineEnding
-        | Node::Grapheme
-        | Node::Assertion(_) => {}
-    }
-}
-
-/// A copy of `node` that tests what it matches without capturing: each
-/// capturing group becomes a non-capturing one, for the look-aheads the
-/// writing adds. A back reference inside the copy would then name the group
-/// of the original, so a node with both is refused.
-fn without_captures(node: &Node) -> Result<Node, Untranslatable> {
-    fn strip(node: &Node) -> Node {
-        match node {
-            Node::Group(GroupKind::Capturing | GroupKind::Named(_), body) => {
-                group(GroupKind::NonCapturing, strip(body))
-            }
-            Node::Group(kind, body) => group(kind.clone(), strip(body)),
-            Node::Repeat {
-                body,
-                min,
-                max,
-                greed,
-            } => repeat(strip(body), *min, *max, *greed),
-            Node::Sequence(nodes) => Node::Sequence(nodes.iter().map(strip).collect()),
-            Node::Alternation(nodes) => Node::Alternation(nodes.iter().map(strip).collect()),
-            other => other.clone(),
-        }
-    }
-    if contains_capture(node) && contains_back_reference(node) {
-        return Err(Untranslatable::BackReference);
-    }
-    Ok(strip(node))
-}
-
-/// Whether a node that only matches the empty string matches it wherever it
-/// is tried: no anchor, boundary or look-around decides it.
-fn is_unconditional_empty(node: &Node) -> bool {
-    match node {
-        Node::Empty => true,
-        Node::Group(GroupKind::NonCapturing | GroupKind::Atomic, body) => {
-            is_unconditional_empty(body)
-        }
-        Node::Sequence(nodes) => nodes.iter().all(is_unconditional_empty),
-        // One unconditional way suffices: every way ends where it started.
-        Node::Alternation(nodes) => nodes.iter().any(is_unconditional_empty),
-        Node::Repeat { body, min, max, .. } => {
-            *max == 0 || *min == 0 || is_unconditional_empty(body)
-        }
         _ => false,
     }
-}
-
-fn group(kind: GroupKind, body: Node) -> Node {
-    Node::Group(kind, Box::new(body))
-}
-
-fn repeat(body: Node, min: u32, max: u32, greed: Greed) -> Node {
-    Node::Repeat {
-        body: Box::new(body),
-        min,
-        max,
-        greed,
-    }
-}
-
-/// The alternation of `nodes`, in order; the node itself when there is one.
-fn alternation(mut nodes: Vec<Node>) -> Node {
-    if nodes.len() == 1 {
-        nodes.pop().expect("INVARIANT: one node")
-    } else {
-        Node::Alternation(nodes)
-    }
-}
-
-/// `(?!)`, which matches nothing.
-fn never() -> Node {
-    group(GroupKind::NegativeLookAhead, Node::Empty)
-}
-
-/// `count - by`, `MAX_REPS` staying unbounded.
-fn less(count: u32, by: u32) -> u32 {
-    if count == MAX_REPS {
-        MAX_REPS
-    } else {
-        count - by
-    }
-}
-
-/// One way a node can match, in the order Java tries its ways.
-#[derive(Debug, Clone)]
-enum Way {
-    /// A way that consumes at least one character.
-    Consuming(Node),
-    /// A way that matches the empty string: always (`None`), or where its
-    /// condition, a node that only matches the empty string, matches.
-    Empty(Option<Node>),
-}
-
-/// The ways `node`, which can match the empty string, matches, in Java's
-/// order of trial: a consuming way keeps the rest of a sequence as it is,
-/// and an empty way is followed by the ways of the rest. A consuming way
-/// keeps a repetition inside it as it is, for [`rewrite_empty_loops`] to
-/// write after.
-///
-/// An error names a construct whose empty way cannot be stated as a
-/// condition: a capturing group or a back reference the empty way passes
-/// through, and a loop over a body that can match the empty string, whose
-/// empty iteration ends it where Java's rule says.
-fn ways(node: &Node) -> Result<Vec<Way>, Untranslatable> {
-    if min_length(node) > 0 {
-        return Ok(vec![Way::Consuming(node.clone())]);
-    }
-    if node.is_zero_width() {
-        return if is_unconditional_empty(node) {
-            Ok(vec![Way::Empty(None)])
-        } else if contains_capture(node) {
-            Err(Untranslatable::CapturingGroup)
-        } else if contains_back_reference(node) {
-            Err(Untranslatable::BackReference)
-        } else {
-            Ok(vec![Way::Empty(Some(node.clone()))])
-        };
-    }
-    match node {
-        Node::Group(GroupKind::NonCapturing, body) => ways(body),
-        Node::Alternation(nodes) => {
-            let mut out = Vec::new();
-            for n in nodes {
-                out.extend(ways(n)?);
-            }
-            Ok(out)
-        }
-        Node::Sequence(nodes) => sequence_ways(nodes),
-        // `x?`, `x*`, `x{0,n}` over a body that consumes: Java tries the
-        // iterations first (`Ques`, `Curly.match0`, `CharPropertyGreedy`,
-        // `GroupCurly.match0`, `Loop`), or last when lazy (`match1`,
-        // `LazyLoop`); possessively it keeps the iterations it finds, and
-        // matches the empty string only where the body does not match.
-        // `x?` keeps its node, which Java repeats with `Ques`, save `\R?`,
-        // whose `\R` Java matches as one atom.
-        Node::Repeat {
-            body,
-            min: 0,
-            max,
-            greed,
-        } if min_length(body) > 0 => {
-            let more = if *max == 1 && !matches!(**body, Node::LineEnding) {
-                (**body).clone()
-            } else {
-                repeat((**body).clone(), 1, *max, *greed)
-            };
-            Ok(match greed {
-                Greed::Greedy => vec![Way::Consuming(more), Way::Empty(None)],
-                Greed::Lazy => vec![Way::Empty(None), Way::Consuming(more)],
-                Greed::Possessive => {
-                    if contains_capture(body) {
-                        return Err(Untranslatable::CapturingGroup);
-                    }
-                    let absent = group(GroupKind::NegativeLookAhead, without_captures(body)?);
-                    vec![
-                        Way::Consuming(repeat((**body).clone(), 1, *max, Greed::Possessive)),
-                        Way::Empty(Some(absent)),
-                    ]
-                }
-            })
-        }
-        // `X?` and `X{1}` over a body that can match the empty string try it
-        // once (`Ques`, a one-iteration `Loop`); a loop over it ends at an
-        // empty iteration, a way out these ways do not state.
-        Node::Repeat {
-            body,
-            min,
-            max: 1,
-            greed,
-        } => {
-            let once = ways(body)?;
-            Ok(match (min, greed) {
-                (1, _) => once,
-                (_, Greed::Greedy) => once.into_iter().chain([Way::Empty(None)]).collect(),
-                (_, Greed::Lazy) => [Way::Empty(None)].into_iter().chain(once).collect(),
-                (_, Greed::Possessive) if contains_capture(body) => {
-                    return Err(Untranslatable::CapturingGroup);
-                }
-                (_, Greed::Possessive) if contains_nullable_one_way(body) => {
-                    return Err(Untranslatable::NestedAtomic);
-                }
-                (_, Greed::Possessive) => {
-                    let (consuming, _) = first_success(&normalize(once))?;
-                    one_way(consuming)?
-                }
-            })
-        }
-        Node::Repeat { .. } => Err(Untranslatable::NestedEmptyLoop),
-        // An atomic group keeps the first way that matches.
-        Node::Group(GroupKind::Atomic, body) if contains_capture(body) => {
-            Err(Untranslatable::CapturingGroup)
-        }
-        Node::Group(GroupKind::Atomic, body) if contains_nullable_one_way(body) => {
-            Err(Untranslatable::NestedAtomic)
-        }
-        Node::Group(GroupKind::Atomic, body) => {
-            let (consuming, exit) = first_success(&normalize(ways(body)?))?;
-            let condition = match exit {
-                Exit::Always => None,
-                Exit::When(condition) => Some(condition),
-                Exit::Never => return Ok(consuming.into_iter().map(Way::Consuming).collect()),
-            };
-            Ok(match consuming {
-                Some(c) => {
-                    let absent = group(GroupKind::NegativeLookAhead, without_captures(&c)?);
-                    let empty = match condition {
-                        None => absent,
-                        Some(condition) => Node::Sequence(vec![absent, condition]),
-                    };
-                    vec![Way::Consuming(c), Way::Empty(Some(empty))]
-                }
-                None => vec![Way::Empty(condition)],
-            })
-        }
-        Node::Group(GroupKind::Capturing | GroupKind::Named(_), _) => {
-            Err(Untranslatable::CapturingGroup)
-        }
-        Node::BackRef { .. } => Err(Untranslatable::BackReference),
-        Node::Group(
-            GroupKind::LookAhead
-            | GroupKind::NegativeLookAhead
-            | GroupKind::LookBehind
-            | GroupKind::NegativeLookBehind,
-            _,
-        )
-        | Node::Empty
-        | Node::Char(_)
-        | Node::LineEnding
-        | Node::Grapheme
-        | Node::Assertion(_) => {
-            unreachable!("INVARIANT: a look-around or atom either consumes or only matches empty")
-        }
-    }
-}
-
-/// Whether `node` holds an atomic group, or a possessive `?` over a body,
-/// that can match the empty string without only matching it: [`ways`]
-/// writes each such node with a copy of its consuming way.
-fn contains_nullable_one_way(node: &Node) -> bool {
-    let nullable = |body: &Node| min_length(body) == 0 && !body.is_zero_width();
-    match node {
-        Node::Group(GroupKind::Atomic, body) if nullable(body) => true,
-        Node::Repeat {
-            body,
-            max: 1,
-            greed: Greed::Possessive,
-            ..
-        } if nullable(body) => true,
-        Node::Group(_, body) | Node::Repeat { body, .. } => contains_nullable_one_way(body),
-        Node::Sequence(nodes) | Node::Alternation(nodes) => {
-            nodes.iter().any(contains_nullable_one_way)
-        }
-        Node::Empty
-        | Node::Char(_)
-        | Node::BackRef { .. }
-        | Node::LineEnding
-        | Node::Grapheme
-        | Node::Assertion(_) => false,
-    }
-}
-
-/// The ways of a node that keeps one way at each position: `consuming`,
-/// atomic, where it matches, and the empty string where it does not (`None`:
-/// the empty string everywhere).
-fn one_way(consuming: Option<Node>) -> Result<Vec<Way>, Untranslatable> {
-    Ok(match consuming {
-        Some(c) => {
-            let absent = group(GroupKind::NegativeLookAhead, without_captures(&c)?);
-            vec![Way::Consuming(c), Way::Empty(Some(absent))]
-        }
-        None => vec![Way::Empty(None)],
-    })
-}
-
-/// [`ways`] for a sequence of nodes that can all match the empty string.
-fn sequence_ways(nodes: &[Node]) -> Result<Vec<Way>, Untranslatable> {
-    let Some((first, rest)) = nodes.split_first() else {
-        return Ok(vec![Way::Empty(None)]);
-    };
-    let head = normalize(ways(first)?);
-    if rest.is_empty() {
-        return Ok(head);
-    }
-    // Each empty way of the first node is followed by every way of the rest:
-    // two of them, apart, would double the ways at each such node of the
-    // sequence, so an empty way on each side of a consuming one is refused
-    // here, where a single one keeps the ways in proportion to the sequence.
-    if head.iter().filter(|w| matches!(w, Way::Empty(_))).count() > 1 {
-        return Err(Untranslatable::EmptyBetweenConsuming);
-    }
-    let mut tail: Option<Vec<Way>> = None;
-    let mut out = Vec::new();
-    for way in head {
-        match way {
-            Way::Consuming(c) => out.push(Way::Consuming(Node::Sequence(vec![
-                c,
-                Node::Sequence(rest.to_vec()),
-            ]))),
-            Way::Empty(condition) => {
-                if tail.is_none() {
-                    tail = Some(sequence_ways(rest)?);
-                }
-                for t in tail.iter().flatten() {
-                    out.push(match (&condition, t) {
-                        (None, t) => t.clone(),
-                        (Some(c), Way::Consuming(n)) => {
-                            Way::Consuming(Node::Sequence(vec![c.clone(), n.clone()]))
-                        }
-                        (Some(c), Way::Empty(None)) => Way::Empty(Some(c.clone())),
-                        (Some(c), Way::Empty(Some(d))) => {
-                            Way::Empty(Some(Node::Sequence(vec![c.clone(), d.clone()])))
-                        }
-                    });
-                }
-            }
-        }
-    }
-    Ok(normalize(out))
-}
-
-/// Joins adjacent consuming ways into one alternation and adjacent empty ways
-/// into one, in order, and drops every empty way after one that matches
-/// always, which ends a repetition where that one already ended it.
-fn normalize(ways: Vec<Way>) -> Vec<Way> {
-    let mut out: Vec<Way> = Vec::new();
-    let mut always = false;
-    for way in ways {
-        if always && matches!(way, Way::Empty(_)) {
-            continue;
-        }
-        let unmerged = match (out.last_mut(), way) {
-            (Some(Way::Consuming(last)), Way::Consuming(n)) => {
-                *last = match std::mem::replace(last, Node::Empty) {
-                    Node::Alternation(mut nodes) => {
-                        nodes.push(n);
-                        Node::Alternation(nodes)
-                    }
-                    previous => Node::Alternation(vec![previous, n]),
-                };
-                None
-            }
-            (Some(Way::Empty(last)), Way::Empty(condition)) => {
-                always |= condition.is_none();
-                *last = match (last.take(), condition) {
-                    (Some(a), Some(b)) => Some(alternation(vec![a, b])),
-                    _ => None,
-                };
-                None
-            }
-            (_, way) => Some(way),
-        };
-        if let Some(way) = unmerged {
-            always |= matches!(way, Way::Empty(None));
-            out.push(way);
-        }
-    }
-    out
-}
-
-/// Where the first way that matches is an empty one (see [`first_success`]).
-#[derive(Debug, Clone)]
-enum Exit {
-    /// Wherever no consuming way matches.
-    Always,
-    /// Where no consuming way matches and this condition does.
-    When(Node),
-    /// Nowhere: the node fails where no consuming way matches.
-    Never,
-}
-
-/// The first way of `ways` that matches, as Java's atomic group, possessive
-/// repetition and possessive loop iteration keep it: the consuming ways, each
-/// tried only where no empty way before it matches, as one atomic node; and
-/// where the first way that matches is empty.
-///
-/// A consuming way after an empty way that matches always is never tried;
-/// one that holds a capturing group stays, behind `(?!)`, so the groups keep
-/// their numbers.
-fn first_success(ways: &[Way]) -> Result<(Option<Node>, Exit), Untranslatable> {
-    let mut conditions: Vec<Node> = Vec::new();
-    let mut consuming = Vec::new();
-    let mut always = false;
-    for way in ways {
-        match way {
-            Way::Consuming(c) if always => {
-                if contains_capture(c) {
-                    consuming.push(Node::Sequence(vec![never(), c.clone()]));
-                }
-            }
-            Way::Consuming(c) => {
-                let mut parts: Vec<Node> = conditions
-                    .iter()
-                    .map(|d| group(GroupKind::NegativeLookAhead, d.clone()))
-                    .collect();
-                parts.push(c.clone());
-                consuming.push(Node::Sequence(parts));
-            }
-            Way::Empty(None) => always = true,
-            Way::Empty(Some(_)) if always => {}
-            Way::Empty(Some(c)) => conditions.push(c.clone()),
-        }
-    }
-    let exit = if always {
-        Exit::Always
-    } else if conditions.is_empty() {
-        Exit::Never
-    } else {
-        Exit::When(alternation(conditions))
-    };
-    let consuming =
-        (!consuming.is_empty()).then(|| group(GroupKind::Atomic, alternation(consuming)));
-    Ok((consuming, exit))
-}
-
-/// The ways of a body at one iteration of a greedy or lazy loop, split by
-/// where the loop can end: the consuming ways tried before the first empty
-/// way that matches (`before`, each behind the conditions of the empty ways
-/// before it failing), the consuming ways tried after it (`after`, each
-/// behind one of those conditions matching), every consuming way in order
-/// (`all`), and the conditions of the empty ways, or `always`.
-#[derive(Debug, Default)]
-struct Level {
-    before: Vec<Node>,
-    after: Vec<Node>,
-    all: Vec<Node>,
-    conditions: Vec<Node>,
-    always: bool,
-}
-
-fn level(ways: &[Way]) -> Level {
-    let mut l = Level::default();
-    for way in ways {
-        match way {
-            Way::Consuming(c) => {
-                l.all.push(c.clone());
-                if l.always {
-                    l.after.push(c.clone());
-                } else if l.conditions.is_empty() {
-                    l.before.push(c.clone());
-                } else {
-                    let mut guarded: Vec<Node> = l
-                        .conditions
-                        .iter()
-                        .map(|d| group(GroupKind::NegativeLookAhead, d.clone()))
-                        .collect();
-                    guarded.push(c.clone());
-                    l.before.push(Node::Sequence(guarded));
-                    l.after.push(Node::Sequence(vec![
-                        group(GroupKind::LookAhead, alternation(l.conditions.clone())),
-                        c.clone(),
-                    ]));
-                }
-            }
-            Way::Empty(None) => l.always = true,
-            Way::Empty(Some(c)) => {
-                if !l.always {
-                    l.conditions.push(c.clone());
-                }
-            }
-        }
-    }
-    l
-}
-
-/// Java's rule for an empty iteration, for a counted repetition `{min,max}`
-/// of `body`, which can match the empty string ([`is_counted_empty_loop`]):
-/// the nodes of a repetition over the body's consuming ways that `fancy-regex`
-/// runs with Java's result.
-///
-/// Java repeats such a body — a group with a choice inside — with its `Loop`
-/// node, `LazyLoop` when lazy, and with `Curly` when possessive or when the
-/// body is an atomic group. `Loop.match` and `LazyLoop.match` go on with the
-/// rest of the pattern when an iteration ended where it began
-/// (`if (i > matcher.locals[beginIndex])`), below the minimum too;
-/// `Curly.match0`, `match1` and `match2` stop at an iteration of length zero
-/// (`java.util.regex.Pattern` of JDK 25.0.4, jdk25u tag `jdk-25.0.4-ga`,
-/// lines 4522-4613 and 5037-5172). The `RepeatGr` and `RepeatNg` counters of
-/// `fancy-regex` have no such check, so the repetition is written over the
-/// body's consuming ways ([`ways`]), each of whose iterations consumes, with
-/// the empty ways as the ways out. At an iteration, the consuming ways tried
-/// before the first empty way that matches come before the way out, the
-/// others after it ([`Level`]); below the minimum the loop has no way out
-/// but an empty way, at or above it the rest of the pattern is tried after
-/// the body's ways (greedy) or before them (lazy). Hence:
-///
-/// * Greedy, every empty way after every consuming way: `(?:C){0,m}`, the
-///   minimum never binding when an empty way matches always or the minimum
-///   is zero, and `(?:C(?:C){0,m-1}|E)` for a minimum of one, `E` the
-///   conditions. Consuming ways after an empty way that matches always:
-///   `(?:A){0,m}?` when no consuming way comes before it, and, unbounded,
-///   `B*(?:AB*)*?`.
-/// * Lazy, minimum zero or an empty way that matches always first:
-///   `(?:C){0,m}?`, as every iteration tries the way out first. Every empty
-///   way after every consuming way, one matching always:
-///   `(?:C){0,n}(?:C){0,m-n}?`; leaving below the minimum and then trying an
-///   iteration of the second part retries what the first part tried with
-///   more iterations left, and finds nothing new. Minimum one:
-///   `(?:BL|E|AL)`, `L` the lazy `(?:C){0,m-1}?`.
-/// * Possessive, and greedy or lazy over an atomic group or a possessive
-///   repetition: the body keeps the first way that matches at each position
-///   ([`first_success`]), so the iterations below the minimum run while it
-///   consumes and end where it matches the empty string; see
-///   [`one_way_loop`].
-/// * A capturing group over a body without capturing groups: see
-///   [`captured_loop`].
-///
-/// Any other shape is an error naming the construct, which
-/// [`translate_for_engine`] reports as a refusal: `fancy-regex` cannot compare
-/// the position where an iteration began with the position where it ended,
-/// and leaves a counted repetition only at its count or by backtracking, so
-/// these shapes would need the count of iterations across two repetitions,
-/// or a group that is written in two places.
-fn empty_loop(
-    body: &Node,
-    min: u32,
-    max: u32,
-    greed: Greed,
-    group_number: usize,
-    referenced: &[usize],
-) -> Result<Node, Untranslatable> {
-    let mut inner = body;
-    while let Node::Group(GroupKind::NonCapturing, nested) = inner {
-        inner = nested;
-    }
-    if let Node::Group(kind @ (GroupKind::Capturing | GroupKind::Named(_)), x) = inner {
-        return captured_loop(kind, x, min, max, greed, referenced.contains(&group_number));
-    }
-    // Java keeps a group an atomic group or a possessive repetition recorded
-    // when the rest of the pattern then fails, where `fancy-regex` restores
-    // it on backtracking; a body of one way at each position with a
-    // capturing group inside is therefore not written.
-    let one_way_body = greed == Greed::Possessive
-        || matches!(inner, Node::Group(GroupKind::Atomic, _))
-        || matches!(
-            inner,
-            Node::Repeat {
-                min: 0,
-                greed: Greed::Possessive,
-                ..
-            }
-        );
-    if one_way_body && contains_capture(inner) {
-        return Err(Untranslatable::CapturingGroup);
-    }
-    let rewritten = match inner {
-        Node::Group(GroupKind::Atomic, x) => {
-            let (consuming, exit) = first_success(&normalize(ways(x)?))?;
-            one_way_loop(consuming, exit, min, max, greed)?
-        }
-        Node::Repeat {
-            body: x,
-            min: 0,
-            max: n,
-            greed: Greed::Possessive,
-        } if min_length(x) > 0 => {
-            let consuming = repeat((**x).clone(), 1, *n, Greed::Possessive);
-            one_way_loop(Some(consuming), Exit::Always, min, max, greed)?
-        }
-        _ => {
-            let ways = normalize(ways(inner)?);
-            match greed {
-                Greed::Possessive => {
-                    let (consuming, exit) = first_success(&ways)?;
-                    one_way_loop(consuming, exit, min, max, greed)?
-                }
-                Greed::Greedy => greedy_loop(&ways, min, max)?,
-                Greed::Lazy => lazy_loop(&ways, min, max)?,
-            }
-        }
-    };
-    let (mut before, mut after) = (Vec::new(), Vec::new());
-    capture_fingerprint(body, &mut before);
-    capture_fingerprint(&rewritten, &mut after);
-    if before != after {
-        return Err(Untranslatable::CapturingGroup);
-    }
-    Ok(rewritten)
-}
-
-/// A greedy loop (see [`empty_loop`]).
-fn greedy_loop(ways: &[Way], min: u32, max: u32) -> Result<Node, Untranslatable> {
-    let l = level(ways);
-    if l.after.is_empty() {
-        let c = alternation(l.all);
-        if l.always || min == 0 {
-            return Ok(repeat(c, 0, max, Greed::Greedy));
-        }
-        if min == 1 {
-            return Ok(alternation(vec![
-                Node::Sequence(vec![c.clone(), repeat(c, 0, less(max, 1), Greed::Greedy)]),
-                alternation(l.conditions),
-            ]));
-        }
-        return Err(Untranslatable::ConditionalEmpty);
-    }
-    if l.before.is_empty() {
-        // The first way matches the empty string always: every iteration
-        // tries the way out first.
-        return Ok(repeat(alternation(l.after), 0, max, Greed::Lazy));
-    }
-    if max == MAX_REPS && l.always {
-        let b = repeat(alternation(l.before), 0, MAX_REPS, Greed::Greedy);
-        let a = Node::Sequence(vec![alternation(l.after), b.clone()]);
-        return Ok(Node::Sequence(vec![b, repeat(a, 0, MAX_REPS, Greed::Lazy)]));
-    }
-    Err(if l.always {
-        Untranslatable::EmptyBetweenConsuming
-    } else {
-        Untranslatable::ConditionalEmpty
-    })
-}
-
-/// A lazy loop (see [`empty_loop`]).
-fn lazy_loop(ways: &[Way], min: u32, max: u32) -> Result<Node, Untranslatable> {
-    let l = level(ways);
-    if min == 0 || l.before.is_empty() {
-        return Ok(repeat(alternation(l.all), 0, max, Greed::Lazy));
-    }
-    if l.after.is_empty() && l.always {
-        let c = alternation(l.all);
-        let first = repeat(c.clone(), 0, min, Greed::Greedy);
-        return Ok(if max > min {
-            Node::Sequence(vec![first, repeat(c, 0, less(max, min), Greed::Lazy)])
-        } else {
-            first
-        });
-    }
-    if min == 1 {
-        let rest = repeat(alternation(l.all), 0, less(max, 1), Greed::Lazy);
-        let mut alternatives = vec![Node::Sequence(vec![alternation(l.before), rest.clone()])];
-        alternatives.push(if l.always {
-            Node::Empty
-        } else {
-            alternation(l.conditions)
-        });
-        if !l.after.is_empty() {
-            alternatives.push(Node::Sequence(vec![alternation(l.after), rest]));
-        }
-        return Ok(Node::Alternation(alternatives));
-    }
-    Err(if l.always {
-        Untranslatable::EmptyBetweenConsuming
-    } else {
-        Untranslatable::ConditionalEmpty
-    })
-}
-
-/// A loop over a body that keeps one way at each position: `consuming`,
-/// atomic, where it matches, and an empty match or a failure elsewhere as
-/// `exit` says (see [`first_success`]).
-///
-/// Java's `Curly` runs the iterations below the minimum without backtracking
-/// into them, each keeping its first way, and fails if one fails
-/// (`Curly.match`); an iteration that matches the empty string leaves every
-/// later one empty. Then `match0` iterates greedily and backs off, `match1`
-/// lazily, and `match2` possessively keeps every iteration, each stopping at
-/// a failed or empty iteration. `Loop` over such a body (`(?:a*+){n}`) gives
-/// the same result. So the iterations below the minimum are an atomic run of
-/// the consuming way, `(?>C{n})` or, where the body matches the empty string
-/// where the run stops, `(?>(?>C{0,n-1})E)`; the rest are `C{0,m-n}`, greedy
-/// or lazy. Possessively the whole is atomic, and the minimum is checked by a
-/// look-ahead before the atomic run of `C{0,m}`.
-fn one_way_loop(
-    consuming: Option<Node>,
-    exit: Exit,
-    min: u32,
-    max: u32,
-    greed: Greed,
-) -> Result<Node, Untranslatable> {
-    let Some(c) = consuming else {
-        // The body never consumes: the repetition matches the empty string
-        // where the body does, or with a minimum of zero.
-        return Ok(match exit {
-            _ if min == 0 => Node::Empty,
-            Exit::Always => Node::Empty,
-            Exit::When(condition) => condition,
-            Exit::Never => never(),
-        });
-    };
-    if greed == Greed::Possessive {
-        let run = repeat(c.clone(), 0, max, Greed::Greedy);
-        return Ok(group(
-            GroupKind::Atomic,
-            match below_minimum(&c, &exit, min, true)? {
-                Some(check) => Node::Sequence(vec![check, run]),
-                None => run,
-            },
-        ));
-    }
-    if min == 0 {
-        return Ok(repeat(c, 0, max, greed));
-    }
-    let first = below_minimum(&c, &exit, min, false)?
-        .expect("INVARIANT: a positive minimum has a first part");
-    Ok(if max > min {
-        Node::Sequence(vec![first, repeat(c, 0, less(max, min), greed)])
-    } else {
-        first
-    })
-}
-
-/// The iterations below the minimum of a loop over a body that keeps one way
-/// at each position (see [`one_way_loop`]): as a look-ahead when `check`,
-/// `None` when the minimum cannot fail; otherwise the atomic run itself.
-fn below_minimum(
-    c: &Node,
-    exit: &Exit,
-    min: u32,
-    check: bool,
-) -> Result<Option<Node>, Untranslatable> {
-    if check && (min == 0 || matches!(exit, Exit::Always)) {
-        return Ok(None);
-    }
-    let c = if check {
-        without_captures(c)?
-    } else {
-        c.clone()
-    };
-    let run = match exit {
-        Exit::Always => group(GroupKind::Atomic, repeat(c, 0, min, Greed::Greedy)),
-        Exit::When(condition) => group(
-            GroupKind::Atomic,
-            Node::Alternation(vec![
-                repeat(c.clone(), min, min, Greed::Greedy),
-                Node::Sequence(vec![
-                    group(GroupKind::Atomic, repeat(c, 0, min - 1, Greed::Greedy)),
-                    condition.clone(),
-                ]),
-            ]),
-        ),
-        Exit::Never => group(GroupKind::Atomic, repeat(c, min, min, Greed::Greedy)),
-    };
-    Ok(Some(if check {
-        group(GroupKind::LookAhead, run)
-    } else {
-        run
-    }))
-}
-
-/// A counted repetition of a capturing group, of `kind`, over `x`, a body
-/// that can match the empty string; `referenced` when a back reference names
-/// the group.
-///
-/// Java records the group at the end of every iteration (`GroupTail`), the
-/// empty one that ends the repetition included, and restores it when it backs
-/// off an iteration.
-///
-/// * Possessive: each iteration keeps the first way that matches, so the
-///   group is the `m`-th consuming iteration, or the empty match where the
-///   consuming way stops, or, where it stops without one and the minimum is
-///   reached, the last consuming iteration:
-///   `(?>CHECK(?:C{0,m-1}(C|E)|))`, `CHECK` the look-ahead of
-///   [`one_way_loop`] and the last alternative only for a minimum of zero.
-///   A back reference reads what Java recorded.
-/// * Greedy, with its consuming ways first and an empty way that matches
-///   always, no back reference to the group: the group surrounds the last
-///   iteration, after `m - 1` uncaptured ones, `(?:C){0,m-1}(C|)`. A later
-///   try of the group's consuming way retries a position the rest of the
-///   pattern has already failed at, and only a back reference to the group
-///   could tell. With the empty way first and no bound: every iteration
-///   tries it first, `(?:C)*?()`.
-/// * Lazy, minimum zero, no back reference: every iteration tries the rest
-///   of the pattern first, `(C){0,m}?`; an empty way after it only records
-///   the group differently where the rest of the pattern already failed.
-fn captured_loop(
-    kind: &GroupKind,
-    x: &Node,
-    min: u32,
-    max: u32,
-    greed: Greed,
-    referenced: bool,
-) -> Result<Node, Untranslatable> {
-    if contains_capture(x) {
-        return Err(Untranslatable::CapturingGroup);
-    }
-    let captured = |node: Node| group(kind.clone(), node);
-    let ways = normalize(ways(x)?);
-    match greed {
-        Greed::Possessive => {
-            let (consuming, exit) = first_success(&ways)?;
-            let empty = match &exit {
-                Exit::Always => Node::Empty,
-                Exit::When(condition) => condition.clone(),
-                Exit::Never => never(),
-            };
-            let optional = min == 0 && !matches!(exit, Exit::Always);
-            let Some(c) = consuming else {
-                let once = captured(empty);
-                return Ok(if optional {
-                    group(
-                        GroupKind::Atomic,
-                        Node::Alternation(vec![once, Node::Empty]),
-                    )
-                } else {
-                    once
-                });
-            };
-            let last = captured(Node::Alternation(vec![c.clone(), empty]));
-            let mut structure = Node::Sequence(vec![
-                repeat(c.clone(), 0, less(max, 1), Greed::Greedy),
-                last,
-            ]);
-            if optional {
-                structure = Node::Alternation(vec![structure, Node::Empty]);
-            }
-            Ok(group(
-                GroupKind::Atomic,
-                match below_minimum(&c, &exit, min, true)? {
-                    Some(check) => Node::Sequence(vec![check, structure]),
-                    None => structure,
-                },
-            ))
-        }
-        _ if referenced => Err(Untranslatable::ReferencedCapture),
-        Greed::Lazy if min == 0 => Ok(repeat(
-            captured(alternation(level(&ways).all)),
-            0,
-            max,
-            Greed::Lazy,
-        )),
-        Greed::Lazy => Err(Untranslatable::LazyCapture),
-        Greed::Greedy => {
-            let l = level(&ways);
-            if l.after.is_empty() && l.always {
-                let c = alternation(l.all);
-                return Ok(Node::Sequence(vec![
-                    repeat(c.clone(), 0, less(max, 1), Greed::Greedy),
-                    captured(Node::Alternation(vec![c, Node::Empty])),
-                ]));
-            }
-            if l.before.is_empty() && max == MAX_REPS {
-                return Ok(Node::Sequence(vec![
-                    repeat(alternation(l.after), 0, MAX_REPS, Greed::Lazy),
-                    captured(Node::Empty),
-                ]));
-            }
-            Err(if l.before.is_empty() {
-                Untranslatable::CaptureEmptyFirst
-            } else if l.always {
-                Untranslatable::EmptyBetweenConsuming
-            } else {
-                Untranslatable::ConditionalEmpty
-            })
-        }
-    }
-}
-
-/// Whether `node`, or a node inside it outside look-arounds, satisfies `test`.
-fn contains(node: &Node, test: &dyn Fn(&Node) -> bool) -> bool {
-    test(node)
-        || match node {
-            Node::Group(
-                GroupKind::LookAhead
-                | GroupKind::NegativeLookAhead
-                | GroupKind::LookBehind
-                | GroupKind::NegativeLookBehind,
-                _,
-            ) => false,
-            Node::Group(_, body) | Node::Repeat { body, .. } => contains(body, test),
-            Node::Sequence(nodes) | Node::Alternation(nodes) => {
-                nodes.iter().any(|n| contains(n, test))
-            }
-            _ => false,
-        }
 }
 
 /// What an escape stands for.
@@ -3387,9 +2368,12 @@ fn flag_bits(flag: char) -> Option<u32> {
     })
 }
 
-/// Removes `\Q…\E` quoting: every quoted letter stays as it is, a quoted
-/// digit becomes a hexadecimal escape and any other quoted character is
-/// preceded by a backslash, so the parser reads each as a literal.
+/// Removes `\Q…\E` quoting, Java's `RemoveQEQuoting`: a quoted letter or
+/// character outside ASCII stays as it is, a digit that opens a quote becomes
+/// a hexadecimal escape, so that it never continues an escape before the
+/// quote, and any other quoted character is preceded by a backslash. The
+/// parser reads each as a literal, and the index of a syntax error counts the
+/// characters of this result, as Java's does.
 fn remove_qe_quoting(src: &[u32]) -> Vec<u32> {
     let len = src.len();
     let mut i = 0;
@@ -3409,34 +2393,42 @@ fn remove_qe_quoting(src: &[u32]) -> Vec<u32> {
     let mut out = src[..i].to_vec();
     i += 2;
     let mut in_quote = true;
+    let mut begin_quote = true;
     while i < len {
         let c = src[i];
         i += 1;
-        if in_quote {
-            if c == ch('\\') && i < len && src[i] == ch('E') {
+        if c > 0x7F || is_ascii_alpha(c) {
+            out.push(c);
+        } else if is_ascii_digit(c) {
+            if begin_quote {
+                out.extend([ch('\\'), ch('x'), ch('3')]);
+            }
+            out.push(c);
+        } else if c != ch('\\') {
+            if in_quote {
+                out.push(ch('\\'));
+            }
+            out.push(c);
+        } else if in_quote {
+            if src.get(i) == Some(&ch('E')) {
                 i += 1;
                 in_quote = false;
-            } else if is_ascii_alpha(c) {
-                out.push(c);
-            } else if is_ascii_digit(c) {
-                out.extend([ch('\\'), ch('x'), ch('3'), c]);
             } else {
-                out.extend([ch('\\'), c]);
+                out.extend([ch('\\'), ch('\\')]);
             }
-        } else if c == ch('\\') {
-            if i < len && src[i] == ch('Q') {
-                i += 1;
-                in_quote = true;
-            } else {
-                out.push(c);
-                if i < len {
-                    out.push(src[i]);
-                    i += 1;
-                }
-            }
+        } else if src.get(i) == Some(&ch('Q')) {
+            i += 1;
+            in_quote = true;
+            begin_quote = true;
+            continue;
         } else {
             out.push(c);
+            if let Some(&next) = src.get(i) {
+                out.push(next);
+                i += 1;
+            }
         }
+        begin_quote = false;
     }
     out
 }
@@ -3514,15 +2506,15 @@ fn for_property(name: &str, casei: bool) -> Option<Pred> {
             return Some(Pred::class(r"[\p{gc=Lu}\p{gc=Ll}\p{gc=Lt}]"));
         }
         if name == "Cs" {
-            // The surrogates, which no Rust string holds.
-            return Some(Pred::Set(CharSet::default()));
+            // `regex-syntax` has no surrogate code point.
+            return Some(Pred::wide(&[SURROGATES]));
         }
         return Some(Pred::Class(format!(r"[\p{{gc={name}}}]")));
     }
     Some(match name {
         "LD" => Pred::class(r"[\p{gc=L}\p{gc=Nd}]"),
         "L1" => Pred::ranges(&[(0, 0xFF)]),
-        "all" => Pred::ranges(&[(0, 0x10FFFF)]),
+        "all" => Pred::wide(&[(0, 0x10FFFF)]),
         "ASCII" => Pred::ranges(&[(0, 0x7F)]),
         "Alnum" => Pred::ranges(&[(0x30, 0x39), (0x41, 0x5A), (0x61, 0x7A)]),
         "Alpha" => Pred::ranges(&[(0x41, 0x5A), (0x61, 0x7A)]),
@@ -3567,7 +2559,7 @@ fn for_property(name: &str, casei: bool) -> Option<Pred> {
         "javaWhitespace" => Pred::class(
             r"[[\p{gc=Zs}\p{gc=Zl}\p{gc=Zp}--[\x{A0}\x{2007}\x{202F}]]\x{9}-\x{D}\x{1C}-\x{1F}]",
         ),
-        "javaISOControl" => Pred::ranges(&[(0, 0x1F), (0x7F, 0x9F)]),
+        "javaISOControl" => Pred::wide(&[(0, 0x1F), (0x7F, 0x9F)]),
         "javaMirrored" => Pred::class(r"[\p{Bidi_Mirrored}]"),
         _ => return None,
     })
@@ -3612,8 +2604,12 @@ fn for_unicode_property(name: &str, casei: bool) -> Option<Pred> {
 /// The POSIX classes under `UNICODE_CHARACTER_CLASS`, the name compared
 /// upper-cased: `CharPredicates.forPOSIXName`.
 fn for_posix_name(name: &str, casei: bool) -> Option<Pred> {
-    // `[^\p{IsWhite_Space}\p{gc=Cc}\p{gc=Cs}\p{gc=Cn}]`, less the surrogates.
-    let graph = || Pred::class(r"[\p{White_Space}\p{gc=Cc}\p{gc=Cn}]").not();
+    // `[^\p{IsWhite_Space}\p{gc=Cc}\p{gc=Cs}\p{gc=Cn}]`.
+    let graph = || {
+        Pred::class(r"[\p{White_Space}\p{gc=Cc}\p{gc=Cn}]")
+            .union(Pred::wide(&[SURROGATES]))
+            .not()
+    };
     let blank = || Pred::class(r"[\p{White_Space}--[\p{gc=Zl}\p{gc=Zp}\x{A}-\x{D}\x{85}]]");
     Some(match name.to_uppercase().as_str() {
         "ALPHA" => Pred::class(r"[\p{Alphabetic}]"),
@@ -3669,7 +2665,7 @@ fn for_unicode_block(name: &str) -> Option<Pred> {
                     .iter()
                     .any(|n| *n == upper || n.replace(' ', "") == upper)
         })
-        .map(|&(lo, hi, _, _)| Pred::ranges(&[(lo, hi)]))
+        .map(|&(lo, hi, _, _)| Pred::wide(&[(lo, hi)]))
 }
 
 // ---------------------------------------------------------------------------
@@ -3765,95 +2761,14 @@ fn code_point_of(name: &str) -> Option<u32> {
 }
 
 // ---------------------------------------------------------------------------
-// Grapheme clusters
-// ---------------------------------------------------------------------------
-
-/// The control characters of the grapheme rules: `Control`, `CR` and `LF`.
-const GRAPHEME_CONTROL: &str = r"[\p{gcb=Control}\p{gcb=CR}\p{gcb=LF}]";
-
-/// What may follow the core of a grapheme cluster: `Extend`, `ZWJ` and
-/// `SpacingMark`.
-const GRAPHEME_POSTCORE: &str = r"[\p{gcb=Extend}\p{gcb=ZWJ}\p{gcb=SpacingMark}]";
-
-/// A class of the `Indic_Conjunct_Break` values in [`tables`].
-fn incb_class(ranges: &[(u32, u32)]) -> String {
-    let mut set = CharSet::default();
-    for &(lo, hi) in ranges {
-        set.add_range(lo, hi);
-    }
-    Emitter::set_class(&set)
-}
-
-/// The consonant, the `Extend`-or-`Linker` class and the linker of rule GB9c.
-fn conjunct_classes() -> (String, String, String) {
-    let linker = incb_class(tables::INCB_LINKER);
-    let extend_or_linker = format!("[{}{linker}]", incb_class(tables::INCB_EXTEND));
-    (incb_class(tables::INCB_CONSONANT), extend_or_linker, linker)
-}
-
-/// `\X`: the longest extended grapheme cluster of Unicode 16.0 (UAX #29,
-/// rules GB3 to GB13) that starts where the match is, with no regard to what
-/// precedes it, as Java's `XGrapheme` finds it; matched atomically, as Java
-/// never backtracks into it. Written as UAX #29's regular expression for an
-/// extended grapheme cluster, whose alternatives, tried in order, find the
-/// longest cluster.
-fn grapheme_cluster() -> String {
-    let (consonant, extend_or_linker, linker) = conjunct_classes();
-    let hangul = r"(?:\p{gcb=L}*(?:\p{gcb=V}+|\p{gcb=LV}\p{gcb=V}*|\p{gcb=LVT})\p{gcb=T}*|\p{gcb=L}+|\p{gcb=T}+)";
-    let pictographic =
-        r"\p{Extended_Pictographic}(?:\p{gcb=Extend}*\p{gcb=ZWJ}\p{Extended_Pictographic})*";
-    let regional = r"\p{gcb=Regional_Indicator}\p{gcb=Regional_Indicator}";
-    let conjunct =
-        format!("{consonant}(?:{extend_or_linker}*{linker}{extend_or_linker}*{consonant})+");
-    format!(
-        r"(?>\r\n|{GRAPHEME_CONTROL}|\p{{gcb=Prepend}}*(?:{hangul}|{regional}|{pictographic}|{conjunct}|[{ANY}--{GRAPHEME_CONTROL}]){GRAPHEME_POSTCORE}*)"
-    )
-}
-
-/// `\b{g}`: a boundary of the Unicode 16.0 extended grapheme clusters of the
-/// whole input (UAX #29, rules GB1 to GB999), as Java's `GraphemeBound`
-/// finds it.
-fn grapheme_boundary() -> String {
-    let (consonant, extend_or_linker, linker) = conjunct_classes();
-    let ri = r"\p{gcb=Regional_Indicator}";
-    let no_break = [
-        // GB6, GB7, GB8: Hangul syllables.
-        r"(?<=\p{gcb=L})(?=[\p{gcb=L}\p{gcb=V}\p{gcb=LV}\p{gcb=LVT}])".to_string(),
-        r"(?<=[\p{gcb=LV}\p{gcb=V}])(?=[\p{gcb=V}\p{gcb=T}])".to_string(),
-        r"(?<=[\p{gcb=LVT}\p{gcb=T}])(?=\p{gcb=T})".to_string(),
-        // GB9, GB9a: before Extend, ZWJ and SpacingMark.
-        format!("(?={GRAPHEME_POSTCORE})"),
-        // GB9b: after Prepend.
-        r"(?<=\p{gcb=Prepend})".to_string(),
-        // GB9c: Indic conjuncts.
-        format!("(?<={consonant}{extend_or_linker}*{linker}{extend_or_linker}*)(?={consonant})"),
-        // GB11: emoji ZWJ sequences.
-        r"(?<=\p{Extended_Pictographic}\p{gcb=Extend}*\p{gcb=ZWJ})(?=\p{Extended_Pictographic})"
-            .to_string(),
-        // GB12, GB13: after an odd number of regional indicators.
-        format!(r"(?<=(?:\A|[{ANY}--{ri}])(?:{ri}{ri})*{ri})(?={ri})"),
-    ]
-    .join("|");
-    // GB1, GB2; GB3; GB4, GB5; then the rules that do not break.
-    format!(
-        r"(?:\A|\z|(?!(?<=\r)\n)(?:(?<={GRAPHEME_CONTROL})|(?={GRAPHEME_CONTROL})|(?!{no_break})))"
-    )
-}
-
-// ---------------------------------------------------------------------------
 // Emitter
 // ---------------------------------------------------------------------------
 
-/// Writes the parsed pattern in `fancy-regex` syntax.
+/// Writes the parsed pattern in `fancy-regex` syntax, for the patterns
+/// [`same_in_fancy_regex`] accepts. No `fancy-regex` flag is used, and every
+/// class is an explicit one.
 struct Emitter<'a> {
     bits: &'a [[bool; 256]],
-    /// The number of capturing groups in the pattern.
-    group_count: usize,
-    /// Whether counted repetitions outside look-behinds are written for the
-    /// VM (see [`translate_for_engine`]).
-    counts_in_vm: bool,
-    /// How many look-behinds enclose the node being written.
-    look_behind_depth: usize,
     out: String,
 }
 
@@ -3864,6 +2779,12 @@ impl Emitter<'_> {
             Node::Char(pred) => {
                 let class = Self::class_of(pred, self.bits);
                 self.out.push_str(&class);
+            }
+            Node::Slice(chars, fold) => {
+                for &c in chars {
+                    let class = Self::set_class(&slice_char(c, *fold));
+                    self.out.push_str(&class);
+                }
             }
             Node::Sequence(nodes) => {
                 for node in nodes {
@@ -3888,18 +2809,16 @@ impl Emitter<'_> {
                     GroupKind::Atomic => "(?>",
                     GroupKind::LookAhead => "(?=",
                     GroupKind::NegativeLookAhead => "(?!",
-                    GroupKind::LookBehind => "(?<=",
-                    GroupKind::NegativeLookBehind => "(?<!",
+                    GroupKind::LookBehind {
+                        negative: false, ..
+                    } => "(?<=",
+                    GroupKind::LookBehind { negative: true, .. } => "(?<!",
                 });
                 if let GroupKind::Named(name) = kind {
                     self.out.push_str(name);
                     self.out.push('>');
                 }
-                let look_behind =
-                    matches!(kind, GroupKind::LookBehind | GroupKind::NegativeLookBehind);
-                self.look_behind_depth += usize::from(look_behind);
                 self.node(body);
-                self.look_behind_depth -= usize::from(look_behind);
                 self.out.push(')');
             }
             Node::Repeat {
@@ -3907,125 +2826,108 @@ impl Emitter<'_> {
                 min,
                 max,
                 greed,
-            } => self.repeat(body, *min, *max, *greed),
-            Node::BackRef { group, casei } => {
-                if *group > self.group_count || *group == 0 {
-                    // Java compiles a reference to a group the pattern does
-                    // not have, and it never matches: an empty class, which
-                    // can be repeated as Java repeats the reference.
-                    self.out.push_str(r"[^\x{0}-\x{10FFFF}]");
-                } else if *casei {
-                    let _ = write!(self.out, r"(?i:\{group})");
-                } else {
-                    let _ = write!(self.out, r"(?:\{group})");
+                ..
+            } => {
+                // `fancy-regex` 0.19.2 rewrites an unbounded repetition beside
+                // or inside another one (`optimize_ambiguous_concat_repeats`
+                // and `optimize_nested_repeats` of its `optimize.rs`) into a
+                // pattern with other matches: `a+b?a+` then matches `a`, and
+                // `(a+?)*` takes one iteration. `{1}` around the repetition
+                // changes no match and keeps the rewrites from seeing it; the
+                // automaton is built without it.
+                let guarded = *greed != Greed::Possessive && *max == MAX_REPS;
+                match greed {
+                    Greed::Possessive => self.out.push_str("(?>"),
+                    _ if guarded => self.out.push_str("(?:"),
+                    _ => {}
+                }
+                // A repeated node is one character or one group.
+                self.node(body);
+                self.quantifier(*min, *max);
+                match greed {
+                    Greed::Greedy => {}
+                    Greed::Lazy => self.out.push('?'),
+                    Greed::Possessive => self.out.push(')'),
+                }
+                if guarded {
+                    self.out.push_str("){1}");
                 }
             }
-            Node::LineEnding => {
-                self.out
-                    .push_str(r"(?:\r\n|[\n\x{B}\x{C}\r\x{85}\x{2028}\x{2029}])");
+            Node::Assertion(assertion) => self.assertion(*assertion),
+            Node::Canonical(_) | Node::BackRef { .. } | Node::LineEnding | Node::Grapheme => {
+                unreachable!("INVARIANT: `same_in_fancy_regex` refuses the node")
             }
-            Node::Grapheme => self.out.push_str(&grapheme_cluster()),
-            Node::Assertion(text) => self.out.push_str(text),
         }
     }
 
-    /// A quantified node.
+    fn assertion(&mut self, assertion: Assertion) {
+        let text = match assertion {
+            Assertion::Begin => r"\A".to_string(),
+            Assertion::End => r"\z".to_string(),
+            Assertion::Caret { unix: true } => r"(?:\A|(?<=\n))(?!\z)".to_string(),
+            Assertion::Caret { unix: false } => {
+                r"(?:\A|(?<=[\n\x{85}\x{2028}\x{2029}])|(?<=\r)(?!\n))(?!\z)".to_string()
+            }
+            Assertion::Dollar {
+                unix: true,
+                multiline: true,
+            } => r"(?=\n|\z)".to_string(),
+            Assertion::Dollar {
+                unix: true,
+                multiline: false,
+            } => r"(?=\n?\z)".to_string(),
+            // Before any line terminator, or at the end; never between `\r`
+            // and `\n`.
+            Assertion::Dollar {
+                unix: false,
+                multiline: true,
+            } => format!(r"(?:\z|(?={LINE_TERMINATORS}))(?!(?<=\r)\n)"),
+            // At the end, or before a line terminator, `\r\n` included, that
+            // ends the input; never between `\r` and `\n`.
+            //
+            // PERF: the look-ahead accepts what `(?=(?:\r\n|T)?\z)` accepts
+            // (`T` the line terminators): the end, one terminator then the
+            // end, or `\r\n` then the end. Each single character sits in an
+            // atomic group, which changes nothing (one character matches at
+            // most one way, so there is nothing to backtrack into) and nests
+            // no deeper than that form's `(?:`, but makes the body a construct
+            // `fancy-regex` compiles itself, matching the class natively.
+            // That form's body went whole to a regex-automata engine, whose
+            // non-ASCII class costs a UTF-8 automaton build on every compile:
+            // about 19 µs of the 34 µs of `oes$` (profile of task #546,
+            // round 3).
+            Assertion::Dollar {
+                unix: false,
+                multiline: false,
+            } => {
+                format!(r"(?=(?>{LINE_TERMINATORS})?\z|\r(?>\n)\z)(?!(?<=\r)\n)")
+            }
+            Assertion::Bound { both, unicode } => self.boundary(both, unicode),
+            Assertion::LastMatch | Assertion::GraphemeBound => {
+                unreachable!("INVARIANT: `same_in_fancy_regex` refuses the assertion")
+            }
+        };
+        self.out.push_str(&text);
+    }
+
+    /// `\b` (`both`) or `\B`: Java's `Bound`.
     ///
-    /// Java repeats a node that only matches the empty string without ever
-    /// looping on it, and `fancy-regex` refuses to repeat such a node, so the
-    /// choice Java makes is written out: `?` tries the node, then goes on
-    /// without it (`??` the other way round); `*` and `{0,n}` try it once and
-    /// go on whether it matched or not, except greedily over a capturing
-    /// group, whose zero-length iteration Java does not record, and except
-    /// lazily, which goes on without it; a positive minimum requires one
-    /// match.
-    ///
-    /// Java repeats a single node, and a group without alternatives or
-    /// variable repetitions inside, by matching one iteration at a time
-    /// without backtracking into a finished iteration; a `?` over a group
-    /// does backtrack into it. The only such node with a choice inside is
-    /// `\R`, which can give back the `\n` of a `\r\n`; each such iteration
-    /// is therefore atomic.
-    fn repeat(&mut self, body: &Node, min: u32, max: u32, greed: Greed) {
-        if body.is_zero_width() {
-            let mut inner = Emitter {
-                bits: self.bits,
-                group_count: self.group_count,
-                counts_in_vm: self.counts_in_vm,
-                look_behind_depth: self.look_behind_depth,
-                out: String::new(),
-            };
-            inner.node(body);
-            let inner = inner.out;
-            let capturing = matches!(
-                body,
-                Node::Group(GroupKind::Capturing | GroupKind::Named(_), _)
-            );
-            let _ = if max == 0 {
-                write!(self.out, "(?:(?!){inner}|)")
-            } else if min > 0 {
-                write!(self.out, "(?:{inner})")
-            } else if max == 1 {
-                match greed {
-                    Greed::Greedy => write!(self.out, "(?:{inner}|)"),
-                    Greed::Lazy => write!(self.out, "(?:|{inner})"),
-                    Greed::Possessive => write!(self.out, "(?>{inner}|)"),
-                }
-            } else {
-                match greed {
-                    Greed::Greedy if !capturing => write!(self.out, "(?:{inner}|)"),
-                    Greed::Possessive => write!(self.out, "(?>{inner}|)"),
-                    _ => write!(self.out, "(?:(?!){inner}|)"),
-                }
-            };
-            return;
-        }
-        let atomic_iteration = matches!(body, Node::LineEnding)
-            || (matches!(
-                body,
-                Node::Group(
-                    GroupKind::Capturing | GroupKind::Named(_) | GroupKind::NonCapturing,
-                    _
-                )
-            ) && !(min == 0 && max == 1)
-                && is_deterministic(body)
-                && contains(body, &|n| matches!(n, Node::LineEnding)));
-        let possessive = greed == Greed::Possessive;
-        if possessive {
-            self.out.push_str("(?>");
-        }
-        // A count the VM runs: see `translate_for_engine`.
-        let counted_in_vm = self.counts_in_vm
-            && self.look_behind_depth == 0
-            && !matches!((min, max), (0, 1) | (0, MAX_REPS) | (1, MAX_REPS))
-            && min_length(body) > 0;
-        if counted_in_vm {
-            self.out.push_str("(?:");
-        }
-        if matches!(body, Node::LineEnding) {
-            self.out
-                .push_str(r"(?>\r\n|[\n\x{B}\x{C}\r\x{85}\x{2028}\x{2029}])");
-        } else if atomic_iteration {
-            self.out.push_str("(?>");
-            self.node(body);
-            self.out.push(')');
-        } else if matches!(body, Node::Char(_) | Node::Group(..) | Node::Grapheme) {
-            // Already a single atom of the output.
-            self.node(body);
+    /// A position is a boundary where exactly one of the characters around it
+    /// is a word character: `\w` (Unicode's under `UNICODE_CHARACTER_CLASS`),
+    /// or a non-spacing mark that ends a run of non-spacing marks after a
+    /// letter or digit. Java walks back over that run one UTF-16 unit at a
+    /// time and stops at a surrogate, so the base and the marks before the
+    /// last one must lie in the Basic Multilingual Plane.
+    fn boundary(&self, both: bool, unicode: bool) -> String {
+        let word = Self::class_of(&word(unicode), self.bits);
+        let base = r"[[\p{gc=L}\p{gc=Nd}]&&[\x{0}-\x{FFFF}]]";
+        let mark = r"[\p{gc=Mn}&&[\x{0}-\x{FFFF}]]";
+        let left = format!(r"(?<={word}|{base}{mark}+)");
+        let right = format!(r"(?={word}|\p{{gc=Mn}}(?<={base}{mark}*\p{{gc=Mn}}))");
+        if both {
+            format!("(?:{left}(?!{right})|(?!{left}){right})")
         } else {
-            self.out.push_str("(?:");
-            self.node(body);
-            self.out.push(')');
-        }
-        if counted_in_vm {
-            self.out.push_str("(?=))");
-        }
-        self.quantifier(min, max);
-        if greed == Greed::Lazy {
-            self.out.push('?');
-        }
-        if possessive {
-            self.out.push(')');
+            format!("(?:{left}{right}|(?!{left})(?!{right}))")
         }
     }
 
@@ -4044,17 +2946,9 @@ impl Emitter<'_> {
     /// The `regex-syntax` class, brackets included, of a predicate.
     fn class_of(pred: &Pred, bits: &[[bool; 256]]) -> String {
         match pred {
-            Pred::Set(set) => Self::set_class(set),
+            Pred::Set(set, _) => Self::set_class(set),
             Pred::Class(text) => text.clone(),
-            Pred::Bits(index) => {
-                let mut set = CharSet::default();
-                for (c, &present) in bits[*index].iter().enumerate() {
-                    if present {
-                        set.add(c as u32);
-                    }
-                }
-                Self::set_class(&set)
-            }
+            Pred::Bits(index) => Self::set_class(&CharSet::of_bits(&bits[*index])),
             Pred::Union(members) => {
                 let mut out = String::from("[");
                 for member in members {
@@ -4114,12 +3008,6 @@ impl Emitter<'_> {
 mod tests {
     use super::*;
 
-    /// The pattern [`translate_for_engine`] writes, counted repetitions left
-    /// to the automaton.
-    fn translate(regex: &str) -> Result<String, PatternSyntaxError> {
-        translate_for_engine(regex, false).map(|translation| translation.pattern)
-    }
-
     #[test]
     fn case_table_is_sorted() {
         let keys: Vec<u32> = tables::CASE_MAPPINGS.iter().step_by(3).copied().collect();
@@ -4134,24 +3022,19 @@ mod tests {
     /// match>,…` over `Matcher.find()`, or `ERR` when `Pattern.compile`
     /// throws.
     fn outcome(pattern: &str, sample: &str) -> String {
-        let Ok(translated) = translate(pattern) else {
+        let Ok(pattern) = JavaPattern::compile(pattern, 0) else {
             return "ERR".to_string();
         };
-        let Ok(regex) = fancy_regex::Regex::new(&translated) else {
-            return "ERR".to_string();
-        };
+        let mut matcher = pattern.matcher(&sample.encode_utf16().collect::<Vec<_>>());
         let mut found = Vec::new();
-        let mut from = 0;
-        while let Some(m) = regex.find_from_pos(sample, from).expect("match") {
-            let hex: String = m.as_str().bytes().map(|b| format!("{b:02x}")).collect();
-            found.push(format!("{}:{hex}", sample[..m.start()].chars().count()));
-            from = m.end();
-            if m.start() == m.end() {
-                match sample[from..].chars().next() {
-                    Some(c) => from += c.len_utf8(),
-                    None => break,
-                }
-            }
+        while matcher.find() {
+            let (start, end) = (matcher.match_start(), matcher.match_end());
+            let hex: String = String::from_utf16_lossy(&matcher.text()[start..end])
+                .bytes()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let start = unicode::code_points(&matcher.text()[..start]).len();
+            found.push(format!("{start}:{hex}"));
         }
         format!("OK|{}", found.join(","))
     }
@@ -4227,6 +3110,13 @@ mod tests {
             ("a*{2}", "aa", "OK|0:6161,2:"),
             ("{2}", "a", "OK|0:,1:"),
             ("x{2}{3}", "xxxxxx", "OK|0:7878,2:7878,4:7878"),
+            ("a+{0}b", "aab", "OK|0:616162"),
+            ("a?{1,3}+b", "ab", "OK|0:6162"),
+            ("(a*{2})b\\1", "aabaa", "OK|0:6161626161"),
+            ("(?i)a*{2}?B", "AAb", "OK|0:414162"),
+            ("a|{3}", "ba", "OK|0:,1:61,2:"),
+            ("(?<=a{1}{2})b", "ab", "OK|1:62"),
+            ("\\d{1}{2,}", "12", "OK|0:31,1:32"),
             ("(?=a)*b", "ab", "OK|1:62"),
             ("(?=a)+b", "ab", "OK|"),
             ("()*\\1", "a", "OK|"),
@@ -4343,7 +3233,7 @@ mod tests {
                 "{pattern:?} over {sample:?}"
             );
         }
-        let error = translate(r"\N{NOPE}").expect_err("an unknown name");
+        let error = JavaPattern::compile(r"\N{NOPE}", 0).expect_err("an unknown name");
         assert_eq!(
             (error.description.as_str(), error.index),
             ("Unknown character name [NOPE]", 7)
@@ -4651,8 +3541,8 @@ mod tests {
     /// The pre-check changes no `find()`: over anchors, boundaries,
     /// look-arounds, atomic groups, possessive and counted repetitions, line
     /// terminators, supplementary characters and unpaired surrogates, a
-    /// matcher with the pre-check finds exactly what the backtracking engine
-    /// alone finds. It is derived for the CLI's `oes$`-style patterns and
+    /// matcher finds exactly what the units engine alone finds, whether
+    /// `fancy-regex` and its pre-check run or not. It is derived for the CLI's `oes$`-style patterns and
     /// rejects inputs there (so the comparison is not vacuous), and is not
     /// derived for a back reference.
     #[test]
@@ -4726,15 +3616,10 @@ mod tests {
         ])
         .collect();
         let mut rejected = 0;
-        let mut compiled = 0;
         for regex in patterns {
-            // A construct the translation refuses is declared elsewhere.
-            let Ok(pattern) = JavaPattern::compile(regex, 0) else {
-                continue;
-            };
-            compiled += 1;
+            let pattern = JavaPattern::compile(regex, 0).expect("the pattern compiles");
             let mut engine_only = pattern.clone();
-            engine_only.precheck = Arc::new(OnceLock::from(None));
+            engine_only.fast = None;
             for sample in &samples {
                 assert_eq!(
                     finds(&pattern, sample),
@@ -4742,25 +3627,26 @@ mod tests {
                     "{regex:?} over {sample:?}"
                 );
                 let haystack = String::from_utf16_lossy(sample);
-                if !pattern.may_match_from(&haystack, 0) {
+                if pattern
+                    .fast
+                    .as_ref()
+                    .is_some_and(|fast| !fast.may_match_from(&haystack, 0))
+                {
                     rejected += 1;
                 }
             }
         }
         for regex in ["oes$", "aes$", "ois$"] {
             let pattern = JavaPattern::compile(regex, 0).expect("the pattern compiles");
-            assert!(pattern.precheck().is_some(), "{regex:?} has a pre-check");
-            assert!(!pattern.may_match_from("contratacao", 0));
+            let fast = pattern.fast.expect("a translation");
+            assert!(fast.precheck().is_some(), "{regex:?} has a pre-check");
+            assert!(!fast.may_match_from("contratacao", 0));
         }
         for regex in ["(a)\\1", "(?i)(a)\\1"] {
             let pattern = JavaPattern::compile(regex, 0).expect("the pattern compiles");
-            assert!(pattern.precheck().is_none(), "{regex:?} has no pre-check");
+            assert!(pattern.fast.is_none(), "{regex:?} has no translation");
         }
         assert!(rejected > 0, "the pre-check rejected no input");
-        assert!(
-            compiled >= patterns.len() - 2,
-            "only {compiled} patterns compiled"
-        );
     }
 
     /// A literal pre-check answers as the automaton it replaces: over every
@@ -4802,6 +3688,7 @@ mod tests {
         ];
         for (regex, expected) in literal_patterns {
             let pattern = JavaPattern::compile(regex, 0).expect("the pattern compiles");
+            let pattern = pattern.fast.expect("a translation");
             match pattern.precheck() {
                 Some(Precheck::Literal(literal)) => assert_eq!(literal, expected, "{regex:?}"),
                 other => panic!("{regex:?} has no literal pre-check: {other:?}"),
@@ -4826,6 +3713,7 @@ mod tests {
         }
         for regex in ["[ab]c$", "(?i)oes$", "a+$"] {
             let pattern = JavaPattern::compile(regex, 0).expect("the pattern compiles");
+            let pattern = pattern.fast.expect("a translation");
             assert!(
                 !matches!(pattern.precheck(), Some(Precheck::Literal(_))),
                 "{regex:?} has a literal pre-check"
@@ -4902,11 +3790,15 @@ mod tests {
     #[test]
     fn anchored_pattern_is_built_on_first_matches() {
         let pattern = JavaPattern::compile("a|ab", 0).expect("the pattern compiles");
-        assert!(pattern.whole.get().is_none());
+        let whole = |pattern: &JavaPattern| {
+            let fast = pattern.fast.as_ref().expect("a translation");
+            fast.whole.get().is_some()
+        };
+        assert!(!whole(&pattern));
         let clone = pattern.clone();
         assert!(pattern.matches("ab"));
         assert!(!pattern.matches("abc"));
-        assert!(clone.whole.get().is_some(), "the clone shares the build");
+        assert!(whole(&clone), "the clone shares the build");
         let mut matcher = clone.matcher(&"ab".encode_utf16().collect::<Vec<_>>());
         assert!(matcher.matches());
         assert_eq!((matcher.start().unwrap(), matcher.end().unwrap()), (0, 2));

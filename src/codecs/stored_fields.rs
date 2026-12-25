@@ -28,7 +28,7 @@ pub trait StoredFieldsFormat: Send + Sync + fmt::Debug {
     /// Returns a [`StoredFieldsReader`] to load stored fields.
     fn fields_reader(
         &self,
-        directory: &dyn Directory,
+        directory: &Arc<dyn Directory>,
         segment_info: &SegmentInfo,
         field_infos: &FieldInfos,
         context: &dyn IOContext,
@@ -79,6 +79,19 @@ pub trait StoredFieldsReader: Send + Sync + fmt::Debug {
     /// As [`clone_reader`](Self::clone_reader).
     fn get_merge_instance(&self) -> Result<Box<dyn StoredFieldsReader>> {
         self.clone_reader()
+    }
+
+    /// Optional: releases what [`get_merge_instance`](Self::get_merge_instance)
+    /// set up, once the merge is over. Whatever is not released here is
+    /// released by [`close`](Self::close). The default implementation is empty.
+    ///
+    /// Equivalent to `StoredFieldsReader.finishMerge()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of releasing the merge's resources.
+    fn finish_merge(&self) -> Result<()> {
+        Ok(())
     }
 
     /// Optional hint that the given document will be read in the near future.

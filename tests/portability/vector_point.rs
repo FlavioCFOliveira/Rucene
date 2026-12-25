@@ -246,7 +246,7 @@ fn assert_deterministic_vector_path(stdout: &str) {
         "the reference JVM resolved jdk.incubator.vector; the Panama path is not a \
          reproducible reference"
     );
-    assert_eq!(header(stdout, "version"), "10.5.0");
+    assert_eq!(header(stdout, "version"), "10.6.1");
 }
 
 /// Puts the Rust side under the switch the JVM oracle gets: the environment
@@ -747,7 +747,7 @@ fn assert_metadata_matches(java: &JavaPoints, values: &InMemoryPointValues) {
 fn assert_one_dimensional_case_matches_java(case: &str, scratch: &str) {
     let dir = scratch_dir(scratch);
     let stdout = run_fixture("PointTreeFixture", &dir, case).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(header(&stdout, "version"), "10.5.0");
+    assert_eq!(header(&stdout, "version"), "10.6.1");
     // A single-leaf tree is the case whose geometry Rucene can reproduce today.
     assert_eq!(
         header(&stdout, "node_count"),
@@ -915,7 +915,7 @@ fn multi_leaf_aggregates_match_java() {
 fn assert_multi_leaf_bkd_cursor_case_matches_java(case: &str, scratch: &str) {
     let dir = scratch_dir(scratch);
     let stdout = run_fixture("PointTreeFixture", &dir, case).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(header(&stdout, "version"), "10.5.0");
+    assert_eq!(header(&stdout, "version"), "10.6.1");
     let node_count: usize = header(&stdout, "node_count").parse().expect("a number");
     assert!(
         node_count > 1,
@@ -1064,7 +1064,7 @@ fn doc_index_iterators_match_java() {
     let dir = scratch_dir("vector-iterators");
     let stdout = run_fixture("VectorValuesIteratorFixture", &dir, "ITERATORS")
         .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(header(&stdout, "version"), "10.5.0");
+    assert_eq!(header(&stdout, "version"), "10.6.1");
 
     // --- dense -------------------------------------------------------------
     let dense_expected = sequence_lines(&stdout, "seq", "dense");

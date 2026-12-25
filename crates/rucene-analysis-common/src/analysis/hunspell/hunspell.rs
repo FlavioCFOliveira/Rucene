@@ -292,8 +292,13 @@ impl Hunspell {
         self.spell_units(&units(word))
     }
 
-    /// [`spell`](Self::spell) of a word given as UTF-16 units.
-    pub(crate) fn spell_units(&self, word: &[u16]) -> Result<bool> {
+    /// [`spell`](Self::spell) of a word given as UTF-16 units, which can hold
+    /// a lone surrogate.
+    ///
+    /// # Errors
+    ///
+    /// As [`spell`](Self::spell).
+    pub fn spell_units(&self, word: &[u16]) -> Result<bool> {
         self.check_canceled()?;
         if word.is_empty() {
             return Ok(true);

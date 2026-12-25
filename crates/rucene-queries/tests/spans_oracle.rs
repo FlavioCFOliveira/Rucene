@@ -40,12 +40,14 @@
 mod query_oracle;
 mod span_oracle;
 
+use query_oracle::jvm_fixture::LUCENE_10_6_1;
 use query_oracle::{compare, expr, OracleIndex, SearchOracle, VOCABULARY};
 use randomizedtesting::jdk::random::{JdkRandom, Random};
+use rucene::document::{Document, Store, StringField, TextField};
 use span_oracle::{
-    boolean, boost, fuzzy, fuzzy_full, perturb, prefix, regexp, registry, scontaining, sfirst,
-    smask, smtq, snear, snear_builder, snot, snot_dist, snot_pre_post, sor, spans_dumper, srange,
-    st, swithin, wildcard, NearStep,
+    boolean, boost, frequent_terms, fuzzy, fuzzy_full, perturb, prefix, regexp, registry,
+    scontaining, sfirst, smask, smtq, snear, snear_builder, snot, snot_dist, snot_pre_post, sor,
+    spans_dumper, srange, st, swithin, wildcard, NearStep,
 };
 
 /// The seed of the index and of the generated queries.
@@ -494,6 +496,147 @@ fn span_postings_payloads_and_offsets_match_lucene() {
         oracle.spans(&format!("{id}-offsets"), e, "OFFSETS");
     }
     assert_parity(&oracle, 100);
+}
+
+/// Rucene and Lucene 10.6.1 over `queries`, which its 10.5.0 answers
+/// otherwise (rmp #718) or does not have (rmp #719).
+fn assert_parity_10_6_1(
+    index: &OracleIndex,
+    bindings: &[(String, String, String)],
+    queries: &[(String, String)],
+    min_spans: usize,
+) {
+    let mut oracle = oracle(index);
+    oracle.lucene(LUCENE_10_6_1);
+    for (name, wrapper, rewrite) in bindings {
+        oracle.bind(name, wrapper);
+        oracle.exec(&expr(
+            "call",
+            &["setRewriteMethod", &format!("${name}"), rewrite],
+        ));
+    }
+    add_all(&mut oracle, queries, "POSITIONS");
+    let java = oracle.java_dump();
+    let rust = oracle.rust_dump();
+    let spans = count_records(&java, "span");
+    println!(
+        "{} queries, {} hits, {spans} spans",
+        count_records(&java, "query"),
+        count_records(&java, "hit"),
+    );
+    assert!(spans >= min_spans, "the dump has {spans} spans");
+    if let Err(diff) = compare(&java, &rust) {
+        panic!("span parity with Lucene 10.6.1 fails:\n{diff}");
+    }
+}
+
+/// A masking field no document indexes takes its statistics from the fields
+/// its terms come from, the largest of each when they come from several.
+#[test]
+fn spans_masked_by_an_unindexed_field_match_lucene() {
+    let index = OracleIndex::standard(SEED, NUM_DOCS);
+    let missing = |field: &str, text: &str| smask(&st(field, text), "missing");
+    let queries = vec![
+        q("fmu-one", missing("body", "the")),
+        q(
+            "fmu-body",
+            sor(&[missing("body", "alpha"), missing("body", "bravo")]),
+        ),
+        q(
+            "fmu-title",
+            sor(&[missing("title", "alpha"), missing("title", "the")]),
+        ),
+        q(
+            "fmu-both",
+            sor(&[missing("body", "alpha"), missing("title", "the")]),
+        ),
+        q(
+            "fmu-both-swapped",
+            sor(&[missing("title", "alpha"), missing("body", "zulu")]),
+        ),
+        q(
+            "fmu-absent",
+            sor(&[missing("body", "alpha"), missing("title", "nonexistent")]),
+        ),
+        q("fmu-none", missing("body", "nonexistent")),
+        q(
+            "fmu-first",
+            sfirst(&sor(&[missing("body", "the"), missing("title", "of")]), 4),
+        ),
+        q(
+            "fmu-near",
+            snear(&[missing("body", "the"), missing("body", "of")], 3, false),
+        ),
+    ];
+    assert_parity_10_6_1(&index, &[], &queries, 100);
+}
+
+/// 60 documents in three segments of 20: `t00` to `t29` each in two documents
+/// of every segment, `even*` with equal frequencies, `late` in every document
+/// but those of the first segment, where it is in one, and `many` once in
+/// ten documents against `twice`, twice in each of ten others.
+fn frequency_index() -> OracleIndex {
+    let docs: Vec<Document> = (0..60)
+        .map(|i| {
+            let mut words = Vec::new();
+            for t in [i % 20, (i + 10) % 20, 20 + i % 10] {
+                words.push(format!("t{t:02}"));
+            }
+            words.push(format!("even{}", i % 4));
+            if i == 7 || i >= 20 {
+                words.push("late".to_string());
+            }
+            if i % 6 == 0 {
+                words.push("many".to_string());
+            }
+            if i % 6 == 1 {
+                words.push("twice".to_string());
+                words.push("twice".to_string());
+            }
+            for r in 0..i % 5 {
+                words.push(format!("r{r}"));
+            }
+            let mut doc = Document::new();
+            doc.add(StringField::new("id", format!("d{i}"), Store::YES).expect("id"));
+            doc.add(TextField::new("body", words.join(" "), Store::NO).expect("body"));
+            doc
+        })
+        .collect();
+    OracleIndex::write(&docs, &[])
+}
+
+/// `FrequentTermsSpanBooleanQueryRewrite`: the terms it keeps, and the order
+/// it leaves them in, with both orders and sizes below, at and above the
+/// number of matching terms.
+#[test]
+fn frequent_terms_rewrites_match_lucene() {
+    let index = frequency_index();
+    let mut bindings = Vec::new();
+    let mut queries = Vec::new();
+    for (p, mtq) in [
+        ("all", wildcard("body", "*")),
+        ("t", prefix("body", "t")),
+        ("even", prefix("body", "even")),
+        ("late", regexp("body", "late|t0.|r.")),
+        ("tie", regexp("body", "many|twice")),
+        ("none", prefix("body", "nosuch")),
+    ] {
+        for (o, order) in [
+            ("default", None),
+            ("df", Some("DF_ORDER")),
+            ("ttf", Some("DF_THEN_TTF_ORDER")),
+        ] {
+            for size in [0, 1, 8, 1000] {
+                let name = format!("{p}-{o}-{size}");
+                bindings.push((name.clone(), smtq(&mtq), frequent_terms(size, order)));
+                queries.push(q(&name, format!("${name}")));
+            }
+        }
+        let name = format!("{p}-negative");
+        bindings.push((name.clone(), smtq(&mtq), frequent_terms(-1, None)));
+        queries.push(q(&name, format!("${name}")));
+    }
+    assert_parity_10_6_1(&index, &bindings, &queries, 1000);
 }
 
 /// Positive control: one changed span line, or one changed score bit, fails

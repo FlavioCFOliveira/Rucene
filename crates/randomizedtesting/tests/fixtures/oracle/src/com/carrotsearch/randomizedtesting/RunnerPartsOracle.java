@@ -66,7 +66,9 @@ public class RunnerPartsOracle {
       }
       w.println("format-missing\t" + res(() -> String.format(Locale.ROOT, "%s %s", "a"), () -> "OK"));
       // methodName and Description parsing.
-      String[] names = {"testA(Cls)", "testA {seed=[A:B]}(Cls)", "testA {p0=a p1=b seed=[A:B]}(Cls)", "testA {a} {b}(Cls)", "testA{x}(Cls)", "test {}(Cls)", "x (y)(Cls)", "noParens", "a(b\nc)", "a\n(b)", "m(c)d", "m()", "{a}{b}(C)", "t {a\nb}(C)"};
+      String[] names = {"testA(Cls)", "testA {seed=[A:B]}(Cls)", "testA {p0=a p1=b seed=[A:B]}(Cls)", "testA {a} {b}(Cls)", "testA{x}(Cls)", "test {}(Cls)", "x (y)(Cls)", "noParens", "a(b\nc)", "a\n(b)", "m(c)d", "m()", "{a}{b}(C)", "t {a\nb}(C)",
+          "testA[p0=1](Cls)", "testA [x](Cls)", "testA[p0=a p1=b seed=[A:B]](Cls)", "testA[a] [b](Cls)", "testA[](Cls)", "[a][b](C)", "t[a\nb](C)",
+          "testA{a}[b](Cls)", "testA[a}{b](Cls)", "testA {a[b}c](Cls)", "testA  [x](Cls)", "testA\t{x}y [z](Cls)", "testA[p0=()](Cls)", "testA]x[(Cls)"};
       for (String n : names) {
         Description d = Description.createSuiteDescription(n);
         w.println("desc\t" + units(n) + "\t" + units(String.valueOf(d.getMethodName())) + "\t" + units(String.valueOf(d.getClassName()))

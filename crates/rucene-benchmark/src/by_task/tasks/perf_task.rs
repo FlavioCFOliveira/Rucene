@@ -19,7 +19,7 @@
 //! `org.apache.lucene.benchmark.byTask.tasks`.
 
 use std::any::Any;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rucene::error::{LuceneError, Result};
@@ -39,12 +39,8 @@ pub(crate) const NEW_LINE: &str = jdk::NEW_LINE;
 struct BaseState {
     name: String,
     depth: i32,
-    log_step: i32,
-    log_step_count: i32,
     max_depth_log_start: i32,
-    disable_counting: bool,
     params: Option<String>,
-    run_in_background: bool,
     delta_pri: i32,
     /// The first line of this task's definition in the alg file
     alg_line_num: i32,
@@ -55,6 +51,19 @@ struct BaseState {
 /// embeds.
 pub struct PerfTaskBase {
     run_data: Arc<PerfRunData>,
+    // PERF: the four plain fields Java reads (or increments) in every run of
+    // a task. They are written before the task runs, or by the thread that
+    // runs it, so relaxed loads and stores stand for Java's plain accesses
+    // (rmp #786: a lock round trip each, five per document).
+    /// `logStep`.
+    log_step: AtomicI32,
+    /// `logStepCount`.
+    log_step_count: AtomicI32,
+    /// `disableCounting`.
+    disable_counting: AtomicBool,
+    /// `runInBackground`.
+    run_in_background: AtomicBool,
+    /// The fields no run of the task reads.
     state: Mutex<BaseState>,
     /// `stopNow` (`protected volatile boolean`).
     stop_now: AtomicBool,
@@ -90,15 +99,15 @@ impl PerfTaskBase {
         }
         Ok(PerfTaskBase {
             run_data,
+            log_step: AtomicI32::new(log_step),
+            log_step_count: AtomicI32::new(0),
+            disable_counting: AtomicBool::new(false),
+            run_in_background: AtomicBool::new(false),
             state: Mutex::new(BaseState {
                 name,
                 depth: 0,
-                log_step,
-                log_step_count: 0,
                 max_depth_log_start,
-                disable_counting: false,
                 params: None,
-                run_in_background: false,
                 delta_pri: 0,
                 alg_line_num: 0,
             }),
@@ -114,6 +123,10 @@ impl PerfTaskBase {
     pub fn clone_base(&self) -> PerfTaskBase {
         PerfTaskBase {
             run_data: Arc::clone(&self.run_data),
+            log_step: AtomicI32::new(self.log_step()),
+            log_step_count: AtomicI32::new(self.log_step_count.load(Ordering::Relaxed)),
+            disable_counting: AtomicBool::new(self.is_disable_counting()),
+            run_in_background: AtomicBool::new(self.get_run_in_background()),
             state: Mutex::new(self.lock().clone()),
             stop_now: AtomicBool::new(self.stop_now.load(Ordering::SeqCst)),
         }
@@ -121,14 +134,13 @@ impl PerfTaskBase {
 
     /// `setRunInBackground(int deltaPri)`.
     pub fn set_run_in_background(&self, delta_pri: i32) {
-        let mut s = self.lock();
-        s.run_in_background = true;
-        s.delta_pri = delta_pri;
+        self.run_in_background.store(true, Ordering::Relaxed);
+        self.lock().delta_pri = delta_pri;
     }
 
     /// `getRunInBackground()`.
     pub fn get_run_in_background(&self) -> bool {
-        self.lock().run_in_background
+        self.run_in_background.load(Ordering::Relaxed)
     }
 
     /// `getBackgroundDeltaPriority()`.
@@ -194,12 +206,12 @@ impl PerfTaskBase {
 
     /// `logStep`.
     pub fn log_step(&self) -> i32 {
-        self.lock().log_step
+        self.log_step.load(Ordering::Relaxed)
     }
 
     /// `logStep = value`.
     pub fn set_log_step(&self, log_step: i32) {
-        self.lock().log_step = log_step;
+        self.log_step.store(log_step, Ordering::Relaxed);
     }
 
     /// `params`.
@@ -214,12 +226,13 @@ impl PerfTaskBase {
 
     /// `isDisableCounting()`.
     pub fn is_disable_counting(&self) -> bool {
-        self.lock().disable_counting
+        self.disable_counting.load(Ordering::Relaxed)
     }
 
     /// `setDisableCounting(boolean)`.
     pub fn set_disable_counting(&self, disable_counting: bool) {
-        self.lock().disable_counting = disable_counting;
+        self.disable_counting
+            .store(disable_counting, Ordering::Relaxed);
     }
 
     /// `setAlgLineNum(int)`.
@@ -234,9 +247,10 @@ impl PerfTaskBase {
 
     /// `++logStepCount % logStep == 0`, with the new count.
     fn next_log_step(&self) -> (bool, i32) {
-        let mut s = self.lock();
-        s.log_step_count += 1;
-        (s.log_step_count % s.log_step == 0, s.log_step_count)
+        // Java's `++logStepCount` on a plain field: a load and a store.
+        let count = self.log_step_count.load(Ordering::Relaxed).wrapping_add(1);
+        self.log_step_count.store(count, Ordering::Relaxed);
+        (count % self.log_step() == 0, count)
     }
 }
 

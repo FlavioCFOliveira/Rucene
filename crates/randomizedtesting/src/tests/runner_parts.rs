@@ -1,5 +1,5 @@
 //! The runner's helpers against `runner_parts.tsv` (written by
-//! `RunnerPartsOracle.java` under randomizedtesting 2.8.1 and JUnit 4.13.1):
+//! `RunnerPartsOracle.java` under randomizedtesting 2.9.2 and JUnit 4.13.1):
 //! `GlobFilter`, `FilterExpressionParser.toExpression`, `TraceFormatting`,
 //! the argument templates (`String.format`), `RandomizedRunner.methodName`
 //! and `Description`'s split, `MultipleFailureException`,
@@ -577,9 +577,9 @@ fn run_failures(class: &std::sync::Arc<crate::jdk::reflect::Class>) -> Vec<Strin
 
 /// A parameter row whose length differs from the constructor's parameter
 /// count fails each test with Java's wrapped reflective error
-/// (`RandomizedRunner.java:1591-1594`). Expected lines observed on JDK 25
+/// (`RandomizedRunner.java:1613-1616`). Expected lines observed on JDK 25
 /// with randomizedtesting 2.8.1 (a `Runner529$Arity` suite: `Arity(String)`,
-/// rows `{"x", "y"}`).
+/// rows `{"x", "y"}`); 2.9.2 only changed the brackets of the test name.
 #[test]
 fn constructor_argument_count_mismatch_is_wrapped_as_java() {
     if !in_own_process("constructor_argument_count_mismatch_is_wrapped_as_java") {
@@ -611,7 +611,7 @@ fn constructor_argument_count_mismatch_is_wrapped_as_java() {
     assert_eq!(
         run_failures(&class),
         vec![
-            "t {p0=x}(Runner529$Arity)\tjava.lang.IllegalArgumentException: Constructor \
+            "t[p0=x](Runner529$Arity)\tjava.lang.IllegalArgumentException: Constructor \
              arguments do not match provider parameters? <- \
              java.lang.IllegalArgumentException: wrong number of arguments: 2 expected: 1"
                 .to_string()
@@ -621,7 +621,7 @@ fn constructor_argument_count_mismatch_is_wrapped_as_java() {
 
 /// A suite that leaves its own default uncaught exception handler fails
 /// with Java's message, which names the handler's class
-/// (`RandomizedRunner.java:653-659`; observed on JDK 25 for an anonymous
+/// (`RandomizedRunner.java:666-672`; observed on JDK 25 for an anonymous
 /// handler of `Runner529$Handler`).
 #[test]
 fn replaced_default_handler_message_names_its_class_as_java() {

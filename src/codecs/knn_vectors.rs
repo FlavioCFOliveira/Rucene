@@ -810,6 +810,26 @@ impl KnnVectorValues for MergedFloat32VectorValues {
     }
 }
 
+impl MergedIterationState<FloatVectorValuesSub> {
+    /// The sub the iteration stands on, if `ord` is the ordinal of its document.
+    ///
+    /// Equivalent to the checks of `MergedFloat32VectorValues.vectorValue(int)`.
+    fn current_at(&self, ord: i32) -> Result<&FloatVectorValuesSub> {
+        if ord != self.last_ord {
+            return Err(LuceneError::illegal_state(format!(
+                "only supports forward iteration with a single iterator: ord={ord}, lastOrd={}",
+                self.last_ord
+            )));
+        }
+        let current = self.current.ok_or_else(|| {
+            LuceneError::null_pointer_with_message(
+                "MergedFloat32VectorValues is not positioned on a document".to_string(),
+            )
+        })?;
+        Ok(self.doc_id_merger.sub(current))
+    }
+}
+
 impl FloatVectorValues for MergedFloat32VectorValues {
     /// Returns the vector of the document the iteration stands on.
     ///
@@ -821,19 +841,15 @@ impl FloatVectorValues for MergedFloat32VectorValues {
     /// dereferences a `null` `current`.
     fn vector_value(&self, ord: i32) -> Result<Vec<f32>> {
         let state = lock_merged(&self.state)?;
-        if ord != state.last_ord {
-            return Err(LuceneError::illegal_state(format!(
-                "only supports forward iteration with a single iterator: ord={ord}, lastOrd={}",
-                state.last_ord
-            )));
-        }
-        let current = state.current.ok_or_else(|| {
-            LuceneError::null_pointer_with_message(
-                "MergedFloat32VectorValues is not positioned on a document".to_string(),
-            )
-        })?;
-        let current = state.doc_id_merger.sub(current);
+        let current = state.current_at(ord)?;
         current.values.vector_value(current.index())
+    }
+
+    /// As [`vector_value`](FloatVectorValues::vector_value), into `dest`.
+    fn vector_value_into(&self, ord: i32, dest: &mut [f32]) -> Result<()> {
+        let state = lock_merged(&self.state)?;
+        let current = state.current_at(ord)?;
+        current.values.vector_value_into(current.index(), dest)
     }
 
     /// Java's `copy()` throws `UnsupportedOperationException`.
@@ -1847,6 +1863,29 @@ pub trait KnnVectorsReader: Send + Sync + fmt::Debug {
     /// skip a reader that does. That `null` is `None` here.
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>>;
 
+    /// Returns the float vector values of `field`, to be read with the given
+    /// access pattern, such as [`DataAccessHint::Sequential`] to read all
+    /// vectors in order.
+    ///
+    /// The default implementation ignores `access`.
+    ///
+    /// Equivalent to
+    /// `KnnVectorsReader.getFloatVectorValues(String, DataAccessHint)`.
+    ///
+    /// # Errors
+    ///
+    /// As [`get_float_vector_values`](Self::get_float_vector_values), and
+    /// whatever opening an input for `access` raises.
+    ///
+    /// [`DataAccessHint::Sequential`]: crate::store::DataAccessHint::Sequential
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        _access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        self.get_float_vector_values(field)
+    }
+
     /// Returns the byte vector values of `field`, or `None` when this reader
     /// holds no vectors for it.
     ///
@@ -1963,8 +2002,34 @@ pub trait KnnVectorsReader: Send + Sync + fmt::Debug {
     fn get_merge_instance(&self) -> Result<Box<dyn KnnVectorsReader>>;
 
     /// Optional: resets or closes merge resources used in the reader.
-    fn finish_merge(&mut self) -> Result<()> {
+    ///
+    /// The default implementation is empty.
+    ///
+    /// Equivalent to `KnnVectorsReader.finishMerge()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns whatever resetting or closing those resources raises.
+    fn finish_merge(&self) -> Result<()> {
         Ok(())
+    }
+
+    /// Returns the number of vectors indexed for the given field in this
+    /// segment.
+    ///
+    /// The vector formats of this crate read it from the segment's metadata
+    /// without opening vector values. The default implementation opens vector
+    /// values as a fallback, which may read index data from storage.
+    ///
+    /// Equivalent to `KnnVectorsReader.getVectorCount(FieldInfo)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) if the field is not
+    /// vector-indexed in this segment, and whatever opening its vector values
+    /// raises.
+    fn get_vector_count(&self, field_info: &FieldInfo) -> Result<i32> {
+        default_vector_count(self, field_info)
     }
 
     /// Returns the desired off-heap memory size for the given field.
@@ -1982,6 +2047,36 @@ pub trait KnnVectorsReader: Send + Sync + fmt::Debug {
 
     /// Closes this reader, releasing all resources.
     fn close(&self) -> Result<()>;
+}
+
+/// The body of `KnnVectorsReader.getVectorCount(FieldInfo)`, which an
+/// implementation that overrides it reaches as Java's
+/// `super.getVectorCount(fieldInfo)`: it opens the field's vector values and
+/// returns their size.
+///
+/// # Errors
+///
+/// As [`KnnVectorsReader::get_vector_count`].
+pub(crate) fn default_vector_count<R: KnnVectorsReader + ?Sized>(
+    reader: &R,
+    field_info: &FieldInfo,
+) -> Result<i32> {
+    if field_info.vector_dimension <= 0 {
+        return Err(LuceneError::illegal_argument(format!(
+            "field=\"{}\" not found",
+            field_info.name
+        )));
+    }
+    // Java dereferences the values without a `null` check.
+    match field_info.vector_encoding {
+        VectorEncoding::FLOAT32 => reader
+            .get_float_vector_values(&field_info.name)?
+            .map(|values| values.size()),
+        VectorEncoding::BYTE => reader
+            .get_byte_vector_values(&field_info.name)?
+            .map(|values| values.size()),
+    }
+    .ok_or_else(LuceneError::null_pointer)
 }
 
 /// The maximum number of dimensions a vector may have, unless a format
@@ -2429,6 +2524,11 @@ impl KnnVectorsReader for EmptyKnnVectorsReader {
         Ok(Box::new(self.clone()))
     }
 
+    /// `KnnVectorsFormat.EMPTY`'s reader throws from `getVectorCount` too.
+    fn get_vector_count(&self, _field_info: &FieldInfo) -> Result<i32> {
+        Err(LuceneError::unsupported_operation(String::new()))
+    }
+
     fn close(&self) -> Result<()> {
         Ok(())
     }
@@ -2525,7 +2625,7 @@ mod tests {
 
     #[test]
     fn empty_knn_vectors_reader_lifecycle() {
-        let mut reader = EmptyKnnVectorsReader;
+        let reader = EmptyKnnVectorsReader;
         // `KnnVectorsFormat.EMPTY`'s reader throws from both value accessors
         // (`codecs/KnnVectorsFormat.java:130-138`).
         assert!(
@@ -2580,8 +2680,7 @@ mod tests {
             matches!(format.fields_writer(&write_state), Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::UnsupportedOperation { .. }))
         );
 
-        let dir_ref: &dyn crate::store::Directory = &*dir;
-        let read_state = SegmentReadState::new(dir_ref, &segment_info, &field_infos, context);
+        let read_state = SegmentReadState::new(dir.clone(), &segment_info, &field_infos, context);
         let _reader = format.fields_reader(&read_state).unwrap();
     }
 

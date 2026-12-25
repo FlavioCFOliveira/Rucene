@@ -119,6 +119,7 @@ impl LeafReader for MismatchedCodecReader {
         get_norm_values,
         get_doc_values_skipper,
         get_float_vector_values,
+        get_float_vector_values_with_access,
         get_byte_vector_values,
         search_nearest_vectors,
         search_nearest_vectors_byte,

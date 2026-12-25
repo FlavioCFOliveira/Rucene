@@ -39,8 +39,8 @@ use rucene::error::{LuceneError, Result};
 use super::classic_tokenizer;
 
 // @generated begin constants by tools/translate/jflex_java_to_rust.py; DO NOT EDIT
-// From Lucene 10.5.0's lucene/analysis/common/src/java/org/apache/lucene/analysis/classic/ClassicTokenizerImpl.java
-// (sha256 3d6d533b184aa7555ce4f9946f0e17e1560f3de05288afa6fa15d6efa1fda0c0).
+// From Lucene 10.6.1's lucene/analysis/common/src/java/org/apache/lucene/analysis/classic/ClassicTokenizerImpl.java
+// (sha256 1d1f84c0b24398f1ec5f7d9b73f1c976aafafc27cf9167dba43507ee413e1c6c).
 
 /// This character denotes the end of file.
 ///
@@ -607,7 +607,6 @@ impl ClassicTokenizerImpl {
                     super::classic_tokenizer_impl_tables::ZZ_ACTION[zz_action as usize]
                 } {
                     1 => {
-                        // Break so we don't hit fall-through warning:
                         // ignore
                     }
                     2 => {

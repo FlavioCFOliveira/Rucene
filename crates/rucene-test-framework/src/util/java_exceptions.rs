@@ -105,6 +105,10 @@ const HIERARCHY: &[(&str, &str)] = &[
         "org.apache.lucene.index.CorruptIndexException",
         "java.io.IOException",
     ),
+    (
+        "org.apache.lucene.index.CorruptSegmentInfoException",
+        "org.apache.lucene.index.CorruptIndexException",
+    ),
     // `public static class FakeIOException extends IOException {}`
     // (`MockDirectoryWrapper.java:1114`): what a `MockDirectoryWrapper.Failure`
     // throws, caught by the tests' `catch (IOException e)`.
@@ -189,6 +193,10 @@ fn register_hierarchy() {
 pub fn java_class_name(e: &LuceneError) -> String {
     match e.kind() {
         LuceneErrorKind::Io(io) => java_nio_file::java_class_of(io).to_string(),
+        LuceneErrorKind::CorruptIndex {
+            segment_name: Some(_),
+            ..
+        } => "org.apache.lucene.index.CorruptSegmentInfoException".into(),
         LuceneErrorKind::CorruptIndex { .. } => {
             "org.apache.lucene.index.CorruptIndexException".into()
         }

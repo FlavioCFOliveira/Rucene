@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.RandomizedContext`
-//! (randomizedtesting 2.8.1, `RandomizedContext.java`).
+//! (randomizedtesting 2.9.2, `RandomizedContext.java`).
 
 use std::backtrace::Backtrace;
 use std::collections::{BTreeMap, VecDeque};

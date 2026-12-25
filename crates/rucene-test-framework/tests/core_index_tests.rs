@@ -6,9 +6,13 @@
 #![allow(clippy::needless_range_loop, clippy::explicit_counter_loop)]
 
 mod core_support;
+mod hook_directory;
+mod vector_support;
 
 #[path = "core_document/column/column_batch_test_util.rs"]
 mod column_batch_test_util;
+#[path = "core_index/doc_values_updates_support.rs"]
+mod doc_values_updates_support;
 #[path = "core_index/support.rs"]
 mod support;
 #[path = "core_index/test_2b_binary_doc_values.rs"]
@@ -162,6 +166,12 @@ mod test_for_too_much_cloning;
 mod test_force_merge_forever;
 #[path = "core_index/test_frozen_buffered_updates.rs"]
 mod test_frozen_buffered_updates;
+#[path = "core_index/test_get_vector_count_codec_wrappers.rs"]
+mod test_get_vector_count_codec_wrappers;
+#[path = "core_index/test_hnsw_graph_reuse_during_merge.rs"]
+mod test_hnsw_graph_reuse_during_merge;
+#[path = "core_index/test_hnsw_merge_abort.rs"]
+mod test_hnsw_merge_abort;
 #[path = "core_index/test_index_commit.rs"]
 mod test_index_commit;
 #[path = "core_index/test_index_file_deleter.rs"]
@@ -1294,6 +1304,11 @@ mod test_reader_util;
 fn test_reader_util() {
     run(test_reader_util::class_def);
 }
+
+#[test]
+fn test_reader_util_port() {
+    run(test_reader_util::port_class_def);
+}
 #[path = "core_index/test_reader_wrapper_dv_type_check.rs"]
 mod test_reader_wrapper_dv_type_check;
 #[test]
@@ -1377,4 +1392,117 @@ mod test_sorting_codec_reader;
 #[test]
 fn test_sorting_codec_reader() {
     run(test_sorting_codec_reader::class_def);
+}
+#[path = "core_index/test_stored_fields_merge_read_advice.rs"]
+mod test_stored_fields_merge_read_advice;
+#[test]
+fn test_stored_fields_merge_read_advice() {
+    run(test_stored_fields_merge_read_advice::class_def);
+}
+#[path = "core_index/test_incremental_doc_values_updates.rs"]
+mod test_incremental_doc_values_updates;
+#[test]
+fn test_incremental_doc_values_updates() {
+    run(test_incremental_doc_values_updates::class_def);
+}
+#[path = "core_index/test_overlay_numeric_doc_values.rs"]
+mod test_overlay_numeric_doc_values;
+#[test]
+fn test_overlay_numeric_doc_values() {
+    run(test_overlay_numeric_doc_values::class_def);
+}
+#[path = "core_index/test_overlay_binary_doc_values.rs"]
+mod test_overlay_binary_doc_values;
+#[test]
+fn test_overlay_binary_doc_values() {
+    run(test_overlay_binary_doc_values::class_def);
+}
+#[path = "core_index/test_sorted_numeric_doc_values_updates.rs"]
+mod test_sorted_numeric_doc_values_updates;
+#[test]
+fn test_sorted_numeric_doc_values_updates() {
+    run(test_sorted_numeric_doc_values_updates::class_def);
+}
+#[path = "core_index/test_merge_carry_over_from_disk.rs"]
+mod test_merge_carry_over_from_disk;
+#[test]
+fn test_merge_carry_over_from_disk() {
+    run(test_merge_carry_over_from_disk::class_def);
+}
+#[path = "core_index/test_merge_doc_values_carry_over_race.rs"]
+mod test_merge_doc_values_carry_over_race;
+#[test]
+fn test_merge_doc_values_carry_over_race() {
+    run(test_merge_doc_values_carry_over_race::class_def);
+}
+#[path = "core_index/test_merge_during_unfinished_doc_values_update.rs"]
+mod test_merge_during_unfinished_doc_values_update;
+#[test]
+fn test_merge_during_unfinished_doc_values_update() {
+    run(test_merge_during_unfinished_doc_values_update::class_def);
+}
+#[path = "core_index/test_doc_values_overlays_regressions.rs"]
+mod test_doc_values_overlays_regressions;
+#[test]
+fn test_doc_values_overlays_regressions() {
+    run(test_doc_values_overlays_regressions::class_def);
+}
+#[test]
+fn test_merge_carry_over_regressions() {
+    run(test_merge_carry_over_from_disk::regressions_def);
+}
+#[test]
+fn test_index_sorting_regressions() {
+    run(test_index_sorting::regressions_def);
+}
+#[test]
+fn test_check_index_regressions() {
+    run(test_check_index::regressions_def);
+}
+
+#[test]
+fn test_get_vector_count_codec_wrappers() {
+    run(test_get_vector_count_codec_wrappers::class_def);
+}
+
+#[test]
+fn test_hnsw_graph_reuse_during_merge() {
+    run(test_hnsw_graph_reuse_during_merge::class_def);
+}
+
+#[test]
+fn test_hnsw_merge_abort() {
+    run(test_hnsw_merge_abort::class_def);
+}
+
+#[test]
+fn the_empty_vectors_reader_refuses_to_count() {
+    test_get_vector_count_codec_wrappers::the_empty_reader_refuses_to_count();
+}
+
+#[test]
+fn vector_counts_of_an_unknown_field() {
+    test_get_vector_count_codec_wrappers::an_unknown_field_is_named_in_the_error().unwrap();
+}
+
+#[test]
+fn vector_counts_of_a_byte_field_of_a_quantized_format() {
+    test_get_vector_count_codec_wrappers::a_byte_field_of_a_quantized_format_is_counted().unwrap();
+}
+
+#[test]
+fn vector_counts_of_the_slow_wrapper_without_a_segment_reader() {
+    test_get_vector_count_codec_wrappers::the_slow_wrapper_counts_without_a_segment_reader()
+        .unwrap();
+}
+
+#[test]
+fn vector_counts_of_a_composite_with_a_segment_without_the_field() {
+    test_get_vector_count_codec_wrappers::the_composite_skips_a_segment_without_the_field()
+        .unwrap();
+}
+
+#[test]
+fn vector_counts_open_no_vector_values() {
+    test_get_vector_count_codec_wrappers::the_count_opens_no_vector_values().unwrap();
 }

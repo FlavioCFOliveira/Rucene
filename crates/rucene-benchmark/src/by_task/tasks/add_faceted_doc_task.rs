@@ -20,6 +20,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use rucene::document::Document;
 use rucene::error::Result;
 use rucene_facet::facet_field::FacetField;
 use rucene_facet::facets_config::FacetsConfig;
@@ -116,15 +117,23 @@ impl PerfTask for AddFacetedDocTask {
             let mut facets: Vec<FacetField> = Vec::new();
             run_data.get_facet_source().get_next_facets(&mut facets)?;
             let mut doc = jdk::lock(&self.add.doc);
-            let d = doc
-                .as_mut()
-                .ok_or_else(rucene::error::LuceneError::null_pointer)?;
+            // Java adds the facet fields to the doc maker's reused document,
+            // which the next `makeDocument` clears; here that document is
+            // shared, so they go to a document holding its fields.
+            let mut d = Document::new();
+            for f in doc
+                .as_ref()
+                .ok_or_else(rucene::error::LuceneError::null_pointer)?
+                .get_fields()
+            {
+                d.add_shared(Arc::clone(f));
+            }
             for ff in facets {
                 d.add(ff);
             }
             let taxonomy_writer = run_data.get_taxonomy_writer();
-            let built = config.build_with_taxonomy(taxonomy_writer.as_deref(), d)?;
-            *doc = Some(built);
+            let built = config.build_with_taxonomy(taxonomy_writer.as_deref(), &d)?;
+            *doc = Some(Arc::new(built));
         }
         self.add.do_logic(self.base.get_run_data())
     }

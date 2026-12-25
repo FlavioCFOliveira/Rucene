@@ -1,6 +1,6 @@
 // Fixture generator for Rucene CodecUtil portability tests.
 //
-// This program uses Apache Lucene Core 10.5.0 CodecUtil to produce a known
+// This program uses Apache Lucene Core 10.6.1 CodecUtil to produce a known
 // binary file containing a codec header/footer and its CRC-32 checksum. The
 // values it prints are embedded as reference data in
 // tests/codecs_portability.rs. Re-run this generator whenever the header/footer
@@ -8,11 +8,11 @@
 //
 // Build requirements:
 //   - JDK 21 (or compatible)
-//   - lucene-core-10.5.0.jar
+//   - lucene-core-10.6.1.jar
 //
 // Example usage:
-//   javac -cp lucene-core-10.5.0.jar GenerateCodecUtilFixture.java
-//   java -cp ".:lucene-core-10.5.0.jar" GenerateCodecUtilFixture
+//   javac -cp lucene-core-10.6.1.jar GenerateCodecUtilFixture.java
+//   java -cp ".:lucene-core-10.6.1.jar" GenerateCodecUtilFixture
 
 import org.apache.lucene.codecs.CodecUtil;
 import org.apache.lucene.store.ByteBuffersDirectory;

@@ -443,6 +443,74 @@ public final class AnalysisOracle {
     }
   }
 
+  /**
+   * Turns whitespace-separated specs into a token graph: {@code term,posInc,posLen} is a token, and
+   * {@code $,posInc} the end of the stream, whose {@code end()} sets that position increment.
+   */
+  static final class GraphDecoder extends org.apache.lucene.analysis.TokenFilter {
+    private final CharTermAttribute termAtt = addAttribute(CharTermAttribute.class);
+    private final PositionIncrementAttribute posIncAtt =
+        addAttribute(PositionIncrementAttribute.class);
+    private final PositionLengthAttribute posLenAtt = addAttribute(PositionLengthAttribute.class);
+    private int endPosInc;
+    private boolean done;
+
+    GraphDecoder(TokenStream in) {
+      super(in);
+    }
+
+    @Override
+    public boolean incrementToken() throws IOException {
+      if (done || !input.incrementToken()) {
+        return false;
+      }
+      String[] f = termAtt.toString().split(",");
+      if (f[0].equals("$")) {
+        endPosInc = Integer.parseInt(f[1]);
+        done = true;
+        return false;
+      }
+      termAtt.setEmpty().append(f[0]);
+      posIncAtt.setPositionIncrement(Integer.parseInt(f[1]));
+      posLenAtt.setPositionLength(Integer.parseInt(f[2]));
+      return true;
+    }
+
+    @Override
+    public void end() throws IOException {
+      super.end();
+      posIncAtt.setPositionIncrement(endPosInc);
+    }
+
+    @Override
+    public void reset() throws IOException {
+      super.reset();
+      endPosInc = 0;
+      done = false;
+    }
+  }
+
+  /** Replaces the term of every token by {@code target.normalize(FIELD, term)}. */
+  static final class NormalizeFilter extends org.apache.lucene.analysis.TokenFilter {
+    private final CharTermAttribute termAtt = addAttribute(CharTermAttribute.class);
+    private final Analyzer target;
+
+    NormalizeFilter(TokenStream in, Analyzer target) {
+      super(in);
+      this.target = target;
+    }
+
+    @Override
+    public boolean incrementToken() throws IOException {
+      if (!input.incrementToken()) {
+        return false;
+      }
+      String text = target.normalize(FIELD, termAtt.toString()).utf8ToString();
+      termAtt.setEmpty().append(text);
+      return true;
+    }
+  }
+
   /** A new instance of the delegate analyzer {@code name}: {@code whitespace} or {@code standard}. */
   static Analyzer delegate(String name) {
     switch (name) {
@@ -485,6 +553,10 @@ public final class AnalysisOracle {
    *   <li>{@code collation:<tag>:<strength>:<decomposition>}: a {@code CollationKeyAnalyzer} over
    *       {@code Collator.getInstance} of the locale of language tag {@code <tag>}, with that
    *       strength and decomposition.
+   *   <li>{@code graph:<size>}: a {@code FixedShingleFilter} of that size over a {@link
+   *       GraphDecoder}, so that the input text spells the token graph;
+   *   <li>{@code normalize:<class>}: one token per input, {@code normalize(FIELD, text)} of a new
+   *       analyzer of that class.
    * </ul>
    */
   static Analyzer scenario(String name, List<String> corpus) throws Exception {
@@ -583,6 +655,28 @@ public final class AnalysisOracle {
           collator.setDecomposition(Integer.parseInt(p[3]));
           return new org.apache.lucene.collation.CollationKeyAnalyzer(collator);
         }
+      case "graph":
+        return new Analyzer() {
+          @Override
+          protected TokenStreamComponents createComponents(String fieldName) {
+            Tokenizer source = new WhitespaceTokenizer();
+            return new TokenStreamComponents(
+                source,
+                new org.apache.lucene.analysis.shingle.FixedShingleFilter(
+                    new GraphDecoder(source), Integer.parseInt(p[1])));
+          }
+        };
+      case "normalize":
+        {
+          Analyzer target = (Analyzer) Class.forName(p[1]).getConstructor().newInstance();
+          return new Analyzer() {
+            @Override
+            protected TokenStreamComponents createComponents(String fieldName) {
+              Tokenizer source = new org.apache.lucene.analysis.core.KeywordTokenizer();
+              return new TokenStreamComponents(source, new NormalizeFilter(source, target));
+            }
+          };
+        }
       default:
         throw new IllegalArgumentException("unknown scenario " + name);
     }
@@ -674,7 +768,7 @@ public final class AnalysisOracle {
    * with the class {@code lookupClass} finds for it: {@code charfilter|tokenizer|filter <name>
    * <class>}.
    */
-  static void spi(PrintWriter out) {
+  static void spi(PrintWriter out) throws IOException {
     for (String name : CharFilterFactory.availableCharFilters()) {
       out.println("charfilter " + name + " " + CharFilterFactory.lookupClass(name).getName());
     }
@@ -683,6 +777,29 @@ public final class AnalysisOracle {
     }
     for (String name : TokenFilterFactory.availableTokenFilters()) {
       out.println("filter " + name + " " + TokenFilterFactory.lookupClass(name).getName());
+    }
+    // the service files of the module, in file order
+    for (Class<?> type :
+        List.of(CharFilterFactory.class, TokenizerFactory.class, TokenFilterFactory.class)) {
+      java.net.URL file = null;
+      for (java.net.URL url :
+          java.util.Collections.list(
+              CustomAnalyzer.class
+                  .getClassLoader()
+                  .getResources("META-INF/services/" + type.getName()))) {
+        if (url.toString().contains("lucene-analysis-common")) {
+          file = url;
+        }
+      }
+      try (java.io.BufferedReader reader =
+          new java.io.BufferedReader(
+              new java.io.InputStreamReader(file.openStream(), StandardCharsets.UTF_8))) {
+        for (String line = reader.readLine(); line != null; line = reader.readLine()) {
+          if (!line.isBlank() && !line.startsWith("#")) {
+            out.println("order " + type.getSimpleName() + " " + line.strip());
+          }
+        }
+      }
     }
   }
 

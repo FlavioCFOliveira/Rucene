@@ -230,7 +230,7 @@ fn test_flush_with_no_stored_fields_skips_per_document_seeks() -> Result<()> {
 
     {
         let mut reader = codec.stored_fields_format().fields_reader(
-            dir.as_ref(),
+            &dir,
             &si,
             &field_infos,
             &*READONCE_IO_CONTEXT,

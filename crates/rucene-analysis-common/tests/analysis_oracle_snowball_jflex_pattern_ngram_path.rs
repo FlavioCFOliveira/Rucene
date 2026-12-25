@@ -63,9 +63,15 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use analysis_oracle::jvm_fixture::LUCENE_10_6_1;
 use analysis_oracle::{corpus, Arg, Chain, Oracle, Spec};
 use randomizedtesting::jdk::random::{JdkRandom, Random};
-use rucene::analysis::{Analyzer, CharArraySet, TokenStream, Tokenizer, TokenizerLogic};
+use rucene::analysis::tokenattributes::{
+    CharTermAttribute, PositionIncrementAttribute, PositionLengthAttribute,
+};
+use rucene::analysis::{
+    Analyzer, CharArraySet, TokenFilter, TokenFilterLogic, TokenStream, Tokenizer, TokenizerLogic,
+};
 use rucene::document::{Document, Store, TextField};
 use rucene::error::Result;
 use rucene::index::directory_reader;
@@ -86,6 +92,7 @@ use rucene_analysis_common::analysis::email::uax29_url_email_analyzer::UAX29URLE
 use rucene_analysis_common::analysis::miscellaneous::ascii_folding_filter_factory::ASCIIFoldingFilterFactory;
 use rucene_analysis_common::analysis::query::query_auto_stop_word_analyzer::QueryAutoStopWordAnalyzer;
 use rucene_analysis_common::analysis::reverse::reverse_string_filter_factory::ReverseStringFilterFactory;
+use rucene_analysis_common::analysis::shingle::fixed_shingle_filter::FixedShingleFilter;
 use rucene_analysis_common::analysis::shingle::shingle_analyzer_wrapper::ShingleAnalyzerWrapper;
 use rucene_analysis_common::analysis::sinks::tee_sink_token_filter::{
     SinkTokenStream, TeeSinkTokenFilter,
@@ -822,6 +829,8 @@ fn oracle_457_464_charfilter_classic_wikipedia() {
         ],
     );
     let mut o = Oracle::new(task_corpus(0x0457_0464, &jflex_inputs()));
+    // #696: the scanners are translated from the 10.6.1 sources
+    o.lucene(LUCENE_10_6_1);
     // #457
     for (id, cf) in [
         ("html", vec![("htmlStrip", vec![])]),
@@ -1064,7 +1073,31 @@ fn oracle_465_email() {
         .map(|s| s.to_string()),
     );
     let dir = config_dir("email", &[]);
+    // #696: the top-level domains Lucene 10.6.1 adds and removes
+    extra.push(
+        "example.web example.merck web.example.merck/path user@example.web user@example.merck"
+            .to_string(),
+    );
+    extra.push(
+        [
+            "bentley",
+            "dabur",
+            "dunlop",
+            "goo",
+            "kerrylogistics",
+            "lancaster",
+            "lipsy",
+            "natura",
+            "pramerica",
+            "redstone",
+            "shaw",
+            "wolterskluwer",
+        ]
+        .map(|tld| format!("example.{tld} http://example.{tld}/a user@example.{tld}"))
+        .join(" "),
+    );
     let mut o = Oracle::new(task_corpus(0x0465, &extra));
+    o.lucene(LUCENE_10_6_1);
     o.spec(Spec::analyzer(
         "uax29-analyzer",
         "org.apache.lucene.analysis.email.UAX29URLEmailAnalyzer",
@@ -1273,6 +1306,152 @@ fn tee_scenario(name: &str) -> Result<Box<dyn Analyzer>> {
             t => panic!("unknown tokenizer {t}"),
         },
     )))
+}
+
+/// `AnalysisOracle.GraphDecoder`: `term,posInc,posLen` is a token and
+/// `$,posInc` the end of the stream, whose `end()` sets that increment.
+#[derive(Debug, Default)]
+struct GraphDecoder {
+    end_pos_inc: i32,
+    done: bool,
+}
+
+impl TokenFilterLogic for GraphDecoder {
+    fn increment_token(
+        &mut self,
+        source: &mut AttributeSource,
+        input: &mut dyn TokenStream,
+    ) -> Result<bool> {
+        if self.done || !input.increment_token()? {
+            return Ok(false);
+        }
+        let spec = source
+            .get_attribute_interface::<dyn CharTermAttribute>()
+            .expect("termAtt")
+            .term_string();
+        let f: Vec<&str> = spec.split(',').collect();
+        let int = |i: usize| f[i].parse::<i32>().expect("an int");
+        if f[0] == "$" {
+            self.end_pos_inc = int(1);
+            self.done = true;
+            return Ok(false);
+        }
+        let units: Vec<u16> = f[0].encode_utf16().collect();
+        source
+            .get_attribute_interface_mut::<dyn CharTermAttribute>()
+            .expect("termAtt")
+            .copy_buffer(&units, 0, units.len());
+        source
+            .get_attribute_interface_mut::<dyn PositionIncrementAttribute>()
+            .expect("posIncAtt")
+            .set_position_increment(int(1));
+        source
+            .get_attribute_interface_mut::<dyn PositionLengthAttribute>()
+            .expect("posLenAtt")
+            .set_position_length(int(2));
+        Ok(true)
+    }
+
+    fn end(&mut self, source: &mut AttributeSource, input: &mut dyn TokenStream) -> Result<()> {
+        input.end()?;
+        source
+            .get_attribute_interface_mut::<dyn PositionIncrementAttribute>()
+            .expect("posIncAtt")
+            .set_position_increment(self.end_pos_inc);
+        Ok(())
+    }
+
+    fn reset(&mut self, _source: &mut AttributeSource, input: &mut dyn TokenStream) -> Result<()> {
+        *self = GraphDecoder::default();
+        input.reset()
+    }
+}
+
+/// The `graph:<size>` scenario.
+fn graph_scenario(size: i32) -> Result<Box<dyn Analyzer>> {
+    Ok(Box::new(FnAnalyzer::new(
+        "org.apache.lucene.rucene.codec.AnalysisOracle$2",
+        move |_| {
+            let tokenizer = own(new_whitespace_tokenizer());
+            let mut graph = TokenFilter::new(shared(&tokenizer), GraphDecoder::default());
+            let source = graph.attribute_source_mut();
+            source.add_attribute_interface::<dyn CharTermAttribute>()?;
+            source.add_attribute_interface::<dyn PositionIncrementAttribute>()?;
+            source.add_attribute_interface::<dyn PositionLengthAttribute>()?;
+            let shingles = FixedShingleFilter::new(Box::new(graph), size)?;
+            Ok(components(tokenizer, sink(shingles)))
+        },
+    )))
+}
+
+/// The graphs of Lucene's two regression tests of GITHUB#16577, then
+/// `count` random ones: 1 to 8 tokens, increments 0 to 4, lengths 1 to 4 and
+/// an increment of 0 to 3 at the end, in the spelling of [`GraphDecoder`].
+fn token_graphs(seed: i64, count: usize) -> Vec<String> {
+    let mut graphs = vec![
+        "Secure,1,1 Wi-Fi,1,2 Wi,0,1 Fi,1,1".to_string(),
+        "Wi-Fi,1,2 Wi,0,1 Fi,1,1".to_string(),
+        "$,2".to_string(),
+        String::new(),
+    ];
+    let random = JdkRandom::new(seed);
+    for _ in 0..count {
+        let tokens = 1 + random.next_int_bound(8);
+        let mut graph = String::new();
+        for i in 0..tokens {
+            let inc = [0, 0, 1, 1, 1, 1, 2, 3, 4][random.next_int_bound(9) as usize];
+            let len = [1, 1, 1, 2, 2, 3, 4][random.next_int_bound(7) as usize];
+            // the first token has a position
+            let inc = if i == 0 { inc.max(1) } else { inc };
+            graph.push_str(&format!("t{i},{inc},{len} "));
+        }
+        match random.next_int_bound(4) {
+            0 => {}
+            inc => graph.push_str(&format!("$,{inc}")),
+        }
+        graphs.push(graph);
+    }
+    graphs
+}
+
+/// #717: `FixedShingleFilter` over token graphs that hold paths too short for
+/// a shingle and position gaps. Every graph is analyzed twice in a row by the
+/// same components, so the second dump also proves `reset()`.
+#[test]
+fn oracle_717_fixed_shingles_of_token_graphs() {
+    let graphs: Vec<String> = token_graphs(0x0717, 1500)
+        .into_iter()
+        .flat_map(|g| [g.clone(), g])
+        .collect();
+    let mut o = Oracle::new(inputs(&graphs));
+    o.lucene(LUCENE_10_6_1);
+    for size in 2..=4 {
+        let name = format!("graph:{size}");
+        o.spec(Spec::scenario(&name, &name, move || graph_scenario(size)));
+    }
+    assert_oracle(&o);
+
+    // the corpus reaches the increments `end()` adds
+    let dump = o.rust_dump();
+    let after_end = dump
+        .lines()
+        .filter(|l| l.starts_with("end") && !l.contains(" posInc=0 "))
+        .count();
+    assert!(after_end > 500, "{after_end} streams end with an increment");
+
+    // the second of two runs in a row equals the first
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    for line in dump.lines().filter(|l| !l.starts_with("spec ")) {
+        if line.starts_with("input ") {
+            blocks.push(Vec::new());
+        } else {
+            blocks.last_mut().expect("an input line first").push(line);
+        }
+    }
+    assert_eq!(blocks.len(), 3 * graphs.len());
+    for (i, pair) in blocks.chunks(2).enumerate() {
+        assert_eq!(pair[0], pair[1], "graph {i} after a reset");
+    }
 }
 
 /// The `custom:*` scenarios.
@@ -1824,6 +2003,8 @@ fn oracle_454_to_460_factories_and_scenarios() {
     extra.extend(SNOWBALL_INPUTS);
     let corpus = task_corpus(0x0458_0460, &extra);
     let mut o = Oracle::new(corpus.clone());
+    // #717: `FixedShingleFilter` follows 10.6.1
+    o.lucene(LUCENE_10_6_1);
     snowball_specs(&mut o, &dir);
     pattern_specs(&mut o, &dir);
     ngram_shingle_specs(&mut o, &dir);

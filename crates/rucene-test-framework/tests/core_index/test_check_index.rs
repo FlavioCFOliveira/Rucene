@@ -15,10 +15,10 @@ use randomizedtesting::junit::Assert;
 use rucene::analysis::tokenattributes::PayloadAttribute;
 use rucene::analysis::TokenStream;
 use rucene::document::{
-    BinaryPoint, Document, Field, FieldType, KnnFloatVectorField, NumericDocValuesField,
-    NumericValue, Store, StoredField, StringField, TextField,
+    BinaryDocValuesField, BinaryPoint, Document, Field, FieldType, KnnFloatVectorField,
+    NumericDocValuesField, NumericValue, Store, StoredField, StringField, TextField,
 };
-use rucene::error::Result;
+use rucene::error::{LuceneError, LuceneErrorKind, Result};
 use rucene::index::check_index::{self, CheckIndex, Level};
 use rucene::index::index_commit::IndexCommit;
 use rucene::index::index_deletion_policy::IndexDeletionPolicy;
@@ -26,21 +26,26 @@ use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
 use rucene::index::merge_policy::{NoMergePolicy, SoftDeletesRetentionMergePolicy};
 use rucene::index::terms::Term;
+use rucene::index::{directory_reader, BinaryDocValues, SegmentInfos};
 use rucene::search::match_all_docs_query::MatchAllDocsQuery;
 use rucene::search::sort::{Sort, SortField, SortFieldType};
 use rucene::search::Query;
-use rucene::store::Directory;
+use rucene::store::{
+    DataInput, Directory, FilterIndexInput, IndexInput, DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
+};
 use rucene::util::vector_util;
-use rucene::util::{BytesRef, NumericUtils};
+use rucene::util::{ByteArrayPrintStream, BytesRef, NumericUtils};
 use rucene_test_framework::analysis::{CannedTokenStream, Token};
+use rucene_test_framework::index::asserting_leaf_reader::AssertingBinaryDocValues;
 use rucene_test_framework::index::base_index_file_format_test_case::rethrow;
 use rucene_test_framework::index::base_test_check_index;
-use rucene_test_framework::util::java_exceptions::expect_throws;
+use rucene_test_framework::util::java_exceptions::{expect_throws, is_instance, java_throwable};
 use rucene_test_framework::util::lucene_test_case::TestDirectory;
 use rucene_test_framework::util::{LuceneTestCase, TestUtil};
 
-use crate::core_support::{assert_equals, random, IAE};
-use crate::support::set_check_index_on_close;
+use crate::core_support::{assert_equals, assert_equals_msg, random, IAE};
+use crate::doc_values_updates_support::HookedDirectory;
+use crate::support::{npe, set_check_index_on_close};
 
 /// The instance of `TestCheckIndex`: its `directory` field.
 #[derive(Default)]
@@ -128,7 +133,31 @@ pub fn class_def() -> Arc<Class> {
             "testPriorBrokenCommitPoint",
             test_prior_broken_commit_point,
         ))
+        .method(own(
+            "testCorruptSegmentInfoNamesTheSegment",
+            test_corrupt_segment_info_names_the_segment,
+        ))
+        .method(own(
+            "testSegmentInfoIOExceptionDoesNotThrowCorruptionException",
+            test_segment_info_io_exception_does_not_throw_corruption_exception,
+        ))
         .build()
+}
+
+/// The cases of an unreadable `.si` that `TestCheckIndex` leaves out: a flipped
+/// bit, and the exact `CheckIndex` messages for the latest and an old commit.
+pub fn regressions_def() -> Arc<Class> {
+    crate::core_support::class(
+        "org.apache.lucene.index.TestRuceneCheckIndexRegressions",
+        vec![
+            crate::core_support::test("testBitFlippedSegmentInfo", test_bit_flipped_segment_info),
+            crate::core_support::test("testBrokenSegmentMessages", test_broken_segment_messages),
+            crate::core_support::test(
+                "testAssertingBulkBinaryReadsNeedAscendingDocs",
+                test_asserting_bulk_binary_reads_need_ascending_docs,
+            ),
+        ],
+    )
 }
 
 /// `new Token(text, start, end) {{ setPayload(new BytesRef(payload)); }}`.
@@ -453,5 +482,367 @@ fn test_prior_broken_commit_point() -> Result<()> {
         Assert::assert_false(check_index_status.clean);
         checkers.close()?;
     }
+    dir.close()
+}
+
+/// The two segments, `_0` and `_1`, of the unreadable-`.si` tests, one commit
+/// each.
+fn write_two_segments(
+    dir: Arc<dyn Directory>,
+    policy: Option<Arc<dyn IndexDeletionPolicy>>,
+) -> Result<()> {
+    let iwc = IndexWriterConfig::new();
+    iwc.set_merge_policy(Some(NoMergePolicy::instance()))?;
+    if policy.is_some() {
+        iwc.set_index_deletion_policy(policy)?;
+    }
+    let iw = IndexWriter::new(dir, iwc)?;
+    for seg in 0..2 {
+        let mut doc = Document::new();
+        doc.add(StringField::new("id", format!("d{seg}"), Store::NO)?);
+        iw.add_document(&doc)?;
+        iw.commit()?;
+    }
+    iw.close()
+}
+
+/// `private static void truncate(Directory dir, String name)`: rewrites `name`
+/// keeping only its first 70% of bytes.
+fn truncate(dir: &dyn Directory, name: &str) -> Result<()> {
+    rewrite(dir, name, |bytes| {
+        let kept = (bytes.len() as f64 * 0.7) as usize;
+        bytes.truncate(kept);
+    })
+}
+
+/// Rewrites `name` with the bytes `change` leaves.
+fn rewrite(dir: &dyn Directory, name: &str, change: impl FnOnce(&mut Vec<u8>)) -> Result<()> {
+    let mut input = dir.open_input(name, &*READONCE_IO_CONTEXT)?;
+    let length = input.length() as usize;
+    let mut bytes = vec![0; length];
+    input.read_bytes(Some(&mut bytes), 0, length)?;
+    input.close()?;
+    change(&mut bytes);
+    dir.delete_file(name)?;
+    let mut out = dir.create_output(name, &*DEFAULT_IO_CONTEXT)?;
+    out.write_bytes(&bytes, 0, bytes.len())?;
+    out.close()
+}
+
+/// `SegmentInfos.readCommit(dir, SegmentInfos.getLastCommitSegmentsFileName(dir), 0)`,
+/// which must fail.
+fn read_last_commit_error(dir: &Arc<dyn Directory>) -> Result<LuceneError> {
+    let name = SegmentInfos::get_last_commit_segments_file_name_dir(&**dir)?
+        .unwrap_or_else(|| npe("getLastCommitSegmentsFileName"));
+    match SegmentInfos::read_commit_with_min_version(Arc::clone(dir), &name, 0) {
+        Ok(_) => Assert::fail("the commit must not be readable"),
+        Err(e) => Ok(e),
+    }
+}
+
+/// `e.getCause()`, dereferenced.
+fn cause_of(e: &LuceneError) -> &LuceneError {
+    match e.kind() {
+        LuceneErrorKind::CorruptIndex { cause: Some(c), .. } => c,
+        _ => npe("e.getCause()"),
+    }
+}
+
+/// Runs `CheckIndex` over `dir`; its status and its output.
+fn check_with_output(dir: &Arc<dyn Directory>) -> Result<(check_index::Status, String)> {
+    let out = ByteArrayPrintStream::new();
+    let mut checker = CheckIndex::new(Arc::clone(dir))?;
+    checker.set_info_stream_verbose(Some(Arc::new(out.clone())), false);
+    let status = checker.check_index()?;
+    checker.close()?;
+    Ok((status, out.to_string_utf8()))
+}
+
+/// Port of `TestCheckIndex.testCorruptSegmentInfoNamesTheSegment`.
+fn test_corrupt_segment_info_names_the_segment() -> Result<()> {
+    for corruption in ["delete-si", "truncate-si"] {
+        let mock = TestDirectory::Mock(LuceneTestCase::new_mock_directory());
+        // this test intentionally leaves a broken index behind
+        set_check_index_on_close(&mock, false);
+        let dir = mock.as_directory();
+        write_two_segments(Arc::clone(&dir), None)?;
+
+        // NOTE: relying on precise file naming, as testPriorBrokenCommitPoint above already does.
+        if corruption == "delete-si" {
+            dir.delete_file("_1.si")?;
+        } else {
+            truncate(&*dir, "_1.si")?;
+        }
+
+        // Reading the commit point names the segment whose .si could not be read, and keeps the
+        // root cause: it is what names the file on disk.
+        let e = read_last_commit_error(&dir)?;
+        Assert::assert_true(is_instance(
+            &e,
+            "org.apache.lucene.index.CorruptSegmentInfoException",
+        ));
+        assert_equals_msg(Some(corruption), &Some("_1"), &e.corrupt_segment_name());
+        // the root cause must be the codec's own failure, since that is what names the file on disk
+        let cause = cause_of(&e);
+        let text = java_throwable(cause).to_string();
+        let message = format!("{corruption}: {text}");
+        if corruption == "delete-si" {
+            Assert::assert_true_msg(
+                &message,
+                is_instance(cause, "java.nio.file.NoSuchFileException")
+                    || is_instance(cause, "java.io.FileNotFoundException"),
+            );
+        } else {
+            Assert::assert_true_msg(&message, is_instance(cause, "java.io.IOException"));
+        }
+        Assert::assert_true_msg(&message, text.contains("_1.si"));
+
+        // ... and CheckIndex reports it rather than only that something was unreadable
+        let (status, out) = check_with_output(&dir)?;
+        Assert::assert_false_msg(corruption, status.clean);
+        Assert::assert_true_msg(corruption, status.missing_segments);
+        assert_equals_msg(
+            Some(corruption),
+            &Some("_1"),
+            &status.broken_segment_name.as_deref(),
+        );
+        Assert::assert_true_msg(&out, out.contains("could not read segment \"_1\""));
+        drop(status);
+        drop(dir);
+        mock.close()?;
+    }
+    Ok(())
+}
+
+/// The anonymous `FilterIndexInput` of
+/// `testSegmentInfoIOExceptionDoesNotThrowCorruptionException`: every read
+/// fails.
+struct FailingInput {
+    inner: FilterIndexInput,
+    name: String,
+}
+
+impl FailingInput {
+    fn error<T>(&self) -> Result<T> {
+        Err(simulated(&format!(
+            "simulated I/O failure reading {}",
+            self.name
+        )))
+    }
+}
+
+/// `new IOException(message)`.
+fn simulated(message: &str) -> LuceneError {
+    LuceneError::from(LuceneErrorKind::Io(std::io::Error::other(
+        message.to_string(),
+    )))
+}
+
+impl DataInput for FailingInput {
+    fn to_java_string(&self) -> std::borrow::Cow<'_, str> {
+        self.inner.to_java_string()
+    }
+    fn read_byte(&mut self) -> Result<u8> {
+        self.error()
+    }
+    fn read_bytes(&mut self, _b: Option<&mut [u8]>, _offset: usize, _len: usize) -> Result<()> {
+        self.error()
+    }
+    fn skip_bytes(&mut self, num_bytes: i64) -> Result<()> {
+        self.inner.skip_bytes(num_bytes)
+    }
+}
+
+impl IndexInput for FailingInput {
+    fn close(&mut self) -> Result<()> {
+        self.inner.close()
+    }
+    fn file_pointer(&self) -> Result<i64> {
+        self.inner.file_pointer()
+    }
+    fn seek(&mut self, pos: i64) -> Result<()> {
+        self.inner.seek(pos)
+    }
+    fn length(&self) -> i64 {
+        self.inner.length()
+    }
+    fn slice(
+        &self,
+        slice_description: &str,
+        offset: i64,
+        length: i64,
+    ) -> Result<Box<dyn IndexInput>> {
+        self.inner.slice(slice_description, offset, length)
+    }
+    fn clone_input(&self) -> Result<Box<dyn IndexInput>> {
+        self.inner.clone_input()
+    }
+    fn resource_description(&self) -> &str {
+        self.inner.resource_description()
+    }
+}
+
+/// Port of
+/// `TestCheckIndex.testSegmentInfoIOExceptionDoesNotThrowCorruptionException`.
+fn test_segment_info_io_exception_does_not_throw_corruption_exception() -> Result<()> {
+    for failure in ["fail-open", "fail-read"] {
+        let dir = LuceneTestCase::new_directory();
+        write_two_segments(dir.as_directory(), None)?;
+
+        let failing_dir: Arc<dyn Directory> = Arc::new(HookedDirectory::on_open_input(
+            dir.as_directory(),
+            move |super_, name, context| {
+                if name != "_1.si" {
+                    return None;
+                }
+                if failure == "fail-open" {
+                    return Some(Err(simulated(&format!(
+                        "simulated I/O failure opening {name}"
+                    ))));
+                }
+                Some(super_.open_input(name, context).map(|input| {
+                    let description = format!("failing({})", input.resource_description());
+                    Box::new(FailingInput {
+                        inner: FilterIndexInput::new(description, input),
+                        name: name.to_string(),
+                    }) as Box<dyn IndexInput>
+                }))
+            },
+        ));
+
+        let e = read_last_commit_error(&failing_dir)?;
+        let throwable = java_throwable(&e);
+        let label = format!("{failure}: {throwable}");
+        Assert::assert_true_msg(&label, is_instance(&e, "java.io.IOException"));
+        Assert::assert_false_msg(
+            &label,
+            is_instance(&e, "org.apache.lucene.index.CorruptIndexException"),
+        );
+        Assert::assert_true_msg(
+            &label,
+            throwable
+                .message()
+                .is_some_and(|m| m.starts_with("simulated I/O failure")),
+        );
+
+        // ... and CheckIndex does not blame the segment for it
+        let mut checker = CheckIndex::new(Arc::clone(&failing_dir))?;
+        let status = checker.check_index()?;
+        Assert::assert_false_msg(failure, status.clean);
+        Assert::assert_true_msg(failure, status.missing_segments);
+        assert_equals_msg(Some(failure), &None, &status.broken_segment_name);
+        checker.close()?;
+        drop(status);
+        drop(checker);
+        drop(failing_dir);
+        dir.close()?;
+    }
+    Ok(())
+}
+
+/// Every byte of `_1.si`, one flipped bit each: the commit names `_1` and keeps
+/// the codec's error as the cause.
+fn test_bit_flipped_segment_info() -> Result<()> {
+    let mock = TestDirectory::Mock(LuceneTestCase::new_mock_directory());
+    set_check_index_on_close(&mock, false);
+    let dir = mock.as_directory();
+    write_two_segments(Arc::clone(&dir), None)?;
+    let length = dir.file_length("_1.si")? as usize;
+    for at in 0..length {
+        let bit = 1_u8 << random().next_int_bound(8);
+        rewrite(&*dir, "_1.si", |bytes| bytes[at] ^= bit)?;
+        let e = read_last_commit_error(&dir)?;
+        let label = format!("byte {at} bit {bit}: {e}");
+        assert_equals_msg(Some(&label), &Some("_1"), &e.corrupt_segment_name());
+        let cause = java_throwable(cause_of(&e));
+        Assert::assert_true_msg(&label, cause.is_instance("java.io.IOException"));
+        rewrite(&*dir, "_1.si", |bytes| bytes[at] ^= bit)?;
+    }
+    // Restored byte by byte, the commit reads again.
+    assert_equals(
+        &2,
+        &SegmentInfos::read_latest_commit(Arc::clone(&dir))?.size(),
+    );
+    drop(dir);
+    mock.close()
+}
+
+/// The two forms of the `CheckIndex` message, for the latest commit and for an
+/// older one (`CheckIndex.java`, 10.6.1).
+fn test_broken_segment_messages() -> Result<()> {
+    for (deleted, commit, which) in [
+        ("_1.si", "segments_2", "latest"),
+        ("_0.si", "segments_1", "old (not latest)"),
+    ] {
+        let mock = TestDirectory::Mock(LuceneTestCase::new_mock_directory());
+        set_check_index_on_close(&mock, false);
+        let dir = mock.as_directory();
+        write_two_segments(
+            Arc::clone(&dir),
+            Some(Arc::new(DeleteNothingIndexDeletionPolicy)),
+        )?;
+        if deleted == "_0.si" {
+            // Only the older commit may be broken: the latest one stops referring to segment 0.
+            let iwc = IndexWriterConfig::new();
+            iwc.set_merge_policy(Some(NoMergePolicy::instance()))?;
+            iwc.set_index_deletion_policy(Some(Arc::new(DeleteNothingIndexDeletionPolicy)))?;
+            let iw = IndexWriter::new(Arc::clone(&dir), iwc)?;
+            iw.delete_documents_by_terms(vec![Term::from_text("id", "d0")])?;
+            iw.commit()?;
+            iw.close()?;
+        }
+        dir.delete_file(deleted)?;
+        let segment = deleted.trim_end_matches(".si");
+        let (status, out) = check_with_output(&dir)?;
+        assert_equals(&Some(segment), &status.broken_segment_name.as_deref());
+        // Commits are read newest first, so segments_2 is the first that still names segment 0.
+        let commit = if deleted == "_0.si" {
+            "segments_2"
+        } else {
+            commit
+        };
+        let expected = format!(
+            "ERROR: could not read segment \"{segment}\" referenced by the {which} commit point in \
+             segments file \"{commit}\": its {segment}.si is missing or corrupt"
+        );
+        Assert::assert_true_msg(&out, out.contains(&expected));
+        drop(status);
+        drop(dir);
+        mock.close()?;
+    }
+    Ok(())
+}
+
+/// `AssertingBinaryDocValues.binaryValues` (10.6.1) accepts ascending
+/// documents and rejects unsorted and duplicate ones.
+fn test_asserting_bulk_binary_reads_need_ascending_docs() -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let writer = IndexWriter::new(dir.as_directory(), IndexWriterConfig::new())?;
+    for i in 0..5u8 {
+        let mut doc = Document::new();
+        doc.add(BinaryDocValuesField::new("bin", BytesRef::new(vec![i])));
+        writer.add_document(&doc)?;
+    }
+    writer.commit()?;
+    writer.close()?;
+    let reader = directory_reader::open(dir.as_directory())?;
+    let read = |docs: &[i32]| -> Result<Vec<Option<BytesRef>>> {
+        let leaf = Arc::clone(&reader).leaves()?[0].leaf_reader();
+        let values = leaf.get_binary_doc_values("bin")?.expect("doc values");
+        let mut values = AssertingBinaryDocValues::new(values, leaf.max_doc())?;
+        let mut out = vec![None; docs.len()];
+        values.binary_values_no_offsets(docs.len() as i32, docs, &mut out)?;
+        Ok(out)
+    };
+    let ascending: Vec<_> = [1u8, 3, 4].map(|i| Some(BytesRef::new(vec![i]))).into();
+    assert_eq!(read(&[1, 3, 4])?, ascending);
+    for docs in [[1, 3, 2], [1, 3, 3]] {
+        let error = read(&docs).expect_err("an assertion error");
+        assert!(
+            matches!(error.kind, LuceneErrorKind::AssertionError(_)),
+            "{docs:?}: {error}"
+        );
+    }
+    reader.close()?;
     dir.close()
 }

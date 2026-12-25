@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.annotations` (randomizedtesting
-//! 2.8.1): the members the context and the helpers read.
+//! 2.9.2): the members the context and the helpers read.
 //!
 //! **Divergence.** Java annotations are runtime-visible types that
 //! reflection reads (`annType.getAnnotation(TestGroup.class)`). Rust has no

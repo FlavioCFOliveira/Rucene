@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestChildTestGroupThreads`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): contexts are
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): contexts are
 //! reachable from a sub-thread group.
 
 use std::sync::atomic::{AtomicI32, Ordering};

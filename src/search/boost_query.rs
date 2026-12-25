@@ -9,13 +9,13 @@ use std::sync::Arc;
 use crate::error::{LuceneError, Result};
 use crate::search::boolean_clause::Occur;
 use crate::search::constant_score_query::ConstantScoreQuery;
-use crate::search::constant_score_weight::java_float_to_string;
 use crate::search::index_searcher::IndexSearcher;
 use crate::search::match_no_docs_query::MatchNoDocsQuery;
 use crate::search::query::Query;
 use crate::search::query_visitor::QueryVisitor;
 use crate::search::score_mode::ScoreMode;
 use crate::search::weight::Weight;
+use crate::util::java_fmt::float_to_string;
 
 /// A [`Query`] wrapper that boosts the wrapped query.
 ///
@@ -46,7 +46,7 @@ impl BoostQuery {
         if !boost.is_finite() || boost.total_cmp(&0.0).is_lt() {
             return Err(LuceneError::illegal_argument(format!(
                 "boost must be a positive float, got {}",
-                java_float_to_string(boost)
+                float_to_string(boost)
             )));
         }
         Ok(Self { query, boost })
@@ -73,7 +73,7 @@ impl Query for BoostQuery {
             "({}){}{}",
             self.query.to_query_string(field),
             "^",
-            java_float_to_string(self.boost)
+            float_to_string(self.boost)
         )
     }
 

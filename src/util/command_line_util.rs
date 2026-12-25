@@ -187,12 +187,10 @@ impl LoadFailure {
     /// `newFSDirectory(String, Path, LockFactory)` attaches to the
     /// `IllegalArgumentException` it rethrows.
     ///
-    /// [`LuceneError`] has no reflective exception, so `ClassNotFoundException`
-    /// and `ClassCastException` are [`LuceneErrorKind::Other`] carrying Java's
-    /// message — `org.apache.lucene.store.Nonexistent` and `class
-    /// org.apache.lucene.store.ByteBuffersDirectory` (observed with the 10.5.0
-    /// oracle) — as the `NoSuchMethodException` of
-    /// [`CommandLineUtil::new_fs_directory_of_kind`] is.
+    /// The messages of `ClassNotFoundException` and `ClassCastException` are
+    /// `org.apache.lucene.store.Nonexistent` and `class
+    /// org.apache.lucene.store.ByteBuffersDirectory` (observed with the
+    /// 10.5.0 oracle).
     fn into_cause(self) -> Arc<LuceneError> {
         Arc::new(self.into_error())
     }
@@ -202,9 +200,11 @@ impl LoadFailure {
     fn into_error(self) -> LuceneError {
         match self {
             Self::IllegalArgument(error) => error,
-            Self::ClassNotFound(name) => LuceneError::from(LuceneErrorKind::Other(name)),
+            Self::ClassNotFound(name) => {
+                LuceneError::unchecked("java.lang.ClassNotFoundException", name)
+            }
             Self::ClassCast(name) => {
-                LuceneError::from(LuceneErrorKind::Other(class_to_string(&name)))
+                LuceneError::unchecked("java.lang.ClassCastException", class_to_string(&name))
             }
         }
     }
@@ -289,9 +289,8 @@ impl CommandLineUtil {
     ///
     /// Each is [`LuceneErrorKind::IllegalArgument`], carrying the
     /// exception Java attaches as the cause (`CommandLineUtil.java:56-67`):
-    /// the `ClassNotFoundException` and `ClassCastException`, as
-    /// [`LuceneErrorKind::Other`] with Java's message (the adjusted name, and
-    /// `"class "` followed by it); the `NoSuchMethodException` and the
+    /// the `ClassNotFoundException` and `ClassCastException`, whose messages
+    /// are the adjusted name and `"class "` followed by it; the `NoSuchMethodException` and the
     /// `InvocationTargetException` of
     /// [`new_fs_directory_of_kind`](Self::new_fs_directory_of_kind); and the
     /// `IllegalArgumentException` of
@@ -354,8 +353,7 @@ impl CommandLineUtil {
     /// # Errors
     ///
     /// For [`FSDirectoryKind::FSDirectory`], the `NoSuchMethodException` Java
-    /// throws, whose message names the missing constructor; [`LuceneError`]
-    /// has no reflective exception, so it is [`LuceneErrorKind::Other`].
+    /// throws, whose message names the missing constructor.
     fn get_constructor(kind: FSDirectoryKind) -> Result<()> {
         match kind {
             FSDirectoryKind::FSDirectory => Err(Self::no_fs_directory_constructor()),
@@ -366,7 +364,7 @@ impl CommandLineUtil {
     /// The `NoSuchMethodException` `getConstructor` throws for `FSDirectory`,
     /// whose message names the constructor it looked for.
     fn no_fs_directory_constructor() -> LuceneError {
-        LuceneError::from(LuceneErrorKind::Other(
+        LuceneError::from(LuceneErrorKind::NoSuchMethod(
             "org.apache.lucene.store.FSDirectory.<init>(java.nio.file.Path,\
              org.apache.lucene.store.LockFactory)"
                 .to_string(),
@@ -381,21 +379,15 @@ impl CommandLineUtil {
     ///
     /// # Errors
     ///
-    /// Returns [`LuceneErrorKind::Other`] in both of Java's failures:
+    /// Java's two failures:
     ///
     /// - for [`FSDirectoryKind::FSDirectory`], which has no public constructor
-    ///   (`FSDirectory.java:119`), the message of the `NoSuchMethodException`
+    ///   (`FSDirectory.java:119`), the `NoSuchMethodException` that
     ///   `getConstructor` throws;
     /// - when the constructor fails — the directory cannot be created or
-    ///   canonicalized —, the `InvocationTargetException` `newInstance` wraps
-    ///   that failure in (`Constructor.newInstance`): its message is the
-    ///   failure's text.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java's `InvocationTargetException`
-    /// has no message (`getMessage()` is `null`) and carries the constructor's
-    /// exception as its cause (`getCause()`); [`LuceneError`] has no reflective
-    /// exception and [`LuceneErrorKind::Other`] holds one message and no cause, so
-    /// the cause's text is that message.
+    ///   canonicalized —, the `java.lang.reflect.InvocationTargetException`
+    ///   `newInstance` wraps that failure in, without a message and with the
+    ///   failure as its cause.
     ///
     /// `path` keeps its filesystem (a [`nio::Path`](crate::store::java_nio_file::Path)
     /// of a mock filesystem stays one), as Java's `Path` argument does.
@@ -419,7 +411,13 @@ impl CommandLineUtil {
         };
         // `newInstance` wraps what the constructor throws in an
         // `InvocationTargetException`.
-        instance.map_err(|cause| LuceneError::from(LuceneErrorKind::Other(cause.to_string())))
+        instance.map_err(|cause| {
+            LuceneError::from(LuceneErrorKind::Unchecked {
+                class: "java.lang.reflect.InvocationTargetException",
+                message: None,
+                cause: Some(Arc::new(cause)),
+            })
+        })
     }
 
     /// Resolves a name to a [`Directory`] class.
@@ -431,7 +429,7 @@ impl CommandLineUtil {
     /// every `Directory`, `ByteBuffersDirectory` and `NRTCachingDirectory`
     /// included.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java returns a `Class`; Rust has no
+    /// **Divergence from Lucene 10.6.1.** Java returns a `Class`; Rust has no
     /// class objects, so the class is returned as its binary name,
     /// `Class.getName()`.
     ///
@@ -440,10 +438,8 @@ impl CommandLineUtil {
     /// The exceptions Java throws: [`LuceneErrorKind::IllegalArgument`] for an
     /// empty or blank name (`adjustDirectoryClassName`); for an unknown class
     /// the `ClassNotFoundException`, and for a store class that is not a
-    /// `Directory` the `ClassCastException`, both [`LuceneErrorKind::Other`]
-    /// with Java's message (the adjusted name; `class <name>` or
-    /// `interface <name>`), since [`LuceneError`] has no reflective
-    /// exception.
+    /// `Directory` the `ClassCastException`, with Java's message (the
+    /// adjusted name; `class <name>` or `interface <name>`).
     pub fn load_directory_class(clazz_name: &str) -> Result<String> {
         let adjusted = Self::adjust_directory_class_name(clazz_name)?;
         let simple = adjusted
@@ -468,8 +464,7 @@ impl CommandLineUtil {
     /// The exceptions Java throws: [`LuceneErrorKind::IllegalArgument`] for an
     /// empty or blank name (`adjustDirectoryClassName`); for an unknown class
     /// the `ClassNotFoundException`, and for a store class that is not an
-    /// `FSDirectory` the `ClassCastException`, both [`LuceneErrorKind::Other`]
-    /// with Java's message, as for
+    /// `FSDirectory` the `ClassCastException`, with Java's message, as for
     /// [`load_directory_class`](Self::load_directory_class). The
     /// "FSDirectory implementation not found" text is
     /// `newFSDirectory(String, Path, LockFactory)`'s wrapping, not this
@@ -566,7 +561,7 @@ mod tests {
                         format!("{name} constructor with Path as parameter not found")
                     );
                     assert!(
-                        matches!(&cause.kind, LuceneErrorKind::Other(m) if m ==
+                        matches!(&cause.kind, LuceneErrorKind::NoSuchMethod(m) if m ==
                             "org.apache.lucene.store.FSDirectory.<init>(java.nio.file.Path,\
                              org.apache.lucene.store.LockFactory)"),
                         "{cause:?}"
@@ -589,11 +584,13 @@ mod tests {
             tmp.path().join("c3"),
             Box::new(NativeFSLockFactory),
         ) {
-            Err(ref __lerr) if let LuceneErrorKind::Other(message) = &__lerr.kind => assert_eq!(
-                message,
-                "org.apache.lucene.store.FSDirectory.<init>(java.nio.file.Path,\
+            Err(ref __lerr) if let LuceneErrorKind::NoSuchMethod(message) = &__lerr.kind => {
+                assert_eq!(
+                    message,
+                    "org.apache.lucene.store.FSDirectory.<init>(java.nio.file.Path,\
                  org.apache.lucene.store.LockFactory)"
-            ),
+                )
+            }
             other => panic!("expected NoSuchMethodException, got {:?}", other.err()),
         }
 
@@ -623,8 +620,8 @@ mod tests {
             };
         for name in ["NIOFSDirectory", "org.apache.lucene.store.NIOFSDirectory"] {
             match CommandLineUtil::new_fs_directory(name, &file) {
-                // The cause is the `InvocationTargetException`, which this
-                // port renders as `Other` carrying the constructor's failure.
+                // The cause is the `InvocationTargetException`, whose cause is
+                // the constructor's failure.
                 Err(ref __lerr)
                     if let LuceneErrorKind::IllegalArgument {
                         message,
@@ -633,7 +630,11 @@ mod tests {
                 {
                     assert_eq!(*message, format!("Error creating {name} instance"));
                     assert!(
-                        matches!(&cause.kind, LuceneErrorKind::Other(m) if *m == invocation),
+                        matches!(&cause.kind, LuceneErrorKind::Unchecked {
+                                class: "java.lang.reflect.InvocationTargetException",
+                                message: None,
+                                cause: Some(cause),
+                            } if cause.to_string() == invocation),
                         "{cause:?}"
                     );
                 }
@@ -651,8 +652,7 @@ mod tests {
     /// (`rp/oracle/ResidualOracle.java`): "class NIOFSDirectory over a file
     /// => java.lang.reflect.InvocationTargetException | message=null |
     /// cause=java.nio.file.FileAlreadyExistsException: <path>", and the same
-    /// for `MMapDirectory`. Here it is [`LuceneErrorKind::Other`] with the
-    /// constructor's error as its text, not that error itself.
+    /// for `MMapDirectory`.
     #[test]
     fn a_failing_constructor_of_a_kind_is_an_invocation_target_exception() {
         let tmp = tempfile::tempdir().unwrap();
@@ -688,8 +688,14 @@ mod tests {
                 &file,
                 Box::new(NativeFSLockFactory),
             ) {
-                Err(ref __lerr) if let LuceneErrorKind::Other(message) = &__lerr.kind => {
-                    assert_eq!(*message, cause, "{kind:?}")
+                Err(ref __lerr)
+                    if let LuceneErrorKind::Unchecked {
+                        class: "java.lang.reflect.InvocationTargetException",
+                        message: None,
+                        cause: Some(failure),
+                    } = &__lerr.kind =>
+                {
+                    assert_eq!(failure.to_string(), cause, "{kind:?}")
                 }
                 other => panic!(
                     "expected InvocationTargetException for {kind:?}, got {:?}",
@@ -786,13 +792,23 @@ mod tests {
             );
         }
         let other = |result: Result<String>| match result {
-            Err(ref __lerr) if let LuceneErrorKind::Other(message) = &__lerr.kind => {
+            Err(ref __lerr)
+                if let LuceneErrorKind::Unchecked {
+                    message: Some(message),
+                    ..
+                } = &__lerr.kind =>
+            {
                 message.clone()
             }
             other => panic!("{other:?}"),
         };
         let other_fs = |result: Result<FSDirectoryKind>| match result {
-            Err(ref __lerr) if let LuceneErrorKind::Other(message) = &__lerr.kind => {
+            Err(ref __lerr)
+                if let LuceneErrorKind::Unchecked {
+                    message: Some(message),
+                    ..
+                } = &__lerr.kind =>
+            {
                 message.clone()
             }
             other => panic!("{other:?}"),
@@ -855,7 +871,9 @@ mod tests {
                 let adjusted = CommandLineUtil::adjust_directory_class_name(name).unwrap();
                 match &**cause {
                     __lerr
-                        if let LuceneErrorKind::Other(m) = &__lerr.kind
+                        if let LuceneErrorKind::Unchecked {
+                            message: Some(m), ..
+                        } = &__lerr.kind
                             && (*m == adjusted
                                 || *m == format!("class {adjusted}")
                                 || *m == format!("interface {adjusted}")) => {}
@@ -878,11 +896,15 @@ mod tests {
             }
             other => panic!("expected a cause for {name}, got {:?}", other.err()),
         };
+        // `Throwable.toString()`: the class, then the message.
         assert_eq!(
             cause("ByteBuffersDirectory"),
-            "class org.apache.lucene.store.ByteBuffersDirectory"
+            "java.lang.ClassCastException: class org.apache.lucene.store.ByteBuffersDirectory"
         );
-        assert_eq!(cause("Nonexistent"), "org.apache.lucene.store.Nonexistent");
+        assert_eq!(
+            cause("Nonexistent"),
+            "java.lang.ClassNotFoundException: org.apache.lucene.store.Nonexistent"
+        );
         assert_eq!(
             refusal("ByteBuffersDirectory"),
             "ByteBuffersDirectory is not a FSDirectory implementation"

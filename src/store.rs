@@ -299,6 +299,26 @@ pub trait DataInput {
         crate::util::GroupVIntUtil::read_group_vint_input(self, dst, offset)
     }
 
+    /// Reads a single group of four group-varint encoded integers into
+    /// `dst[offset..offset + 4]` through absolute reads, when this input can.
+    ///
+    /// This is the branch-less branch of `GroupVIntUtil.readGroupVInt(DataInput,
+    /// int[], int)` (`GroupVIntUtil.java:75-90`), taken `if (in instanceof
+    /// RandomAccessInput rin && in instanceof IndexInput iin)` and four whole
+    /// ints remain after the flag. A trait object has no `instanceof`, so the
+    /// inputs that are both override this method.
+    ///
+    /// Returns `false`, having read nothing, when the input is not both or too
+    /// few bytes remain: the caller then reads the group byte by byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns any error raised while reading.
+    #[inline]
+    fn try_read_group_vint(&mut self, _dst: &mut [i32], _offset: usize) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Reads an `i32` stored in variable-length format.
     ///
     /// Reads between one and five bytes. Negative numbers are supported but
@@ -964,6 +984,18 @@ pub trait IndexInput: DataInput + Send + Sync {
         Ok(())
     }
 
+    /// Returns `false` if a caller reading with `context` should open the file
+    /// again rather than read through this input. This is a hint based on the
+    /// advice applied when this input was opened or sliced.
+    ///
+    /// The default implementation returns `true`, so callers never open the
+    /// file again.
+    ///
+    /// Equivalent to `org.apache.lucene.store.IndexInput#isEfficientFor`.
+    fn is_efficient_for(&self, _context: &dyn IOContext) -> bool {
+        true
+    }
+
     /// Returns a hint whether the entire input is resident in physical memory.
     ///
     /// `Some(true)` suggests it is likely resident. `Some(false)` and `None`
@@ -1593,6 +1625,10 @@ impl BufferedIndexInput {
 }
 
 impl DataInput for BufferedIndexInput {
+    fn try_read_group_vint(&mut self, dst: &mut [i32], offset: usize) -> Result<bool> {
+        crate::util::GroupVIntUtil::read_group_vint_random_access(self, dst, offset)
+    }
+
     /// `IndexInput.toString()` returns the resource description.
     fn to_java_string(&self) -> std::borrow::Cow<'_, str> {
         std::borrow::Cow::Borrowed(crate::store::IndexInput::resource_description(self))
@@ -2075,6 +2111,10 @@ impl SlicedIndexInput {
 }
 
 impl DataInput for SlicedIndexInput {
+    fn try_read_group_vint(&mut self, dst: &mut [i32], offset: usize) -> Result<bool> {
+        crate::util::GroupVIntUtil::read_group_vint_random_access(self, dst, offset)
+    }
+
     /// `IndexInput.toString()` returns the resource description.
     fn to_java_string(&self) -> std::borrow::Cow<'_, str> {
         std::borrow::Cow::Borrowed(crate::store::IndexInput::resource_description(self))
@@ -2593,8 +2633,7 @@ fn check_from_index_size(offset: usize, length: usize, len: usize) -> Result<()>
 /// position and a limit — `offset + len` of the region it was handed — and
 /// every read advances the position by exactly the number of bytes it
 /// consumed. Lucene warns that this class "omits all low-level checks"
-/// (`ByteArrayDataInput.java:24`); see the divergence note below for how that
-/// warning lands in Rust.
+/// (`ByteArrayDataInput.java:24`).
 ///
 /// The window is what [`length`](Self::length) and [`eof`](Self::eof) answer
 /// against; it is **not** a bound on the reads. Java's `readByte` is
@@ -2620,26 +2659,15 @@ fn check_from_index_size(offset: usize, length: usize, len: usize) -> Result<()>
 /// lifetime parameter the Java class has no need for. Nothing else changes: the
 /// input allocates nothing, copies nothing, and owns nothing.
 ///
-/// # Divergence: errors instead of exceptions
+/// # Reading too much
 ///
 /// Reading past the end of the backing array raises
-/// `ArrayIndexOutOfBoundsException` in Java — the class documents this in as
-/// many words, "NOTE: AIOOBE not EOF if you read too much"
-/// (`ByteArrayDataInput.java:133`, `:139`) — which is an unchecked exception,
-/// so the literal Rust analogue would be a panic on a slice bound. This port
-/// returns [`LuceneErrorKind::Io`] with [`io::ErrorKind::UnexpectedEof`] instead.
-/// Both are failures and neither is a value, so no caller can tell the two
-/// apart except by how it catches them; but the index bytes that drive `pos`
-/// are attacker-controlled, and this crate's readers are required to answer
-/// corruption with an error rather than a panic, so the error is the only safe
-/// spelling here (CLAUDE.md §11, correct → safe → fast).
-///
-/// [`skip_bytes`](DataInput::skip_bytes) carries the same divergence and one
-/// more: Java's override is a bare `pos += count` with no check of any kind
-/// (`ByteArrayDataInput.java:79-82`), which accepts a negative count and a
-/// destination past the end of the array alike, leaving a `pos` that only the
-/// next read complains about. `usize` cannot hold Java's negative `pos`, so
-/// this port rejects both up front.
+/// `ArrayIndexOutOfBoundsException` — "NOTE: AIOOBE not EOF if you read too
+/// much" (`ByteArrayDataInput.java:133`, `:139`) — as an
+/// [`LuceneErrorKind::Unchecked`] error of that class. The position moves as
+/// in Java: the fixed-width reads advance it even when they fail, and
+/// [`skip_bytes`](DataInput::skip_bytes) checks nothing, so a skip outside the
+/// array is reported by the next read.
 ///
 /// # Examples
 ///
@@ -2759,27 +2787,48 @@ impl<'a> ByteArrayDataInput<'a> {
     }
 
     /// Reads a little-endian value of `WIDTH` bytes through Java's
-    /// `BitUtil.VH_LE_*` byte-array view, advancing the position only when the
-    /// whole width was available.
+    /// `BitUtil.VH_LE_*` byte-array view, then advances the position by `WIDTH`
+    /// whether the read failed or not, as Java's `finally { pos += WIDTH; }`
+    /// (`ByteArrayDataInput.java:84-109`).
     ///
     /// The view checks `Preconditions.checkIndex(pos, bytes.length - (WIDTH -
     /// 1))`, an `ArrayIndexOutOfBoundsException` (`Index <pos> out of bounds
     /// for length <bytes.length - WIDTH + 1>`) when the value does not fit.
     fn read_le<const WIDTH: usize>(&mut self) -> Result<[u8; WIDTH]> {
-        let end = self
+        match self
             .pos
             .checked_add(WIDTH)
             .filter(|end| *end <= self.bytes.len())
-            .ok_or_else(|| {
-                array_index_out_of_bounds(
-                    self.pos as i32 as i64,
-                    self.bytes.len().saturating_sub(WIDTH - 1),
-                )
-            })?;
-        let mut value = [0u8; WIDTH];
-        value.copy_from_slice(&self.bytes[self.pos..end]);
-        self.pos = end;
-        Ok(value)
+        {
+            Some(end) => {
+                let mut value = [0u8; WIDTH];
+                value.copy_from_slice(&self.bytes[self.pos..end]);
+                self.pos = end;
+                Ok(value)
+            }
+            None => Err(self.read_too_much(WIDTH)),
+        }
+    }
+
+    /// The `ArrayIndexOutOfBoundsException` of a read of `width` bytes at the
+    /// position, which Java has advanced past them by the time it is thrown.
+    #[cold]
+    fn read_too_much(&mut self, width: usize) -> LuceneError {
+        let pos = self.pos as i32;
+        self.move_position(width as i64);
+        // `bytes.length - (width - 1)`, negative for an array shorter than that.
+        let length = self.bytes.len() as i64 - (width as i64 - 1);
+        LuceneError::unchecked(
+            "java.lang.ArrayIndexOutOfBoundsException",
+            format!("Index {pos} out of bounds for length {length}"),
+        )
+    }
+
+    /// `pos += count`: `int` arithmetic that wraps. A negative position is held
+    /// as its two's complement, which is past any array, so the next read fails
+    /// as Java's does.
+    fn move_position(&mut self, count: i64) {
+        self.pos = (i64::from(self.pos as i32).wrapping_add(count) as i32) as isize as usize;
     }
 }
 
@@ -2793,17 +2842,16 @@ impl DataInput for ByteArrayDataInput<'_> {
     }
 
     /// Equivalent to `ByteArrayDataInput#readByte` (`return bytes[pos++]`):
-    /// an `ArrayIndexOutOfBoundsException` past the end of the backing array.
+    /// an `ArrayIndexOutOfBoundsException` past the end of the backing array,
+    /// with the position advanced.
     fn read_byte(&mut self) -> Result<u8> {
-        if self.pos >= self.bytes.len() {
-            return Err(array_index_out_of_bounds(
-                self.pos as i32 as i64,
-                self.bytes.len(),
-            ));
+        match self.bytes.get(self.pos) {
+            Some(&b) => {
+                self.pos += 1;
+                Ok(b)
+            }
+            None => Err(self.read_too_much(1)),
         }
-        let b = self.bytes[self.pos];
-        self.pos += 1;
-        Ok(b)
     }
 
     /// `System.arraycopy(bytes, pos, b, offset, len)`
@@ -2846,12 +2894,8 @@ impl DataInput for ByteArrayDataInput<'_> {
     /// assignment that narrows `pos + count` to `int`, with no check of its
     /// own — a negative count moves backwards, and a position past the end
     /// fails only on the next read.
-    ///
-    /// Divergence (the position is a `usize`): a position Java would hold as a
-    /// negative `int` is kept as its two's-complement `usize`, past any
-    /// buffer, so the next read fails as Java's does.
     fn skip_bytes(&mut self, num_bytes: i64) -> Result<()> {
-        self.pos = ((self.pos as i32 as i64).wrapping_add(num_bytes) as i32) as isize as usize;
+        self.move_position(num_bytes);
         Ok(())
     }
 
@@ -3677,6 +3721,14 @@ pub trait FileOpenHint: AsAny + std::fmt::Debug + Send + Sync {
     /// each type, matching `DefaultIOContext`'s validation in Lucene 10.5.0.
     fn same_type(&self, other: &dyn FileOpenHint) -> bool;
 
+    /// Returns `true` if `other` is the same hint as `self`: of the same type
+    /// and equal to it, Java's `equals`, which for the constants of an `enum`
+    /// is identity.
+    ///
+    /// The sets of hints of [`IOContext::with_hints`] and
+    /// [`IOContext::union`] tell a hint given twice by it.
+    fn hint_equals(&self, other: &dyn FileOpenHint) -> bool;
+
     /// The hint's Java class name, Java's `getClass().getName()`.
     ///
     /// The default is the Rust type name; the hints of this crate return the
@@ -3706,6 +3758,10 @@ macro_rules! impl_file_open_hint {
         impl FileOpenHint for $name {
             fn same_type(&self, other: &dyn FileOpenHint) -> bool {
                 other.as_any().downcast_ref::<$name>().is_some()
+            }
+
+            fn hint_equals(&self, other: &dyn FileOpenHint) -> bool {
+                other.as_any().downcast_ref::<$name>() == Some(self)
             }
 
             fn java_class_name(&self) -> &'static str {
@@ -3784,6 +3840,40 @@ impl ReadOnceHint {
     /// Returns the singleton instance.
     pub fn instance() -> Self {
         Self
+    }
+}
+
+/// A hint that a file is not worth keeping in memory.
+///
+/// The file may be read often; what it lacks is reuse worth caching for,
+/// because its reads repeat in no pattern a cache can exploit, or because it is
+/// large enough next to the rest of the index that holding it would push out
+/// data that does benefit.
+///
+/// It is close to [`ReadOnceHint`], and weaker: it does not claim the file is
+/// read once, or in order, or even that a read never revisits bytes another
+/// read has touched.
+///
+/// Equivalent to `org.apache.lucene.store.NoReuseHint.INSTANCE`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct NoReuseHint;
+
+impl_file_open_hint!(NoReuseHint, "org.apache.lucene.store.NoReuseHint", |_h| {
+    "INSTANCE"
+});
+
+impl NoReuseHint {
+    /// Returns the singleton instance.
+    pub fn instance() -> Self {
+        Self
+    }
+
+    /// The shared handle of the instance, for [`IOContext::with_hints`].
+    pub(crate) fn shared(self) -> Arc<dyn FileOpenHint> {
+        // PERF: one `Arc`, cloned per call: a call allocates no hint.
+        static INSTANCE: std::sync::LazyLock<Arc<dyn FileOpenHint>> =
+            std::sync::LazyLock::new(|| Arc::new(NoReuseHint));
+        Arc::clone(&INSTANCE)
     }
 }
 
@@ -3965,7 +4055,9 @@ pub trait IOContext: std::fmt::Debug + Send + Sync {
     /// Returns the operation [`Context`].
     fn context(&self) -> Context;
 
-    /// Returns merge metadata if [`context`](Self::context) is [`Context::Merge`].
+    /// Returns merge metadata, or `None` if [`context`](Self::context) is not
+    /// [`Context::Merge`], or if it is but the caller does not know how large
+    /// the merge is (see [`merge_io_context_without_info`]).
     fn merge_info(&self) -> Option<MergeInfo>;
 
     /// Returns flush metadata if [`context`](Self::context) is [`Context::Flush`].
@@ -3974,11 +4066,42 @@ pub trait IOContext: std::fmt::Debug + Send + Sync {
     /// Returns the file-open hints attached to this context.
     fn hints(&self) -> &[Arc<dyn FileOpenHint>];
 
-    /// Returns an [`IOContext`] with the given hints replaced.
+    /// Returns an [`IOContext`] with the given hints, in place of the ones this
+    /// one has.
     ///
-    /// Merge/flush contexts ignore hints and return themselves, matching
-    /// Lucene 10.5.0 behavior.
+    /// The returned context has the same [`context`](Self::context),
+    /// [`merge_info`](Self::merge_info) and [`flush_info`](Self::flush_info)
+    /// as this context, which the call leaves unaffected.
+    ///
+    /// Equivalent to `IOContext.withHints(FileOpenHint...)`.
+    ///
+    /// # Panics
+    ///
+    /// Lucene's contexts raise, as an uncaught Java exception, the
+    /// `IllegalArgumentException` of two hints of one type, or of one hint
+    /// given twice.
     fn with_hints(&self, hints: &[Arc<dyn FileOpenHint>]) -> Box<dyn IOContext>;
+
+    /// Returns an [`IOContext`] with the given hints added to the ones it
+    /// already has. A hint it already has is added once.
+    ///
+    /// Equivalent to `IOContext.union(FileOpenHint...)`.
+    ///
+    /// # Panics
+    ///
+    /// As [`with_hints`](Self::with_hints), if that would give it two different
+    /// hints of the same type.
+    fn union(&self, hints: &[Arc<dyn FileOpenHint>]) -> Box<dyn IOContext> {
+        // `Set<FileOpenHint> merged = new HashSet<>(hints());
+        // Collections.addAll(merged, hints);`
+        let mut merged = self.hints().to_vec();
+        for hint in hints {
+            if !merged.iter().any(|h| h.hint_equals(hint.as_ref())) {
+                merged.push(Arc::clone(hint));
+            }
+        }
+        self.with_hints(&merged)
+    }
 }
 
 /// Returns the hints of `context` whose concrete type is `T`.
@@ -4022,28 +4145,16 @@ pub struct DefaultIOContext {
 impl DefaultIOContext {
     /// Creates a context with the given hints.
     ///
+    /// Equivalent to `DefaultIOContext(FileOpenHint...)`, which gathers the
+    /// hints with `Set.of`.
+    ///
     /// # Errors
     ///
-    /// Returns [`LuceneErrorKind::IllegalArgument`] if more than one hint of the
-    /// same concrete type is supplied.
+    /// Returns [`LuceneErrorKind::IllegalArgument`] if a hint is supplied twice
+    /// (`Set.of`'s `duplicate element: `), or if more than one hint of the
+    /// same type is supplied.
     pub fn new(hints: Vec<Arc<dyn FileOpenHint>>) -> Result<Self> {
-        // `DefaultIOContext.java:30-37`: the hints grouped by class, and the
-        // message renders the offending `Map.Entry<Class, List<FileOpenHint>>`
-        // as `class <name>=[<hint>, <hint>]`.
-        for i in 0..hints.len() {
-            if (i + 1..hints.len()).any(|j| hints[i].same_type(hints[j].as_ref())) {
-                let group: Vec<String> = hints[i..]
-                    .iter()
-                    .filter(|h| hints[i].same_type(h.as_ref()))
-                    .map(|h| h.java_to_string())
-                    .collect();
-                return Err(LuceneError::illegal_argument(format!(
-                    "Multiple hints of type class {}=[{}] specified",
-                    hints[i].java_class_name(),
-                    group.join(", ")
-                )));
-            }
-        }
+        check_one_hint_per_type(&hints)?;
         Ok(Self { hints })
     }
 
@@ -4051,6 +4162,39 @@ impl DefaultIOContext {
     pub fn with_hints_slice(hints: &[Arc<dyn FileOpenHint>]) -> Result<Self> {
         Self::new(hints.to_vec())
     }
+}
+
+/// Rejects any hint given twice and any hint type given more than once.
+///
+/// Equivalent to `Set.of(hints)`, whose refusal of an equal element comes
+/// first, followed by `DefaultIOContext.checkOneHintPerType(Set)`, which every
+/// context of [`IOContext`]'s factories applies to its hints.
+fn check_one_hint_per_type(hints: &[Arc<dyn FileOpenHint>]) -> Result<()> {
+    for (i, hint) in hints.iter().enumerate() {
+        if hints[..i].iter().any(|h| h.hint_equals(hint.as_ref())) {
+            return Err(LuceneError::illegal_argument(format!(
+                "duplicate element: {}",
+                hint.java_to_string()
+            )));
+        }
+    }
+    // The hints grouped by class; the message renders the offending
+    // `Map.Entry<Class, List<FileOpenHint>>` as `class <name>=[<hint>, <hint>]`.
+    for (i, hint) in hints.iter().enumerate() {
+        if hints[i + 1..].iter().any(|h| hint.same_type(h.as_ref())) {
+            let group: Vec<String> = hints[i..]
+                .iter()
+                .filter(|h| hint.same_type(h.as_ref()))
+                .map(|h| h.java_to_string())
+                .collect();
+            return Err(LuceneError::illegal_argument(format!(
+                "Multiple hints of type class {}=[{}] specified",
+                hint.java_class_name(),
+                group.join(", ")
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl IOContext for DefaultIOContext {
@@ -4083,13 +4227,13 @@ impl IOContext for DefaultIOContext {
 
 /// Default context for ordinary reads and writes.
 ///
-/// Equivalent to `IOContext.DEFAULT` in Lucene 10.5.0.
+/// Equivalent to `IOContext.DEFAULT` in Lucene 10.6.1.
 pub static DEFAULT_IO_CONTEXT: std::sync::LazyLock<DefaultIOContext> =
     std::sync::LazyLock::new(DefaultIOContext::default);
 
 /// Default context for reads with a sequential-once access pattern.
 ///
-/// Equivalent to `IOContext.READONCE` in Lucene 10.5.0.
+/// Equivalent to `IOContext.READONCE` in Lucene 10.6.1.
 pub static READONCE_IO_CONTEXT: std::sync::LazyLock<DefaultIOContext> =
     std::sync::LazyLock::new(|| {
         DefaultIOContext::new(vec![
@@ -4101,106 +4245,166 @@ pub static READONCE_IO_CONTEXT: std::sync::LazyLock<DefaultIOContext> =
 
 /// Returns an [`IOContext`] for merging with the supplied metadata.
 ///
-/// The returned context reports [`Context::Merge`], carries `merge_info`, has
-/// no flush metadata and no hints, and ignores
-/// [`with_hints`](IOContext::with_hints).
+/// The returned context reports [`Context::Merge`], carries `merge_info`, and
+/// has no flush metadata and no hints; [`with_hints`](IOContext::with_hints)
+/// gives it some.
 ///
 /// Equivalent to `IOContext.merge(MergeInfo)`
-/// (`lucene/core/src/java/org/apache/lucene/store/IOContext.java:64-90`,
-/// tag `releases/lucene/10.5.0`).
+/// (`lucene/core/src/java/org/apache/lucene/store/IOContext.java`, tag
+/// `releases/lucene/10.6.1`).
 ///
 /// # Divergence: the implementation type is named
 ///
-/// Lucene 10.5.0 has **no** named class for the merge context. `IOContext` is
-/// an interface (`IOContext.java:31`) and this factory returns an *anonymous*
-/// implementation of it (`IOContext.java:66`). Rust has no anonymous `impl`,
-/// so a `struct` has to be declared for the trait to be implemented on. It is
-/// declared inside this function body and is therefore unnameable and
-/// unconstructible from anywhere else, which is the closest Rust gets to
-/// Java's anonymous class: the only way to obtain the merge context remains
-/// this factory, exactly as in Lucene.
+/// Lucene has **no** named class for the merge context. `IOContext` is an
+/// interface and this factory returns an *anonymous* implementation of it.
+/// Rust has no anonymous `impl`, so a private `struct` stands for it: the only
+/// way to obtain a merge context remains the factories, exactly as in Lucene.
 ///
-/// `Objects.requireNonNull(mergeInfo)` (`IOContext.java:65`) has no
-/// counterpart because [`MergeInfo`] is a value type that cannot be null.
-///
-/// # Divergence: `with_hints` returns an equal context, not the same one
-///
-/// Java's `withHints` returns `this` (`IOContext.java:87`). `with_hints` takes
-/// `&self` and returns an owned `Box`, so it cannot hand back the receiver;
-/// it returns a context with the same [`Context`], the same
-/// [`merge_info`](IOContext::merge_info), the same
-/// [`flush_info`](IOContext::flush_info) and the same (empty)
-/// [`hints`](IOContext::hints). Every observation through the trait is
-/// therefore identical; only reference identity differs, and the trait exposes
-/// no way to observe it.
+/// `Objects.requireNonNull(mergeInfo)` has no counterpart because
+/// [`MergeInfo`] is a value type that cannot be null.
 pub fn merge_io_context(merge_info: MergeInfo) -> Box<dyn IOContext> {
-    // Named only because Rust has no anonymous `impl`; declared inside the
-    // function body so it is unnameable and unconstructible from outside, the
-    // way Lucene's anonymous class at `IOContext.java:66` is.
-    #[derive(Debug)]
-    struct AnonymousMergeContext {
-        info: MergeInfo,
+    Box::new(MergeIOContext {
+        info: Some(merge_info),
+        hints: Vec::new(),
+    })
+}
+
+/// Returns an [`IOContext`] for merging when the caller does not know how large
+/// the merge is.
+///
+/// Unlike with [`merge_io_context`], [`merge_info`](IOContext::merge_info) on
+/// the returned context is `None`.
+///
+/// Equivalent to `IOContext.merge()`.
+pub fn merge_io_context_without_info() -> Box<dyn IOContext> {
+    Box::new(MergeIOContext {
+        info: None,
+        hints: Vec::new(),
+    })
+}
+
+/// `FileTypeHint.DATA, FileDataHint.KNN_VECTORS`, the hints every vector format
+/// adds to the context of its data files.
+pub(crate) fn knn_vector_data_hints() -> [Arc<dyn FileOpenHint>; 2] {
+    [
+        Arc::new(FileTypeHint::Data),
+        Arc::new(FileDataHint::KnnVectors),
+    ]
+}
+
+/// `FileTypeHint.DATA, FileDataHint.KNN_VECTORS, DataAccessHint.RANDOM`, the
+/// hints of vectors a graph search or a graph build reads by ordinal.
+pub(crate) fn random_knn_vector_data_hints() -> [Arc<dyn FileOpenHint>; 3] {
+    [
+        Arc::new(FileTypeHint::Data),
+        Arc::new(FileDataHint::KnnVectors),
+        Arc::new(DataAccessHint::Random),
+    ]
+}
+
+/// The hints of `context` with sequential access in place of its own access
+/// hint.
+///
+/// Equivalent to `Lucene99FlatVectorsReader.sequentialHints()` and to the same
+/// stream in `Lucene90CompressingStoredFieldsReader`.
+pub(crate) fn sequential_hints(context: &dyn IOContext) -> Vec<Arc<dyn FileOpenHint>> {
+    let sequential: Arc<dyn FileOpenHint> = Arc::new(DataAccessHint::Sequential);
+    context
+        .hints()
+        .iter()
+        .filter(|hint| !hint.same_type(sequential.as_ref()))
+        .cloned()
+        .chain(std::iter::once(Arc::clone(&sequential)))
+        .collect()
+}
+
+/// The anonymous `IOContext` of `IOContext.merge(MergeInfo, Set)`.
+#[derive(Debug)]
+struct MergeIOContext {
+    info: Option<MergeInfo>,
+    hints: Vec<Arc<dyn FileOpenHint>>,
+}
+
+impl IOContext for MergeIOContext {
+    fn context(&self) -> Context {
+        Context::Merge
     }
-    impl IOContext for AnonymousMergeContext {
-        fn context(&self) -> Context {
-            Context::Merge
-        }
-        fn merge_info(&self) -> Option<MergeInfo> {
-            Some(self.info)
-        }
-        fn flush_info(&self) -> Option<FlushInfo> {
-            None
-        }
-        fn hints(&self) -> &[Arc<dyn FileOpenHint>] {
-            &[]
-        }
-        fn with_hints(&self, _hints: &[Arc<dyn FileOpenHint>]) -> Box<dyn IOContext> {
-            Box::new(Self { info: self.info })
-        }
+
+    fn merge_info(&self) -> Option<MergeInfo> {
+        self.info
     }
-    Box::new(AnonymousMergeContext { info: merge_info })
+
+    fn flush_info(&self) -> Option<FlushInfo> {
+        None
+    }
+
+    fn hints(&self) -> &[Arc<dyn FileOpenHint>] {
+        &self.hints
+    }
+
+    /// `merge(mergeInfo, Set.of(hints))`.
+    fn with_hints(&self, hints: &[Arc<dyn FileOpenHint>]) -> Box<dyn IOContext> {
+        if let Err(e) = check_one_hint_per_type(hints) {
+            crate::util::IOUtils::rethrow_always(e)
+        }
+        Box::new(Self {
+            info: self.info,
+            hints: hints.to_vec(),
+        })
+    }
 }
 
 /// Returns an [`IOContext`] for flushing with the supplied metadata.
 ///
-/// The returned context reports [`Context::Flush`], carries `flush_info`, has
-/// no merge metadata and no hints, and ignores
-/// [`with_hints`](IOContext::with_hints).
+/// The returned context reports [`Context::Flush`], carries `flush_info`, and
+/// has no merge metadata and no hints; [`with_hints`](IOContext::with_hints)
+/// gives it some.
 ///
 /// Equivalent to `IOContext.flush(FlushInfo)`
-/// (`lucene/core/src/java/org/apache/lucene/store/IOContext.java:95-121`,
-/// tag `releases/lucene/10.5.0`).
-///
-/// The two divergences documented on [`merge_io_context`] — the implementation
-/// type has to be named because Rust has no anonymous `impl`, and `with_hints`
-/// returns an equal context rather than the receiver itself — apply here
-/// unchanged, for the same reasons.
+/// (`lucene/core/src/java/org/apache/lucene/store/IOContext.java`, tag
+/// `releases/lucene/10.6.1`). As for [`merge_io_context`], a private `struct`
+/// stands for Java's anonymous class.
 pub fn flush_io_context(flush_info: FlushInfo) -> Box<dyn IOContext> {
-    // Named only because Rust has no anonymous `impl`; declared inside the
-    // function body so it is unnameable and unconstructible from outside, the
-    // way Lucene's anonymous class at `IOContext.java:97` is.
-    #[derive(Debug)]
-    struct AnonymousFlushContext {
-        info: FlushInfo,
+    Box::new(FlushIOContext {
+        info: flush_info,
+        hints: Vec::new(),
+    })
+}
+
+/// The anonymous `IOContext` of `IOContext.flush(FlushInfo, Set)`.
+#[derive(Debug)]
+struct FlushIOContext {
+    info: FlushInfo,
+    hints: Vec<Arc<dyn FileOpenHint>>,
+}
+
+impl IOContext for FlushIOContext {
+    fn context(&self) -> Context {
+        Context::Flush
     }
-    impl IOContext for AnonymousFlushContext {
-        fn context(&self) -> Context {
-            Context::Flush
-        }
-        fn merge_info(&self) -> Option<MergeInfo> {
-            None
-        }
-        fn flush_info(&self) -> Option<FlushInfo> {
-            Some(self.info)
-        }
-        fn hints(&self) -> &[Arc<dyn FileOpenHint>] {
-            &[]
-        }
-        fn with_hints(&self, _hints: &[Arc<dyn FileOpenHint>]) -> Box<dyn IOContext> {
-            Box::new(Self { info: self.info })
-        }
+
+    fn merge_info(&self) -> Option<MergeInfo> {
+        None
     }
-    Box::new(AnonymousFlushContext { info: flush_info })
+
+    fn flush_info(&self) -> Option<FlushInfo> {
+        Some(self.info)
+    }
+
+    fn hints(&self) -> &[Arc<dyn FileOpenHint>] {
+        &self.hints
+    }
+
+    /// `flush(flushInfo, Set.of(hints))`.
+    fn with_hints(&self, hints: &[Arc<dyn FileOpenHint>]) -> Box<dyn IOContext> {
+        if let Err(e) = check_one_hint_per_type(hints) {
+            crate::util::IOUtils::rethrow_always(e)
+        }
+        Box::new(Self {
+            info: self.info,
+            hints: hints.to_vec(),
+        })
+    }
 }
 
 /// Interprocess mutex lock acquired from a [`Directory`].
@@ -5855,28 +6059,7 @@ pub trait Directory: Send + Sync {
         dest: &str,
         context: &dyn IOContext,
     ) -> Result<()> {
-        let mut success = false;
-        let result: Result<()> = (|| {
-            let mut is = from.open_input(src, &*READONCE_IO_CONTEXT)?;
-            let mut os = match self.create_output(dest, context) {
-                Ok(os) => os,
-                Err(e) => {
-                    let _suppressed = is.close();
-                    return Err(e);
-                }
-            };
-            let len = is.length();
-            let copied = os.copy_bytes(&mut *is, len);
-            success = copied.is_ok();
-            let os_closed = os.close();
-            let is_closed = is.close();
-            copied.and(os_closed).and(is_closed)
-        })();
-        if !success {
-            // IOUtils.deleteFilesIgnoringExceptions(this, dest)
-            crate::util::IOUtils::delete_files_ignoring_exceptions_in(self, [dest]);
-        }
-        result
+        copy_from_through_create_output(self, from, src, dest, context)
     }
 
     /// Returns the set of files currently pending deletion.
@@ -6140,6 +6323,68 @@ impl std::fmt::Debug for BaseDirectory {
     }
 }
 
+/// The body of `Directory.copyFrom` (`Directory.java:177-189`): copies `src` of
+/// `from` into the file `dest` that `dir` creates through its own
+/// [`Directory::create_output`].
+///
+/// Rust has no `super.copyFrom(...)`, so [`Directory::copy_from`] and the
+/// override of [`FilterDirectory`] both call it.
+fn copy_from_through_create_output<D: Directory + ?Sized>(
+    dir: &D,
+    from: &dyn Directory,
+    src: &str,
+    dest: &str,
+    context: &dyn IOContext,
+) -> Result<()> {
+    use crate::util::IOUtils;
+    // Set once the bytes are copied: a failing close leaves the file.
+    let mut success = false;
+    IOUtils::try_finally(
+        &mut success,
+        |success| {
+            let mut is = from.open_input(src, &*READONCE_IO_CONTEXT)?;
+            IOUtils::try_with_resource(
+                &mut is,
+                |is| {
+                    let mut os = dir.create_output(dest, context)?;
+                    IOUtils::try_with_resource(
+                        &mut os,
+                        |os| {
+                            let len = is.length();
+                            os.copy_bytes(is.as_mut(), len)?;
+                            *success = true;
+                            Ok(())
+                        },
+                        |os| os.close(),
+                    )
+                },
+                |is| is.close(),
+            )
+        },
+        |success| {
+            if !*success {
+                // IOUtils.deleteFilesIgnoringExceptions(this, dest)
+                IOUtils::delete_files_ignoring_exceptions_in(dir, [dest]);
+            }
+            Ok(())
+        },
+    )
+}
+
+/// Returns whether Java would throw `error` as a `FileNotFoundException` or a
+/// `NoSuchFileException` (or a subclass): what a `catch (FileNotFoundException
+/// | NoSuchFileException e)` clause catches.
+///
+/// Those are an [`LuceneErrorKind::Io`] of kind [`io::ErrorKind::NotFound`],
+/// [`LuceneErrorKind::NotFound`] and its subclass `IndexNotFoundException`.
+pub(crate) fn is_missing_file(error: &LuceneError) -> bool {
+    match &error.kind {
+        LuceneErrorKind::Io(error) => error.kind() == io::ErrorKind::NotFound,
+        LuceneErrorKind::NotFound(_) | LuceneErrorKind::IndexNotFound(_) => true,
+        _ => false,
+    }
+}
+
 /// A [`Directory`] implementation that delegates every call to a wrapped
 /// directory.
 ///
@@ -6237,6 +6482,24 @@ impl Directory for FilterDirectory {
 
     fn close(&self) -> Result<()> {
         self.inner.close()
+    }
+
+    /// Not delegated to the wrapped directory: the default algorithm goes
+    /// through [`create_output`](Self::create_output), so per-file bookkeeping
+    /// there covers copied files too. A subclass that does not override
+    /// `create_output` and wants an optimised copy may delegate to its
+    /// `in.copy_from(from, src, dest, context)`.
+    ///
+    /// Equivalent to `FilterDirectory.copyFrom(Directory, String, String,
+    /// IOContext)`, whose body is `super.copyFrom(from, src, dest, context)`.
+    fn copy_from(
+        &self,
+        from: &dyn Directory,
+        src: &str,
+        dest: &str,
+        context: &dyn IOContext,
+    ) -> Result<()> {
+        copy_from_through_create_output(self, from, src, dest, context)
     }
 
     fn get_pending_deletions(&self) -> Result<HashSet<String>> {
@@ -6583,6 +6846,26 @@ impl Directory for TrackingDirectoryWrapper {
 
     fn sync_metadata(&self) -> Result<()> {
         self.inner.sync_metadata()
+    }
+
+    /// Equivalent to `TrackingDirectoryWrapper.copyFrom(Directory, String,
+    /// String, IOContext)`: the delegate itself makes the copy, whatever way of
+    /// its own it has, and `dest` is recorded once that succeeded.
+    fn copy_from(
+        &self,
+        from: &dyn Directory,
+        src: &str,
+        dest: &str,
+        context: &dyn IOContext,
+    ) -> Result<()> {
+        self.inner
+            .get_delegate()
+            .copy_from(from, src, dest, context)?;
+        self.created_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(dest.to_string());
+        Ok(())
     }
 
     fn rename(&self, source: &str, dest: &str) -> Result<()> {
@@ -7461,15 +7744,15 @@ pub const MAX_BLOCKS_BEFORE_BLOCK_EXPANSION: usize = 100;
 /// `get(int)` does. A view is read-only, which is the only kind
 /// `ByteBuffersDataInput` keeps (`ByteBuffersDataInput.java:58-60`).
 ///
-/// `capacity()` is the block's `Vec::capacity`, the figure this port's
-/// accounting has always charged for a block (see [`ByteBuffersDataInput`]'s
-/// `ram_bytes_used`); the content readable through any view ends at the
-/// block's length, which bounds the limit as Java's capacity bounds it.
+/// `capacity()` is Java's: the length of a wrapped array, and the allocated
+/// size of a block of a [`ByteBuffersDataOutput`], whose bytes past the
+/// written ones no view exposes: the limit ends at the content's length.
 #[derive(Clone)]
 pub struct ByteBuffer {
     content: Arc<Vec<u8>>,
     position: usize,
     limit: usize,
+    capacity: usize,
 }
 
 impl ByteBuffer {
@@ -7483,17 +7766,27 @@ impl ByteBuffer {
             content: Arc::new(array),
             position: 0,
             limit,
+            capacity: limit,
         }
+    }
+
+    /// Wraps a block of a [`ByteBuffersDataOutput`]: the limit is the written
+    /// length and the capacity the allocated size, as `flip()` leaves the
+    /// block's `ByteBuffer`.
+    pub(crate) fn wrap_block(block: Vec<u8>) -> Self {
+        Self::of_block(Arc::new(block))
     }
 
     /// Wraps a block another owner already shares, as a view of its whole
     /// content.
     fn of_block(content: Arc<Vec<u8>>) -> Self {
         let limit = content.len();
+        let capacity = content.capacity();
         Self {
             content,
             position: 0,
             limit,
+            capacity,
         }
     }
 
@@ -7564,9 +7857,9 @@ impl ByteBuffer {
         self.limit - self.position
     }
 
-    /// The capacity charged for the block (see the type's documentation).
+    /// Equivalent to `ByteBuffer.capacity()` (see the type's documentation).
     pub fn capacity(&self) -> usize {
-        self.content.capacity()
+        self.capacity
     }
 
     /// The bytes up to the limit, indexed as Java's absolute `get(int)`:
@@ -7676,6 +7969,9 @@ pub struct ByteBuffersDataInput<B = Arc<[ByteBuffer]>> {
     /// inside the first block. `pos` here is relative to it (Java's
     /// `pos - offset`); the block arithmetic adds it back.
     offset: usize,
+    /// The position from the stream start. Java's `long` can be negative
+    /// (`seek` checks only the end); a negative one is held as its two's
+    /// complement, which every bound against `length` sends to the cold path.
     pos: usize,
 }
 
@@ -7686,8 +7982,7 @@ pub struct ByteBuffersDataInput<B = Arc<[ByteBuffer]>> {
 /// `NUM_BYTES_OBJECT_REF * blocks.length + Sum(block.capacity())`
 /// (`ByteBuffersDataInput.java:86-91`). Java charges the *capacity* of each
 /// buffer, not the bytes readable through it, and adds one object reference per
-/// block; [`ByteBuffer::capacity`] is the block's `Vec::capacity`, so the same
-/// two terms are summed here.
+/// block, so the same two terms are summed here.
 ///
 /// Java calls this "a rough estimation for allocated blocks" and deliberately
 /// leaves out the shallow size of the object itself, so nothing is added for it
@@ -7833,6 +8128,10 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> ByteBuffersDataInput<B> {
     }
 
     /// Returns the current read position.
+    ///
+    /// Equivalent to `ByteBuffersDataInput.position()`; a position before the
+    /// start of the stream, which a slice's input can be sought to, is the
+    /// two's complement of Java's negative `long`.
     pub fn position(&self) -> usize {
         self.pos
     }
@@ -7845,8 +8144,10 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> ByteBuffersDataInput<B> {
     /// Repositions the input.
     ///
     /// Equivalent to `ByteBuffersDataInput.seek(long)`
-    /// (`ByteBuffersDataInput.java:389-395`): a position past the end leaves
-    /// the input at its end and throws `new EOFException()`.
+    /// (`ByteBuffersDataInput.java:389-395`): a position past the end throws
+    /// `new EOFException()` and leaves the input at Java's `pos = length()`,
+    /// which counts from the start of the first block: the end of the stream
+    /// when the stream starts there, and `length() - offset` otherwise.
     ///
     /// # Errors
     ///
@@ -7854,11 +8155,74 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> ByteBuffersDataInput<B> {
     /// stream length.
     pub fn seek(&mut self, position: usize) -> Result<()> {
         if position > self.length {
-            self.pos = self.length;
+            self.pos = self.length.wrapping_sub(self.offset);
             return Err(eof_exception());
         }
         self.pos = position;
         Ok(())
+    }
+
+    /// [`seek`](Self::seek) of any `long`: a negative position is stored
+    /// unchecked, and the next read answers for it (see
+    /// [`before_stream`](Self::before_stream)).
+    pub(crate) fn seek_long(&mut self, position: i64) -> Result<()> {
+        if position < 0 {
+            self.pos = position as usize;
+            return Ok(());
+        }
+        self.seek(position as usize)
+    }
+
+    /// Whether `pos`, which a bound against `length` rejected, is a position
+    /// before the stream start whose byte the first block holds: Java reads
+    /// `blocks[0].get(offset + pos)` there, the bytes before the slice.
+    /// `false` is a position at or past the end.
+    ///
+    /// # Errors
+    ///
+    /// The JVM failure of `blocks[blockIndex(offset + pos)]` when `offset +
+    /// pos` is negative.
+    #[cold]
+    fn before_stream(&self, pos: usize) -> Result<bool> {
+        let pos = pos as i64;
+        if pos >= 0 {
+            return Ok(false);
+        }
+        let abs_pos = (self.offset as i64).wrapping_add(pos);
+        if abs_pos < 0 {
+            return Err(self.java_absolute_read_failure(abs_pos));
+        }
+        Ok(true)
+    }
+
+    /// [`before_stream`](Self::before_stream) of the position, for
+    /// `readFloats` and `readLongs`, whose first array access at a negative
+    /// `offset + pos` is `floatBuffers[blockIndex * width + alignment]`
+    /// (`ByteBuffersDataInput.java:359-383`).
+    #[cold]
+    fn before_stream_view(&self, width: i64) -> Result<bool> {
+        let abs_pos = (self.offset as i64).wrapping_add(self.pos as i64);
+        if (self.pos as i64) < 0 && abs_pos < 0 {
+            let bits = if self.block_count == 1 {
+                32
+            } else {
+                self.block_bits as u32
+            };
+            let Ok(index) = i32::try_from(abs_pos >> bits) else {
+                return Err(LuceneError::from(LuceneErrorKind::Arithmetic(
+                    "integer overflow".to_string(),
+                )));
+            };
+            let index = index
+                .wrapping_mul(width as i32)
+                .wrapping_add((abs_pos & (width - 1)) as i32);
+            let error =
+                array_index_out_of_bounds(i64::from(index), self.block_count * width as usize);
+            // Inside the `try` whose `catch` turns it into an `EOFException`
+            // when the stream is too short.
+            return Err(self.spanning_read_failure(error, width));
+        }
+        Ok((self.pos as i64) < 0)
     }
 
     /// The JVM failure of `blocks[blockIndex(absPos)].get(blockOffset(absPos))`
@@ -7884,34 +8248,63 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> ByteBuffersDataInput<B> {
         }
     }
 
-    /// The JVM failure of Java's `readShort(long)`, `readInt(long)` or
-    /// `readLong(long)` of `width` bytes at `pos` when they are not all in the
-    /// stream (`ByteBuffersDataInput.java:288-337`): the block getter when
-    /// `blockOffset + width <= blockMask` (never for a single block, whose
-    /// mask is `~0`), else `readByte` byte by byte, which fails on the first
-    /// byte outside the stream.
-    fn java_multi_byte_read_failure(&self, pos: i64, width: i64) -> LuceneError {
-        // `long absPos = offset + pos`: Java's `long` addition wraps.
-        let abs_pos = (self.offset as i64).wrapping_add(pos);
-        let fast = self.block_count != 1
-            && i64::from((abs_pos as i32) & self.block_mask as i32) + width
-                <= self.block_mask as i64;
-        if fast {
-            self.java_absolute_read_failure(abs_pos)
+    /// Whether Java reads `width` bytes at `abs_pos` with one getter of its
+    /// block: `blockOffset + width <= blockMask`, never for a single block,
+    /// whose mask is `~0`.
+    fn reads_one_block(&self, abs_pos: i64, width: usize) -> bool {
+        self.block_count != 1
+            && i64::from((abs_pos as i32) & self.block_mask as i32) + width as i64
+                <= self.block_mask as i64
+    }
+
+    /// The failure of a relative `readShort()`, `readInt()` or `readLong()` of
+    /// `width` bytes that are not all in the stream, when Java reads them with
+    /// one getter of the block (`ByteBuffersDataInput.java:168-202`): the
+    /// getter's, with the position left alone. `None` when Java reads byte by
+    /// byte, up to the `EOFException` of the first one missing.
+    #[cold]
+    fn one_block_read_failure(&self, width: usize) -> Option<LuceneError> {
+        let abs_pos = (self.offset as i64).wrapping_add(self.pos as i64);
+        ((self.pos as i64) >= 0 && self.reads_one_block(abs_pos, width))
+            .then(|| self.java_absolute_read_failure(abs_pos))
+    }
+
+    /// The failure of `readInt(pos - offset)` or `readLong(pos - offset)` for a
+    /// value of `width` bytes spanning two blocks, as the `catch
+    /// (BufferUnderflowException | IndexOutOfBoundsException e)` of
+    /// `readFloats` and `readLongs` hands it on
+    /// (`ByteBuffersDataInput.java:311-318, 346-353`): `new EOFException()`
+    /// past the end of the stream.
+    #[cold]
+    fn spanning_read_failure(&self, error: LuceneError, width: i64) -> LuceneError {
+        if (self.pos as i64).wrapping_add(width) > self.length as i64 {
+            eof_exception()
         } else {
-            let first_missing = pos.max(self.length as i64);
-            self.java_absolute_read_failure((self.offset as i64).wrapping_add(first_missing))
+            error
         }
     }
 
-    /// Java's `readByte(long)` (and the other absolute reads) at a negative
-    /// position: the `ArrayIndexOutOfBoundsException` (or `ArithmeticException`)
-    /// of the block index of `offset + pos`. When `offset + pos` is not
-    /// negative, Java reads the first block's bytes before the stream start;
-    /// this port answers the `IndexOutOfBoundsException` of a read outside the
-    /// stream (the divergence declared on `ByteBuffersIndexInput::seek`).
-    pub(crate) fn java_negative_position_failure(&self, pos: i64) -> LuceneError {
-        self.java_absolute_read_failure((self.offset as i64).wrapping_add(pos))
+    /// The value of Java's `readShort(long)`, `readInt(long)` or
+    /// `readLong(long)` of `WIDTH` bytes at `pos` when they are not all in the
+    /// stream (`ByteBuffersDataInput.java:288-337`): the bytes of the first
+    /// block before a stream that starts inside it, or the JVM failure — of the
+    /// block getter when `blockOffset + width <= blockMask` (never for a single
+    /// block, whose mask is `~0`), else of `readByte` byte by byte, which fails
+    /// on the first byte outside the stream.
+    #[cold]
+    fn read_outside_at<const WIDTH: usize>(&self, pos: usize) -> Result<[u8; WIDTH]> {
+        if !self.before_stream(pos)? {
+            // `long absPos = offset + pos`: Java's `long` addition wraps.
+            let abs_pos = (self.offset as i64).wrapping_add(pos as i64);
+            if self.reads_one_block(abs_pos, WIDTH) {
+                return Err(self.java_absolute_read_failure(abs_pos));
+            }
+        }
+        let mut value = [0u8; WIDTH];
+        for (i, byte) in value.iter_mut().enumerate() {
+            *byte = self.read_byte_at(pos.wrapping_add(i))?;
+        }
+        Ok(value)
     }
 
     /// Reads a single byte at the given absolute position without advancing.
@@ -7922,7 +8315,7 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> ByteBuffersDataInput<B> {
     /// (`ByteBuffersDataInput.java:256-259`) if `pos` is out of bounds: an
     /// `ArrayIndexOutOfBoundsException` or an `IndexOutOfBoundsException`.
     pub fn read_byte_at(&self, pos: usize) -> Result<u8> {
-        if pos >= self.length {
+        if pos >= self.length && !self.before_stream(pos)? {
             // `long absPos = offset + pos`: Java's `long` addition wraps, which a
             // slice's non-zero offset can reach for a hostile `pos`.
             return Err(
@@ -7942,8 +8335,8 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> ByteBuffersDataInput<B> {
     /// Returns the JVM failure of Java's `readShort(long)` if the read would
     /// extend past the stream length.
     pub fn read_short_at(&self, pos: usize) -> Result<i16> {
-        if pos + 2 > self.length {
-            return Err(self.java_multi_byte_read_failure(pos as i64, 2));
+        if pos.saturating_add(2) > self.length {
+            return self.read_outside_at(pos).map(i16::from_le_bytes);
         }
         let idx = self.block_index(pos);
         let off = self.block_offset(pos);
@@ -7965,8 +8358,8 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> ByteBuffersDataInput<B> {
     /// Returns the JVM failure of Java's `readInt(long)` if the read would
     /// extend past the stream length.
     pub fn read_int_at(&self, pos: usize) -> Result<i32> {
-        if pos + 4 > self.length {
-            return Err(self.java_multi_byte_read_failure(pos as i64, 4));
+        if pos.saturating_add(4) > self.length {
+            return self.read_outside_at(pos).map(i32::from_le_bytes);
         }
         let idx = self.block_index(pos);
         let off = self.block_offset(pos);
@@ -7990,8 +8383,8 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> ByteBuffersDataInput<B> {
     /// Returns the JVM failure of Java's `readLong(long)` if the read would
     /// extend past the stream length.
     pub fn read_long_at(&self, pos: usize) -> Result<i64> {
-        if pos + 8 > self.length {
-            return Err(self.java_multi_byte_read_failure(pos as i64, 8));
+        if pos.saturating_add(8) > self.length {
+            return self.read_outside_at(pos).map(i64::from_le_bytes);
         }
         let idx = self.block_index(pos);
         let off = self.block_offset(pos);
@@ -8009,16 +8402,20 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> ByteBuffersDataInput<B> {
     /// position without advancing the stream position.
     ///
     /// Equivalent to `ByteBuffersDataInput.readBytes(long, byte[], int, int)`
-    /// (`ByteBuffersDataInput.java:262-285`): block by block, `new
-    /// EOFException()` when no byte is left, and each `block.get(blockPosition,
-    /// bytes, offset, chunk)` checks the destination range, an
-    /// `IndexOutOfBoundsException` after the earlier chunks were copied.
+    /// (`ByteBuffersDataInput.java:262-288`), block by block. Each chunk is
+    /// bounded by the *capacity* of the block, not by the view's limit, so a
+    /// read that crosses the limit inside a block fails in
+    /// `block.get(blockPosition, bytes, offset, chunk)`, whose
+    /// `Objects.checkFromIndexSize` compares the chunk with the limit before
+    /// any byte of it is copied; the chunks before it stay copied. The end of
+    /// the stream is an `EOFException` only where a block's capacity, or the
+    /// list of blocks, ends.
     ///
     /// # Errors
     ///
-    /// Returns Java's `EOFException` (no message) if the read would extend
-    /// past the stream, or its `IndexOutOfBoundsException` if the destination
-    /// range does not fit in `bytes`.
+    /// Returns Java's `EOFException` (no message) at the end of the last
+    /// block's capacity, or its `IndexOutOfBoundsException` if a chunk crosses
+    /// a limit or the destination range does not fit in `bytes`.
     pub fn read_bytes_at(
         &self,
         pos: usize,
@@ -8026,30 +8423,62 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> ByteBuffersDataInput<B> {
         offset: usize,
         len: usize,
     ) -> Result<()> {
-        let mut src_pos = pos;
+        let mut abs_pos = (self.offset as i64).wrapping_add(pos as i64);
         let mut dst_pos = offset;
         let mut remaining = len;
         while remaining > 0 {
-            // `blocks[blockIndex(absPos)]` past the last block, or a chunk of
-            // zero bytes, is the end of the stream.
-            if src_pos >= self.length {
-                return Err(eof_exception());
+            if abs_pos < 0 {
+                return Err(self.java_absolute_read_failure(abs_pos));
             }
-            let idx = self.block_index(src_pos);
-            let off = self.block_offset(src_pos);
-            // `block.limit() - blockPosition`: the view's limit.
+            let (idx, off) = if self.block_count == 1 {
+                // `blockBits` is 32 and `blockMask` is `~0`.
+                ((abs_pos >> 32) as usize, i64::from(abs_pos as i32))
+            } else {
+                (
+                    (abs_pos >> self.block_bits) as usize,
+                    abs_pos & self.block_mask as i64,
+                )
+            };
+            if idx >= self.block_count {
+                // `blocks[blockIndex(absPos)]`: the
+                // `ArrayIndexOutOfBoundsException` past the last block is
+                // caught as the end of the stream; `Math.toIntExact`'s
+                // `ArithmeticException` is not.
+                return Err(match self.java_absolute_read_failure(abs_pos) {
+                    error if matches!(error.kind, LuceneErrorKind::Arithmetic(_)) => error,
+                    _ => eof_exception(),
+                });
+            }
             let block = self.block(idx);
-            let available = block.len() - off;
-            let chunk = remaining.min(available);
+            let chunk = (remaining as i64).min(self.block_capacity(idx) as i64 - off);
             if chunk == 0 {
                 return Err(eof_exception());
             }
-            copy_into_checked(bytes, dst_pos, &block[off..off + chunk])?;
-            src_pos += chunk;
+            if off < 0 || chunk < 0 || off + chunk > block.len() as i64 {
+                return Err(check_from_index_size_ioobe(
+                    off as i32,
+                    chunk as i32,
+                    block.len(),
+                ));
+            }
+            let chunk = chunk as usize;
+            copy_into_checked(bytes, dst_pos, &block[off as usize..off as usize + chunk])?;
+            abs_pos += chunk as i64;
             dst_pos += chunk;
             remaining -= chunk;
         }
         Ok(())
+    }
+
+    /// `blocks[index].capacity()`: the capacity of the block view `index`
+    /// reads, `0` for the `empty_tail`.
+    #[inline]
+    fn block_capacity(&self, index: usize) -> usize {
+        if index + 1 == self.block_count && self.empty_tail {
+            0
+        } else {
+            self.blocks[self.first_block + index].capacity()
+        }
     }
 
     /// Returns a new input over `length` bytes starting at `offset`.
@@ -8182,16 +8611,16 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> ByteBuffersDataInput<B> {
         if self.block_count == 1 {
             0
         } else {
-            (pos + self.offset) >> self.block_bits
+            pos.wrapping_add(self.offset) >> self.block_bits
         }
     }
 
     /// `blockOffset(pos)` of the absolute position of `pos` (`pos + offset`).
     fn block_offset(&self, pos: usize) -> usize {
         if self.block_count == 1 {
-            pos + self.offset
+            pos.wrapping_add(self.offset)
         } else {
-            (pos + self.offset) & self.block_mask
+            pos.wrapping_add(self.offset) & self.block_mask
         }
     }
 
@@ -8210,7 +8639,7 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> ByteBuffersDataInput<B> {
     /// `org.apache.lucene.store.ByteBuffersDataInput#getFloatBuffer`.
     fn get_float_buffer(&self, pos: usize) -> &[u8] {
         let buffer_index = self.block_index(pos);
-        let alignment = (pos + self.offset) & 0x3;
+        let alignment = pos.wrapping_add(self.offset) & 0x3;
         &self.block(buffer_index)[alignment..]
     }
 
@@ -8225,7 +8654,7 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> ByteBuffersDataInput<B> {
     /// `org.apache.lucene.store.ByteBuffersDataInput#getLongBuffer`.
     fn get_long_buffer(&self, pos: usize) -> &[u8] {
         let buffer_index = self.block_index(pos);
-        let alignment = (pos + self.offset) & 0x7;
+        let alignment = pos.wrapping_add(self.offset) & 0x7;
         &self.block(buffer_index)[alignment..]
     }
 }
@@ -8246,10 +8675,11 @@ fn read_int_byte_by_byte(input: &mut dyn DataInput) -> Result<i32> {
     Ok(((b4 << 24) | (b3 << 16) | (b2 << 8) | b1) as i32)
 }
 
-/// Reads a little-endian `i64` one byte at a time via the provided input.
-fn read_long_byte_by_byte(input: &mut dyn DataInput) -> Result<i64> {
-    let low = read_int_byte_by_byte(input)? as u32 as i64;
-    let high = read_int_byte_by_byte(input)? as i64;
+/// `DataInput.readLong()` (`DataInput.java:153-155`), which a subclass reaches
+/// through `super`: two `readInt()` of the input itself.
+fn read_long_by_ints(input: &mut dyn DataInput) -> Result<i64> {
+    let low = input.read_int()? as u32 as i64;
+    let high = input.read_int()? as i64;
     Ok((high << 32) | low)
 }
 
@@ -8263,13 +8693,13 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> DataInput for ByteBuffersDataInp
     /// (`ByteBuffersDataInput.java:93-106`): `new EOFException()` at the end
     /// of the stream.
     fn read_byte(&mut self) -> Result<u8> {
-        if self.pos >= self.length {
+        if self.pos >= self.length && !self.before_stream(self.pos)? {
             return Err(eof_exception());
         }
         let idx = self.block_index(self.pos);
         let off = self.block_offset(self.pos);
         let b = self.stream_block(idx)[off];
-        self.pos += 1;
+        self.pos = self.pos.wrapping_add(1);
         Ok(b)
     }
 
@@ -8283,7 +8713,7 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> DataInput for ByteBuffersDataInp
         let mut dst_pos = offset;
         let mut remaining = len;
         while remaining > 0 {
-            if self.pos >= self.length {
+            if self.pos >= self.length && !self.before_stream(self.pos)? {
                 return Err(eof_exception());
             }
             let idx = self.block_index(self.pos);
@@ -8299,7 +8729,7 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> DataInput for ByteBuffersDataInp
             // "Update pos early on for EOF detection, then try to get buffer
             // content.": the position advances whether the copy fails or not.
             let copied = copy_into_checked(b, dst_pos, &block[off..off + chunk]);
-            self.pos += chunk;
+            self.pos = self.pos.wrapping_add(chunk);
             copied?;
             dst_pos += chunk;
             remaining -= chunk;
@@ -8315,13 +8745,15 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> DataInput for ByteBuffersDataInp
                 "numBytes must be >= 0, got {num_bytes}"
             )));
         }
-        let target = self.pos.saturating_add(num_bytes as usize);
-        self.seek(target)
+        self.seek_long((self.pos as i64).wrapping_add(num_bytes))
     }
 
     fn read_short(&mut self) -> Result<i16> {
-        if self.pos + 2 > self.length {
-            return read_short_byte_by_byte(self);
+        if self.pos.saturating_add(2) > self.length {
+            return match self.one_block_read_failure(2) {
+                Some(error) => Err(error),
+                None => read_short_byte_by_byte(self),
+            };
         }
         let idx = self.block_index(self.pos);
         let off = self.block_offset(self.pos);
@@ -8336,8 +8768,11 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> DataInput for ByteBuffersDataInp
     }
 
     fn read_int(&mut self) -> Result<i32> {
-        if self.pos + 4 > self.length {
-            return read_int_byte_by_byte(self);
+        if self.pos.saturating_add(4) > self.length {
+            return match self.one_block_read_failure(4) {
+                Some(error) => Err(error),
+                None => read_int_byte_by_byte(self),
+            };
         }
         let idx = self.block_index(self.pos);
         let off = self.block_offset(self.pos);
@@ -8352,8 +8787,11 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> DataInput for ByteBuffersDataInp
     }
 
     fn read_long(&mut self) -> Result<i64> {
-        if self.pos + 8 > self.length {
-            return read_long_byte_by_byte(self);
+        if self.pos.saturating_add(8) > self.length {
+            return match self.one_block_read_failure(8) {
+                Some(error) => Err(error),
+                None => read_long_by_ints(self),
+            };
         }
         let idx = self.block_index(self.pos);
         let off = self.block_offset(self.pos);
@@ -8363,7 +8801,7 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> DataInput for ByteBuffersDataInp
             self.pos += 8;
             Ok(v)
         } else {
-            read_long_byte_by_byte(self)
+            read_long_by_ints(self)
         }
     }
 
@@ -8378,31 +8816,43 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> DataInput for ByteBuffersDataInp
         let mut off = offset;
         let mut remaining = length;
         while remaining > 0 {
-            if self.pos + 4 > self.length {
-                floats[off] = self.read_float()?;
+            if self.pos.saturating_add(4) > self.length && !self.before_stream_view(4)? {
+                // `arr[off] = Float.intBitsToFloat(readInt(pos - offset))`,
+                // which leaves the position alone when it fails.
+                let bits = self
+                    .read_int_at(self.pos)
+                    .map_err(|e| self.spanning_read_failure(e, 4))?;
+                floats[off] = f32::from_bits(bits as u32);
                 off += 1;
                 remaining -= 1;
+                self.pos = self.pos.wrapping_add(4);
                 continue;
             }
             let idx = self.block_index(self.pos);
             let block_off = self.block_offset(self.pos);
             let available_bytes = self.block(idx).len() - block_off;
             if available_bytes < 4 {
-                floats[off] = self.read_float()?;
+                // `arr[off] = Float.intBitsToFloat(readInt(pos - offset))`,
+                // which leaves the position alone when it fails.
+                let bits = self
+                    .read_int_at(self.pos)
+                    .map_err(|e| self.spanning_read_failure(e, 4))?;
+                floats[off] = f32::from_bits(bits as u32);
                 off += 1;
                 remaining -= 1;
+                self.pos = self.pos.wrapping_add(4);
                 continue;
             }
             let available_floats = available_bytes / 4;
             let chunk = remaining.min(available_floats);
-            let view_off = block_off - ((self.pos + self.offset) & 0x3);
+            let view_off = block_off - (self.pos.wrapping_add(self.offset) & 0x3);
             let view = self.get_float_buffer(self.pos);
             for i in 0..chunk {
                 let byte_off = view_off + i * 4;
                 let bits = BitUtil::read_le_int(view, byte_off) as u32;
                 floats[off + i] = f32::from_bits(bits);
             }
-            self.pos += chunk * 4;
+            self.pos = self.pos.wrapping_add(chunk * 4);
             off += chunk;
             remaining -= chunk;
         }
@@ -8420,30 +8870,38 @@ impl<B: std::ops::Deref<Target = [ByteBuffer]>> DataInput for ByteBuffersDataInp
         let mut off = offset;
         let mut remaining = length;
         while remaining > 0 {
-            if self.pos + 8 > self.length {
-                longs[off] = self.read_long()?;
+            if self.pos.saturating_add(8) > self.length && !self.before_stream_view(8)? {
+                // `arr[off] = readLong(pos - offset)`.
+                longs[off] = self
+                    .read_long_at(self.pos)
+                    .map_err(|e| self.spanning_read_failure(e, 8))?;
                 off += 1;
                 remaining -= 1;
+                self.pos = self.pos.wrapping_add(8);
                 continue;
             }
             let idx = self.block_index(self.pos);
             let block_off = self.block_offset(self.pos);
             let available_bytes = self.block(idx).len() - block_off;
             if available_bytes < 8 {
-                longs[off] = self.read_long()?;
+                // `arr[off] = readLong(pos - offset)`.
+                longs[off] = self
+                    .read_long_at(self.pos)
+                    .map_err(|e| self.spanning_read_failure(e, 8))?;
                 off += 1;
                 remaining -= 1;
+                self.pos = self.pos.wrapping_add(8);
                 continue;
             }
             let available_longs = available_bytes / 8;
             let chunk = remaining.min(available_longs);
-            let view_off = block_off - ((self.pos + self.offset) & 0x7);
+            let view_off = block_off - (self.pos.wrapping_add(self.offset) & 0x7);
             let view = self.get_long_buffer(self.pos);
             for i in 0..chunk {
                 let byte_off = view_off + i * 8;
                 longs[off + i] = BitUtil::read_le_long(view, byte_off);
             }
-            self.pos += chunk * 8;
+            self.pos = self.pos.wrapping_add(chunk * 8);
             off += chunk;
             remaining -= chunk;
         }
@@ -8974,7 +9432,10 @@ impl ByteBuffersDataOutput {
         if let Some(shared) = &self.shared_current {
             buffers.push(ByteBuffer::of_block(Arc::clone(shared)));
         } else if !self.current.is_empty() {
-            buffers.push(ByteBuffer::wrap(self.current.clone()));
+            buffers.push(ByteBuffer {
+                capacity: self.current.capacity(),
+                ..ByteBuffer::wrap(self.current.clone())
+            });
         }
         if buffers.is_empty() {
             // `result.add(EMPTY)`.
@@ -8989,17 +9450,16 @@ impl ByteBuffersDataOutput {
     ///
     /// # Errors
     ///
-    /// Returns [`LuceneErrorKind::Other`] — Java's plain `RuntimeException`, for
-    /// which this port has no dedicated variant — with Java's message `Data
-    /// exceeds maximum size of a single byte array: <size>` when the content
-    /// is larger than `Integer.MAX_VALUE` bytes, the largest Java array
-    /// (`ByteBuffersDataOutput.java:288-299`).
+    /// Java's `RuntimeException("Data exceeds maximum size of a single byte
+    /// array: " + size)` when the content is larger than `Integer.MAX_VALUE`
+    /// bytes, the largest Java array (`ByteBuffersDataOutput.java:288-299`).
     pub fn to_array_copy(&self) -> Result<Vec<u8>> {
         let size = self.size();
         if size as u64 > i32::MAX as u64 {
-            return Err(LuceneError::from(LuceneErrorKind::Other(format!(
-                "Data exceeds maximum size of a single byte array: {size}"
-            ))));
+            return Err(LuceneError::unchecked(
+                "java.lang.RuntimeException",
+                format!("Data exceeds maximum size of a single byte array: {size}"),
+            ));
         }
         let mut result = Vec::with_capacity(size);
         for block in &self.completed {
@@ -9295,6 +9755,17 @@ impl DataOutput for ByteBuffersDataOutput {
     /// `org.apache.lucene.store.ByteBuffersDataOutput#writeString`.
     fn write_string(&mut self, v: &str) -> Result<()> {
         let byte_len = v.len();
+        // Fast path for short strings: the VInt length prefix is guaranteed to
+        // be 1 byte. Java bounds the unknown byte count by `charCount * 3` and
+        // backfills the length; here the byte count is known, and it is never
+        // below the char count the limit applies to.
+        if byte_len <= crate::util::unicode_util::MAX_CHARS_FOR_1_BYTE_VINT
+            && self.current.capacity() - self.current.len() > byte_len
+        {
+            self.current.push(byte_len as u8);
+            self.current.extend_from_slice(v.as_bytes());
+            return Ok(());
+        }
         self.write_v_int(byte_len as i32)?;
         if self.current.capacity() - self.current.len() >= byte_len {
             self.current.extend_from_slice(v.as_bytes());
@@ -9801,6 +10272,10 @@ impl ByteBuffersIndexInput {
 }
 
 impl DataInput for ByteBuffersIndexInput {
+    fn try_read_group_vint(&mut self, dst: &mut [i32], offset: usize) -> Result<bool> {
+        crate::util::GroupVIntUtil::read_group_vint_random_access(self, dst, offset)
+    }
+
     /// `IndexInput.toString()` returns the resource description.
     fn to_java_string(&self) -> std::borrow::Cow<'_, str> {
         std::borrow::Cow::Borrowed(crate::store::IndexInput::resource_description(self))
@@ -9892,33 +10367,34 @@ impl IndexInput for ByteBuffersIndexInput {
         Ok(())
     }
 
+    /// Equivalent to `ByteBuffersIndexInput.getFilePointer()`:
+    /// `ensureOpen()`, then `in.position()`.
     fn file_pointer(&self) -> Result<i64> {
-        Ok(self.input.as_ref().map_or(0, |i| i.position() as i64))
+        Ok(self.input()?.position() as i64)
     }
 
+    /// Equivalent to `ByteBuffersIndexInput.length()`: `ensureOpen()`, then
+    /// `in.length()`.
+    ///
+    /// # Panics
+    ///
+    /// Throws `AlreadyClosedException("Already closed.")` on a closed input,
+    /// unchecked in Java and raised here as a panic of that class.
     fn length(&self) -> i64 {
-        self.input.as_ref().map_or(0, |i| i.length() as i64)
+        match &self.input {
+            Some(input) => input.length() as i64,
+            None => java_nio_file::throw_unchecked(
+                "org.apache.lucene.store.AlreadyClosedException",
+                Some("Already closed."),
+            ),
+        }
     }
 
     /// Equivalent to `ByteBuffersIndexInput.seek(long)`: `ensureOpen()`, then
-    /// `in.seek(pos)`.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java's `ByteBuffersDataInput`
-    /// stores a negative position and the next read fails with the
-    /// `ArrayIndexOutOfBoundsException` of its block index; this port's
-    /// position is a `usize`, which cannot hold it, so that same exception is
-    /// raised here, at the seek. When the stream starts inside its first block
-    /// (Java's `offset > 0`, as for most slices) and `-offset <= pos < 0`,
-    /// Java's block index is `0` and its next read returns the block's bytes
-    /// before the stream start; this port raises the
-    /// `IndexOutOfBoundsException` of a read outside the stream at the seek
-    /// instead.
+    /// `in.seek(pos)`, which stores a negative position for the next read to
+    /// answer for.
     fn seek(&mut self, pos: i64) -> Result<()> {
-        let input = self.input_mut()?;
-        if pos < 0 {
-            return Err(input.java_negative_position_failure(pos));
-        }
-        input.seek(pos as usize)
+        self.input_mut()?.seek_long(pos)
     }
 
     fn slice(
@@ -9966,7 +10442,7 @@ impl IndexInput for ByteBuffersIndexInput {
         let sliced = input.slice(offset as usize, length as usize)?;
         let desc = format!(
             "(sliced) offset={}, length={} {} [slice={}]",
-            offset, length, self.resource_description, "randomaccess"
+            offset, length, self.resource_description, ""
         );
         Ok(Box::new(ByteBuffersIndexInput::new(sliced, desc)))
     }
@@ -9974,11 +10450,7 @@ impl IndexInput for ByteBuffersIndexInput {
 
 impl RandomAccessInput for ByteBuffersIndexInput {
     fn read_byte_at(&mut self, pos: i64) -> Result<u8> {
-        let input = self.input()?;
-        if pos < 0 {
-            return Err(input.java_negative_position_failure(pos));
-        }
-        input.read_byte_at(pos as usize)
+        self.input()?.read_byte_at(pos as usize)
     }
 
     fn read_bytes_at(
@@ -9988,35 +10460,20 @@ impl RandomAccessInput for ByteBuffersIndexInput {
         offset: usize,
         len: usize,
     ) -> Result<()> {
-        let input = self.input()?;
-        if pos < 0 && len > 0 {
-            return Err(input.java_negative_position_failure(pos));
-        }
-        input.read_bytes_at(pos as usize, bytes, offset, len)
+        self.input()?
+            .read_bytes_at(pos as usize, bytes, offset, len)
     }
 
     fn read_short_at(&mut self, pos: i64) -> Result<i16> {
-        let input = self.input()?;
-        if pos < 0 {
-            return Err(input.java_negative_position_failure(pos));
-        }
-        input.read_short_at(pos as usize)
+        self.input()?.read_short_at(pos as usize)
     }
 
     fn read_int_at(&mut self, pos: i64) -> Result<i32> {
-        let input = self.input()?;
-        if pos < 0 {
-            return Err(input.java_negative_position_failure(pos));
-        }
-        input.read_int_at(pos as usize)
+        self.input()?.read_int_at(pos as usize)
     }
 
     fn read_long_at(&mut self, pos: i64) -> Result<i64> {
-        let input = self.input()?;
-        if pos < 0 {
-            return Err(input.java_negative_position_failure(pos));
-        }
-        input.read_long_at(pos as usize)
+        self.input()?.read_long_at(pos as usize)
     }
 }
 
@@ -10207,17 +10664,28 @@ impl IndexOutput for ByteBuffersIndexOutput {
         Ok(())
     }
 
+    /// # Panics
+    ///
+    /// With Java's `AlreadyClosedException` ("Already closed.") once the
+    /// output is closed: `getFilePointer()` declares no checked exception.
     fn file_pointer(&self) -> i64 {
-        self.delegate().map_or(0, |d| d.size() as i64)
+        match &self.delegate {
+            Some(delegate) => delegate.size() as i64,
+            None => crate::store::java_nio_file::throw_unchecked(
+                "org.apache.lucene.store.AlreadyClosedException",
+                Some("Already closed."),
+            ),
+        }
     }
 
     fn checksum(&self) -> Result<i64> {
-        let hasher = self.checksum.as_ref().ok_or_else(|| {
-            LuceneError::from(LuceneErrorKind::Io(io::Error::other(
-                "This index output has no checksum computing ability",
-            )))
-        })?;
         let delegate = self.delegate()?;
+        let hasher = self.checksum.as_ref().ok_or_else(|| {
+            LuceneError::from(LuceneErrorKind::Io(io::Error::other(format!(
+                "This index output has no checksum computing ability: {}",
+                self.resource_description
+            ))))
+        })?;
         let current_size = delegate.size() as i64;
         let last_pos = self.last_checksum_position.load(Ordering::Relaxed);
         if last_pos != current_size {
@@ -11846,6 +12314,10 @@ impl NIOFSIndexInput {
 }
 
 impl DataInput for NIOFSIndexInput {
+    fn try_read_group_vint(&mut self, dst: &mut [i32], offset: usize) -> Result<bool> {
+        self.inner.try_read_group_vint(dst, offset)
+    }
+
     /// `IndexInput.toString()` returns the resource description.
     fn to_java_string(&self) -> std::borrow::Cow<'_, str> {
         std::borrow::Cow::Borrowed(crate::store::IndexInput::resource_description(self))
@@ -12156,7 +12628,7 @@ mod tests {
         let mut output = ByteBuffersDataOutput::new();
         output.completed = vec![Arc::new(vec![0u8; 1 << 30]), Arc::new(vec![0u8; 1 << 30])];
         assert!(
-            matches!(output.to_array_copy(), Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::Other(ref message) if message == "Data exceeds maximum size of a single byte array: 2147483648"))
+            matches!(output.to_array_copy(), Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::Unchecked { class: "java.lang.RuntimeException", message: Some(message), .. } if message == "Data exceeds maximum size of a single byte array: 2147483648"))
         );
     }
 
@@ -14086,19 +14558,56 @@ mod tests {
         assert_eq!(merge.merge_info().unwrap().total_max_doc, 100);
         assert!(merge.flush_info().is_none());
         assert!(merge.hints().is_empty());
-        // Merge context ignores hint changes.
+        // A merge context keeps its info and takes the hints (Lucene 10.6.1).
         let merge_with_hint = merge.with_hints(&[Arc::new(DataAccessHint::Random)]);
         assert_eq!(merge_with_hint.context(), Context::Merge);
-        assert!(merge_with_hint.hints().is_empty());
+        assert_eq!(merge_with_hint.merge_info().unwrap().total_max_doc, 100);
+        assert_eq!(
+            hints_of::<DataAccessHint>(merge_with_hint.as_ref()),
+            [&DataAccessHint::Random]
+        );
+        assert!(merge.hints().is_empty());
 
         let flush = flush_io_context(FlushInfo::new(10, 512));
         assert_eq!(flush.context(), Context::Flush);
         assert_eq!(flush.flush_info().unwrap().num_docs, 10);
         assert!(flush.merge_info().is_none());
-        // Flush context ignores hint changes too.
+        // So does a flush context.
         let flush_with_hint = flush.with_hints(&[Arc::new(DataAccessHint::Sequential)]);
         assert_eq!(flush_with_hint.context(), Context::Flush);
-        assert!(flush_with_hint.hints().is_empty());
+        assert_eq!(flush_with_hint.flush_info().unwrap().num_docs, 10);
+        assert_eq!(
+            hints_of::<DataAccessHint>(flush_with_hint.as_ref()),
+            [&DataAccessHint::Sequential]
+        );
+    }
+
+    /// `IOContext.union(FileOpenHint...)` of Lucene 10.6.1 adds to the hints a
+    /// context has, keeps an equal one once, and refuses two different hints
+    /// of one type.
+    #[test]
+    fn io_context_union_adds_hints() {
+        let sequential = DEFAULT_IO_CONTEXT.with_hints(&[DataAccessHint::Sequential.shared()]);
+        let both = sequential.union(&[
+            FileTypeHint::Data.shared(),
+            DataAccessHint::Sequential.shared(),
+        ]);
+        assert_eq!(both.hints().len(), 2);
+        assert_eq!(
+            hints_of::<FileTypeHint>(both.as_ref()),
+            [&FileTypeHint::Data]
+        );
+        assert_eq!(sequential.hints().len(), 1);
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sequential.union(&[DataAccessHint::Random.shared()])
+        }))
+        .map(|_| ())
+        .unwrap_err();
+        let error = crate::util::concurrent::panic_to_error(&*refused);
+        assert!(
+            error.to_string().contains("Multiple hints of type class"),
+            "{error}"
+        );
     }
 
     /// Verifies that [`DefaultIOContext`] rejects duplicate hints.
@@ -17168,8 +17677,9 @@ mod tests {
 
     /// The little-endian overrides must decode exactly what the byte-at-a-time
     /// [`DataInput`] defaults decode — index-file compatibility with Lucene
-    /// 10.5.0 depends on it — and must leave the position untouched when the
-    /// whole width is not there, rather than consuming a partial value.
+    /// 10.5.0 depends on it. When the whole width is not there the read fails,
+    /// and the position still moves past it, as Java's `finally { pos +=
+    /// Integer.BYTES; }` moves it (`ByteArrayDataInput.java:93-100`).
     #[test]
     fn byte_array_data_input_little_endian_overrides_match_the_defaults() {
         let mut out = VecDataOutput::new();
@@ -17206,14 +17716,15 @@ mod tests {
         assert!(input.eof());
         assert_eq!(input.position(), bytes.len());
 
-        // A width that does not fit is refused whole: the position must not move.
+        // A width that does not fit fails, and the position passes it.
         let short_buffer = [1u8, 2, 3];
         let mut input = ByteArrayDataInput::new(&short_buffer);
         assert_eq!(input.read_short().expect("read"), 0x0201);
         assert!(input.read_int().is_err());
-        assert_eq!(input.position(), 2, "a refused width consumes nothing");
+        assert_eq!(input.position(), 6, "moved past the width");
         assert!(input.read_long().is_err());
-        assert_eq!(input.position(), 2);
+        assert_eq!(input.position(), 14);
+        input.set_position(2);
         assert_eq!(input.read_byte().expect("read"), 3);
     }
 

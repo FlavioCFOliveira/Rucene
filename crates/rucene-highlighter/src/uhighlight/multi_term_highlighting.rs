@@ -125,7 +125,7 @@ impl QueryVisitor for AutomataCollector {
         &mut self,
         query: &dyn Query,
         _field: &str,
-        automaton: &dyn Fn() -> ByteRunAutomaton,
+        automaton: &dyn Fn() -> Option<Arc<ByteRunAutomaton>>,
     ) {
         self.run_automata.push(wrap_byte_run_automaton(
             &query.to_query_string(""),

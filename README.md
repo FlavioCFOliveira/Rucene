@@ -4,33 +4,40 @@
 [![MSRV: 1.100](https://img.shields.io/badge/rustc-1.100%2B-orange.svg)](Cargo.toml)
 [![Release: v0.3.0](https://img.shields.io/badge/release-v0.3.0-green.svg)](https://github.com/FlavioCFOliveira/Rucene/releases/tag/v0.3.0)
 
-Rucene is a Rust port of **Apache Lucene Core 10.5.0**, the full-text search
+Rucene is a Rust port of **Apache Lucene Core 10.6.1**, the full-text search
 library. It reproduces Lucene's modules, behaviour and contracts in Rust, and
-reads and writes index files in Lucene 10.5.0's formats. It targets Lucene
-10.5.0 exclusively.
+reads and writes index files in Lucene 10.6.1's formats. It also reads the
+indexes Lucene 10.5.0 writes (see [Index compatibility](#index-compatibility)).
+
+This describes the unreleased sources. The last release, 0.3.0, ports Lucene
+10.5.0; the differences are under *Unreleased* in [`CHANGELOG.md`](CHANGELOG.md#unreleased).
 
 ## Goals
 
-The project aims at parity with Apache Lucene Core 10.5.0 along two dimensions:
+The project aims at parity with Apache Lucene Core 10.6.1 along two dimensions:
 
 1. **Functional parity**: the same functionality and the same modular
    organization, in a different language.
 2. **Index compatibility**: reading and writing index files that are
-   compatible with Apache Lucene Core 10.5.0.
+   compatible with Apache Lucene Core 10.6.1.
 
 Where the port cannot reproduce Lucene exactly, the divergence is declared in
 the documentation of the item concerned.
 
 ## Status
 
-* **Version 0.3.0.** The public API still changes between minor
-  releases: 0.2.0 and 0.3.0 both contain breaking changes, listed with their
-  migration in [`CHANGELOG.md`](CHANGELOG.md).
+* **Version 0.3.0** is the last release. The public API still changes between
+  minor releases: 0.2.0, 0.3.0 and the unreleased changes all contain breaking
+  changes, listed with their migration in [`CHANGELOG.md`](CHANGELOG.md).
+* **Lucene 10.6.1** is the reference version of the unreleased sources (see
+  [What changes with Lucene 10.6.1](#what-changes-with-lucene-1061)).
 * **Not on crates.io.** The crate name `rucene` is taken there by another
   project; use the Git repository (see [Installation](#installation)).
 * **Verified against Lucene by tests**: portability tests and Java-oracle
-  tests run Lucene 10.5.0 and compare its results and index files with
-  Rucene's (see [Building and testing](#building-and-testing)).
+  tests run Lucene 10.6.1 and compare its results and index files with
+  Rucene's (see [Building and testing](#building-and-testing)). Index
+  compatibility is certified in both directions (see
+  [Index compatibility](#index-compatibility)).
 * **Known limitations** of each release are listed in
   [`CHANGELOG.md`](CHANGELOG.md) and in the [release notes](docs/releases/).
 
@@ -42,6 +49,8 @@ Add the crate as a Git dependency, pinned to a release tag:
 [dependencies]
 rucene = { git = "https://github.com/FlavioCFOliveira/Rucene", tag = "v0.3.0" }
 ```
+
+This tag ports Lucene 10.5.0; no tag ports Lucene 10.6.1 yet.
 
 Rucene requires Rust 1.100 or later. The default features are `std` and
 `mmap` (see [Features](#features)).
@@ -98,31 +107,68 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The API follows Lucene's names and module layout (`IndexWriter`,
 `IndexSearcher`, `TermQuery`, …), so Lucene's documentation applies. The
-index this example writes uses the `Lucene104` codec, and Lucene 10.5.0's
-`CheckIndex` reads it without problems. Two complete command-line examples
+index this example writes uses the `Lucene104` codec. Two complete command-line examples
 are in the workspace: `crates/rucene-cli-example` and `crates/rucene-cli-base`.
+
+## What changes with Lucene 10.6.1
+
+The unreleased sources move from Lucene 10.5.0 to 10.6.1. The changes a user of
+the crates sees first are:
+
+* **Index format.** `segments_N` is written in version 11 and doc values in
+  version 3, with a new file, `.dvp`. Indexes of Lucene 10.5.0 are read; Lucene
+  10.5.0 and Rucene 0.3.0 cannot open an index that Rucene now commits to.
+* **Incremental doc-values updates**, off by default:
+  `IndexWriterConfig::set_max_doc_values_overlays`. Sorted-numeric doc values can
+  be updated in place: `IndexWriter::update_sorted_numeric_doc_value`.
+* **Vector similarity queries** have two explicit kinds, `Adaptive` and the
+  deprecated `Explicit`; the ambiguous constructors are gone.
+* **Thai analysis** produces different terms, so an existing Thai index may need
+  to be reindexed.
+* **New components:** `StableTflSimilarity`, `CachingCollectorManager`,
+  `CaseFoldingFilter`, the Thai filters, a user dictionary for `ThaiTokenizer`
+  and replaceable Hunspell dictionary suggestions.
+* **Removed:** `NumericFieldStats`, as in Lucene.
+
+The complete list, with the migration of each breaking change, is in
+[`CHANGELOG.md`](CHANGELOG.md#unreleased).
 
 ## Index compatibility
 
-Rucene writes Lucene 10.5.0's default codec (`Lucene104`) and its file
-formats, headers, checksums and file names. The portability tests read
-indexes written by Lucene 10.5.0 and have Lucene read indexes written by
-Rucene (for example `tests/portability/index_interop.rs`). Rucene reads only
-the formats that Lucene 10.5.0's `lucene/core` and `lucene/codecs` write;
-formats that only Lucene's `backward-codecs` module reads are not supported. The
+Rucene writes Lucene 10.6.1's default codec (`Lucene104`) and its file formats,
+headers, checksums and file names. The portability tests give the same
+operations to both engines and compare the indexes file by file: they are equal
+byte for byte wherever Lucene itself writes the same bytes twice, and each
+engine reads, updates and merges the indexes of the other
+(`tests/portability/index_interop.rs`). Indexes written by Lucene 10.5.0 to
+10.6.0 with the same codec are read, updated and merged as Lucene 10.6.1 does;
+Lucene 10.5.0 cannot read them after an update. Rucene reads only the formats
+that Lucene 10.6.1's `lucene/core` and `lucene/codecs` read; formats that only
+Lucene's `backward-codecs` module reads are not supported. The
 `BEST_COMPRESSION` stored-fields mode is byte-identical to Lucene's only with
 the `zlib-c` feature (see [Features](#features)). The details are in
 [`specs/compatibility.md`](specs/compatibility.md).
 
 ## Performance
 
-Rucene is compared with Lucene 10.5.0 on Lucene's own benchmark: the
-`byTask` algorithms of `lucene/benchmark/conf`, run unchanged by both engines
-through [`tools/bench-compare`](tools/bench-compare/README.md). At commit
-`f22e657a` (release 0.3.0), all 28 algorithms with a comparable total ran in
-less wall time in Rucene than in Lucene 10.5.0 on JDK 25, with a total time
-ratio of 0.733, on one AMD Ryzen 9 5900HX host. Method, per-algorithm figures
-and caveats: [release notes 0.3.0](docs/releases/0.3.0.md#performance-compared-with-lucene).
+Rucene is compared with Lucene on Lucene's own benchmark: the `byTask`
+algorithms of `lucene/benchmark/conf`, run unchanged by both engines through
+[`tools/bench-compare`](tools/bench-compare/README.md). The figures are wall
+time of Rucene divided by wall time of Lucene, on JDK 25, for the 28 algorithms
+with a comparable total, one run per engine and host.
+
+| Rucene | Lucene | Host | Total time | Geometric mean | Slowest algorithm |
+|---|---|---|---:|---:|---|
+| `e7abe366` (unreleased) | 10.6.1 | Intel Core i5-9500T | 0.634 | 0.627 | `spatial` 1.03 |
+| `e7abe366` (unreleased) | 10.6.1 | Intel Core i5-10310U | 0.631 | 0.609 | `collation` 0.93 |
+| `f22e657a` (release 0.3.0) | 10.5.0 | AMD Ryzen 9 5900HX | 0.733 | 0.705 | `collation` 0.97 |
+
+`spatial` varies from run to run in both engines with the merges that the
+flushes of its four threads start: over 16 runs of Rucene and 9 of Lucene on the
+i5-9500T, Rucene takes 0.98 of the time of Lucene on average.
+
+Method, per-algorithm figures and caveats of release 0.3.0:
+[release notes 0.3.0](docs/releases/0.3.0.md#performance-compared-with-lucene).
 
 ## Crate library (Rust)
 
@@ -150,7 +196,7 @@ This project is a Cargo workspace of Rust library crates. The root package,
   - `rucene-analysis-icu` — `lucene/analysis/icu` (ICU normalization, folding, segmentation, transforms and collation; see `specs/modules/analysis-icu.md`);
   - `icu4j` — ICU4J 77.1, limited to the classes `analysis/icu` and `benchmark` use, with the ICU data they read (see `specs/modules/icu4j.md`);
   - `nekohtml` — NekoHTML 1.9.17, limited to the SAX HTML parser `benchmark` uses (with the Xerces-J and SAX types it needs; see `specs/modules/nekohtml.md`);
-  - `randomizedtesting` — randomizedtesting 2.8.1 (`com.carrotsearch.randomizedtesting`), the runner of Lucene's tests;
+  - `randomizedtesting` — randomizedtesting 2.9.2 (`com.carrotsearch.randomizedtesting`), the runner of Lucene's tests;
   - `rucene-test-framework` — `lucene/test-framework`;
   - `rucene-cli-example` — not a Lucene module: the `rucene-cli` example, which indexes and searches the USGS earthquake catalog;
   - `rucene-cli-base` — not a Lucene module: the `rucene-base` example, one index per Portal BASE (Portuguese public procurement) entity with pt-PT accent-insensitive search.
@@ -159,7 +205,7 @@ This project is a Cargo workspace of Rust library crates. The root package,
 - `specs/` — specifications: overview, architecture, compatibility, security, testing, workflow, and one file per module (`specs/modules/`).
 - `tools/` — development tooling, not part of any crate:
   - `tools/kgsync/` — the fast, differential synchronisation of the project Knowledge Graph from the Rust and Java ASTs (see `tools/kgsync/README.md`);
-  - `tools/bench-compare/` — runs one Lucene benchmark algorithm on Lucene 10.5.0 and on Rucene and compares the reports (see `tools/bench-compare/README.md`);
+  - `tools/bench-compare/` — runs one Lucene benchmark algorithm on Lucene and on Rucene and compares the reports (see `tools/bench-compare/README.md`);
   - `tools/test/` — the test-suite runner `run_suite.sh` and its stall watchdog;
   - `tools/gen/` — code generators (DFA tables, JDK collator and time-zone data) and the test-translation guide `J2R_GUIDE.md`.
 - `knowledge-model.md` — the label and predicate model of the project Knowledge Graph.
@@ -170,7 +216,19 @@ Prerequisites: Rust 1.100 or later (`rust-version` of every workspace crate).
 On x86-64 Linux, `.cargo/config.toml` builds for `target-cpu=x86-64-v3`, so the
 binaries require a CPU with AVX2, FMA and BMI2 (bit counts compile to `popcnt`
 and the vectorised kernels use 256-bit AVX2 lanes, as Lucene's JIT emits on the
-same hardware).
+same hardware). It also keeps jumps within 32-byte boundaries, which Intel CPUs
+of the Skylake family need to run them at full speed and which HotSpot does by
+default. Cargo does not pass these flags on to the projects that depend on
+`rucene`: to get the same speed there, set them in that project:
+
+```toml
+# .cargo/config.toml
+[target.x86_64-unknown-linux-gnu]
+rustflags = [
+    "-C", "target-cpu=x86-64-v3",
+    "-C", "llvm-args=-x86-branches-within-32B-boundaries",
+]
+```
 
 ```bash
 cargo build                                   # the rucene crate
@@ -194,27 +252,30 @@ The root `Cargo.toml` declares no `default-members`, so `cargo build` and
 `default = ["std", "mmap"]`. The `zlib-c` feature links `flate2` against the C
 zlib, which makes `BEST_COMPRESSION` stored fields byte-identical to Lucene's;
 it requires a C compiler at build time. Without it the pure-Rust `zlib-rs`
-backend is used. `--all-features` enables `zlib-c`, so the `clippy` command
-above needs a C toolchain.
+backend is used, which reads every valid index alike but can differ from Lucene
+on corrupted `BEST_COMPRESSION` data (see
+[`specs/compatibility.md`](specs/compatibility.md)). `--all-features` enables
+`zlib-c`, so the `clippy` command above needs a C toolchain.
 
 ### Java-oracle tests
 
 Many integration and portability tests, and oracle tests of `rucene-codecs`
-and `rucene-test-framework`, compare Rucene with Lucene 10.5.0 by running
+and `rucene-test-framework`, compare Rucene with Lucene 10.6.1 by running
 Java. They fail, rather than skip, when Java is missing. They need:
 
-- **A JDK on `PATH`** (`java`). Lucene 10.5.0 requires Java 21 or later; the
+- **A JDK on `PATH`** (`java`). Lucene 10.6.1 requires Java 21 or later; the
   committed oracle fixtures were produced with JDK 25.
 - **Maven on `PATH`** (`mvn`). The tests that drive the harness in
   `tests/fixtures/java-codec-harness/` run `mvn -q compile exec:java` in that
   directory; its `pom.xml` depends on `lucene-core`, `lucene-demo`,
-  `lucene-analysis-common` and `lucene-queryparser` 10.5.0.
+  `lucene-analysis-common` and `lucene-queryparser` 10.6.1.
 - **The Lucene jars in the local Maven repository.** The tests that run
-  `java` directly read `$HOME/.m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar`;
+  `java` directly read `$HOME/.m2/repository/org/apache/lucene/lucene-core/10.6.1/lucene-core-10.6.1.jar`;
   the oracle tests of `rucene-codecs` and `rucene-test-framework` also read
-  `lucene-codecs` and `lucene-test-framework` 10.5.0,
-  `randomizedtesting-runner` 2.8.1, `junit` 4.13.1 and `hamcrest` 2.2 from the
-  same repository.
+  `lucene-codecs` and `lucene-test-framework` 10.6.1,
+  `randomizedtesting-runner` 2.9.2, `junit` 4.13.1 and `hamcrest` 2.2 from the
+  same repository. A few tests read an index of Lucene 10.5.0 or compare the
+  two versions, and need the jars of 10.5.0 as well.
 
 The vector oracles pin `lucene.useScalarFMA=false` on both sides themselves:
 they pass `-Dlucene.useScalarFMA=false` to the JVM and set the environment
@@ -223,11 +284,11 @@ manual setting is needed.
 
 ## Analysis: `rucene-analysis-common`
 
-The crate `crates/rucene-analysis-common` ports Lucene 10.5.0
+The crate `crates/rucene-analysis-common` ports Lucene 10.6.1
 `lucene/analysis/common`: the analyzers, tokenizers, token filters and char
 filters for many languages (the per-language packages, Snowball, hunspell,
 compound words and hyphenation, synonyms, n-grams, shingles, patterns,
-`CustomAnalyzer`, collation, and the rest), with the module's 130 SPI
+`CustomAnalyzer`, collation, and the rest), with the module's 134 SPI
 factories. Its module tree mirrors the Java packages:
 `org.apache.lucene.analysis.*` under `analysis` (the Java package
 `analysis.in` is `analysis::r#in`, `in` being a Rust keyword),
@@ -294,7 +355,7 @@ test classes are generated by `tools/translate/lang_tests.py` into
 `tests/analysis_lang_generated/` (`--check` verifies the committed output).
 
 Its Java-oracle tests (`tests/analysis_oracle*.rs`, `tests/spi_registry.rs`
-and the JDK oracles) run Lucene 10.5.0 and compare every token attribute.
+and the JDK oracles) run Lucene 10.6.1 and compare every token attribute.
 They fail, rather than skip, when a requirement is missing:
 
 - **A JDK 25 on `PATH`** (`java`): the oracles launch Java source files
@@ -303,8 +364,8 @@ They fail, rather than skip, when a requirement is missing:
   `java -m jdk.compiler/com.sun.tools.javac.Main`, so a JRE with the
   `jdk.compiler` module suffices.
 - **The Lucene jars in the local Maven repository**:
-  `$HOME/.m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar`
-  and `lucene-analysis-common-10.5.0.jar` beside it.
+  `$HOME/.m2/repository/org/apache/lucene/lucene-core/10.6.1/lucene-core-10.6.1.jar`
+  and `lucene-analysis-common-10.6.1.jar` beside it.
 
 ## Documentation
 
@@ -313,7 +374,7 @@ They fail, rather than skip, when a requirement is missing:
   benchmark results.
 * [`specs/`](specs/): the project's specifications.
 * API documentation: `cargo doc --no-deps --open`. Public items name their
-  Lucene equivalent where one exists; the Lucene 10.5.0 documentation
+  Lucene equivalent where one exists; the Lucene 10.6.1 documentation
   describes the behaviour they reproduce.
 
 ## License
@@ -333,6 +394,6 @@ algorithms, file formats and tests are Lucene's.
 
 ## Reference
 
-- Apache Lucene 10.5.0 source: <https://github.com/apache/lucene/tree/releases/lucene/10.5.0/lucene/core>
-- Apache Lucene 10.5.0 documentation: <https://lucene.apache.org/core/10_5_0/index.html>
-- Apache Lucene 10.5.0 Javadoc: <https://lucene.apache.org/core/10_5_0/core/index.html>
+- Apache Lucene 10.6.1 source: <https://github.com/apache/lucene/tree/releases/lucene/10.6.1/lucene/core>
+- Apache Lucene 10.6.1 documentation: <https://lucene.apache.org/core/10_6_1/index.html>
+- Apache Lucene 10.6.1 Javadoc: <https://lucene.apache.org/core/10_6_1/core/index.html>

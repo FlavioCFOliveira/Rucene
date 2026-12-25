@@ -33,6 +33,9 @@ import org.apache.lucene.index.NumericDocValues;
 import org.apache.lucene.index.SortedNumericDocValues;
 import org.apache.lucene.search.DocIdSetIterator;
 import org.apache.lucene.store.FSDirectory;
+import org.apache.lucene.document.SortedDocValuesField;
+import org.apache.lucene.index.SortedDocValues;
+import org.apache.lucene.util.BytesRef;
 import org.apache.lucene.util.FixedBitSet;
 
 /**
@@ -68,6 +71,17 @@ public final class DocValuesSkipperFixture {
   static final long[][] VALUE_RANGES = {
     {43, 50}, {2000, 2100}, {5000, 5000}, {9000, 9500}, {13000, 13010}
   };
+  /** Ranges over values {@code raw * 10 - 10}: on and between them, open, and overflowing. */
+  static final long[][] ENCODED_RANGES = {
+    {5, 9995},
+    {4990, 5010},
+    {11, 14},
+    {Long.MIN_VALUE, 25000},
+    {25000, Long.MAX_VALUE},
+    {25000, Long.MAX_VALUE - 1},
+    {Long.MIN_VALUE, -11}
+  };
+  static final int[][] ORDINAL_RANGES = {{0, 0}, {3, 40}, {60, 1000}};
 
   private DocValuesSkipperFixture() {}
 
@@ -104,6 +118,23 @@ public final class DocValuesSkipperFixture {
           d.add(SortedNumericDocValuesField.indexedField("snconst", 42));
           d.add(SortedNumericDocValuesField.indexedField("snconst", 42));
           d.add(NumericDocValuesField.indexedField("seq", doc / 3 + doc % 5));
+          // Without a skip index: the values `rangeIntoBitSet` evaluates encoded.
+          d.add(new NumericDocValuesField("dgcd", numValue(doc) * 10 - 10));
+          for (int i = 0; i < 1 + doc % 4; i++) {
+            d.add(new SortedNumericDocValuesField("vgcd", ((doc * 13L + i * 977L) % 20000L) * 10 - 10));
+          }
+          d.add(SortedNumericDocValuesField.indexedField("fgcd", ((doc * 31L) % 5000L) * 10 - 10));
+          d.add(SortedNumericDocValuesField.indexedField("fgcd", ((doc * 17L) % 9000L) * 10 - 10));
+          if (doc % 3 != 0) {
+            d.add(new SortedNumericDocValuesField("sgcd", ((doc * 31L) % 5000L) * 10 - 10));
+            d.add(new SortedNumericDocValuesField("sgcd", ((doc * 17L) % 9000L) * 10 - 10));
+            d.add(new SortedDocValuesField("osparse", new BytesRef("t" + (100 + doc % 77))));
+          }
+          d.add(new SortedDocValuesField("odense", new BytesRef("t" + (100 + (doc * 7) % 90))));
+          d.add(new SortedDocValuesField("oone", new BytesRef("only")));
+          d.add(
+              new SortedDocValuesField(
+                  "oblocks", new BytesRef("t" + (doc < 16384 ? 1000 : 1000 + doc % 700))));
           writer.addDocument(d);
         }
         writer.forceMerge(1);
@@ -189,6 +220,17 @@ public final class DocValuesSkipperFixture {
         printSortedNumericRange(leaf, "snvar", 100, 30000, 5000, 9000);
         printSortedNumericRange(leaf, "snconst", 100, 30000, 40, 50);
         printSortedNumericRange(leaf, "snconst", 100, 30000, 43, 50);
+        for (long[] range : ENCODED_RANGES) {
+          printNumericRange(leaf, "dgcd", 100, 30000, range[0], range[1]);
+          for (String field : new String[] {"vgcd", "fgcd", "sgcd"}) {
+            printSortedNumericRange(leaf, field, 101, 30000, range[0], range[1]);
+          }
+        }
+        for (String field : new String[] {"odense", "osparse", "oone", "oblocks"}) {
+          for (int[] range : ORDINAL_RANGES) {
+            printOrdinalRange(leaf, field, 101, 30000, range[0], range[1]);
+          }
+        }
       }
     }
     System.out.println("done=true");
@@ -226,6 +268,24 @@ public final class DocValuesSkipperFixture {
     SortedNumericDocValues values = leaf.getSortedNumericDocValues(field);
     FixedBitSet bits = new FixedBitSet(to - from);
     values.rangeIntoBitSet(from, to, min, max, bits, from);
+    System.out.println(describe(field, bits, values.docID()));
+  }
+
+  /** {@code SortedDocValues.ordinalRangeIntoBitSet}, which Lucene 10.5.0 does not have. */
+  static void printOrdinalRange(LeafReader leaf, String field, int from, int to, int min, int max)
+      throws Exception {
+    SortedDocValues values = leaf.getSortedDocValues(field);
+    FixedBitSet bits = new FixedBitSet(to - from);
+    SortedDocValues.class
+        .getMethod(
+            "ordinalRangeIntoBitSet",
+            int.class,
+            int.class,
+            long.class,
+            long.class,
+            FixedBitSet.class,
+            int.class)
+        .invoke(values, from, to, (long) min, (long) max, bits, from);
     System.out.println(describe(field, bits, values.docID()));
   }
 

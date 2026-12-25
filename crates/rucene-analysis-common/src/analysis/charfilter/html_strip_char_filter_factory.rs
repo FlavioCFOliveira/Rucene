@@ -18,7 +18,7 @@
 //! Factory for `HTMLStripCharFilter`, ported from
 //! `org.apache.lucene.analysis.charfilter.HTMLStripCharFilterFactory`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 
 use rucene::analysis::factories::{
@@ -27,6 +27,7 @@ use rucene::analysis::factories::{
 use rucene::analysis::java_regex::JavaPattern;
 use rucene::analysis::CharReader;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::html_strip_char_filter::HTMLStripCharFilter;
 use crate::spi::check_unknown_parameters;
@@ -70,7 +71,7 @@ impl HTMLStripCharFilterFactory {
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] returns, and
     /// `IllegalArgumentException` for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let escaped_tags = AbstractAnalysisFactory::get_set(args, "escapedTags")
             .map(|set| set.iter().cloned().collect());
@@ -107,7 +108,7 @@ impl HTMLStripCharFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn CharFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn CharFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

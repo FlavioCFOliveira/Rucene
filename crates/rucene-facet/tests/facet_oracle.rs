@@ -72,7 +72,8 @@ use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
 use rucene::index::{IndexReader, Term};
 use rucene::search::{
-    query_to_string, Executor, IndexSearcher, MatchAllDocsQuery, Query, TermQuery, TopDocs,
+    query_to_string, BooleanQueryBuilder, Executor, IndexSearcher, MatchAllDocsQuery, Occur, Query,
+    TermQuery, TopDocs,
 };
 use rucene::store::{ByteBuffersDirectory, Directory, FSDirectory};
 use rucene::util::{BytesRef, NamedThreadFactory};
@@ -121,6 +122,7 @@ use rucene_facet::taxonomy::taxonomy_writer::TaxonomyWriter;
 use rucene_test_framework::jdk::executor_service::ExecutorService;
 use rucene_test_framework::jdk::thread_pool_executor::ThreadPoolExecutor;
 use rucene_test_framework::util::java_exceptions::java_throwable;
+use sprint17_oracle::jvm_fixture::{LuceneVersion, DEFAULT_LUCENE, LUCENE_10_6_1};
 use sprint17_oracle::{bits32, bits64, corpus, Module, WorkDir};
 
 /// The seed of every scenario.
@@ -441,6 +443,19 @@ fn queries() -> Vec<Arc<dyn Query>> {
         Arc::new(MatchAllDocsQuery),
         Arc::new(TermQuery::new(term("body", "b0"))),
     ]
+}
+
+/// `fastMatches()`.
+fn fast_matches() -> Result<Vec<Arc<dyn Query>>> {
+    let b0: Arc<dyn Query> = Arc::new(TermQuery::new(term("body", "b0")));
+    let mut but_b0 = BooleanQueryBuilder::new();
+    but_b0.add(Arc::new(MatchAllDocsQuery), Occur::FILTER)?;
+    but_b0.add(Arc::clone(&b0), Occur::MUST_NOT)?;
+    Ok(vec![
+        Arc::new(MatchAllDocsQuery),
+        Arc::new(but_b0.build()),
+        b0,
+    ])
 }
 
 /// `FacetsCollectorManager.search(searcher, q, 10, new FacetsCollectorManager())`.
@@ -811,6 +826,17 @@ fn rust_range(seed: i64) -> Result<String> {
         print(&mut out, "fs top10", fs.get_top_children(10, "fs", &[])?);
         print(&mut out, "fs all", fs.get_all_children("fs", &[])?);
         print_all(&mut out, "fs allDims", fs.get_all_dims(10)?);
+        for fast in fast_matches()? {
+            let name = format!("fs fast {} all", query_to_string(&*fast));
+            let matched = MatchingFacetSetsCounts::with_fast_match(
+                "fs",
+                &fc,
+                Arc::clone(&decoder),
+                Some(fast),
+                matchers.clone(),
+            )?;
+            print(&mut out, &name, matched.get_all_children("fs", &[])?);
+        }
     }
     reader.close()?;
     Ok(out)
@@ -1091,8 +1117,19 @@ fn check(
     min_lines: usize,
     markers: &[&str],
 ) {
+    check_on(DEFAULT_LUCENE, scenario, rust, min_lines, markers);
+}
+
+/// [`check`] on `lucene`.
+fn check_on(
+    lucene: LuceneVersion,
+    scenario: &str,
+    rust: impl FnOnce(i64) -> Result<String>,
+    min_lines: usize,
+    markers: &[&str],
+) {
     sprint17_oracle::pin_tests_seed();
-    let java = sprint17_oracle::run(Module::Facet, scenario, SEED, &[]);
+    let java = sprint17_oracle::run_on(lucene, Module::Facet, scenario, SEED, &[]);
     non_trivial(scenario, &java, min_lines, markers);
     let rust = rust(SEED).unwrap_or_else(|e| panic!("{scenario}: Rucene failed: {e}"));
     sprint17_oracle::assert_same(&java, &rust);
@@ -1133,7 +1170,8 @@ fn facet_oracle_sorted_set() {
 
 #[test]
 fn facet_oracle_range() {
-    check(
+    check_on(
+        LUCENE_10_6_1,
         "range",
         rust_range,
         200,
@@ -1143,6 +1181,8 @@ fn facet_oracle_range() {
             "lr CROSSES all dim=lr",
             "dr WITHIN all dim=dr",
             "fs all dim=fs",
+            "fs fast *:* all dim=fs",
+            "fs fast #*:* -body:b0 all dim=fs",
         ],
     );
 }
@@ -1173,7 +1213,13 @@ fn facet_oracle_taxonomy_index_compatibility() {
     let rucene_dir = work.path().join("rucene");
     let rust_written = rust_taxo_write(SEED, &rucene_dir).expect("Rucene writes the indexes");
     let rucene_dir_arg = rucene_dir.display().to_string();
-    let java_read = sprint17_oracle::run(Module::Facet, "taxo-read", SEED, &[&rucene_dir_arg]);
+    let java_read = sprint17_oracle::run_on(
+        LUCENE_10_6_1,
+        Module::Facet,
+        "taxo-read",
+        SEED,
+        &[&rucene_dir_arg],
+    );
     non_trivial(
         "taxo-read",
         &java_read,
@@ -1190,7 +1236,13 @@ fn facet_oracle_taxonomy_index_compatibility() {
     // Lucene writes, Rucene reads.
     let lucene_dir = work.path().join("lucene");
     let lucene_dir_arg = lucene_dir.display().to_string();
-    let java_written = sprint17_oracle::run(Module::Facet, "taxo-write", SEED, &[&lucene_dir_arg]);
+    let java_written = sprint17_oracle::run_on(
+        LUCENE_10_6_1,
+        Module::Facet,
+        "taxo-write",
+        SEED,
+        &[&lucene_dir_arg],
+    );
     non_trivial(
         "taxo-write",
         &java_written,

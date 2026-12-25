@@ -30,18 +30,21 @@ use crate::index::stored_fields_consumer::StoredFieldsConsumer;
 use crate::index::term_vectors_consumer::TermVectorsConsumer;
 use crate::index::{FieldInfo, FieldInfos, Fields};
 use crate::search::{DocIdSetIterator, NO_MORE_DOCS};
-use crate::store::{Directory, IOContext, IndexInput, IndexOutput, Lock, DEFAULT_IO_CONTEXT};
-use crate::util::BytesRef;
+use crate::store::{
+    Directory, IOContext, IndexInput, IndexOutput, Lock, DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
+};
+use crate::util::{BytesRef, IOUtils};
 
 /// A directory that turns every output it is asked to create into a temporary
 /// output of the wrapped directory, and remembers the temporary name each
 /// requested name was given.
 ///
 /// Equivalent to `org.apache.lucene.index.TrackingTmpOutputDirectoryWrapper`
-/// (`TrackingTmpOutputDirectoryWrapper.java:29-53`), a `FilterDirectory`:
-/// `createOutput(name)` is `createTempOutput(name, "", context)`, and
+/// (`TrackingTmpOutputDirectoryWrapper.java`), a `FilterDirectory`:
+/// `createOutput(name)` is `createTempOutput(name, "", context)`,
 /// `openInput(name)` opens the temporary file `name` was mapped to, or `name`
-/// itself when it was not. Every other call is passed through. Java wraps the
+/// itself when it was not, and a failed `copyFrom` removes the temporary file
+/// and its mapping. Every other call is passed through. Java wraps the
 /// `Directory` the consumer holds; this port's consumers share theirs through
 /// an `Arc`, so the wrapper delegates to it directly rather than through
 /// [`FilterDirectory`](crate::store::FilterDirectory), which owns a `Box`.
@@ -158,6 +161,53 @@ impl Directory for TrackingTmpOutputDirectoryWrapper {
             .cloned();
         self.inner
             .open_input(temporary.as_deref().unwrap_or(name), context)
+    }
+
+    /// Equivalent to `TrackingTmpOutputDirectoryWrapper.copyFrom(Directory,
+    /// String, String, IOContext)`: the inherited failure clean-up would
+    /// delete `dest`, but [`create_output`](Self::create_output) redirects
+    /// `dest` to a temporary file. On any failure, closing the two streams
+    /// included, the mapping is removed and the temporary file deleted
+    /// instead, ignoring further failures; the first error is returned.
+    fn copy_from(
+        &self,
+        from: &dyn Directory,
+        src: &str,
+        dest: &str,
+        context: &dyn IOContext,
+    ) -> Result<()> {
+        IOUtils::try_catch(
+            &mut (),
+            |()| {
+                let mut is = from.open_input(src, &*READONCE_IO_CONTEXT)?;
+                IOUtils::try_with_resource(
+                    &mut is,
+                    |is| {
+                        let mut os = self.create_output(dest, context)?;
+                        IOUtils::try_with_resource(
+                            &mut os,
+                            |os| {
+                                let len = is.length();
+                                os.copy_bytes(is.as_mut(), len)
+                            },
+                            |os| os.close(),
+                        )
+                    },
+                    |is| is.close(),
+                )
+            },
+            |()| {
+                let temporary = self
+                    .file_names
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(dest);
+                if let Some(temporary) = temporary {
+                    IOUtils::delete_files_ignoring_exceptions_in(self.inner.as_ref(), [temporary]);
+                }
+                Ok(())
+            },
+        )
     }
 
     fn obtain_lock(&self, name: &str) -> Result<Box<dyn Lock>> {
@@ -366,8 +416,9 @@ impl SortingStoredFieldsConsumer {
         self.inner.flush(segment_info)?;
         let max_doc = segment_info.max_doc()?;
         let opened = (|| -> Result<_> {
+            let tmp_directory: Arc<dyn Directory> = self.tmp_directory.clone();
             let reader = temp_stored_fields_format()?.fields_reader(
-                self.tmp_directory.as_ref(),
+                &tmp_directory,
                 segment_info,
                 field_infos,
                 &*DEFAULT_IO_CONTEXT,
@@ -803,5 +854,168 @@ mod sorted_flush_close_tests {
                 "the temporary .{extension} input is closed: {closed:?}"
             );
         }
+    }
+}
+
+/// Port of `org.apache.lucene.index.TestTrackingTmpOutputDirectoryWrapper` of
+/// Lucene 10.6.1, whose class under test is package-private.
+#[cfg(test)]
+mod tracking_directory_tests {
+    use super::*;
+    use crate::error::LuceneErrorKind;
+    use crate::store::{ByteBuffersDirectory, DataInput, DEFAULT_IO_CONTEXT};
+
+    fn source() -> ByteBuffersDirectory {
+        let source = ByteBuffersDirectory::new();
+        let mut out = source.create_output("src", &*DEFAULT_IO_CONTEXT).unwrap();
+        out.write_bytes(&[1, 2, 3], 0, 3).unwrap();
+        out.close().unwrap();
+        source
+    }
+
+    /// `testCopyFromTracksLogicalNameInTemporaryFiles`.
+    #[test]
+    fn copy_from_tracks_logical_name_in_temporary_files() {
+        let source = source();
+        let backing: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let wrapper = TrackingTmpOutputDirectoryWrapper::new(backing);
+        wrapper
+            .copy_from(&source, "src", "dest", &*DEFAULT_IO_CONTEXT)
+            .unwrap();
+        let tmp_name = wrapper
+            .file_names
+            .lock()
+            .unwrap()
+            .get("dest")
+            .cloned()
+            .expect("copyFrom must register dest in getTemporaryFiles() via createOutput()");
+        assert_ne!(tmp_name, "dest", "temp file name must differ");
+        let mut input = wrapper.open_input("dest", &*DEFAULT_IO_CONTEXT).unwrap();
+        assert_eq!(input.length(), 3);
+        input.close().unwrap();
+    }
+
+    /// An input whose reads always throw, so `copyBytes` fails after
+    /// `createOutput` succeeded.
+    struct Failing(Box<dyn IndexInput>);
+
+    impl DataInput for Failing {
+        fn read_byte(&mut self) -> Result<u8> {
+            self.0.read_byte()
+        }
+        fn to_java_string(&self) -> std::borrow::Cow<'_, str> {
+            std::borrow::Cow::Borrowed("failing:src")
+        }
+        fn read_bytes(&mut self, _b: Option<&mut [u8]>, _offset: usize, _len: usize) -> Result<()> {
+            Err(LuceneError::from(LuceneErrorKind::Io(
+                std::io::Error::other("simulated read failure"),
+            )))
+        }
+        fn skip_bytes(&mut self, num_bytes: i64) -> Result<()> {
+            self.0.skip_bytes(num_bytes)
+        }
+    }
+
+    impl IndexInput for Failing {
+        fn close(&mut self) -> Result<()> {
+            self.0.close()
+        }
+        fn file_pointer(&self) -> Result<i64> {
+            self.0.file_pointer()
+        }
+        fn length(&self) -> i64 {
+            self.0.length()
+        }
+        fn seek(&mut self, pos: i64) -> Result<()> {
+            self.0.seek(pos)
+        }
+        fn slice(&self, d: &str, offset: i64, length: i64) -> Result<Box<dyn IndexInput>> {
+            self.0.slice(d, offset, length)
+        }
+        fn clone_input(&self) -> Result<Box<dyn IndexInput>> {
+            self.0.clone_input()
+        }
+        fn resource_description(&self) -> &str {
+            "failing:src"
+        }
+    }
+
+    #[derive(Debug)]
+    struct FailingSource(ByteBuffersDirectory);
+
+    impl Directory for FailingSource {
+        fn list_all(&self) -> Result<Vec<String>> {
+            self.0.list_all()
+        }
+        fn delete_file(&self, name: &str) -> Result<()> {
+            self.0.delete_file(name)
+        }
+        fn file_length(&self, name: &str) -> Result<i64> {
+            self.0.file_length(name)
+        }
+        fn create_output(
+            &self,
+            name: &str,
+            context: &dyn IOContext,
+        ) -> Result<Box<dyn IndexOutput>> {
+            self.0.create_output(name, context)
+        }
+        fn create_temp_output(
+            &self,
+            prefix: &str,
+            suffix: &str,
+            context: &dyn IOContext,
+        ) -> Result<Box<dyn IndexOutput>> {
+            self.0.create_temp_output(prefix, suffix, context)
+        }
+        fn sync(&self, names: &[&str]) -> Result<()> {
+            self.0.sync(names)
+        }
+        fn sync_metadata(&self) -> Result<()> {
+            self.0.sync_metadata()
+        }
+        fn rename(&self, source: &str, dest: &str) -> Result<()> {
+            self.0.rename(source, dest)
+        }
+        fn open_input(&self, name: &str, context: &dyn IOContext) -> Result<Box<dyn IndexInput>> {
+            Ok(Box::new(Failing(self.0.open_input(name, context)?)))
+        }
+        fn obtain_lock(&self, name: &str) -> Result<Box<dyn Lock>> {
+            self.0.obtain_lock(name)
+        }
+        fn close(&self) -> Result<()> {
+            self.0.close()
+        }
+        fn get_pending_deletions(&self) -> Result<HashSet<String>> {
+            self.0.get_pending_deletions()
+        }
+    }
+
+    /// `testCopyFromCleansUpOnFailure`.
+    #[test]
+    fn copy_from_cleans_up_on_failure() {
+        let backing: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let wrapper = TrackingTmpOutputDirectoryWrapper::new(Arc::clone(&backing));
+        let error = wrapper
+            .copy_from(
+                &FailingSource(source()),
+                "src",
+                "dest",
+                &*DEFAULT_IO_CONTEXT,
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("simulated read failure"),
+            "{error}"
+        );
+        assert!(
+            wrapper.temporary_files().is_empty(),
+            "dest must not remain in getTemporaryFiles() after failed copyFrom"
+        );
+        assert_eq!(
+            backing.list_all().unwrap(),
+            Vec::<String>::new(),
+            "temp file must be deleted from backing dir after failed copyFrom"
+        );
     }
 }

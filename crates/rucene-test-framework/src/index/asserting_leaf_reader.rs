@@ -1434,6 +1434,53 @@ impl BinaryDocValues for AssertingBinaryDocValues {
         java_assert!(self.exists);
         self.r#in.binary_value()
     }
+
+    /// `binaryValues(size, docs, values)`, the overload Java overrides: the
+    /// checks, then `super.binaryValues(size, docs, values)`. Java does not
+    /// override the offset-aware overload, so that call reaches
+    /// `BinaryDocValues`'s default, which reads every document through this
+    /// wrapper's `advanceExact` and `binaryValue`.
+    ///
+    /// The `docs[i]` reads throw Java's `ArrayIndexOutOfBoundsException`
+    /// outside the array.
+    fn binary_values_no_offsets(
+        &mut self,
+        size: i32,
+        docs: &[i32],
+        values: &mut [Option<BytesRef>],
+    ) -> Result<()> {
+        assert_thread("Binary doc values", &self.creation_thread)?;
+        // `docs[i]`: Java's array read.
+        let at = |i: i32| -> Result<i32> {
+            usize::try_from(i)
+                .ok()
+                .and_then(|u| docs.get(u).copied())
+                .ok_or_else(|| {
+                    LuceneError::unchecked(
+                        "java.lang.ArrayIndexOutOfBoundsException",
+                        format!("Index {i} out of bounds for length {}", docs.len()),
+                    )
+                })
+        };
+        if cfg!(debug_assertions) {
+            java_assert!(size >= 0);
+            java_assert!(size == 0 || at(0)? >= self.doc_id());
+            java_assert!(size == 0 || at(0)? >= 0);
+            for i in 1..size {
+                java_assert!(at(i)? > at(i - 1)?);
+            }
+            java_assert!(size == 0 || at(size.wrapping_sub(1))? < self.max_doc);
+        }
+        let expected_doc_id_on_return = if size == 0 {
+            self.doc_id()
+        } else {
+            at(size.wrapping_sub(1))?
+        };
+        self.binary_values(size, docs, 0, values, 0)?;
+        self.last_doc_id = self.r#in.doc_id();
+        java_assert!(self.last_doc_id == expected_doc_id_on_return);
+        Ok(())
+    }
 }
 
 /// Port of `AssertingLeafReader.AssertingSortedDocValues`: wraps a

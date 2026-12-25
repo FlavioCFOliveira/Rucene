@@ -147,6 +147,21 @@ pub fn java_trim(s: &str) -> &str {
     s.trim_matches(|c: char| c <= ' ')
 }
 
+/// `s.replaceAll("[ab]", "c")` for ASCII characters `a`, `b` and `c`.
+///
+/// PERF: one ASCII byte replaces another, so the bytes are mapped in one
+/// vector loop; `str::replace` decodes every character, in a loop whose cost
+/// followed the address the linker gave it (rmp #786: 35 G to 52 G cycles of
+/// `createLineFile` at the same instructions).
+pub fn replace_ascii(s: &str, from: [u8; 2], to: u8) -> String {
+    assert!(from.is_ascii() && to.is_ascii());
+    let bytes: Vec<u8> = s
+        .bytes()
+        .map(|b| if b == from[0] || b == from[1] { to } else { b })
+        .collect();
+    String::from_utf8(bytes).expect("INVARIANT: ASCII replaced ASCII in valid UTF-8")
+}
+
 /// `String.trim()` of a Java String held as UTF-16 code units: removes the
 /// leading and trailing code units `<= ' '`.
 pub fn java_trim_utf16(s: &[u16]) -> &[u16] {
@@ -291,35 +306,35 @@ pub fn object_to_string<T: ?Sized>(binary_name: &str, identity: &T) -> String {
 
 /// A `java.lang.ThreadLocal`: one value per thread, per instance.
 ///
-/// PERF: Java's `ThreadLocalMap` finds the value by the `ThreadLocal`'s
-/// identity hash in the current thread's own map; here the map is keyed by
-/// the thread's id, read from a native thread-local (not a clone of the
-/// `Thread` handle) and hashed by [`ThreadIdHasher`] (not SipHash).
-#[derive(Debug)]
+/// PERF: as Java's `ThreadLocalMap`, the current thread's own map holds the
+/// values, keyed by a per-instance code hashed cheaply, so that a read takes
+/// no lock (rmp #786: a lock and a map shared by every thread cost two locked
+/// instructions per read, five reads per document of a doc maker).
 pub struct ThreadLocal<T> {
-    values: std::sync::Mutex<
-        std::collections::HashMap<
-            std::thread::ThreadId,
-            std::sync::Arc<std::sync::Mutex<T>>,
-            std::hash::BuildHasherDefault<ThreadIdHasher>,
-        >,
-    >,
+    /// `threadLocalHashCode`: the key of this instance in every thread's map.
+    id: u64,
+    _value: std::marker::PhantomData<fn() -> T>,
 }
 
-impl<T> Default for ThreadLocal<T> {
-    fn default() -> Self {
-        ThreadLocal {
-            values: std::sync::Mutex::new(std::collections::HashMap::default()),
-        }
-    }
+/// A thread's `ThreadLocalMap`.
+type ThreadLocalMap = std::collections::HashMap<
+    u64,
+    Box<dyn std::any::Any>,
+    std::hash::BuildHasherDefault<ThreadLocalHasher>,
+>;
+
+thread_local! {
+    /// `Thread.threadLocals`.
+    static THREAD_LOCALS: std::cell::RefCell<ThreadLocalMap> =
+        std::cell::RefCell::new(ThreadLocalMap::default());
 }
 
-/// The hasher of [`ThreadLocal`]'s map: a thread id is a unique `u64`,
+/// The hasher of a [`ThreadLocalMap`]: an instance's id is a unique `u64`,
 /// spread by a Fibonacci multiplication; other input is folded byte-wise.
 #[derive(Debug, Default)]
-pub struct ThreadIdHasher(u64);
+struct ThreadLocalHasher(u64);
 
-impl std::hash::Hasher for ThreadIdHasher {
+impl std::hash::Hasher for ThreadLocalHasher {
     fn finish(&self) -> u64 {
         self.0
     }
@@ -335,16 +350,38 @@ impl std::hash::Hasher for ThreadIdHasher {
     }
 }
 
-/// `Thread.currentThread()`'s id, from a native thread-local.
-fn current_thread_id() -> std::thread::ThreadId {
-    thread_local! {
-        static ID: std::thread::ThreadId = std::thread::current().id();
+impl<T> std::fmt::Debug for ThreadLocal<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ThreadLocal").field("id", &self.id).finish()
     }
-    ID.try_with(|id| *id)
-        .unwrap_or_else(|_| std::thread::current().id())
 }
 
-impl<T> ThreadLocal<T> {
+impl<T> Default for ThreadLocal<T> {
+    fn default() -> Self {
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        ThreadLocal {
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            _value: std::marker::PhantomData,
+        }
+    }
+}
+
+/// The current thread's value goes with the instance; the value of another
+/// thread goes when that thread ends, or stays unreachable until then, as the
+/// stale entry of a Java `ThreadLocalMap` does.
+impl<T> Drop for ThreadLocal<T> {
+    fn drop(&mut self) {
+        // The value is dropped after the borrow of the map: its own drop may
+        // reach another `ThreadLocal`. A thread that is ending has no map.
+        let _value = THREAD_LOCALS.try_with(|map| {
+            map.try_borrow_mut()
+                .ok()
+                .and_then(|mut m| m.remove(&self.id))
+        });
+    }
+}
+
+impl<T: 'static> ThreadLocal<T> {
     /// `new ThreadLocal<>()`.
     pub fn new() -> Self {
         Self::default()
@@ -352,25 +389,26 @@ impl<T> ThreadLocal<T> {
 
     /// `get()`: the current thread's value, `None` for `null`.
     pub fn get(&self) -> Option<std::sync::Arc<std::sync::Mutex<T>>> {
-        let values = self.values.lock().unwrap_or_else(|e| e.into_inner());
-        values.get(&current_thread_id()).cloned()
+        THREAD_LOCALS.with(|map| {
+            map.borrow()
+                .get(&self.id)
+                .and_then(|v| v.downcast_ref::<std::sync::Arc<std::sync::Mutex<T>>>())
+                .cloned()
+        })
     }
 
     /// `set(value)`; `None` is `set(null)`.
     pub fn set(&self, value: Option<T>) -> Option<std::sync::Arc<std::sync::Mutex<T>>> {
-        let mut values = self.values.lock().unwrap_or_else(|e| e.into_inner());
-        let id = current_thread_id();
-        match value {
-            Some(value) => {
-                let cell = std::sync::Arc::new(std::sync::Mutex::new(value));
-                values.insert(id, std::sync::Arc::clone(&cell));
-                Some(cell)
+        let cell = value.map(|value| std::sync::Arc::new(std::sync::Mutex::new(value)));
+        // The previous value is dropped after the borrow of the map.
+        let _previous = THREAD_LOCALS.with(|map| {
+            let mut map = map.borrow_mut();
+            match &cell {
+                Some(cell) => map.insert(self.id, Box::new(std::sync::Arc::clone(cell))),
+                None => map.remove(&self.id),
             }
-            None => {
-                values.remove(&id);
-                None
-            }
-        }
+        });
+        cell
     }
 
     /// `get()`, setting `init()` first when the thread has no value.
@@ -758,6 +796,43 @@ mod tests {
         assert_eq!(*super::lock(&tl.get_or_init(|| 3)), 1);
         tl.set(None);
         assert_eq!(*super::lock(&tl.get_or_init(|| 3)), 3);
+    }
+
+    /// `replace_ascii` gives the text `str::replace` gives.
+    #[test]
+    fn replace_ascii_equals_replace() {
+        let text = "a\tb\n\u{e9}\u{2028}\u{1f600}\t\t\r end\n".repeat(9);
+        for end in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+            assert_eq!(
+                super::replace_ascii(&text[..end], *b"\t\n", b' '),
+                text[..end].replace(['\t', '\n'], " ")
+            );
+        }
+    }
+
+    /// Two instances hold their own values on one thread, and an instance's
+    /// value goes with it, also when dropping the value reaches another
+    /// `ThreadLocal`.
+    #[test]
+    fn thread_local_values_are_per_instance() {
+        use super::ThreadLocal;
+        use std::sync::Arc;
+        struct Reads(Arc<ThreadLocal<i32>>, Arc<std::sync::atomic::AtomicI32>);
+        impl Drop for Reads {
+            fn drop(&mut self) {
+                let seen = self.0.get().map_or(-1, |v| *super::lock(&v));
+                self.1.store(seen, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let a = Arc::new(ThreadLocal::<i32>::new());
+        let b = ThreadLocal::<Reads>::new();
+        let seen = Arc::new(std::sync::atomic::AtomicI32::new(0));
+        a.set(Some(7));
+        assert!(b.get().is_none());
+        b.set(Some(Reads(Arc::clone(&a), Arc::clone(&seen))));
+        drop(b);
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 7);
+        assert_eq!(*super::lock(&a.get().unwrap()), 7);
     }
 
     /// The ASCII fast path of `utf16_to_string` gives the general encoder's

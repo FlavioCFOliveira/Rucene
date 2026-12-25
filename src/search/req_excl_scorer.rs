@@ -112,6 +112,40 @@ impl DocIdSetIterator for ReqExclTwoPhase {
     fn cost(&self) -> i64 {
         self.req_cost
     }
+
+    fn into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.req_approximation()
+            .into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.req_approximation().into_array(up_to, docs)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.req_approximation().doc_id_run_end()
+    }
+
+    fn conjunction_parts(&mut self) -> crate::search::conjunction_disi::ConjunctionParts {
+        self.req_approximation().conjunction_parts()
+    }
+
+    fn conjunction_part(
+        &mut self,
+        part: Option<usize>,
+        op: crate::search::conjunction_disi::ConjunctionOp<'_>,
+    ) -> Result<i32> {
+        self.req_approximation().conjunction_part(part, op)
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        self.req_approximation().conjunction_confirm(two_phase)
+    }
 }
 
 impl TwoPhaseIterator for ReqExclTwoPhase {
@@ -286,6 +320,12 @@ impl ReqExclScorer {
 }
 
 impl DocIdSetIterator for ReqExclScorer {
+    /// Java's `iterator()` is the view `TwoPhaseIterator.asDocIdSetIterator`
+    /// returns.
+    fn wraps_two_phase_iterator(&self) -> bool {
+        true
+    }
+
     fn doc_id(&self) -> i32 {
         self.inner.doc_id()
     }
@@ -331,6 +371,12 @@ impl Scorable for ReqExclScorer {
 }
 
 impl Scorer for ReqExclScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.ReqExclScorer",
+        )
+    }
+
     /// This scorer answers with itself: Java tests `instanceof ReqExclScorer`.
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)

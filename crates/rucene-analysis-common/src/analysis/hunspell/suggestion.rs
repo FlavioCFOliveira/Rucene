@@ -20,19 +20,19 @@
 
 use std::fmt;
 
-use rucene::error::Result;
+use rucene::error::{LuceneError, LuceneErrorKind, Result};
 
 use super::hunspell::Hunspell;
 use super::word_case::WordCase;
 use crate::jdk::character::{is_upper_case, to_upper_case_root, to_upper_case_unit};
 use crate::jdk::string::{contains, to_rust_string, units};
 
-/// A suggested word (`raw`) and the forms it is presented in (`result`).
+/// A spelling suggestion with its raw and final output forms.
 ///
 /// Equivalent to `org.apache.lucene.analysis.hunspell.Suggestion`: equal when
 /// both the raw word and the results are.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Suggestion {
+pub struct Suggestion {
     pub(crate) raw: Vec<u16>,
     pub(crate) result: Vec<Vec<u16>>,
 }
@@ -42,7 +42,9 @@ impl Suggestion {
     ///
     /// # Errors
     ///
-    /// What spelling the adjusted candidate raises.
+    /// What spelling the adjusted candidate raises, and
+    /// `StringIndexOutOfBoundsException` for an empty `raw` (which only a custom
+    /// `DictionarySuggester` can give) when `misspelled` starts in upper case.
     pub(crate) fn new(
         raw: Vec<u16>,
         misspelled: &[u16],
@@ -50,7 +52,7 @@ impl Suggestion {
         speller: &Hunspell,
     ) -> Result<Self> {
         let mut result = Vec::new();
-        let adjusted = adjust_suggestion_case(&raw, misspelled, original_case);
+        let adjusted = adjust_suggestion_case(&raw, misspelled, original_case)?;
         let accepted = contains(&adjusted, &units(" ")) || speller.spell_units(&adjusted)?;
         result.push(clean_output(
             speller,
@@ -64,6 +66,20 @@ impl Suggestion {
         }
         Ok(Self { raw, result })
     }
+
+    /// The raw suggestion before output conversion and case adjustment.
+    ///
+    /// Equivalent to `getRaw()`; the UTF-16 units of the Java `String`.
+    pub fn get_raw(&self) -> &[u16] {
+        &self.raw
+    }
+
+    /// The final spell-check suggestions produced from this raw suggestion.
+    ///
+    /// Equivalent to `getResult()`; the UTF-16 units of the Java `String`s.
+    pub fn get_result(&self) -> &[Vec<u16>] {
+        &self.result
+    }
 }
 
 /// Equivalent to `adjustSuggestionCase(String, String, WordCase)`.
@@ -71,17 +87,23 @@ fn adjust_suggestion_case(
     candidate: &[u16],
     misspelled: &[u16],
     original_case: WordCase,
-) -> Vec<u16> {
+) -> Result<Vec<u16>> {
     if original_case == WordCase::Upper {
-        return to_upper_case_root(candidate);
+        return Ok(to_upper_case_root(candidate));
     }
     if is_upper_case(i32::from(misspelled[0])) {
+        let Some((&first, rest)) = candidate.split_first() else {
+            // `candidate.charAt(0)`
+            return Err(LuceneError::from(LuceneErrorKind::StringIndexOutOfBounds(
+                "Index 0 out of bounds for length 0".to_string(),
+            )));
+        };
         let mut adjusted = Vec::with_capacity(candidate.len());
-        adjusted.push(to_upper_case_unit(candidate[0]));
-        adjusted.extend_from_slice(&candidate[1..]);
-        return adjusted;
+        adjusted.push(to_upper_case_unit(first));
+        adjusted.extend_from_slice(rest);
+        return Ok(adjusted);
     }
-    candidate.to_vec()
+    Ok(candidate.to_vec())
 }
 
 /// Equivalent to `cleanOutput(Hunspell, String)`.

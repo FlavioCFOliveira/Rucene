@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestResourceDisposal`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0).
+//! (randomized-runner 2.9.2 test sources, Apache-2.0).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};

@@ -40,6 +40,7 @@ use rucene::index::directory_reader;
 use rucene::index::index_file_names::{file_name_from_generation, SEGMENTS};
 use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
+use rucene::index::indexing_chain::FieldInvertState;
 use rucene::index::merge_policy::{NoMergePolicy, TieredMergePolicy};
 use rucene::index::merge_scheduler::ConcurrentMergeScheduler;
 use rucene::index::multi_bits::MultiBits;
@@ -52,6 +53,9 @@ use rucene::index::{
 };
 use rucene::search::doc_id_set_iterator::NO_MORE_DOCS;
 use rucene::search::phrase_query::PhraseQuery;
+use rucene::search::similarities::{
+    BM25Similarity, CollectionStatistics, SimScorer, Similarity, TermStatistics,
+};
 use rucene::search::{MatchAllDocsQuery, Query};
 use rucene::store::java_nio_file::JavaIoException;
 use rucene::store::{
@@ -194,6 +198,10 @@ pub fn class_def() -> Arc<Class> {
             test(
                 "testExceptionJustBeforeFlushWithPointValues",
                 test_exception_just_before_flush_with_point_values,
+            ),
+            test(
+                "testPerFieldFinishExceptionDoesNotCorruptStoredFields",
+                test_per_field_finish_exception_does_not_corrupt_stored_fields,
             ),
         ],
         |b| {
@@ -3245,6 +3253,60 @@ fn test_exception_just_before_flush_with_point_values() -> Result<()> {
     // there are not points values (rather than an empty set of values)
     Assert::assert_true(only_reader.get_point_values("field")?.is_none());
     only_reader.as_index_reader().close()?;
+    w.close()?;
+    dir.close()
+}
+
+/// A `BM25Similarity` whose `computeNorm` answers 0, an invalid return that
+/// triggers an exception, when `fails` says so.
+#[derive(Debug)]
+struct ZeroNormSimilarity {
+    inner: BM25Similarity,
+    fails: fn(&FieldInvertState) -> bool,
+}
+
+impl Similarity for ZeroNormSimilarity {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.index.TestIndexWriterExceptions$20"
+    }
+
+    fn compute_norm(&self, state: &FieldInvertState) -> Result<i64> {
+        if (self.fails)(state) {
+            return Ok(0);
+        }
+        self.inner.compute_norm(state)
+    }
+
+    fn scorer<'a>(
+        &'a self,
+        boost: f32,
+        collection_stats: &CollectionStatistics,
+        term_stats: &[TermStatistics],
+    ) -> Box<dyn SimScorer + 'a> {
+        self.inner.scorer(boost, collection_stats, term_stats)
+    }
+}
+
+/// Port of
+/// `TestIndexWriterExceptions.testPerFieldFinishExceptionDoesNotCorruptStoredFields`.
+fn test_per_field_finish_exception_does_not_corrupt_stored_fields() -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let iwc = LuceneTestCase::new_index_writer_config();
+    iwc.set_similarity(Some(Arc::new(ZeroNormSimilarity {
+        inner: BM25Similarity::new(),
+        fails: |_| true,
+    })))?;
+    let w = IndexWriter::new(dir.as_directory(), iwc)?;
+
+    let mut bad = Document::new();
+    bad.add(TextField::new(
+        "text",
+        "hello world".to_string(),
+        Store::NO,
+    )?);
+    expect_throws(ISE, || w.add_document(&bad));
+
+    w.commit()?;
     w.close()?;
     dir.close()
 }

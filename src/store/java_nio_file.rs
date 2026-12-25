@@ -85,6 +85,8 @@ impl FileSystems {
 pub const IO_EXCEPTION: &str = "java.io.IOException";
 /// `java.io.EOFException`.
 pub const EOF_EXCEPTION: &str = "java.io.EOFException";
+/// `java.io.FileNotFoundException`.
+pub const FILE_NOT_FOUND_EXCEPTION: &str = "java.io.FileNotFoundException";
 /// `java.nio.file.FileSystemException`.
 pub const FILE_SYSTEM_EXCEPTION: &str = "java.nio.file.FileSystemException";
 /// `java.nio.file.NoSuchFileException`.
@@ -240,7 +242,7 @@ impl JavaIoException {
     /// The [`io::ErrorKind`] that stands for this class.
     pub fn kind(&self) -> io::ErrorKind {
         match self.class.as_ref() {
-            NO_SUCH_FILE_EXCEPTION => io::ErrorKind::NotFound,
+            NO_SUCH_FILE_EXCEPTION | FILE_NOT_FOUND_EXCEPTION => io::ErrorKind::NotFound,
             FILE_ALREADY_EXISTS_EXCEPTION => io::ErrorKind::AlreadyExists,
             ACCESS_DENIED_EXCEPTION => io::ErrorKind::PermissionDenied,
             DIRECTORY_NOT_EMPTY_EXCEPTION => io::ErrorKind::DirectoryNotEmpty,

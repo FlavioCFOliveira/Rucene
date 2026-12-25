@@ -76,7 +76,7 @@ impl StoredFieldsFormat for PanickingOnMerge {
 
     fn fields_reader(
         &self,
-        directory: &dyn Directory,
+        directory: &Arc<dyn Directory>,
         segment_info: &SegmentInfo,
         field_infos: &FieldInfos,
         context: &dyn IOContext,
@@ -199,7 +199,7 @@ fn a_panicking_merge_fails_force_merge_under_concurrent_merge_scheduler() {
             __lerr if let LuceneErrorKind::Io(io) = &__lerr.kind => {
                 assert_eq!(
                     io.to_string(),
-                    "background merge hit exception: _0(10.5.0):c1 _1(10.5.0):c1 into _2 \
+                    "background merge hit exception: _0(10.6.1):c1 _1(10.6.1):c1 into _2 \
                      [maxNumSegments=1]"
                 );
                 throwable(java_cause_of(io).expect("the merge's exception as the cause"))

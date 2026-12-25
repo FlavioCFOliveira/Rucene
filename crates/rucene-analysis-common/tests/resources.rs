@@ -19,9 +19,9 @@
 //! rmp #446) against Lucene 10.5.0.
 //!
 //! * Every one of the 43 data files of `lucene/analysis/common/src/resources`
-//!   (outside `META-INF/services`) is embedded with the SHA-1 of the 10.5.0
+//!   (outside `META-INF/services`) is embedded with the SHA-1 of the 10.6.1
 //!   original ([`LUCENE_SHA1`], the census list of the sprint, checked against
-//!   `releases/lucene/10.5.0`), and no other file is.
+//!   `releases/lucene/10.6.1`), and no other file is.
 //! * Names resolve as Java's class loader resolves them, and a missing one
 //!   fails as Java fails (observed on JDK 25 with `lucene-analysis-common`
 //!   10.5.0 on the class path): `Class.getResourceAsStream` relative to the
@@ -38,9 +38,9 @@ use rucene_analysis_common::resources::{
     class_loader_resources, get_resource, get_resource_as_stream,
 };
 
-/// Every resource file of `lucene-analysis-common` 10.5.0 outside
+/// Every resource file of `lucene-analysis-common` 10.6.1 outside
 /// `META-INF/services`, with its SHA-1 (`sha1sum` of
-/// `lucene/analysis/common/src/resources/` at `releases/lucene/10.5.0`).
+/// `lucene/analysis/common/src/resources/` at `releases/lucene/10.6.1`).
 const LUCENE_SHA1: [(&str, &str); 43] = [
     (
         "org/apache/lucene/analysis/ar/stopwords.txt",
@@ -208,7 +208,7 @@ const LUCENE_SHA1: [(&str, &str); 43] = [
     ),
     (
         "org/apache/lucene/analysis/th/stopwords.txt",
-        "04bc1cda20438031564712ba41f1764b75685ecb",
+        "0002dda0f542203bca9c7c435978d2a54ea54ca0",
     ),
     (
         "org/apache/lucene/analysis/tr/stopwords.txt",

@@ -5,6 +5,7 @@ use crate::error::{LuceneError, Result};
 use crate::util::{Accountable, FixedBitSet, RamUsageEstimator};
 
 use super::automaton::{append_char_string, Automaton, Transition};
+use std::sync::Arc;
 
 /// A runnable automaton accepting a byte array as input.
 ///
@@ -58,7 +59,8 @@ pub trait ByteRunnable {
 /// implementation inheritance.
 #[derive(Clone, Debug)]
 pub struct RunAutomaton {
-    automaton: Automaton,
+    /// Shared with whoever built this table, as the Java reference is.
+    automaton: Arc<Automaton>,
     alphabet_size: i32,
     size: i32,
     accept: FixedBitSet,
@@ -77,7 +79,11 @@ impl RunAutomaton {
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) if the automaton is not
     /// deterministic.
-    pub fn new(a: Automaton, alphabet_size: i32) -> Result<Self> {
+    pub fn new(a: impl Into<Arc<Automaton>>, alphabet_size: i32) -> Result<Self> {
+        Self::from_shared(a.into(), alphabet_size)
+    }
+
+    fn from_shared(a: Arc<Automaton>, alphabet_size: i32) -> Result<Self> {
         if !a.is_deterministic() {
             return Err(LuceneError::illegal_argument(
                 "Automaton must be deterministic".to_string(),
@@ -145,7 +151,7 @@ impl RunAutomaton {
     }
 
     /// Returns the source automaton used to build this table.
-    pub fn automaton(&self) -> &Automaton {
+    pub fn automaton(&self) -> &Arc<Automaton> {
         &self.automaton
     }
 

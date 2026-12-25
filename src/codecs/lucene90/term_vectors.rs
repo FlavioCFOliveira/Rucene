@@ -547,7 +547,7 @@ impl Lucene90CompressingTermVectorsWriter {
         let mut meta_stream: Option<Box<dyn IndexOutput>> = None;
         let mut vectors_stream: Option<Box<dyn IndexOutput>> = None;
         let mut index_writer: Option<FieldsIndexWriter> = None;
-        let opened = (|| -> Result<()> {
+        let opened = IOUtils::try_block(|| -> Result<()> {
             let meta_file = segment_file_name(&segment, segment_suffix, META_EXTENSION);
             let meta = meta_stream.insert(directory.create_output(&meta_file, context)?);
             write_index_header(
@@ -565,7 +565,14 @@ impl Lucene90CompressingTermVectorsWriter {
             );
 
             let vectors_file = segment_file_name(&segment, segment_suffix, VECTORS_EXTENSION);
-            let vectors = vectors_stream.insert(directory.create_output(&vectors_file, context)?);
+            let vectors = vectors_stream.insert(
+                directory.create_output(
+                    &vectors_file,
+                    context
+                        .union(&[crate::store::NoReuseHint.shared()])
+                        .as_ref(),
+                )?,
+            );
             write_index_header(
                 vectors.as_mut(),
                 format_name,
@@ -592,7 +599,7 @@ impl Lucene90CompressingTermVectorsWriter {
             meta.write_v_int(PackedInts::VERSION_CURRENT)?;
             meta.write_v_int(chunk_size)?;
             Ok(())
-        })();
+        });
         if let Err(error) = opened {
             // Java passes `indexWriter` twice; its second close finds nothing
             // left to close.
@@ -612,7 +619,7 @@ impl Lucene90CompressingTermVectorsWriter {
                     .then_some(())
                     .and_then(|()| IOUtils::closeable(close_index_writer)),
             ])?;
-            return Err(error);
+            return Err(error.rethrow());
         }
         let (Some(meta_stream), Some(vectors_stream), Some(index_writer)) =
             (meta_stream, vectors_stream, index_writer)
@@ -1817,7 +1824,7 @@ impl Lucene90CompressingTermVectorsReader {
         let mut vectors_stream: Option<Box<dyn IndexInput>> = None;
         let mut index_reader: Option<FieldsIndexReader> = None;
         let mut meta_in: Option<Box<crate::store::BufferedChecksumIndexInput>> = None;
-        let opened = (|| -> Result<_> {
+        let opened = IOUtils::try_block(|| -> Result<_> {
             let vectors_file = segment_file_name(&segment, segment_suffix, VECTORS_EXTENSION);
             let vectors_stream = vectors_stream.insert(
                 directory.open_input(
@@ -1827,6 +1834,7 @@ impl Lucene90CompressingTermVectorsReader {
                         .with_hints(&[
                             std::sync::Arc::new(crate::store::FileTypeHint::Data),
                             std::sync::Arc::new(crate::store::DataAccessHint::Random),
+                            crate::store::NoReuseHint.shared(),
                         ])
                         .as_ref(),
                 )?,
@@ -1915,7 +1923,7 @@ impl Lucene90CompressingTermVectorsReader {
                 num_dirty_docs,
                 max_pointer,
             ))
-        })();
+        });
         let (
             field_infos,
             version,
@@ -1932,7 +1940,9 @@ impl Lucene90CompressingTermVectorsReader {
                 // CodecUtil.checkFooter(metaIn, t); ... } else { throw t; } }`
                 // (`Lucene90CompressingTermVectorsReader.java:232-238`), before the `finally` closes everything.
                 let error = match meta_in.as_mut() {
-                    Some(meta_in) => check_footer_with_prior(meta_in.as_mut(), error),
+                    Some(meta_in) => {
+                        error.map_error(|e| check_footer_with_prior(meta_in.as_mut(), e))
+                    }
                     None => error,
                 };
                 // `this.close()` is `IOUtils.close(indexReader, vectorsStream)`.
@@ -1951,7 +1961,7 @@ impl Lucene90CompressingTermVectorsReader {
                         .as_mut()
                         .and_then(|i| IOUtils::closeable(move || i.close())),
                 ])?;
-                return Err(error);
+                return Err(error.rethrow());
             }
         };
 
@@ -2664,9 +2674,9 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         decompressor.decompress(
             input.as_mut(),
-            original_length as usize,
-            block_offset as usize,
-            block_length as usize,
+            original_length as i32,
+            block_offset as i32,
+            block_length as i32,
             &mut suffix_bytes,
         )?;
         // `suffixBytes.length = docLen; payloadBytes = new BytesRef(suffixBytes.bytes,

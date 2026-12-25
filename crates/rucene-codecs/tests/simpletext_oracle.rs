@@ -44,7 +44,7 @@ use oracle::jvm_fixture;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rucene::codecs::Codec;
 use rucene::index::directory_reader;
@@ -70,14 +70,77 @@ fn simpletext() -> Arc<dyn Codec> {
     Arc::new(SimpleTextCodec::new())
 }
 
+/// The rows of the file `name` that `SimpleTextOracle` writes on Lucene
+/// 10.6.1, run once per process: the recorded files are those of 10.5.0.
+fn rows(name: &str) -> Vec<Vec<String>> {
+    static OUT: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    let files = OUT.get_or_init(|| {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../randomizedtesting/tests/fixtures/oracle/src/org/apache/lucene/codecs/simpletext/\
+             SimpleTextOracle.java",
+        );
+        let dir = TempDir::new("simpletext-oracle");
+        let output = jvm_fixture::launch(
+            Command::new("java")
+                .arg("-ea")
+                .arg(SCALAR_FMA_OFF)
+                .arg("-cp")
+                .arg(classpath())
+                .arg(&source)
+                .arg(&dir.0),
+        )
+        .output()
+        .expect("a JDK is required to run the Lucene oracle");
+        assert!(
+            output.status.success(),
+            "SimpleTextOracle failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        read_dir(&dir.0.join("rucene-codecs"))
+            .into_iter()
+            .map(|(name, bytes)| (name, String::from_utf8(bytes).unwrap()))
+            .collect()
+    });
+    files[name]
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .map(|l| l.split('\t').map(str::to_string).collect())
+        .collect()
+}
+
+/// `lucene-core` and `lucene-codecs` 10.6.1.
+fn classpath() -> String {
+    ["lucene-core", "lucene-codecs"]
+        .map(|artifact| {
+            jvm_fixture::jar(jvm_fixture::LUCENE_10_6_1, artifact)
+                .display()
+                .to_string()
+        })
+        .join(":")
+}
+
 /// `oracle::java_files` of `simpletext_files.tsv`.
 fn java_files(case: &str) -> BTreeMap<String, Vec<u8>> {
-    oracle::java_files("simpletext", case)
+    let files: BTreeMap<String, Vec<u8>> = rows("simpletext_files.tsv")
+        .into_iter()
+        .filter(|row| row[0] == case)
+        .map(|row| {
+            let bytes = unescape(&row[4]);
+            assert_eq!(bytes.len().to_string(), row[2], "{case} {}", row[1]);
+            (row[1].clone(), bytes)
+        })
+        .collect();
+    assert!(!files.is_empty(), "no rows for {case}");
+    files
 }
 
 /// `oracle::java_reads` of `simpletext_reads.tsv`.
 fn java_reads(case: &str) -> Vec<String> {
-    oracle::java_reads("simpletext", case)
+    rows("simpletext_reads.tsv")
+        .into_iter()
+        .filter(|row| row[0] == case)
+        .map(|row| String::from_utf8(unescape(&row[1])).unwrap())
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -604,17 +667,14 @@ fn lucene_reads_what_rucene_writes() {
         "../randomizedtesting/tests/fixtures/oracle/src/org/apache/lucene/codecs/simpletext/\
          SimpleTextReadOracle.java",
     );
-    let classpath = format!(
-        "{}:{}",
-        lucene_jar("lucene-core").display(),
-        lucene_jar("lucene-codecs").display()
-    );
+    let classpath = classpath();
     for case in ["nocfs", "cfs", "edge"] {
         let rust_dir = TempDir::new(&format!("simpletext-forjava-{case}"));
         write_case(case, &rust_dir.0);
         let output = jvm_fixture::launch(
             Command::new("java")
                 .arg("-ea")
+                .arg(SCALAR_FMA_OFF)
                 .arg("-cp")
                 .arg(&classpath)
                 .arg(&source)
@@ -700,6 +760,17 @@ fn corrupted_files_raise_lucenes_errors() {
             Ok(_) => ("none".to_string(), "-".to_string()),
             Err(e) => {
                 let class = match &e {
+                    __lerr
+                        if matches!(
+                            &__lerr.kind,
+                            rucene::error::LuceneErrorKind::CorruptIndex {
+                                segment_name: Some(_),
+                                ..
+                            }
+                        ) =>
+                    {
+                        "org.apache.lucene.index.CorruptSegmentInfoException".to_string()
+                    }
                     __lerr
                         if matches!(
                             &__lerr.kind,
@@ -858,14 +929,14 @@ fn fix_checksum(bytes: &[u8]) -> Vec<u8> {
 
 /// `SimpleTextOracle.readState` over `dir`.
 fn with_read_state<T>(
-    dir: &dyn rucene::store::Directory,
+    dir: &Arc<dyn rucene::store::Directory>,
     leaf: &dyn LeafReader,
     f: impl FnOnce(&rucene::codecs::SegmentReadState<'_>) -> rucene::error::Result<T>,
 ) -> rucene::error::Result<T> {
     let segment = leaf.as_segment_reader().expect("a segment reader");
     let field_infos = leaf.get_field_infos();
     let state = rucene::codecs::SegmentReadState {
-        directory: dir,
+        directory: Arc::clone(dir),
         segment_info: &segment.get_segment_info().info,
         field_infos: &field_infos,
         context: &*rucene::store::DEFAULT_IO_CONTEXT,
@@ -1001,7 +1072,7 @@ fn unknown_field_terms(
 ) -> rucene::error::Result<String> {
     use rucene::index::Fields;
     let dir = open_dir(p);
-    with_read_state(dir.as_ref(), leaf, |state| {
+    with_read_state(&dir, leaf, |state| {
         let fields = rucene_codecs::simpletext::fields_reader::SimpleTextFieldsReader::new(state)?;
         let terms = fields.terms("tx")?.expect("the renamed field");
         f(terms.as_ref())
@@ -1263,7 +1334,7 @@ fn unchecked_exceptions_are_lucenes() {
         ("knn-search-unknown", None, |p, leaf| {
             use rucene::codecs::KnnVectorsReader;
             let dir = open_dir(p);
-            with_read_state(dir.as_ref(), leaf, |state| {
+            with_read_state(&dir, leaf, |state| {
                 let vectors =
                     rucene_codecs::simpletext::knn_vectors_reader::SimpleTextKnnVectorsReader::new(
                         state,
@@ -1277,7 +1348,7 @@ fn unchecked_exceptions_are_lucenes() {
         ("knn-search-bytes-unknown", None, |p, leaf| {
             use rucene::codecs::KnnVectorsReader;
             let dir = open_dir(p);
-            with_read_state(dir.as_ref(), leaf, |state| {
+            with_read_state(&dir, leaf, |state| {
                 let vectors =
                     rucene_codecs::simpletext::knn_vectors_reader::SimpleTextKnnVectorsReader::new(
                         state,
@@ -1296,10 +1367,10 @@ fn unchecked_exceptions_are_lucenes() {
         ("fld-clone-closed", None, |p, leaf| {
             use rucene::codecs::StoredFieldsReader;
             let dir = open_dir(p);
-            with_read_state(dir.as_ref(), leaf, |state| {
+            with_read_state(&dir, leaf, |state| {
                 let mut reader =
                     rucene_codecs::simpletext::stored_fields_reader::SimpleTextStoredFieldsReader::new(
-                        state.directory,
+                        &state.directory,
                         state.segment_info,
                         state.field_infos,
                         state.context,
@@ -1312,10 +1383,10 @@ fn unchecked_exceptions_are_lucenes() {
         ("tvc-clone-closed", None, |p, leaf| {
             use rucene::codecs::TermVectorsReader;
             let dir = open_dir(p);
-            with_read_state(dir.as_ref(), leaf, |state| {
+            with_read_state(&dir, leaf, |state| {
                 let mut reader =
                     rucene_codecs::simpletext::term_vectors_reader::SimpleTextTermVectorsReader::new(
-                        state.directory,
+                        state.directory.as_ref(),
                         state.segment_info,
                         state.context,
                     )?;

@@ -76,6 +76,10 @@ impl StoredFieldsReader for SharedStoredFieldsReader {
         self.0.get_merge_instance()
     }
 
+    fn finish_merge(&self) -> Result<()> {
+        self.0.finish_merge()
+    }
+
     fn prefetch(&self, doc_id: i32) -> Result<()> {
         self.0.prefetch(doc_id)
     }

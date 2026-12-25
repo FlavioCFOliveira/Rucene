@@ -105,10 +105,7 @@ fn test_basic() -> Result<()> {
         }
 
         // now replay them
-        coll(cc.replay(
-            &mut SimpleCollector::new(Sequential { prev_doc_id: -1 }),
-            &leaves,
-        ))?;
+        coll(cc.replay(&mut SimpleCollector::new(Sequential { prev_doc_id: -1 })))?;
     }
     Ok(())
 }
@@ -132,7 +129,7 @@ fn test_illegal_state_on_replay() -> Result<()> {
     );
 
     expect_throws("java.lang.IllegalStateException", || {
-        coll(cc.replay(&mut no_op(), &leaves))
+        coll(cc.replay(&mut no_op()))
     });
     Ok(())
 }
@@ -191,7 +188,7 @@ fn test_no_wrapped_collector() -> Result<()> {
             acc.finish()?;
         }
         Assert::assert_true(cc.is_cached());
-        coll(cc.replay(&mut no_op(), &leaves))?;
+        coll(cc.replay(&mut no_op()))?;
     }
     Ok(())
 }

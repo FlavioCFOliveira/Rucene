@@ -17,7 +17,6 @@
 //! Factory for `TruncateTokenFilter`, ported from
 //! `org.apache.lucene.analysis.miscellaneous.TruncateTokenFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -25,12 +24,12 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::TokenStream;
 use rucene::error::{LuceneError, Result};
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::Version;
 
 use super::truncate_token_filter::{
     truncate_after_chars, truncate_after_code_points, TruncateTokenFilter,
 };
-use crate::spi::java_map_to_string;
 
 /// The `BiFunction<TokenStream, Integer, TruncateTokenFilter>` the factory
 /// picks from its parameter.
@@ -108,7 +107,7 @@ impl TruncateTokenFilterFactory {
     /// `IllegalArgumentException` with Java's messages for more than one
     /// length parameter, a length below one, an unparsable length, and a
     /// leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let param_mapping = [
             (
@@ -121,7 +120,7 @@ impl TruncateTokenFilterFactory {
         let avail: Vec<(&str, TruncateFactory)> = param_mapping
             .iter()
             .copied()
-            .filter(|(key, _)| args.contains_key(*key))
+            .filter(|(key, _)| args.contains_key(key))
             .collect();
         if avail.len() > 1 {
             let keys: Vec<&str> = param_mapping.iter().map(|(key, _)| *key).collect();
@@ -143,7 +142,7 @@ impl TruncateTokenFilterFactory {
         if !args.is_empty() {
             return Err(LuceneError::illegal_argument(format!(
                 "Unknown parameter(s): {}",
-                java_map_to_string(args)
+                args
             )));
         }
         Ok(Self {
@@ -200,7 +199,7 @@ impl TruncateTokenFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

@@ -18,21 +18,20 @@
 //! The mutable entry the dictionary is enumerated with, ported from
 //! `org.apache.lucene.analysis.hunspell.FlyweightEntry`.
 
-use super::dictionary::Dictionary;
-
 /// Java's `CharSequence`, as the package reads one: a length and the unit at
 /// an index.
-///
-/// Java's member is package-private, reached by the same package's tests;
-/// Rust's integration tests are another crate, so the port makes it public
-/// (hidden from the documentation).
-#[doc(hidden)]
 pub trait CharSequence {
     /// Equivalent to `length()`.
     fn length(&self) -> usize;
 
     /// Equivalent to `charAt(int)`.
     fn char_at(&self, index: usize) -> u16;
+
+    /// Appends the units to `sb`: `StringBuilder.append(CharSequence)`, one
+    /// virtual call for the whole sequence instead of one per unit.
+    fn append_to(&self, sb: &mut Vec<u16>) {
+        sb.extend((0..self.length()).map(|i| self.char_at(i)));
+    }
 }
 
 impl CharSequence for [u16] {
@@ -42,6 +41,21 @@ impl CharSequence for [u16] {
 
     fn char_at(&self, index: usize) -> u16 {
         self[index]
+    }
+}
+
+/// A `CharsRef` over units held elsewhere.
+impl CharSequence for &[u16] {
+    fn length(&self) -> usize {
+        self.len()
+    }
+
+    fn char_at(&self, index: usize) -> u16 {
+        self[index]
+    }
+
+    fn append_to(&self, sb: &mut Vec<u16>) {
+        sb.extend_from_slice(self);
     }
 }
 
@@ -55,66 +69,31 @@ impl CharSequence for Vec<u16> {
     }
 }
 
-/// What [`FlyweightEntry::lower_case_root`] returns: the root's units, or a
-/// view folding each unit of the root with `Dictionary.caseFold` as it is
-/// read (the anonymous `CharSequence` of `WordStorage.MyFlyweightEntry`).
-///
-/// Java's member is package-private, reached by the same package's tests;
-/// Rust's integration tests are another crate, so the port makes it public
-/// (hidden from the documentation).
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy)]
-pub enum LowerCaseRoot<'a> {
-    /// A root already lower-cased.
-    Plain(&'a [u16]),
-    /// A root folded unit by unit, with the dictionary's alternate casing
-    /// flag.
-    Folded {
-        /// The root.
-        chars: &'a [u16],
-        /// `Dictionary.alternateCasing`.
-        alternate_casing: bool,
-    },
-}
-
-impl CharSequence for LowerCaseRoot<'_> {
-    fn length(&self) -> usize {
-        match self {
-            Self::Plain(chars) | Self::Folded { chars, .. } => chars.len(),
-        }
-    }
-
-    fn char_at(&self, index: usize) -> u16 {
-        match self {
-            Self::Plain(chars) => chars[index],
-            Self::Folded {
-                chars,
-                alternate_casing,
-            } => Dictionary::case_fold_with(*alternate_casing, chars[index]),
-        }
-    }
-}
-
-/// A mutable entry object used when enumerating the dictionary internally.
+/// A mutable entry object used when enumerating dictionary entries.
 ///
 /// Equivalent to `org.apache.lucene.analysis.hunspell.FlyweightEntry`. The
 /// root and the forms are returned as the active parts of Java's `CharsRef`
 /// and `IntsRef`, which the enumeration reuses.
-///
-/// Java's member is package-private, reached by the same package's tests;
-/// Rust's integration tests are another crate, so the port makes it public
-/// (hidden from the documentation).
-#[doc(hidden)]
 pub trait FlyweightEntry {
+    /// Whether this entry's root is title-cased.
+    ///
     /// Equivalent to `hasTitleCase()`.
     fn has_title_case(&self) -> bool;
 
+    /// The dictionary root.
+    ///
     /// Equivalent to `root()`.
     fn root(&self) -> &[u16];
 
-    /// Equivalent to `lowerCaseRoot()`.
-    fn lower_case_root(&self) -> LowerCaseRoot<'_>;
+    /// The lower-case dictionary root.
+    ///
+    /// Equivalent to `lowerCaseRoot()`, which returns a `CharSequence`: the
+    /// units of the lower-case root, or a view that folds each unit of the
+    /// root as it is read.
+    fn lower_case_root(&self) -> &dyn CharSequence;
 
+    /// Encoded form data for this entry.
+    ///
     /// Equivalent to `forms()`.
     fn forms(&mut self) -> &[i32];
 }

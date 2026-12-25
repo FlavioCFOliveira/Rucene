@@ -93,16 +93,13 @@ impl ConstantScoreBulkScorer {
     /// Equivalent to
     /// `ConstantScoreBulkScorer(float, ScoreMode, DocIdSetIterator)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java also rejects an iterator that is
-    /// a disguised `TwoPhaseIterator`, which it detects with
-    /// `TwoPhaseIterator.unwrap`. This port keeps the two shapes apart by type —
-    /// [`from_two_phase`](Self::from_two_phase) is the two-phase constructor —
-    /// so the check has nothing left to catch.
+    /// The two-phase constructor is [`from_two_phase`](Self::from_two_phase).
     ///
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) when `score_mode` needs scores,
-    /// which is the `IllegalArgumentException` Java throws.
+    /// or when `iterator` is the view of a two-phase iterator, the two
+    /// `IllegalArgumentException`s Java throws.
     pub fn from_iterator(
         score: f32,
         score_mode: ScoreMode,

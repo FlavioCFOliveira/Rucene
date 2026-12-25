@@ -1,10 +1,10 @@
 //! Port of `org.apache.lucene.util.automaton.NFARunAutomaton`.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::internal::hppc::BitMixer;
-use crate::util::{Accountable, RamUsageEstimator};
+use crate::util::{Accountable, ArrayUtil, RamUsageEstimator, SizedMap, SizedObject};
 
 use super::automaton::{Automaton, Transition, TransitionAccessor, MAX_CODE_POINT};
 use super::int_set::StateSet;
@@ -13,6 +13,10 @@ use super::run_automaton::ByteRunnable;
 
 /// State ordinal of "no such state".
 const MISSING: i32 = -1;
+
+/// Initial length of Java's `dStates` array
+/// (`dStates = new DState[10]`, `NFARunAutomaton.java:78`).
+const INITIAL_D_STATES_LENGTH: usize = 10;
 
 /// Marker for a transition that has not been determinized yet.
 const NOT_COMPUTED: i32 = -2;
@@ -69,7 +73,9 @@ impl DState {
     fn hash_code(&self) -> i32 {
         self.hash_code
     }
+}
 
+impl Accountable for DState {
     /// Returns an estimate of the heap this determinized state occupies.
     ///
     /// Equivalent to `NFARunAutomaton.DState#ramBytesUsed`
@@ -114,6 +120,9 @@ pub struct DStateView {
 struct Inner {
     d_state_to_ord: HashMap<(i32, Vec<i32>), i32>,
     d_states: Vec<DState>,
+    /// The length of Java's `DState[] dStates`, whose slots past the last
+    /// ordinal are `null`; [`ByteRunnable::size`] returns it.
+    d_states_length: usize,
     /// Reusable, forked from `Operations.determinize`.
     transition_set: PointTransitionSet,
     /// Reusable.
@@ -127,24 +136,22 @@ struct Inner {
 /// determinizes on demand, memoizing the generated DFA states that have been
 /// explored. Implemented based on <https://swtch.com/~rsc/regexp/regexp1.html>.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
-/// * Lucene states that this class is **not** thread-safe
-///   (`NFARunAutomaton.java:28-31`) and fills its DFA cache (`dStateToOrd`,
-///   `dStates` and the per-state transitions) from methods that are logically
-///   read-only; one instance, `CompiledAutomaton.nfaRunAutomaton`, is shared by
-///   every enum built from a query (`CompiledAutomaton.java:88,257,486-492`).
-///   Rust forbids unsynchronised mutation of shared state, so this port guards
-///   that cache — and only it — with a [`Mutex`], and
-///   [`CompiledAutomaton`](super::compiled_automaton::CompiledAutomaton) shares
-///   the automaton through an `Arc`. Every state an enum determinizes is the
-///   one the next enum finds, as in Java; the lock is the one adaptation.
-/// * `getSize()` returns the *capacity* of Lucene's backing `DState[]` array; this
-///   port returns the number of DFA states discovered so far, which is the value that
-///   array length stands in for.
+/// Lucene states that this class is **not** thread-safe
+/// (`NFARunAutomaton.java:28-31`) and fills its DFA cache (`dStateToOrd`,
+/// `dStates` and the per-state transitions) from methods that are logically
+/// read-only; one instance, `CompiledAutomaton.nfaRunAutomaton`, is shared by
+/// every enum built from a query (`CompiledAutomaton.java:88,257,486-492`).
+/// Rust forbids unsynchronised mutation of shared state, so this port guards
+/// that cache — and only it — with a [`Mutex`], and
+/// [`CompiledAutomaton`](super::compiled_automaton::CompiledAutomaton) shares
+/// the automaton through an `Arc`. Every state an enum determinizes is the
+/// one the next enum finds, as in Java; the lock is the one adaptation.
 #[derive(Debug)]
 pub struct NFARunAutomaton {
-    automaton: Automaton,
+    /// Shared with whoever built this one, as the Java reference is.
+    automaton: Arc<Automaton>,
     points: Vec<i32>,
     alphabet_size: i32,
     /// Map from char number to class.
@@ -156,13 +163,14 @@ impl Clone for NFARunAutomaton {
     fn clone(&self) -> Self {
         let inner = self.inner();
         Self {
-            automaton: self.automaton.clone(),
+            automaton: Arc::clone(&self.automaton),
             points: self.points.clone(),
             alphabet_size: self.alphabet_size,
             classmap: self.classmap.clone(),
             inner: Mutex::new(Inner {
                 d_state_to_ord: inner.d_state_to_ord.clone(),
                 d_states: inner.d_states.clone(),
+                d_states_length: inner.d_states_length,
                 transition_set: PointTransitionSet::default(),
                 states_set: StateSet::new(5),
             }),
@@ -195,12 +203,13 @@ impl NFARunAutomaton {
     ///
     /// The incoming automaton should be an NFA; for a DFA please use
     /// [`RunAutomaton`](super::run_automaton::RunAutomaton) for better efficiency.
-    pub fn from_automaton(automaton: Automaton) -> Self {
+    pub fn from_automaton(automaton: impl Into<Arc<Automaton>>) -> Self {
         Self::new(automaton, MAX_CODE_POINT + 1)
     }
 
     /// Constructor with an explicit alphabet size.
-    pub fn new(automaton: Automaton, alphabet_size: i32) -> Self {
+    pub fn new(automaton: impl Into<Arc<Automaton>>, alphabet_size: i32) -> Self {
+        let automaton = automaton.into();
         let points = automaton.get_start_points();
 
         // Set alphabet table for optimal run performance.
@@ -221,6 +230,7 @@ impl NFARunAutomaton {
             inner: Mutex::new(Inner {
                 d_state_to_ord: HashMap::new(),
                 d_states: Vec::new(),
+                d_states_length: INITIAL_D_STATES_LENGTH,
                 transition_set: PointTransitionSet::default(),
                 states_set: StateSet::new(5),
             }),
@@ -236,7 +246,7 @@ impl NFARunAutomaton {
     }
 
     /// Returns the source automaton this NFA runs.
-    pub fn automaton(&self) -> &Automaton {
+    pub fn automaton(&self) -> &Arc<Automaton> {
         &self.automaton
     }
 
@@ -333,6 +343,13 @@ impl Inner {
         let ord = self.d_state_to_ord.len() as i32;
         self.d_state_to_ord.insert(key, ord);
         debug_assert!(ord as usize >= self.d_states.len());
+        if ord as usize >= self.d_states_length {
+            // `dStates = ArrayUtil.grow(dStates, ord + 1)`.
+            self.d_states_length = ArrayUtil::oversize(
+                ord as usize + 1,
+                RamUsageEstimator::NUM_BYTES_OBJECT_REF as usize,
+            );
+        }
         self.d_states.push(d_state);
         ord
     }
@@ -612,8 +629,13 @@ impl ByteRunnable for NFARunAutomaton {
         inner.d_states[state as usize].is_accept
     }
 
+    /// Returns the length of the array of DFA states, whose last slots may be
+    /// unused.
+    ///
+    /// Equivalent to `NFARunAutomaton.getSize()`, `dStates.length`
+    /// (`NFARunAutomaton.java:115-117`).
     fn size(&self) -> i32 {
-        self.inner().d_states.len() as i32
+        self.inner().d_states_length as i32
     }
 }
 
@@ -694,55 +716,68 @@ impl Accountable for NFARunAutomaton {
     /// source automaton, the `points` array, the memoized-state registry, the
     /// determinized states and the `classmap` array.
     ///
-    /// The registry term follows `RamUsageEstimator.sizeOfMap`: an aligned
-    /// object header, then per entry the hash-table overhead
-    /// ([`HASHTABLE_RAM_BYTES_PER_ENTRY`](RamUsageEstimator::HASHTABLE_RAM_BYTES_PER_ENTRY),
-    /// standing for Java's `shallowSizeOf(Map.Entry)`) plus the key and the
-    /// value, with the whole sum aligned at the end.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java keys `dStateToOrd` by the
-    /// `DState` object itself, so `sizeOfMap` charges each key the full
-    /// `DState.ramBytesUsed()` — the same state that `dStates` already charges.
-    /// This port keys the registry by `(hash_code, nfa_states)`, the pair that
-    /// makes two states equal, so the key term is the cost of that pair and the
-    /// `DState` is charged once, in `d_states`. The map's own arithmetic, and
-    /// every other term, is Java's.
+    /// The registry is charged by `RamUsageEstimator.sizeOfMap`, each entry with
+    /// the whole `DState` that is its key and the boxed ordinal that is its
+    /// value. `RamUsageEstimator.sizeOfObject` does not recognise a `DState[]`,
+    /// so `dStates` costs
+    /// [`UNKNOWN_DEFAULT_RAM_BYTES_USED`](RamUsageEstimator::UNKNOWN_DEFAULT_RAM_BYTES_USED)
+    /// whatever its length.
     fn ram_bytes_used(&self) -> i64 {
         let inner = self.inner();
 
-        let mut registry =
-            RamUsageEstimator::align_object_size(RamUsageEstimator::NUM_BYTES_OBJECT_HEADER);
-        for hash_code_and_states in inner.d_state_to_ord.keys() {
-            registry += RamUsageEstimator::HASHTABLE_RAM_BYTES_PER_ENTRY;
-            // The key: an `i32` beside a reference to the NFA-state array.
-            registry += RamUsageEstimator::align_object_size(
-                RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
-                    + 4
-                    + RamUsageEstimator::NUM_BYTES_OBJECT_REF,
-            ) + RamUsageEstimator::size_of_int(&hash_code_and_states.1);
-            // The value: Java boxes the ordinal in an `Integer`.
-            registry += RamUsageEstimator::align_object_size(
-                RamUsageEstimator::NUM_BYTES_OBJECT_HEADER + 4,
-            );
-        }
-        registry = RamUsageEstimator::align_object_size(registry);
-
-        // `dStates` is a `DState[]`: an array header, one reference per slot,
-        // and the states themselves.
-        let mut d_states = RamUsageEstimator::align_object_size(
-            RamUsageEstimator::NUM_BYTES_ARRAY_HEADER
-                + inner.d_states.len() as i64 * RamUsageEstimator::NUM_BYTES_OBJECT_REF,
-        );
-        for state in &inner.d_states {
-            d_states += state.ram_bytes_used();
-        }
+        // `dStates`, a `DState[]`: an array header and one reference per slot.
+        let d_states = SizedObject::Unknown {
+            shallow_size: RamUsageEstimator::align_object_size(
+                RamUsageEstimator::NUM_BYTES_ARRAY_HEADER
+                    + inner.d_states_length as i64 * RamUsageEstimator::NUM_BYTES_OBJECT_REF,
+            ),
+        };
 
         Self::BASE_RAM_BYTES
             + self.automaton.ram_bytes_used()
             + RamUsageEstimator::size_of_int(&self.points)
-            + registry
-            + d_states
+            + RamUsageEstimator::size_of_java_map(Some(&*inner))
+            + RamUsageEstimator::size_of_object(Some(d_states))
             + RamUsageEstimator::size_of_int(&self.classmap)
+    }
+}
+
+/// The registry `HashMap<DState, Integer> dStateToOrd`, as
+/// `RamUsageEstimator.sizeOfMap` reads it.
+impl SizedMap for Inner {
+    /// `shallowSizeOfInstance(HashMap.class)`: an object header, the four
+    /// references `keySet`, `values`, `table` and `entrySet`, the three `int`s
+    /// `size`, `modCount` and `threshold`, and the `float` `loadFactor`.
+    fn shallow_size(&self) -> i64 {
+        RamUsageEstimator::align_object_size(
+            RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
+                + 4 * RamUsageEstimator::NUM_BYTES_OBJECT_REF
+                + 4 * 4,
+        )
+    }
+
+    /// `shallowSizeOfInstance(HashMap.Node.class)`: an object header, the `int`
+    /// `hash` and the three references `key`, `value` and `next`.
+    fn entry_shallow_size(&self) -> i64 {
+        RamUsageEstimator::align_object_size(
+            RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
+                + 4
+                + 3 * RamUsageEstimator::NUM_BYTES_OBJECT_REF,
+        )
+    }
+
+    /// Every determinized state is a key, and its position is its value.
+    fn entries(&self) -> Vec<(Option<SizedObject<'_>>, Option<SizedObject<'_>>)> {
+        self.d_states
+            .iter()
+            .zip(0i32..)
+            .map(|(state, ord)| {
+                (
+                    Some(SizedObject::Accountable(state)),
+                    Some(SizedObject::Integer(ord)),
+                )
+            })
+            .collect()
     }
 }
 

@@ -18,7 +18,6 @@
 //! Factory for `ICUNormalizer2CharFilter`, ported from
 //! `org.apache.lucene.analysis.icu.ICUNormalizer2CharFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use icu4j::text::filtered_normalizer2::FilteredNormalizer2;
@@ -29,6 +28,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::CharReader;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::icu_normalizer2_char_filter::ICUNormalizer2CharFilter;
 use crate::spi::check_unknown_parameters;
@@ -71,7 +71,7 @@ impl ICUNormalizer2CharFilterFactory {
     /// the errors of `Normalizer2.getInstance` for the `form` (a missing
     /// data file); the `IllegalArgumentException` of a malformed `filter`
     /// pattern; and `IllegalArgumentException` for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let form = AbstractAnalysisFactory::get_or(args, "form", "nfkc_cf");
         let mode = AbstractAnalysisFactory::get_one_of(
@@ -140,7 +140,7 @@ impl ICUNormalizer2CharFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn CharFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn CharFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

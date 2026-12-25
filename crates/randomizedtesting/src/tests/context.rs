@@ -55,7 +55,7 @@ fn values(kind: &str) -> Vec<String> {
 }
 
 /// The runner's disposer (`RandomizedRunner.withCloseContextResources`,
-/// `RandomizedRunner.java:785-806`): closes each resource and records the
+/// `RandomizedRunner.java:798-819`): closes each resource and records the
 /// `ResourceDisposalError` it would add for a failure.
 fn close_scope(ctx: &RandomizedContext, scope: LifecycleScope, errors: &Mutex<Vec<String>>) {
     ctx.close_resources(

@@ -45,7 +45,7 @@ impl BaseIndexFileFormatTestCase for TestHnswBitVectorsFormat {
         doc.add(
             KnnByteVectorField::new(
                 "v2",
-                &random_vector8(30),
+                random_vector8(30),
                 VectorSimilarityFunction::DOT_PRODUCT,
             )
             .unwrap_or_else(|e| rethrow(e)),
@@ -64,7 +64,7 @@ fn test_float_vector_fails() -> Result<()> {
         let mut doc = Document::new();
         doc.add(KnnFloatVectorField::new(
             "f",
-            &[0f32; 4],
+            [0f32; 4],
             VectorSimilarityFunction::DOT_PRODUCT,
         )?);
         let e = expect_throws("java.lang.IllegalArgumentException", || {

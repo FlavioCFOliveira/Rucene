@@ -17,7 +17,7 @@ use rucene::codecs::lucene99::hnsw_vectors_format::{
     Lucene99HnswVectorsFormat, DEFAULT_BEAM_WIDTH, DEFAULT_MAX_CONN, DEFAULT_NUM_MERGE_WORKER,
 };
 use rucene::document::{Document, IntField, Store};
-use rucene::error::Result;
+use rucene::error::{LuceneError, Result};
 use rucene::index::directory_reader::{self, DirectoryReader};
 use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
@@ -455,6 +455,7 @@ fn test_search_strategy_reaches_collector<C: VectorSimilarityCase>(
         Some(query.similarity_base().get_search_strategy()),
         &leaves[0],
     )?;
+    let collector = collector.ok_or_else(LuceneError::null_pointer)?;
 
     // **Divergence from Lucene 10.5.0.** Java: `assertSame(strategy,
     // collector.getSearchStrategy())`. Rucene: the strategy is a value the
@@ -1027,7 +1028,7 @@ fn test_approximate<C: VectorSimilarityCase>(f: &mut VectorSimilarityFixture<C>)
 
 /// `QueryTimeout` lambda `() -> value`.
 #[derive(Debug)]
-struct ConstantTimeout(bool);
+pub struct ConstantTimeout(pub bool);
 
 impl QueryTimeout for ConstantTimeout {
     fn should_exit(&self) -> bool {
@@ -1202,12 +1203,13 @@ pub fn get_index_store<C: VectorSimilarityCase>(
 
 /// `CountingQueryTimeout implements QueryTimeout`.
 #[derive(Debug)]
-struct CountingQueryTimeout {
+pub struct CountingQueryTimeout {
     remaining: AtomicI32,
 }
 
 impl CountingQueryTimeout {
-    fn new(count: i32) -> Self {
+    /// `new CountingQueryTimeout(count)`.
+    pub fn new(count: i32) -> Self {
         CountingQueryTimeout {
             remaining: AtomicI32::new(count),
         }
@@ -1232,12 +1234,13 @@ impl QueryTimeout for CountingQueryTimeout {
 /// workaround to count partial results of `delegate` because
 /// `TimeLimitingBulkScorer` immediately discards results after timeout.
 #[derive(Debug, Clone)]
-struct CountingQuery {
+pub struct CountingQuery {
     delegate: Arc<dyn Query>,
 }
 
 impl CountingQuery {
-    fn new(delegate: Arc<dyn Query>) -> Self {
+    /// `new CountingQuery(delegate)`.
+    pub fn new(delegate: Arc<dyn Query>) -> Self {
         CountingQuery { delegate }
     }
 }

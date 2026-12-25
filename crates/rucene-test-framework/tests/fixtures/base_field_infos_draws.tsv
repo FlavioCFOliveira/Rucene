@@ -1,4 +1,8 @@
-# seed	method	kind	value (BaseFormatSuitesOracle, Lucene 10.5.0, JDK 25): TestFieldInfosSuiteDraws, next random().nextLong() after each test and the class
+# seed	method	kind	value (BaseFormatSuitesOracle, Lucene 10.6.1, JDK 25): TestFieldInfosSuiteDraws, next random().nextLong() after each test and the class
+# property	os.arch	amd64
+# property	os.version	7.0.0-48-generic
+# property	java.vendor	Ubuntu
+# property	java.runtime.version	25.0.5.1+2-1-26.04.1-Ubuntu
 DEADBEEF	#class	next	6394803170421063016
 DEADBEEF	#counts	run=11 fail=0 assume=0	-
 DEADBEEF	testCheckIntegrityReadsAllBytes	next	8833736559842887132
@@ -11,7 +15,7 @@ DEADBEEF	testMergeStability	next	7097115897566610790
 DEADBEEF	testMultiClose	next	939768549329737948
 DEADBEEF	testOneField	next	-4728680456733587936
 DEADBEEF	testRandom	next	1160797565141576668
-DEADBEEF	testRandomExceptions	next	-697186142386607911
+DEADBEEF	testRandomExceptions	next	6975566443355916005
 1	#class	next	3571947941000288012
 1	#counts	run=11 fail=0 assume=0	-
 1	testCheckIntegrityReadsAllBytes	next	-6621761634831341859
@@ -24,7 +28,7 @@ DEADBEEF	testRandomExceptions	next	-697186142386607911
 1	testMultiClose	next	5023695660192295173
 1	testOneField	next	5839296291888030622
 1	testRandom	next	-954886265858278137
-1	testRandomExceptions	next	3667557543962541175
+1	testRandomExceptions	next	-7680085066986516972
 C0FFEE	#class	next	-8044239526599251368
 C0FFEE	#counts	run=11 fail=0 assume=0	-
 C0FFEE	testCheckIntegrityReadsAllBytes	next	2824439262394082072
@@ -37,4 +41,4 @@ C0FFEE	testMergeStability	next	8488212713076370617
 C0FFEE	testMultiClose	next	39453275133403513
 C0FFEE	testOneField	next	6660699779873167064
 C0FFEE	testRandom	next	-1259947639146734315
-C0FFEE	testRandomExceptions	next	-2118277062642448578
+C0FFEE	testRandomExceptions	next	2495324509616281668

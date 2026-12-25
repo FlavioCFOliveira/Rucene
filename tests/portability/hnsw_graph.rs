@@ -86,7 +86,7 @@ fn open_reader(dir: &Path, num_docs: i32, dim: i32) -> Lucene99HnswVectorsReader
         Arc::new(FSDirectory::open(dir).expect("open the directory"));
     let info = segment_info(&directory, num_docs);
     let infos = field_infos(dim);
-    let read_state = SegmentReadState::new(directory.as_ref(), &info, &infos, &*DEFAULT_IO_CONTEXT);
+    let read_state = SegmentReadState::new(directory.clone(), &info, &infos, &*DEFAULT_IO_CONTEXT);
     let format = Lucene99HnswVectorsFormat::new();
     let flat = rucene::codecs::hnsw::flat_vectors::FlatVectorsFormat::fields_reader_flat(
         &rucene::codecs::lucene99::flat_vectors_format::Lucene99FlatVectorsFormat::new(

@@ -8,10 +8,10 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use crate::error::{LuceneError, Result};
-use crate::index::point_values::{max_packed_value, min_packed_value};
+use crate::index::point_values::{doc_count, max_packed_value, min_packed_value};
 use crate::index::{
-    DocValuesType, IndexReaderContext, IntersectVisitor, LeafReaderContext, PointTree, PointValues,
-    Relation,
+    DocValuesType, IndexReader, IndexReaderContext, IntersectVisitor, LeafReaderContext, PointTree,
+    PointValues, Relation,
 };
 use crate::search::constant_score_scorer_supplier::{
     ConstantScoreIteratorSupplier, ConstantScoreScorerSupplier,
@@ -25,7 +25,7 @@ use crate::search::match_no_docs_query::MatchNoDocsQuery;
 use crate::search::query::Query;
 use crate::search::query_visitor::QueryVisitor;
 use crate::search::score_mode::ScoreMode;
-use crate::search::scorer_supplier::ScorerSupplier;
+use crate::search::scorer_supplier::{LazyCost, ScorerSupplier};
 use crate::search::two_phase_iterator::ScorerIterator;
 use crate::search::weight::Weight;
 use crate::util::{
@@ -304,18 +304,8 @@ impl PointRangeQuery {
 
     /// Equivalent to the private `canRewriteToMatchAllQuery(IndexReader)`.
     fn can_rewrite_to_match_all_query(&self, searcher: &IndexSearcher) -> Result<bool> {
-        for context in Arc::clone(searcher.get_index_reader()).leaves()? {
-            let leaf = context.leaf_reader();
-            match leaf.get_point_values(&self.field)? {
-                None => return Ok(false),
-                Some(values) => {
-                    if values.doc_count()? != leaf.max_doc() {
-                        return Ok(false);
-                    }
-                }
-            }
-        }
-        Ok(true)
+        let reader = searcher.get_index_reader();
+        Ok(reader.max_doc() == doc_count(Arc::clone(reader) as Arc<dyn IndexReader>, &self.field)?)
     }
 
     /// Equivalent to the private `canRewriteToFieldExistsQuery(IndexReader)`,
@@ -574,7 +564,8 @@ struct PointRangeIteratorSupplier {
     query: Arc<PointRangeQuery>,
     values: Box<dyn PointValues>,
     max_doc: i32,
-    cost: i64,
+    /// Calculated lazily, only once.
+    cost: LazyCost,
 }
 
 impl std::fmt::Debug for PointRangeIteratorSupplier {
@@ -582,17 +573,20 @@ impl std::fmt::Debug for PointRangeIteratorSupplier {
         f.debug_struct("PointRangeIteratorSupplier")
             .field("query", &self.query)
             .field("max_doc", &self.max_doc)
-            .field("cost", &self.cost)
+            .field("cost", &self.cost.computed())
             .finish_non_exhaustive()
     }
 }
 
 impl ConstantScoreIteratorSupplier for PointRangeIteratorSupplier {
     fn iterator(&mut self, _lead_cost: i64) -> Result<ScorerIterator> {
-        if self.values.doc_count()? == self.max_doc
+        self.cost.raise()?;
+        let mostly_matching = self.values.doc_count()? == self.max_doc
             && i64::from(self.values.doc_count()?) == self.values.size()?
-            && self.cost() > i64::from(self.max_doc / 2)
-        {
+            && self.cost() > i64::from(self.max_doc / 2);
+        // `cost()` may just have computed the estimate.
+        self.cost.raise()?;
+        if mostly_matching {
             // If all docs have exactly one value and the cost is greater than
             // half the leaf size, things may be faster by computing the set of
             // documents that do NOT match the range.
@@ -614,6 +608,11 @@ impl ConstantScoreIteratorSupplier for PointRangeIteratorSupplier {
         }
 
         let mut result = DocIdSetBuilder::from_point_values(self.max_doc, self.values.as_ref())?;
+        if let (Some(cost), 1) = (self.cost.computed(), self.query.num_dims) {
+            // A 1D range has at most two crossing leaves, so its estimate is
+            // accurate enough to choose the builder representation up front.
+            result.expect_more(cost);
+        }
         {
             let mut visitor = MatchingVisitor {
                 query: self.query.as_ref(),
@@ -621,41 +620,25 @@ impl ConstantScoreIteratorSupplier for PointRangeIteratorSupplier {
             };
             self.values.intersect(&mut visitor)?;
         }
-        Ok(ScorerIterator::Simple(result.build()?.iterator()?))
+        Ok(ScorerIterator::Simple(
+            result
+                .build()?
+                .iterator()?
+                .ok_or_else(LuceneError::null_pointer)?,
+        ))
     }
 
     fn cost(&self) -> i64 {
-        self.cost
-    }
-}
-
-impl PointRangeIteratorSupplier {
-    /// Computes the cost once, which Java defers to the first `cost()` call.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java caches the estimate in a
-    /// mutable field read from `cost()`, which takes no `&mut self` here; the
-    /// estimate is therefore computed when the supplier is built. It is the
-    /// same estimate, from the same visitor, and a supplier is only built when
-    /// its cost is about to be asked for.
-    fn new(
-        query: Arc<PointRangeQuery>,
-        values: Box<dyn PointValues>,
-        max_doc: i32,
-    ) -> Result<Self> {
-        let cost = {
-            let mut builder = DocIdSetBuilder::from_point_values(max_doc, values.as_ref())?;
+        // Computing the cost may be expensive, so it is only done if
+        // necessary.
+        self.cost.get_or_compute(|| {
+            let mut builder =
+                DocIdSetBuilder::from_point_values(self.max_doc, self.values.as_ref())?;
             let mut visitor = MatchingVisitor {
-                query: query.as_ref(),
+                query: self.query.as_ref(),
                 result: &mut builder,
             };
-            values.estimate_doc_count(&mut visitor)?
-        };
-        debug_assert!(cost >= 0);
-        Ok(Self {
-            query,
-            values,
-            max_doc,
-            cost,
+            self.values.estimate_doc_count(&mut visitor)
         })
     }
 }
@@ -752,8 +735,12 @@ impl ConstantScoreWeightImpl for PointRangeWeight {
                 reader.max_doc(),
             )?)))
         } else {
-            let inner =
-                PointRangeIteratorSupplier::new(Arc::clone(&self.query), values, reader.max_doc())?;
+            let inner = PointRangeIteratorSupplier {
+                query: Arc::clone(&self.query),
+                values,
+                max_doc: reader.max_doc(),
+                cost: LazyCost::default(),
+            };
             Ok(Some(Box::new(ConstantScoreScorerSupplier::new(
                 score,
                 self.score_mode,

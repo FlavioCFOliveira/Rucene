@@ -84,7 +84,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use jvm_fixture::{LuceneVersion, DEFAULT_LUCENE};
 
 use randomizedtesting::jdk::exception::Throwable;
 use randomizedtesting::jdk::random::{JdkRandom, Random};
@@ -917,7 +919,7 @@ impl QueryVisitor for TreeVisitor<'_> {
         &mut self,
         query: &dyn Query,
         field: &str,
-        _automaton: &dyn Fn() -> ByteRunAutomaton,
+        _automaton: &dyn Fn() -> Option<std::sync::Arc<ByteRunAutomaton>>,
     ) {
         self.out.push(TreeNode {
             label: format!("matching:{}:{}", query.java_class_name(), escape(field)),
@@ -1162,49 +1164,63 @@ fn standard_doc(random: &mut JdkRandom, i: usize) -> Document {
 // Java
 // ---------------------------------------------------------------------------
 
-/// The jars of the class path and the SHA-1 of each in Maven Central's
-/// `.sha1` file for 10.5.0.
-pub const LUCENE_JARS: [(&str, &str); 4] = [
-    ("lucene-core", "383deeee9b44ef15daaf7541d57ea5183d52a7b5"),
-    ("lucene-queries", "c96555ec32a411d860527ea13add388d72a614b2"),
-    (
-        "lucene-queryparser",
-        "dea0c58101825f086127abf5adce13ced0bd0fc2",
-    ),
-    ("lucene-sandbox", "928527693dc814ba0125659b07316e260713e38f"),
+/// The artifacts of the class path.
+pub const LUCENE_ARTIFACTS: [&str; 4] = [
+    "lucene-core",
+    "lucene-queries",
+    "lucene-queryparser",
+    "lucene-sandbox",
 ];
 
-/// The Lucene 10.5.0 jars of the local Maven repository, each checked once
-/// per process: its SHA-1 must equal both [`LUCENE_JARS`] and the `.sha1`
-/// file Maven downloaded beside it.
+/// The jars of [`LUCENE_ARTIFACTS`] in [`DEFAULT_LUCENE`].
+///
+/// # Panics
+///
+/// As [`lucene_jars_on`].
+pub fn lucene_jars() -> Vec<PathBuf> {
+    lucene_jars_on(DEFAULT_LUCENE)
+}
+
+/// The jars of [`LUCENE_ARTIFACTS`] in the version `lucene`, each checked
+/// once per process: its SHA-1 must equal both the published value
+/// ([`jvm_fixture::published_sha1`]) and the `.sha1` file Maven downloaded
+/// beside it.
 ///
 /// # Panics
 ///
 /// When a jar is missing or its digest differs.
-pub fn lucene_jars() -> &'static [PathBuf] {
-    static JARS: OnceLock<Vec<PathBuf>> = OnceLock::new();
-    JARS.get_or_init(|| {
-        let home = std::env::var("HOME").expect("HOME is set");
-        LUCENE_JARS
-            .iter()
-            .map(|(artifact, sha1_expected)| {
-                let jar = Path::new(&home).join(format!(
-                    ".m2/repository/org/apache/lucene/{artifact}/10.5.0/{artifact}-10.5.0.jar"
-                ));
-                let bytes = std::fs::read(&jar).unwrap_or_else(|e| {
-                    panic!("the Lucene 10.5.0 jar is required: {}: {e}", jar.display())
-                });
-                let digest = sha1(&bytes);
-                assert_eq!(&digest, sha1_expected, "SHA-1 of {}", jar.display());
-                let sidecar = jar.with_extension("jar.sha1");
-                let published = std::fs::read_to_string(&sidecar)
-                    .unwrap_or_else(|e| panic!("{}: {e}", sidecar.display()));
-                let published = published.split_whitespace().next().unwrap_or("");
-                assert_eq!(digest, published, "SHA-1 of {} vs its .sha1", jar.display());
-                jar
-            })
-            .collect()
-    })
+pub fn lucene_jars_on(lucene: LuceneVersion) -> Vec<PathBuf> {
+    static CHECKED: OnceLock<Mutex<HashMap<LuceneVersion, Vec<PathBuf>>>> = OnceLock::new();
+    let mut checked = CHECKED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    checked
+        .entry(lucene)
+        .or_insert_with(|| {
+            LUCENE_ARTIFACTS
+                .iter()
+                .map(|artifact| {
+                    let jar = jvm_fixture::jar(lucene, artifact);
+                    let bytes =
+                        std::fs::read(&jar).unwrap_or_else(|e| panic!("{}: {e}", jar.display()));
+                    let digest = sha1(&bytes);
+                    assert_eq!(
+                        digest,
+                        jvm_fixture::published_sha1(lucene, artifact),
+                        "SHA-1 of {}",
+                        jar.display()
+                    );
+                    let sidecar = jar.with_extension("jar.sha1");
+                    let published = std::fs::read_to_string(&sidecar)
+                        .unwrap_or_else(|e| panic!("{}: {e}", sidecar.display()));
+                    let published = published.split_whitespace().next().unwrap_or("");
+                    assert_eq!(digest, published, "SHA-1 of {} vs its .sha1", jar.display());
+                    jar
+                })
+                .collect()
+        })
+        .clone()
 }
 
 /// SHA-1 (FIPS 180-4) in lower-case hexadecimal.
@@ -1302,15 +1318,24 @@ pub fn fixture() -> PathBuf {
     )
 }
 
-/// Runs `QueryOracle.java` over `spec` in a working directory of its own and
-/// returns its dump.
+/// Runs `QueryOracle.java` over `spec` on [`DEFAULT_LUCENE`], in a working
+/// directory of its own, and returns its dump.
 ///
 /// # Panics
 ///
 /// When the JVM cannot run or fails.
 pub fn run_java(spec: &str) -> String {
+    run_java_on(DEFAULT_LUCENE, spec)
+}
+
+/// [`run_java`] on `lucene`.
+///
+/// # Panics
+///
+/// As [`run_java`].
+pub fn run_java_on(lucene: LuceneVersion, spec: &str) -> String {
     let seed = pin_hash_seed();
-    let jars = lucene_jars();
+    let jars = lucene_jars_on(lucene);
     let work = WorkDir::new("query-oracle-jvm");
     let spec_path = work.path().join("spec.tsv");
     std::fs::write(&spec_path, spec).expect("write the spec file");
@@ -1335,7 +1360,7 @@ pub fn run_java(spec: &str) -> String {
     .expect("a JDK is required to run the Lucene oracle");
     assert!(
         output.status.success(),
-        "QueryOracle.java failed:\n{}",
+        "QueryOracle.java failed on Lucene {lucene}:\n{}",
         java_errors(&String::from_utf8_lossy(&output.stderr))
     );
     String::from_utf8(output.stdout).expect("the oracle prints UTF-8")
@@ -1484,6 +1509,7 @@ pub type SpansFn = Box<dyn Fn(&Value, &IndexSearcher, &str, &mut Vec<String>) ->
 
 /// Search parity over one [`OracleIndex`]: see the module documentation.
 pub struct SearchOracle {
+    lucene: LuceneVersion,
     index: PathBuf,
     similarity: Option<String>,
     stmts: Vec<Stmt>,
@@ -1497,6 +1523,7 @@ impl SearchOracle {
     pub fn new(index: &OracleIndex, registry: Registry) -> SearchOracle {
         pin_hash_seed();
         SearchOracle {
+            lucene: DEFAULT_LUCENE,
             index: index.path().to_path_buf(),
             similarity: None,
             stmts: Vec::new(),
@@ -1504,6 +1531,12 @@ impl SearchOracle {
             spans_fn: None,
             custom_fns: HashMap::new(),
         }
+    }
+
+    /// Runs Lucene's side on `lucene` instead of [`DEFAULT_LUCENE`].
+    pub fn lucene(&mut self, lucene: LuceneVersion) -> &mut SearchOracle {
+        self.lucene = lucene;
+        self
     }
 
     /// Installs Rucene's side of the `custom` records of kind `kind`: given
@@ -1580,7 +1613,7 @@ impl SearchOracle {
 
     /// Lucene's dump.
     pub fn java_dump(&self) -> String {
-        run_java(&self.spec_file())
+        run_java_on(self.lucene, &self.spec_file())
     }
 
     /// Rucene's dump, built as `QueryOracle.run` builds Lucene's.
@@ -1784,6 +1817,7 @@ impl SearchOracle {
 
 /// Parser parity: see the module documentation.
 pub struct ParseOracle {
+    lucene: LuceneVersion,
     stmts: Vec<Stmt>,
     registry: Registry,
 }
@@ -1793,9 +1827,16 @@ impl ParseOracle {
     pub fn new(registry: Registry) -> ParseOracle {
         pin_hash_seed();
         ParseOracle {
+            lucene: DEFAULT_LUCENE,
             stmts: Vec::new(),
             registry,
         }
+    }
+
+    /// Runs Lucene's side on `lucene` instead of [`DEFAULT_LUCENE`].
+    pub fn lucene(&mut self, lucene: LuceneVersion) -> &mut ParseOracle {
+        self.lucene = lucene;
+        self
     }
 
     /// Binds `$name` to `expr`.
@@ -1837,7 +1878,7 @@ impl ParseOracle {
 
     /// Lucene's dump.
     pub fn java_dump(&self) -> String {
-        run_java(&self.spec_file())
+        run_java_on(self.lucene, &self.spec_file())
     }
 
     /// Rucene's dump, built as `QueryOracle.run` builds Lucene's.

@@ -372,6 +372,15 @@ impl LeafReader for SortingCodecReader {
         final_members::float_vector_values(self, field)
     }
 
+    /// `CodecReader.getFloatVectorValues(String, DataAccessHint)`, `final`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        final_members::float_vector_values_with_access(self, field, access)
+    }
+
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
         final_members::byte_vector_values(self, field)
     }
@@ -644,6 +653,15 @@ impl LeafReader for AlreadySortedCodecReader {
 
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>> {
         final_members::float_vector_values(self, field)
+    }
+
+    /// `CodecReader.getFloatVectorValues(String, DataAccessHint)`, `final`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        final_members::float_vector_values_with_access(self, field, access)
     }
 
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
@@ -1449,6 +1467,15 @@ impl LeafReader for SlowCompositeCodecReaderWrapper {
 
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>> {
         final_members::float_vector_values(self, field)
+    }
+
+    /// `CodecReader.getFloatVectorValues(String, DataAccessHint)`, `final`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        final_members::float_vector_values_with_access(self, field, access)
     }
 
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
@@ -2583,6 +2610,28 @@ impl KnnVectorsReader for SlowCompositeKnnVectorsReader {
     /// `this`.
     fn get_merge_instance(&self) -> Result<Box<dyn KnnVectorsReader>> {
         Ok(Box::new(self.clone()))
+    }
+
+    /// The sum over the readers whose segment indexes vectors for the field.
+    ///
+    /// Equivalent to `SlowCompositeKnnVectorsReaderWrapper.getVectorCount(FieldInfo)`.
+    fn get_vector_count(&self, field_info: &FieldInfo) -> Result<i32> {
+        let mut count = 0i32;
+        for (reader, vectors_reader) in self.readers.iter().zip(&self.vectors_readers) {
+            let field_infos = reader.get_field_infos();
+            let Some(sub_field_info) = field_infos
+                .field_info(&field_info.name)
+                .filter(|info| info.vector_dimension > 0)
+            else {
+                continue;
+            };
+            // Java dereferences `readers[i]` without a `null` check.
+            let vectors_reader = vectors_reader
+                .as_ref()
+                .ok_or_else(LuceneError::null_pointer)?;
+            count = count.wrapping_add(vectors_reader.get_vector_count(sub_field_info)?);
+        }
+        Ok(count)
     }
 
     /// Equivalent to `SlowCompositeKnnVectorsReaderWrapper.getOffHeapByteSize(FieldInfo)`
@@ -4280,6 +4329,11 @@ impl KnnVectorsReader for SortingKnnVectorsReader {
         }))
     }
 
+    /// Equivalent to the anonymous reader's `getVectorCount(FieldInfo)`.
+    fn get_vector_count(&self, field_info: &FieldInfo) -> Result<i32> {
+        self.delegate.get_vector_count(field_info)
+    }
+
     /// Equivalent to the anonymous reader's `getOffHeapByteSize(FieldInfo)`
     /// (`SortingCodecReader.java:597-600`).
     fn get_off_heap_byte_size(&self, field_info: &FieldInfo) -> Result<HashMap<String, i64>> {
@@ -4443,7 +4497,7 @@ mod tests {
         ));
         d.add(StoredField::new_string("sv", format!("v{doc}")).unwrap());
         d.add(IntPoint::new("p", &[doc]).unwrap());
-        d.add(KnnFloatVectorField::with_euclidean("v", &[doc as f32, 1.0]).unwrap());
+        d.add(KnnFloatVectorField::with_euclidean("v", [doc as f32, 1.0]).unwrap());
         d
     }
 
@@ -4856,7 +4910,10 @@ mod tests {
     #[test]
     fn slow_codec_reader_norms_pass_null_through() {
         let readers = two_segments();
-        let leaf: Arc<dyn LeafReader> = readers[0].clone();
+        // A filter, since `wrap` returns a codec reader as it is.
+        let leaf: Arc<dyn LeafReader> = Arc::new(
+            crate::index::filter_reader::FilterLeafReader::new(readers[0].clone()).unwrap(),
+        );
         let codec =
             crate::index::filter_directory_reader::SlowCodecReaderWrapper::wrap(leaf).unwrap();
         let id = codec.get_field_infos().field_info("id").unwrap().clone();

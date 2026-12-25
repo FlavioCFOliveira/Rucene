@@ -1,5 +1,5 @@
-//! Port of randomizedtesting 2.8.1 (`com.carrotsearch.randomizedtesting`,
-//! module `randomized-runner`, tag `release/2.8.1`), the runner Apache
+//! Port of randomizedtesting 2.9.2 (`com.carrotsearch.randomizedtesting`,
+//! module `randomized-runner`, tag `release/2.9.2`), the runner Apache
 //! Lucene's tests run under.
 //!
 //! Every test's randomness derives from one master seed: the runner seeds a

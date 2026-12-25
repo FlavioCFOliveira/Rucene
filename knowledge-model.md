@@ -5,9 +5,9 @@ The knowledge graph of the **Rucene** project (roadmap `rucene`, reached through
 
 1. the **Rucene** crate: its files, types and functions, and the references between
    them;
-2. the reference **Apache Lucene Core 10.5.0**: the 35 modules of the distribution,
+2. the reference **Apache Lucene Core 10.6.1**: the 35 modules of the distribution,
    and the **port modules** in depth — `lucene/core`, the modules sprint 9 adds,
-   `lucene/codecs`, `lucene/test-framework` and **randomizedtesting 2.8.1**
+   `lucene/codecs`, `lucene/test-framework` and **randomizedtesting 2.9.2**
    (`randomized-runner`), the module sprint 12 adds, `lucene/analysis/common`, and
    the modules sprint 13 adds, `lucene/queries`, `lucene/queryparser` and
    `lucene/sandbox` (only its listed source files, `Module.scopeFiles`), and the
@@ -64,9 +64,9 @@ A software project or library being modelled. Identity: `name` (string).
 
 | Property | Purpose |
 |---|---|
-| `name` | `"Rucene"`, `"Apache Lucene Core 10.5.0"`, `"randomizedtesting 2.8.1"`, `"spatial4j 0.8"` or `"s2-geometry-library-java 1.0.0"`. |
+| `name` | `"Rucene"`, or the library and its version: `"Apache Lucene Core <version>"`, `"randomizedtesting <version>"`, `"spatial4j 0.8"`, `"s2-geometry-library-java 1.0.0"`. The version is the one the graph was last synchronised with, and equals the `project` keys of `tools/kgsync/references.json`; it can trail the reference version. |
 | `language` | Primary language: `"Rust"`, `"Java"`. |
-| `version` | Version string, e.g. `"10.5.0"`. |
+| `version` | Version string, e.g. `"10.6.1"`. |
 | `path` | Root path, for the local project. |
 | `referenceUrl` | Authoritative source URL for an external project. |
 | `syncedCommit` / `syncedDate` | On `Rucene`: the commit of the last completed `tools/kgsync` run, written as its last step. |
@@ -74,8 +74,8 @@ A software project or library being modelled. Identity: `name` (string).
 
 ### `Module`
 A crate or Maven module: the crate `rucene` and each workspace member crate under
-`crates/` (named by its Cargo package), every module of the Lucene 10.5.0 distribution
-that ships Java sources, randomizedtesting 2.8.1's `randomized-runner`, and the
+`crates/` (named by its Cargo package), every module of the Lucene 10.6.1 distribution
+that ships Java sources, randomizedtesting 2.9.2's `randomized-runner`, and the
 external libraries spatial4j 0.8 (`spatial4j/spatial4j`) and s2-geometry-library-java
 1.0.0 (`s2-geometry/s2-geometry-library-java`), so the
 port's denominator is explicit (`CLAUDE.md` §6.1). Identity: `name` (string). Written
@@ -134,7 +134,7 @@ port loaders named below.
 | `portScopeRule` | The mechanical rule that assigned `portScope`. |
 | `portState` | Top-level: `"ported"`, `"skeleton"`, `"candidate"`, `"notApplicable"`, `"unported"`. Nested: `"ported"`, `"skeleton"`, `"absorbed"`, `"unported"`. See below. |
 | `portStateEvidence` | On a nested type, the basis of its `portState`: `"doc-comment"`, `"skeleton-doc-comment"`, `"curated"`, `"not-nameable"`, `"verified-absorption"`, `"verified-absent"`, `"no-port-claim"`, and for a module beyond `lucene/core` also `"host-file-name"`, `"host-comment-mention"`, `"host-enum-variant"`. On a top-level type, `"curated-not-applicable"`, together with `portState` `"notApplicable"`. |
-| `portStateSources` | On a `notApplicable` type: every citation in its verdict (Lucene 10.5.0, JDK 25, Rucene precedent), joined with ` \| `. |
+| `portStateSources` | On a `notApplicable` type: every citation in its verdict (Lucene 10.6.1, JDK 25, Rucene precedent), joined with ` \| `. |
 | `portStateNote` | Why a hand verification overrode the mechanical `portState`. A type carrying it is skipped by the mechanical pass, so the verification survives the next sync. |
 | `javaVisibility` | Top-level: `"public"` or `"package"`, from the class file's `ACC_PUBLIC` flag (`lucene_calls_kg.py`). Nested: the effective visibility. |
 | `javaPublished` / `javaUsedAcrossFiles` | On a nested type: whether it and every enclosing type are `public`/`protected`; whether another `lucene/core` file names it as `Outer.Inner`. |
@@ -268,7 +268,7 @@ A source, build, documentation or configuration file of either side. Identity: `
 |---|---|
 | `path` | Path (identity). |
 | `name` | File name. |
-| `kind` | `"source"`, `"test"`, `"test-fixture"`, `"build"`, `"doc"`, `"config"`, `"module-descriptor"`. A `"test-fixture"` is a Java program under `tests/fixtures/` that drives Lucene 10.5.0 to emit reference data. |
+| `kind` | `"source"`, `"test"`, `"test-fixture"`, `"build"`, `"doc"`, `"config"`, `"module-descriptor"`. A `"test-fixture"` is a Java program under `tests/fixtures/` that drives Lucene 10.6.1 to emit reference data. |
 | `language` | `"Rust"` for a crate `.rs` file; `"Java"` for a fixture; absent otherwise. |
 | `modulePath` | For a crate file, its Rust module path or test-crate name. |
 | `crate` | `"rucene"`, a member crate's identifier (`"rucene_codecs"`), `"java-codec-harness"`, or the `[[test]]` crate name. |
@@ -336,10 +336,10 @@ claim naming `pkg.Foo`, in a file that declares no type, lands on that file's
 | `language` | `"Rust"`. |
 
 ### `Divergence`
-A divergence from Lucene 10.5.0 that the crate **declares** (`CLAUDE.md` §14.5): one
+A divergence from Lucene 10.6.1 that the crate **declares** (`CLAUDE.md` §14.5): one
 doc-comment paragraph led by `**Divergence…**` or `**Divergences…**` (the bold lead may
 wrap over several lines), a plain
-`Divergence:` lead, or a Markdown heading section (`# Divergences from Lucene 10.5.0`,
+`Divergence:` lead, or a Markdown heading section (`# Divergences from Lucene <version>`,
 the lines up to the next heading of the doc block). Identity: `id`
 (string, `"<file>:<line>"` of the lead line). Written whole by
 `tools/kg/divergences_kg.py`, which deletes the nodes the code no longer declares.
@@ -348,7 +348,7 @@ the lines up to the next heading of the doc block). Identity: `id`
 |---|---|
 | `id` | `"<file>:<line>"` (identity). |
 | `file` / `line` | Where the paragraph is. |
-| `title` | The bold lead or the heading, e.g. `"Divergence from Lucene 10.5.0"`; `"Divergence"` for a plain lead. |
+| `title` | The bold lead or the heading, e.g. `"Divergence from Lucene 10.6.1"`; `"Divergence"` for a plain lead. |
 | `text` | The paragraph, whitespace-joined (truncated at 1500 characters). |
 | `itemKind` | What the doc comment documents: `"fn"`, `"struct"`, `"enum"`, `"trait"`, `"type"`, `"impl"`, `"member"` (field or variant), `"const"`, `"static"`, `"mod"`, `"macro"`, `"module"` (a `//!` block), `"unknown"`. |
 | `item` | The documented declaration's name; absent for a module. |
@@ -408,7 +408,7 @@ fuzz test could catch, or a hazard reachable from a corrupt file. Identity: `nam
 | `name` | Short title (identity). |
 | `kind` | `"portability"` or `"robustness"`. |
 | `summary` / `cause` / `fix` | What was wrong, why, and what changed (`file:line`). |
-| `luceneReference` | The Lucene 10.5.0 file and lines that define the correct behaviour (required for `"portability"`). |
+| `luceneReference` | The Lucene 10.6.1 file and lines that define the correct behaviour (required for `"portability"`). |
 | `foundBy` | The test that exposed it. |
 
 ### `Feature`
@@ -471,7 +471,7 @@ A test method of a `TestClass`: `public void testXxx()` or a `void` method carry
 | `DEPENDS_ON` | Lucene `Package` → `Package` and `Class` → `Class` (imports plus same-package references, within and across the port modules); port `Module` → `Module` (`evidence: "module-info"`, `declaredAt`: the descriptor whose `requires` states it); crate `File` → `File` (`use`, across the workspace crates); curated Rust type → type (`note`); `Task` → `Task` (as `rmp` records); `Decision` → `Task` (a gap's follow-up). |
 | `EXTENDS` | `Class` → `Class`; `TestClass` → `TestClass` (how a test reaches `LuceneTestCase` or a `Base…TestCase`). |
 | `IMPLEMENTS` | Lucene `Class` → interface `Class`; Rust type → `RustTrait` (`impl Trait for Type`, crate traits only); legacy `Feature` → `File`/`Class`, and the reverse in a few early edges. |
-| `PORTS` | Rucene item (`RustStruct`/`RustTrait`/`RustEnum`/`RustAlias`/`RustFn`/`Component`) → Lucene `Class`. **`evidence` is mandatory**: `"doc-comment"` (the item's doc says `Equivalent to \`org.apache.lucene.X\`` or a lead-in of that family, or the module's `\| Rucene \| Apache Lucene Core 10.5.0 \|` table names it) or `"curated"`. `"host-file-name"` (a nested type of a module beyond `lucene/core`: a Rust type of its own name in a file porting an enclosing type; written whole by `port_coverage_kg.py --phase scope`). `declaredAt` gives `file:line`, or the file alone with `declarationSource: "macro-expansion"`. `claimLevel: "member"` and `declaredMember` mark a claim naming a member. Optional `note`: a partial port or adaptation. |
+| `PORTS` | Rucene item (`RustStruct`/`RustTrait`/`RustEnum`/`RustAlias`/`RustFn`/`Component`) → Lucene `Class`. **`evidence` is mandatory**: `"doc-comment"` (the item's doc says `Equivalent to \`org.apache.lucene.X\`` or a lead-in of that family, or the module's `\| Rucene \| Apache Lucene Core <version> \|` table names it) or `"curated"`. `"host-file-name"` (a nested type of a module beyond `lucene/core`: a Rust type of its own name in a file porting an enclosing type; written whole by `port_coverage_kg.py --phase scope`). `declaredAt` gives `file:line`, or the file alone with `declarationSource: "macro-expansion"`. `claimLevel: "member"` and `declaredMember` mark a claim naming a member. Optional `note`: a partial port or adaptation. |
 | `PORTS_CANDIDATE` | Rust type → `Class`: exactly one Rust type has the same simple name; `evidence: "exact-name-match"`. Unverified; superseded by a `PORTS`. Never written to a `skeleton` type. |
 | `SKELETON_OF` | Rust item (`RustStruct`/`RustTrait`/`RustEnum`/`RustAlias`/`RustFn`) → Lucene `Class` (top-level or nested): the item's doc holds the paragraph ``Skeleton of `<fully qualified Java type>`; ported by rmp task #N.``, so the item is where the type's port lives, and the port is not done. Not a port: it never yields `PORTS`. `evidence: "doc-comment"`; `declaredAt`: `file:line`; `task` (integer): `N`. Written whole by `port_evidence_kg.py --phase load`. |
 | `PLANS_PORT` | `Task` → `Class`: the task planned to port the type. `evidence: "skeleton-doc-comment"` — the task a skeleton names; `declaredAt`: the skeleton's `file:line`. `evidence: "scope-plan"` — for a module ported without skeletons, the task `port_modules_kg.SCOPE_PLANS` assigns to the type's module or file (a top-level type); `declaredAt`: `tools/kg/port_modules_kg.py SCOPE_PLANS`; a pair a skeleton plans keeps the skeleton's evidence. Written whole with `SKELETON_OF`, for a task the graph mirrors. |
@@ -480,7 +480,7 @@ A test method of a `TestClass`: `public void testXxx()` or a `void` method carry
 | `SUPERSEDES` | `Decision` → `Decision` it replaced; `on`: the date of the replacing decision. |
 | `PORTS_MEMBER` | `RustFn` → `Method`: by name, the fn ports that member. `evidence: "name-mapping"`; `via`: `"declared"`, `"owner"`, `"inherited"`, `"free-fn"`. Written whole by `no_caller_kg.py --phase members`. |
 | `REQUIRES_PORT` | `Task` → `Class`: the task's text names the type (an unambiguous simple name of at least four characters). |
-| `CALLS` | Lucene `Method`/`Class` → `Method`, from the bytecode of `lucene-core-10.5.0.jar`. `kind`: `"invoke"`, `"field"`; `sites`; `resolution`: `"exact"`, `"synthetic"`, `"arity"`, `"name"`, `"ambiguous"`; `evidence: "bytecode"`. Written whole by `lucene_calls_kg.py`. |
+| `CALLS` | Lucene `Method`/`Class` → `Method`, from the bytecode of `lucene-core-<version>.jar`. `kind`: `"invoke"`, `"field"`; `sites`; `resolution`: `"exact"`, `"synthetic"`, `"arity"`, `"name"`, `"ambiguous"`; `evidence: "bytecode"`. Written whole by `lucene_calls_kg.py`. |
 | `OVERRIDES` | `Method` → `Method`, transitively: the source overrides or implements the target. `evidence: "bytecode"`. |
 | `REFERENCES` (crate) | Rust item or `File` → Rust item: the source's code names the target. Every workspace crate's symbols are read, not only the root crate's. `evidence`: `"rust-analyzer-scip"` (resolved by rust-analyzer) or `"macro-body-lexical"` (a `macro_rules!` body names it; weaker). `prodRefs` / `testRefs`: occurrences at production and test sites. Written whole by `rust_refs_kg.py`. |
 | `REFERENCES` | `Project` → `Project` / `Feature`; `Feature` → `Package`. Not a port relation. |
@@ -635,7 +635,7 @@ RETURN m.portTriage AS verdict, count(DISTINCT m.portTriageUnit) AS units
 ### What is in scope
 
 ```cypher
-MATCH (m:Module) WHERE m.project = 'Apache Lucene Core 10.5.0'
+MATCH (m:Module) WHERE m.project STARTS WITH 'Apache Lucene Core '
 RETURN m.inScope AS inScope, count(m) AS modules, sum(m.javaFiles) AS javaFiles
 ```
 
@@ -731,7 +731,7 @@ ORDER BY divergences DESC
 ### Who reaches a ported item — `pub` items no production code references
 
 Which `pub` items of the crate no production code references, what each one's Lucene
-counterpart is, and who calls that counterpart in Lucene 10.5.0. It joins four edge
+counterpart is, and who calls that counterpart in Lucene 10.6.1. It joins four edge
 sets, each written whole by its tool: `REFERENCES` (crate), `CALLS` and `OVERRIDES`,
 and `PORTS_MEMBER`.
 
@@ -999,7 +999,7 @@ retired chain that wrote them.
   unique (or unique among the packages the module doc names). A `#member` or a dotted
   member makes it `claimLevel: "member"` with `declaredMember`. A module-level (`//!`)
   claim lands on the file's item named like the class. A module table
-  (`| Rucene | Apache Lucene Core 10.5.0 |`) maps each row.
+  (`| Rucene | Apache Lucene Core <version> |`) maps each row.
 * **Member mapping.** A `RustFn` maps by name (`snake_case` → `camelCase`, `new` → the
   constructors) to the members (methods, constructors, fields) of the class its owner
   ports (`via: "owner"`). Otherwise it maps to the nearest Lucene ancestor that declares

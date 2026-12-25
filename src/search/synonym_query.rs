@@ -9,13 +9,12 @@ use std::sync::Arc;
 use crate::error::{LuceneError, Result};
 use crate::index::TermStates;
 use crate::index::{
-    FreqAndNormBuffer, Impacts, ImpactsEnum, ImpactsRef, ImpactsSource, LeafReaderContext,
-    NumericDocValues, SlowImpactsEnum, Term, POSTINGS_ENUM_FREQS,
+    FreqAndNormBuffer, Impacts, ImpactsRef, ImpactsSource, LeafReaderContext, NumericDocValues,
+    Term, POSTINGS_ENUM_FREQS,
 };
 use crate::search::boolean_clause::Occur;
 use crate::search::boolean_query::Builder as BooleanQueryBuilder;
 use crate::search::constant_score_scorer::ConstantScoreScorer;
-use crate::search::constant_score_weight::java_float_to_string;
 use crate::search::disi_wrapper::DisiWrapper;
 use crate::search::disjunction_disi_approximation::DisjunctionDISIApproximation;
 use crate::search::disjunction_matches_iterator::from_terms;
@@ -40,6 +39,7 @@ use crate::search::term_query::TermQuery;
 use crate::search::term_scorer::TermScorer;
 use crate::search::two_phase_iterator::TwoPhaseIterator;
 use crate::search::weight::Weight;
+use crate::util::java_fmt::float_to_string;
 use crate::util::BytesRef;
 
 /// A term of a [`SynonymQuery`] and the boost applied to its document
@@ -219,7 +219,7 @@ impl Query for SynonymQuery {
             builder.push_str(&term_query.to_query_string(field));
             if t.boost != 1.0 {
                 builder.push('^');
-                builder.push_str(&java_float_to_string(t.boost));
+                builder.push_str(&float_to_string(t.boost));
             }
         }
         builder.push(')');
@@ -384,18 +384,17 @@ impl SynonymWeightState {
             };
             let mut terms_enum = terms.iterator()?;
             terms_enum.seek_term_state(&t.term, &*state)?;
-            let enumeration: Box<dyn ImpactsEnum> = if self.score_mode == ScoreMode::TOP_SCORES {
-                terms_enum.impacts(POSTINGS_ENUM_FREQS)?
+            // Java keeps the enum twice, in `iterators` and in `impacts`; a
+            // shared handle is how this port expresses that aliasing.
+            let shared = if self.score_mode == ScoreMode::TOP_SCORES {
+                SharedPostings::new(terms_enum.impacts(POSTINGS_ENUM_FREQS)?)
             } else {
-                Box::new(SlowImpactsEnum::new(
+                SharedPostings::from_postings(
                     terms_enum
                         .postings(None, POSTINGS_ENUM_FREQS)?
                         .ok_or_else(LuceneError::null_pointer)?,
-                ))
+                )
             };
-            // Java keeps the enum twice, in `iterators` and in `impacts`; a
-            // shared handle is how this port expresses that aliasing.
-            let shared = SharedPostings::new(enumeration);
             impacts.push(shared.clone());
             iterators.push(shared);
             term_boosts.push(t.boost);
@@ -687,8 +686,11 @@ impl Weight for SynonymWeight {
         let new_doc = scorer.iterator().advance(doc)?;
         if new_doc == doc {
             if let Some(freq) = scorer.freq()? {
-                let freq_explanation =
-                    Explanation::matched(freq, format!("termFreq={freq}"), Vec::new());
+                let freq_explanation = Explanation::matched(
+                    freq,
+                    format!("termFreq={}", float_to_string(freq)),
+                    Vec::new(),
+                );
                 let mut norms = context
                     .leaf_reader()
                     .get_norm_values(self.state.query.get_field())?;
@@ -897,12 +899,24 @@ impl Scorable for SynonymScorer {
 }
 
 impl Scorer for SynonymScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.SynonymQuery$SynonymScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         DocIdSetIterator::doc_id(self)
     }
 
+    /// `SynonymScorer.iterator()`: the impacts-aware iterator, or the plain
+    /// disjunction when impacts are not used.
     fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
-        self
+        if self.use_impacts {
+            &mut self.impacts_disi
+        } else {
+            self.impacts_disi.inner()
+        }
     }
 
     fn advance_shallow(&mut self, target: i32) -> Result<i32> {
@@ -1003,6 +1017,12 @@ impl Scorable for FreqBoostTermScorer {
 }
 
 impl Scorer for FreqBoostTermScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.SynonymQuery$FreqBoostTermScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         Scorer::doc_id(&self.inner)
     }

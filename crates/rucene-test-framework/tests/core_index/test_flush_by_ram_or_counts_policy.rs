@@ -429,16 +429,14 @@ impl MockDefaultFlushPolicy {
             .unwrap_or_else(|| npe("indexWriterConfig"))
     }
 
-    /// The inherited `flushOnDocCount()`, over the `indexWriterConfig` this
-    /// policy's `init` recorded.
+    /// The inherited `flushOnDocCount()`.
     fn flush_on_doc_count(&self) -> bool {
-        self.inner.flush_on_doc_count(&self.index_writer_config())
+        self.inner.flush_on_doc_count()
     }
 
-    /// The inherited `flushOnRAM()`, over the `indexWriterConfig` this
-    /// policy's `init` recorded.
+    /// The inherited `flushOnRAM()`.
     fn flush_on_ram(&self) -> bool {
-        self.inner.flush_on_ram(&self.index_writer_config())
+        self.inner.flush_on_ram()
     }
 }
 

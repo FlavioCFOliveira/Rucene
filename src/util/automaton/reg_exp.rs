@@ -8,7 +8,7 @@ use crate::error::{LuceneError, Result};
 use super::automata::Automata;
 use super::automaton::{Automaton, Transition, TransitionAccessor, MAX_CODE_POINT, MIN_CODE_POINT};
 use super::automaton_provider::AutomatonProvider;
-use super::case_folding::CaseFolding;
+use super::case_expansion::CaseExpansion;
 use super::operations::{Operations, DEFAULT_DETERMINIZE_WORK_LIMIT};
 
 /// The type of expression represented by a [`RegExp`] node.
@@ -598,7 +598,7 @@ impl RegExp {
     /// Unicode spec.
     fn to_case_insensitive_char(codepoint: i32) -> Vec<i32> {
         let mut list: Vec<i32> = Vec::new();
-        CaseFolding::expand(codepoint, |variant| list.push(variant));
+        CaseExpansion::expand(codepoint, |variant| list.push(variant));
         list.sort_unstable();
         list
     }
@@ -629,7 +629,7 @@ impl RegExp {
         // transitions
         for i in start..=end {
             let mut variants: Vec<i32> = Vec::new();
-            CaseFolding::expand(i, |ch| variants.push(ch));
+            CaseExpansion::expand(i, |ch| variants.push(ch));
             for ch in variants {
                 scratch.add_transition(state, state, ch);
             }

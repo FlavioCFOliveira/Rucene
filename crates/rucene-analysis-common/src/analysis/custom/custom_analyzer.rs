@@ -18,7 +18,6 @@
 //! A general-purpose analyzer built from analysis factories, ported from
 //! `org.apache.lucene.analysis.custom.CustomAnalyzer`.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
@@ -36,6 +35,7 @@ use rucene::error::{LuceneError, Result};
 use rucene::index::index_reader::java_object_to_string;
 use rucene::util::atomic_ref_cell::AtomicRefCell;
 use rucene::util::attribute::{AttributeSource, Unwrappable};
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ClasspathResourceLoader, ResourceLoader, ResourceLoaderAware};
 use rucene::util::{SetOnce, Version};
 
@@ -557,7 +557,7 @@ impl Builder {
     pub fn with_tokenizer_class_map(
         &mut self,
         factory: &AnalysisFactoryClass<dyn TokenizerFactory>,
-        params: &mut HashMap<String, String>,
+        params: &mut JavaHashMap<String>,
     ) -> Result<&mut Self> {
         let mut tokenizer = AnalysisSPILoader::new_factory_class_instance(
             factory,
@@ -606,7 +606,7 @@ impl Builder {
     pub fn with_tokenizer_map(
         &mut self,
         name: &str,
-        params: &mut HashMap<String, String>,
+        params: &mut JavaHashMap<String>,
     ) -> Result<&mut Self> {
         let mut tokenizer = tokenizer_for_name(name, self.apply_default_params(params))?;
         self.apply_resource_loader(unique(&mut tokenizer).as_resource_loader_aware())?;
@@ -652,7 +652,7 @@ impl Builder {
     pub fn add_token_filter_class_map(
         &mut self,
         factory: &AnalysisFactoryClass<dyn TokenFilterFactory>,
-        params: &mut HashMap<String, String>,
+        params: &mut JavaHashMap<String>,
     ) -> Result<&mut Self> {
         let mut filter = AnalysisSPILoader::new_factory_class_instance(
             factory,
@@ -700,7 +700,7 @@ impl Builder {
     pub fn add_token_filter_map(
         &mut self,
         name: &str,
-        params: &mut HashMap<String, String>,
+        params: &mut JavaHashMap<String>,
     ) -> Result<&mut Self> {
         let mut filter = token_filter_for_name(name, self.apply_default_params(params))?;
         self.apply_resource_loader(unique(&mut filter).as_resource_loader_aware())?;
@@ -753,7 +753,7 @@ impl Builder {
     pub fn add_char_filter_class_map(
         &mut self,
         factory: &AnalysisFactoryClass<dyn CharFilterFactory>,
-        params: &mut HashMap<String, String>,
+        params: &mut JavaHashMap<String>,
     ) -> Result<&mut Self> {
         let mut filter = AnalysisSPILoader::new_factory_class_instance(
             factory,
@@ -801,7 +801,7 @@ impl Builder {
     pub fn add_char_filter_map(
         &mut self,
         name: &str,
-        params: &mut HashMap<String, String>,
+        params: &mut JavaHashMap<String>,
     ) -> Result<&mut Self> {
         let mut filter = char_filter_for_name(name, self.apply_default_params(params))?;
         self.apply_resource_loader(unique(&mut filter).as_resource_loader_aware())?;
@@ -862,7 +862,7 @@ impl Builder {
     pub fn when_map(
         &mut self,
         name: &str,
-        params: &mut HashMap<String, String>,
+        params: &mut JavaHashMap<String>,
     ) -> Result<ConditionBuilder<'_>> {
         let clazz = token_filter_lookup_class(name)?;
         let constructor = {
@@ -930,7 +930,7 @@ impl Builder {
     pub fn when_class_map(
         &mut self,
         factory: ConditionalTokenFilterFactoryConstructor,
-        params: &mut HashMap<String, String>,
+        params: &mut JavaHashMap<String>,
     ) -> Result<ConditionBuilder<'_>> {
         let factory = factory(self.apply_default_params(params))?;
         Ok(self.when_factory(factory))
@@ -977,7 +977,7 @@ impl Builder {
     /// `CharTermAttribute` is.
     pub fn when_term(&mut self, predicate: TermPredicate) -> ConditionBuilder<'_> {
         let factory = WhenTermFactory {
-            base: ConditionalTokenFilterFactory::new(&mut HashMap::new())
+            base: ConditionalTokenFilterFactory::new(&mut JavaHashMap::new())
                 .expect("INVARIANT: an empty argument map is valid"),
             predicate,
         };
@@ -1010,11 +1010,12 @@ impl Builder {
     /// Equivalent to the private `Builder.applyDefaultParams(Map)`.
     fn apply_default_params<'m>(
         &self,
-        map: &'m mut HashMap<String, String>,
-    ) -> &'m mut HashMap<String, String> {
+        map: &'m mut JavaHashMap<String>,
+    ) -> &'m mut JavaHashMap<String> {
         if let Some(v) = self.default_match_version.get() {
-            map.entry(LUCENE_MATCH_VERSION_PARAM.to_string())
-                .or_insert_with(|| v.to_string());
+            if !map.contains_key(LUCENE_MATCH_VERSION_PARAM) {
+                map.insert(LUCENE_MATCH_VERSION_PARAM.to_string(), v.to_string());
+            }
         }
         map
     }
@@ -1026,14 +1027,16 @@ impl Builder {
     ///
     /// `IllegalArgumentException` "Key-value pairs expected, so the number of
     /// params must be even." for an odd number of params.
-    fn params_to_map(params: &[&str]) -> Result<HashMap<String, String>> {
+    fn params_to_map(params: &[&str]) -> Result<JavaHashMap<String>> {
         if !params.len().is_multiple_of(2) {
             return Err(LuceneError::illegal_argument(
                 "Key-value pairs expected, so the number of params must be even.",
             ));
         }
         // Plus 1 since applyDefaultParams will add a default param later.
-        let mut map = HashMap::with_capacity(params.len() / 2 + 1);
+        // `HashMap.newHashMap(n)`: a capacity that holds `n` mappings.
+        let mappings = params.len() / 2 + 1;
+        let mut map = JavaHashMap::with_initial_capacity((mappings as f64 / 0.75).ceil() as i32);
         for pair in params.chunks(2) {
             map.insert(pair[0].to_string(), pair[1].to_string());
         }
@@ -1192,7 +1195,7 @@ impl<'a> ConditionBuilder<'a> {
     pub fn add_token_filter_map(
         &mut self,
         name: &str,
-        params: &mut HashMap<String, String>,
+        params: &mut JavaHashMap<String>,
     ) -> Result<&mut Self> {
         self.inner_filters.push(token_filter_for_name(
             name,
@@ -1233,7 +1236,7 @@ impl<'a> ConditionBuilder<'a> {
     pub fn add_token_filter_class_map(
         &mut self,
         factory: &AnalysisFactoryClass<dyn TokenFilterFactory>,
-        params: &mut HashMap<String, String>,
+        params: &mut JavaHashMap<String>,
     ) -> Result<&mut Self> {
         self.inner_filters
             .push(AnalysisSPILoader::new_factory_class_instance(

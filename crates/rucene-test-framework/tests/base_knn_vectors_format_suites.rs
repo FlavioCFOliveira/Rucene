@@ -43,16 +43,18 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
 use randomizedtesting::jdk::exception::Throwable;
 use randomizedtesting::jdk::random::{JdkRandom, Random};
 use randomizedtesting::jdk::reflect::{modifier, Class, Constructor, Method};
 use randomizedtesting::junit::Assert;
+use randomizedtesting::junit::Before;
 use rucene::codecs::codec_util;
 use rucene::codecs::hnsw::flat_vectors::{
     DocsWithFieldSet, FlatFieldVectorWriter, FlatFieldVectorsWriter, FlatVectorScorerUtil,
-    FlatVectorsScorer,
+    FlatVectorsReader, FlatVectorsScorer,
 };
 use rucene::codecs::knn_vectors::{
     FieldVectorWriter, IORunnable, KnnFieldVectorsWriter, KnnVectorsFormat, KnnVectorsReader,
@@ -76,27 +78,36 @@ use rucene::codecs::lucene99::hnsw_vectors_format::{
 };
 use rucene::codecs::per_field::KnnFieldsReader;
 use rucene::codecs::postings::MergeState;
-use rucene::codecs::state::{OwnedSegmentWriteState, SegmentReadState};
+use rucene::codecs::state::{OwnedSegmentWriteState, SegmentReadState, SegmentWriteState};
+use rucene::codecs::stub::BufferedUpdates;
 use rucene::codecs::{get_default, Codec, FilterCodec};
-use rucene::document::{Document, KnnFloatVectorField, Store};
+use rucene::document::{Document, KnnFloatVectorField, Store, StringField};
 use rucene::error::{LuceneError, LuceneErrorKind, Result};
 use rucene::index::directory_reader;
 use rucene::index::field_infos::FieldInfo;
+use rucene::index::filter_reader::FilterLeafReader;
 use rucene::index::index_writer::IndexWriter;
-use rucene::index::merge_policy::NoMergePolicy;
-use rucene::index::VectorEncoding;
-use rucene::index::{FloatVectorValues, IndexReader, LeafReader, VectorSimilarityFunction};
+use rucene::index::merge_policy::{NoMergePolicy, TieredMergePolicy};
+use rucene::index::merge_scheduler::SerialMergeScheduler;
+use rucene::index::terms::Term;
+use rucene::index::{
+    ByteVectorValues, FloatVectorValues, IndexReader, LeafReader, VectorSimilarityFunction,
+};
+use rucene::index::{VectorEncoding, VectorList};
 use rucene::search::doc_id_set_iterator::from_live_docs;
 use rucene::search::index_searcher::IndexSearcher;
 use rucene::search::knn_float_vector_query::KnnFloatVectorQuery;
 use rucene::search::total_hits::TotalHitsRelation;
-use rucene::search::{Query, NO_MORE_DOCS};
+use rucene::search::{AcceptDocs, KnnCollector, Query, NO_MORE_DOCS};
 use rucene::store::{ByteBuffersDirectory, Directory, IndexInput, DEFAULT_IO_CONTEXT};
-use rucene::util::quantization::OptimizedScalarQuantizer;
-use rucene::util::quantization::ScalarEncoding;
+use rucene::util::hnsw::{CloseableRandomVectorScorerSupplier, RandomVectorScorer};
+use rucene::util::quantization::{
+    OptimizedScalarQuantizer, QuantizedByteVectorValues, QuantizedVectorsReader, ScalarEncoding,
+    ScalarQuantizer,
+};
 use rucene::util::vector_util;
-use rucene::util::RamUsageEstimator;
 use rucene::util::SameThreadExecutorService;
+use rucene::util::{Accountable, BytesRef, RamUsageEstimator};
 use rucene_test_framework::analysis::MockAnalyzer;
 use rucene_test_framework::codecs::asserting::asserting_codec::{
     AssertingCodec, KnnVectorsFormatForField,
@@ -116,7 +127,9 @@ use rucene_test_framework::util::{LuceneTestCase, TestUtil};
 
 mod suite_draws;
 mod suite_seeds;
+mod vector_support;
 use suite_seeds::run_suite;
+use vector_support::{HnswOverFlatFormat, HookFlatFormat};
 
 /// How a kNN suite answers `getCodec()`.
 enum CodecOf {
@@ -189,10 +202,6 @@ impl BaseIndexFileFormatTestCase for KnnSuite {
 
     fn add_random_fields(&self, doc: &mut Document) {
         self.knn_add_random_fields(doc);
-    }
-
-    fn merge_is_stable(&self) -> bool {
-        self.knn_merge_is_stable()
     }
 
     fn as_knn_vectors(&self) -> Option<&dyn BaseKnnVectorsFormatTestCase> {
@@ -371,36 +380,54 @@ impl PagedElement for Vec<u8> {
 /// vectors.
 struct PagedFieldVectorsWriter<T> {
     field_info: FieldInfo,
-    bytes_per_vector: usize,
-    dim: usize,
-    docs_with_field: DocsWithFieldSet,
-    pages: Vec<Vec<u8>>,
-    size: usize,
+    docs_with_field: Arc<DocsWithFieldSet>,
+    list: Arc<PagedVectorList<T>>,
     last_doc_id: i32,
     finished: bool,
-    _element: std::marker::PhantomData<T>,
+}
+
+/// The pages of a [`PagedFieldVectorsWriter`] and the `AbstractList` its
+/// `getVectors()` returns over them, which deserializes a vector per `get`.
+struct PagedVectorList<T> {
+    bytes_per_vector: usize,
+    dim: usize,
+    /// The pages and the number of vectors they hold.
+    pages: RwLock<(Vec<Vec<u8>>, usize)>,
+    _element: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T: PagedElement> VectorList<T> for PagedVectorList<T> {
+    fn size(&self) -> usize {
+        self.pages.read().unwrap_or_else(|e| e.into_inner()).1
+    }
+
+    /// `deserialize(bufferFor(index))`.
+    fn get(&self, index: i32) -> Result<Cow<'_, T>> {
+        let pages = self.pages.read().unwrap_or_else(|e| e.into_inner());
+        let ord = index as usize;
+        let page = &pages.0[ord / VECTORS_PER_PAGE];
+        let offset = (ord % VECTORS_PER_PAGE) * self.bytes_per_vector;
+        Ok(Cow::Owned(T::deserialize(
+            &page[offset..offset + self.bytes_per_vector],
+            self.dim,
+        )))
+    }
 }
 
 impl<T: PagedElement> PagedFieldVectorsWriter<T> {
     fn new(fi: &FieldInfo, bytes_per_vector: usize) -> Self {
         PagedFieldVectorsWriter {
             field_info: fi.clone(),
-            bytes_per_vector,
-            dim: fi.vector_dimension as usize,
-            docs_with_field: DocsWithFieldSet::new(),
-            pages: Vec::new(),
-            size: 0,
+            docs_with_field: Arc::new(DocsWithFieldSet::new()),
+            list: Arc::new(PagedVectorList {
+                bytes_per_vector,
+                dim: fi.vector_dimension as usize,
+                pages: RwLock::new((Vec::new(), 0)),
+                _element: std::marker::PhantomData,
+            }),
             last_doc_id: -1,
             finished: false,
-            _element: std::marker::PhantomData,
         }
-    }
-
-    /// `bufferFor(ord)`: the byte region holding vector `ord`.
-    fn buffer_for(&mut self, ord: usize) -> &mut [u8] {
-        let page = &mut self.pages[ord / VECTORS_PER_PAGE];
-        let offset = (ord % VECTORS_PER_PAGE) * self.bytes_per_vector;
-        &mut page[offset..offset + self.bytes_per_vector]
     }
 }
 
@@ -432,14 +459,17 @@ impl<T: PagedElement> KnnFieldVectorsWriter<T> for PagedFieldVectorsWriter<T> {
         debug_assert!(doc_id > self.last_doc_id);
         self.last_doc_id = doc_id;
 
-        if self.size.is_multiple_of(VECTORS_PER_PAGE) {
-            self.pages
-                .push(vec![0u8; VECTORS_PER_PAGE * self.bytes_per_vector]);
+        let bytes_per_vector = self.list.bytes_per_vector;
+        let mut guard = self.list.pages.write().unwrap_or_else(|e| e.into_inner());
+        let (pages, size) = &mut *guard;
+        if size.is_multiple_of(VECTORS_PER_PAGE) {
+            pages.push(vec![0u8; VECTORS_PER_PAGE * bytes_per_vector]);
         }
-        let size = self.size;
-        vector_value.serialize(self.buffer_for(size));
-        self.docs_with_field.add(doc_id)?;
-        self.size += 1;
+        let offset = (*size % VECTORS_PER_PAGE) * bytes_per_vector;
+        vector_value
+            .serialize(&mut pages[*size / VECTORS_PER_PAGE][offset..offset + bytes_per_vector]);
+        Arc::make_mut(&mut self.docs_with_field).add(doc_id)?;
+        *size += 1;
         Ok(())
     }
 
@@ -452,33 +482,31 @@ impl<T: PagedElement> KnnFieldVectorsWriter<T> for PagedFieldVectorsWriter<T> {
     }
 
     fn ram_bytes_used(&self) -> i64 {
-        RamUsageEstimator::shallow_size_of_instance::<Self>()
+        // `FieldInfo fieldInfo`, `int bytesPerVector`, `DocsWithFieldSet
+        // docsWithField`, `List<ByteBuffer> pages`, `int size`, `int lastDocID`,
+        // `boolean finished`.
+        const REF: i64 = RamUsageEstimator::NUM_BYTES_OBJECT_REF;
+        RamUsageEstimator::shallow_size_of_declared_instance(&[REF, 4, REF, REF, 4, 4, 1])
             + self.docs_with_field.ram_bytes_used()
-            + self.pages.len() as i64
+            + self
+                .list
+                .pages
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .0
+                .len() as i64
                 * (RamUsageEstimator::NUM_BYTES_OBJECT_REF
-                    + (VECTORS_PER_PAGE * self.bytes_per_vector) as i64)
+                    + (VECTORS_PER_PAGE * self.list.bytes_per_vector) as i64)
     }
 }
 
 impl<T: PagedElement> FlatFieldVectorsWriter<T> for PagedFieldVectorsWriter<T> {
-    fn vectors(&self) -> Cow<'_, [T]>
-    where
-        T: Clone,
-    {
-        // `new AbstractList<>() { get(index) = deserialize(bufferFor(index)) }`
-        Cow::Owned(
-            (0..self.size)
-                .map(|ord| {
-                    let page = &self.pages[ord / VECTORS_PER_PAGE];
-                    let offset = (ord % VECTORS_PER_PAGE) * self.bytes_per_vector;
-                    T::deserialize(&page[offset..offset + self.bytes_per_vector], self.dim)
-                })
-                .collect(),
-        )
+    fn vectors(&self) -> Arc<dyn VectorList<T>> {
+        Arc::clone(&self.list) as Arc<dyn VectorList<T>>
     }
 
-    fn docs_with_field_set(&self) -> Cow<'_, DocsWithFieldSet> {
-        Cow::Borrowed(&self.docs_with_field)
+    fn docs_with_field_set(&self) -> Arc<DocsWithFieldSet> {
+        Arc::clone(&self.docs_with_field)
     }
 
     fn finish(&mut self) -> Result<()> {
@@ -642,8 +670,12 @@ fn custom_writer_class() -> Arc<Class> {
 /// The `setUp()` of the scalar-quantized classes: draws the encoding,
 /// builds the format with `make`, then `super.setUp()`.
 fn scalar_quantized_set_up(make: fn(ScalarEncoding) -> Arc<dyn KnnVectorsFormat>) -> Method {
-    Method::new("setUp").throws(&["java.lang.Exception"]).body(
-        move |inst: &mut FormatTestInstance| {
+    // `@Before` on the override: it runs after every `@Before` method of
+    // `LuceneTestCase`, not among them, which decides who draws first.
+    Method::new("setUp")
+        .annotate(Before)
+        .throws(&["java.lang.Exception"])
+        .body(move |inst: &mut FormatTestInstance| {
             let suite = inst.subclass::<KnnSuite>();
             let encoding_values = ScalarEncoding::VALUES;
             let encoding = encoding_values
@@ -653,8 +685,7 @@ fn scalar_quantized_set_up(make: fn(ScalarEncoding) -> Arc<dyn KnnVectorsFormat>
                 *f.lock().unwrap_or_else(|e| e.into_inner()) = Some((encoding, format));
             }
             set_up(inst);
-        },
-    )
+        })
 }
 
 fn hnsw_scalar_quantized_class() -> Arc<Class> {
@@ -694,6 +725,10 @@ fn hnsw_scalar_quantized_class() -> Arc<Class> {
         "testSimpleOffHeapSize",
         hnsw_sq_test_simple_off_heap_size,
     ))
+    .method(knn_test("testMergeCosineWithNonUnitVectors", |_| {
+        hnsw_sq_test_merge_cosine_with_non_unit_vectors()
+    }))
+    .method(knn_test("testMergeScorer", |_| hnsw_sq_test_merge_scorer()))
     .build()
 }
 
@@ -728,6 +763,12 @@ fn scalar_quantized_class() -> Arc<Class> {
             "testQuantizedVectorsWriteAndRead",
             sq_test_quantized_vectors_write_and_read,
         ))
+        .method(knn_test("testCentroidSkipsDeletedDocsOnMerge", |_| {
+            sq_test_centroid_skips_deleted_docs_on_merge()
+        }))
+        .method(knn_test("testMergeOfOnlyDeletedVectors", |_| {
+            sq_test_merge_of_only_deleted_vectors()
+        }))
         .build()
 }
 
@@ -1076,6 +1117,510 @@ fn hnsw_sq_test_simple_off_heap_size(suite: &KnnSuite) -> Result<()> {
     Ok(())
 }
 
+/// Port of
+/// `TestLucene104HnswScalarQuantizedVectorsFormat.testMergeCosineWithNonUnitVectors`.
+///
+/// A merge that builds a graph over an asymmetric encoding quantizes the merged
+/// vectors again for the query side of the merge scorer. For `COSINE` those
+/// vectors must be normalized first, like the index side was and like a
+/// search-time query is, so the merge scorer must score a pair exactly like the
+/// search-time scorer does for the same vector. The base test case only feeds
+/// unit vectors, for which the two agree by accident; this uses vectors that
+/// are not.
+fn hnsw_sq_test_merge_cosine_with_non_unit_vectors() -> Result<()> {
+    let random = LuceneTestCase::random();
+    for asymmetric in ScalarEncoding::VALUES {
+        if !asymmetric.is_asymmetric() {
+            continue;
+        }
+        // a threshold of 0 makes every merge build a graph, so the merge scorer is always
+        // requested
+        let graph_format: Arc<dyn KnnVectorsFormat> =
+            Arc::new(Lucene104HnswScalarQuantizedVectorsFormat::with_merge_exec(
+                asymmetric,
+                DEFAULT_MAX_CONN,
+                DEFAULT_BEAM_WIDTH,
+                1,
+                None,
+                0,
+            )?);
+        let config = LuceneTestCase::new_index_writer_config();
+        config.set_codec(TestUtil::always_knn_vectors_format(graph_format))?;
+        config.set_merge_policy(Some(Arc::new(LuceneTestCase::new_log_merge_policy())))?;
+        let dim = random.next_int_range(8, 64);
+        let num_docs = LuceneTestCase::at_least(50);
+        let dir = LuceneTestCase::new_directory();
+        let w = IndexWriter::new(dir.as_directory(), config)?;
+        for i in 0..num_docs {
+            let mut vector = random_vector(dim);
+            // scale away from the unit sphere
+            let scale = random.next_float_range(2.0, 10.0);
+            for v in &mut vector {
+                *v *= scale;
+            }
+            let mut doc = Document::new();
+            doc.add(KnnFloatVectorField::new(
+                "f",
+                &vector,
+                VectorSimilarityFunction::COSINE,
+            )?);
+            w.add_document(&doc)?;
+            if i == num_docs / 2 {
+                w.commit()?; // two segments, so the merge has something to merge
+            }
+        }
+        w.commit()?;
+        w.force_merge(1)?;
+        {
+            let reader = directory_reader::open_with_writer(&*w)?;
+            let r =
+                LuceneTestCase::get_only_leaf_reader(Arc::clone(&reader) as Arc<dyn IndexReader>)?;
+            let segment_reader = FilterLeafReader::unwrap(&r);
+            let field_infos = r.get_field_infos();
+            let field_info = field_infos.field_info("f").expect("the field");
+            let segment_reader = segment_reader
+                .as_segment_reader()
+                .expect("a segment reader");
+            let vectors_reader = r
+                .clone()
+                .as_codec_reader()
+                .expect("a codec reader")
+                .get_vector_reader()?
+                .expect("a vectors reader");
+            let vectors_reader = vectors_reader
+                .get_field_reader("f")
+                .unwrap_or(&*vectors_reader);
+            let hnsw_reader = vectors_reader
+                .as_any()
+                .and_then(|any| any.downcast_ref::<Lucene99HnswVectorsReader>())
+                .expect("an HNSW reader");
+            let quantized_reader = hnsw_reader
+                .get_flat_vectors_reader()
+                .as_quantized_vectors_reader()
+                .expect("a quantized reader");
+            let updates = BufferedUpdates::default();
+            let info_stream = rucene::util::default_info_stream();
+            let segment_info = &segment_reader.get_segment_info().info;
+            let write_state = SegmentWriteState::new(
+                &*info_stream,
+                dir.as_directory(),
+                segment_info,
+                &field_infos,
+                &updates,
+                &*DEFAULT_IO_CONTEXT,
+            );
+            let merge_scorers = quantized_reader
+                .get_random_vector_scorer_supplier_for_merge(field_info, &write_state)?
+                .expect("the merge scorers");
+            let raw_values = r.get_float_vector_values("f")?.expect("the raw values");
+            let mut merge_scorer = merge_scorers.scorer()?;
+            for _ in 0..5 {
+                let query_ord = random.next_int_bound(num_docs);
+                let target_ord = random.next_int_bound(num_docs);
+                // the search-time scorer normalizes a COSINE query before quantizing it; the
+                // reader hands out the scorer that Java's test builds over its values
+                let mut expected = hnsw_reader
+                    .get_flat_vectors_reader()
+                    .get_random_vector_scorer_float("f", &raw_values.vector_value(query_ord)?)?
+                    .expect("the search-time scorer");
+                merge_scorer.set_scoring_ordinal(query_ord)?;
+                Assert::assert_equals_float_msg(
+                    Some(&format!(
+                        "encoding {asymmetric:?} query ord {query_ord} target ord {target_ord}"
+                    )),
+                    expected.score(target_ord)?,
+                    merge_scorer.score(target_ord)?,
+                    1e-5,
+                );
+            }
+            drop(merge_scorer);
+            merge_scorers.close()?;
+            drop(raw_values);
+            reader.close()?;
+        }
+        w.close()?;
+        dir.close()?;
+    }
+    Ok(())
+}
+
+/// `MergeScorerCounts`: how merges obtained the scorer supplier used to build
+/// the HNSW graph.
+#[derive(Default)]
+struct MergeScorerCounts {
+    /// Non-null `MergeScorerData` returned by the flat writer while merging a
+    /// field.
+    prepared: AtomicUsize,
+    /// Calls to
+    /// `Lucene104ScalarQuantizedVectorsReader#getRandomVectorScorerSupplierForMerge`.
+    from_reader: AtomicUsize,
+}
+
+/// The reader of `MergeScorerCountingFormat`: counts the calls to
+/// `getRandomVectorScorerSupplierForMerge`. It answers `as_any` with the
+/// wrapped reader, as Java's subclass is an `instanceof` its parent.
+#[derive(Debug)]
+struct MergeScorerCountingReader {
+    r#in: Box<dyn FlatVectorsReader>,
+    counts: Arc<MergeScorerCounts>,
+}
+
+impl std::fmt::Debug for MergeScorerCounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MergeScorerCounts")
+    }
+}
+
+impl MergeScorerCountingReader {
+    fn quantized(&self) -> &dyn QuantizedVectorsReader {
+        self.r#in
+            .as_quantized_vectors_reader()
+            .expect("a quantized reader")
+    }
+}
+
+impl Accountable for MergeScorerCountingReader {
+    fn ram_bytes_used(&self) -> i64 {
+        self.r#in.ram_bytes_used()
+    }
+}
+
+impl KnnVectorsReader for MergeScorerCountingReader {
+    fn check_integrity(&self) -> Result<()> {
+        self.r#in.check_integrity()
+    }
+
+    fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        self.r#in.get_float_vector_values(field)
+    }
+
+    fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
+        self.r#in.get_byte_vector_values(field)
+    }
+
+    fn search(
+        &self,
+        field: &str,
+        target: &[f32],
+        knn_collector: &mut dyn KnnCollector,
+        accept_docs: &mut dyn AcceptDocs,
+    ) -> Result<()> {
+        self.r#in.search(field, target, knn_collector, accept_docs)
+    }
+
+    fn search_byte(
+        &self,
+        field: &str,
+        target: &[u8],
+        knn_collector: &mut dyn KnnCollector,
+        accept_docs: &mut dyn AcceptDocs,
+    ) -> Result<()> {
+        self.r#in
+            .search_byte(field, target, knn_collector, accept_docs)
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        self.r#in.as_any()
+    }
+
+    fn get_merge_instance(&self) -> Result<Box<dyn KnnVectorsReader>> {
+        self.r#in.get_merge_instance()
+    }
+
+    fn get_vector_count(&self, field_info: &FieldInfo) -> Result<i32> {
+        self.r#in.get_vector_count(field_info)
+    }
+
+    fn close(&self) -> Result<()> {
+        self.r#in.close()
+    }
+}
+
+impl FlatVectorsReader for MergeScorerCountingReader {
+    fn get_flat_vector_scorer(&self, field: &str) -> Result<Box<dyn FlatVectorsScorer>> {
+        self.r#in.get_flat_vector_scorer(field)
+    }
+
+    fn get_random_vector_scorer_float(
+        &self,
+        field: &str,
+        target: &[f32],
+    ) -> Result<Option<Box<dyn RandomVectorScorer>>> {
+        self.r#in.get_random_vector_scorer_float(field, target)
+    }
+
+    fn get_random_vector_scorer_byte(
+        &self,
+        field: &str,
+        target: &[u8],
+    ) -> Result<Option<Box<dyn RandomVectorScorer>>> {
+        self.r#in.get_random_vector_scorer_byte(field, target)
+    }
+
+    fn get_merge_instance_flat(&self) -> Result<Box<dyn FlatVectorsReader>> {
+        self.r#in.get_merge_instance_flat()
+    }
+
+    fn as_quantized_vectors_reader(&self) -> Option<&dyn QuantizedVectorsReader> {
+        Some(self)
+    }
+}
+
+impl QuantizedVectorsReader for MergeScorerCountingReader {
+    fn get_quantized_vector_values(
+        &self,
+        field_name: &str,
+    ) -> Result<Option<Box<dyn QuantizedByteVectorValues>>> {
+        self.quantized().get_quantized_vector_values(field_name)
+    }
+
+    fn get_quantization_state(&self, field: &str) -> Result<Option<ScalarQuantizer>> {
+        self.quantized().get_quantization_state(field)
+    }
+
+    fn get_random_vector_scorer_supplier_for_merge(
+        &self,
+        field_info: &FieldInfo,
+        segment_write_state: &SegmentWriteState<'_>,
+    ) -> Result<Option<Box<dyn CloseableRandomVectorScorerSupplier>>> {
+        self.counts.from_reader.fetch_add(1, Ordering::SeqCst);
+        self.quantized()
+            .get_random_vector_scorer_supplier_for_merge(field_info, segment_write_state)
+    }
+}
+
+/// `new MergeScorerCountingFormat(encoding, counts)`: same as
+/// `Lucene104HnswScalarQuantizedVectorsFormat`, except that merges use a flat
+/// writer and reader that record in `counts` where the merge scorer came from.
+/// Keeps the format's name so that segments are still read back via SPI with
+/// the regular format.
+fn merge_scorer_counting_format(
+    encoding: ScalarEncoding,
+    counts: &Arc<MergeScorerCounts>,
+) -> Arc<dyn KnnVectorsFormat> {
+    let prepared = Arc::clone(counts);
+    let from_reader = Arc::clone(counts);
+    Arc::new(HnswOverFlatFormat {
+        flat: HookFlatFormat {
+            r#in: Arc::new(Lucene104ScalarQuantizedVectorsFormat::with_encoding(
+                encoding,
+            )),
+            merge: Arc::new(move |writer, field_info, merge_state, needs_merge_scorer| {
+                let data = writer.merge_one_flat_vector_field_for_merge_scorer(
+                    field_info,
+                    merge_state,
+                    needs_merge_scorer,
+                )?;
+                if data.is_some() {
+                    prepared.prepared.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(data)
+            }),
+            wrap_reader: Some(Arc::new(move |r#in| {
+                Box::new(MergeScorerCountingReader {
+                    r#in,
+                    counts: Arc::clone(&from_reader),
+                })
+            })),
+        },
+        read: Box::new(Lucene104HnswScalarQuantizedVectorsFormat::new()),
+        max_conn: DEFAULT_MAX_CONN,
+        beam_width: DEFAULT_BEAM_WIDTH,
+        // tinySegmentsThreshold=0 so a graph (and hence the merge scorer) is always built
+        tiny_segments_threshold: 0,
+    })
+}
+
+/// Port of `TestLucene104HnswScalarQuantizedVectorsFormat.testMergeScorer`.
+///
+/// Verifies where merging gets the quantized scorer supplier used to build the
+/// HNSW graph: from query data the flat writer prepared for asymmetric
+/// encodings, otherwise from the merged reader. Java's loop over
+/// `VectorEncoding` skips `BYTE`, which leaves `FLOAT32`.
+fn hnsw_sq_test_merge_scorer() -> Result<()> {
+    let dim = 8;
+    for scalar_encoding in ScalarEncoding::VALUES {
+        let counts = Arc::new(MergeScorerCounts::default());
+        let config = LuceneTestCase::new_index_writer_config();
+        config.set_codec(TestUtil::always_knn_vectors_format(
+            merge_scorer_counting_format(scalar_encoding, &counts),
+        ))?;
+        config.set_merge_scheduler(Some(Arc::new(SerialMergeScheduler::new())))?;
+        config.set_merge_policy(Some(NoMergePolicy::instance()))?; // no merges while indexing
+
+        let dir = LuceneTestCase::new_directory();
+        let w = IndexWriter::new(dir.as_directory(), config)?;
+        for _ in 0..2 {
+            let mut document = Document::new();
+            document.add(KnnFloatVectorField::new(
+                "v",
+                random_normalized_vector(dim),
+                VectorSimilarityFunction::DOT_PRODUCT,
+            )?);
+            w.add_document(&document)?;
+            w.commit()?;
+        }
+
+        let fields = format!("FLOAT32 x {scalar_encoding:?}");
+        let prepared_message = format!(
+            "{fields}: merge scorer data prepared by mergeOneFlatVectorFieldForMergeScorer"
+        );
+        let from_reader_message =
+            format!("{fields}: calls to getRandomVectorScorerSupplierForMerge");
+        let assert_counts = |when: &str, prepared: usize, from_reader: usize| {
+            Assert::assert_equals_msg(
+                Some(&format!("{prepared_message}{when}")),
+                prepared,
+                counts.prepared.load(Ordering::SeqCst),
+            );
+            Assert::assert_equals_msg(
+                Some(&format!("{from_reader_message}{when}")),
+                from_reader,
+                counts.from_reader.load(Ordering::SeqCst),
+            );
+        };
+
+        // the merge scorer is only requested during merges, never on flush
+        assert_counts(" before merge", 0, 0);
+
+        w.get_config()
+            .set_merge_policy(Some(Arc::new(TieredMergePolicy::new())))?;
+        w.force_merge(1)?;
+
+        // asymmetric encodings get their merge scorer from query data the flat writer prepared
+        // while merging; symmetric encodings ask the merged reader for it
+        let expect_prepared = usize::from(scalar_encoding.is_asymmetric());
+        assert_counts("", expect_prepared, 1 - expect_prepared);
+        w.close()?;
+        dir.close()?;
+    }
+    Ok(())
+}
+
+/// `centroidDoc(fieldName, id, vector, similarityFunction)`.
+fn centroid_doc(id: &str, vector: &[f32]) -> Result<Document> {
+    let mut doc = Document::new();
+    doc.add(StringField::new("id", id.to_string(), Store::NO)?);
+    doc.add(KnnFloatVectorField::new(
+        "field",
+        vector,
+        VectorSimilarityFunction::EUCLIDEAN,
+    )?);
+    Ok(doc)
+}
+
+/// Port of
+/// `TestLucene104ScalarQuantizedVectorsFormat.testCentroidSkipsDeletedDocsOnMerge`.
+///
+/// Regression test: when source segments have deleted documents, the per-field
+/// centroid recomputed during a merge must be the mean of the live
+/// full-precision vectors only. Deleted documents must not contribute to the
+/// centroid.
+fn sq_test_centroid_skips_deleted_docs_on_merge() -> Result<()> {
+    let dims = 8;
+    // Two groups of vectors: "keep" vectors all equal to 1.0, "delete" vectors all equal to
+    // 100.0. After deleting every "delete" doc, the merged centroid must equal the all-ones
+    // vector. If deleted docs were (incorrectly) included, each component would be pulled toward
+    // 100.0. The similarity is a non-normalizing one so the stored centroid is the plain mean of
+    // live vectors.
+    let num_keep = 20;
+    let num_delete = 15;
+
+    let dir = LuceneTestCase::new_directory();
+    let w = IndexWriter::new(
+        dir.as_directory(),
+        LuceneTestCase::new_index_writer_config(),
+    )?;
+    // Segment 1: half the keep docs and half the delete docs. Segment 2: the remaining ones.
+    for (keep, delete) in [
+        (0..num_keep / 2, 0..num_delete / 2),
+        (num_keep / 2..num_keep, num_delete / 2..num_delete),
+    ] {
+        for i in keep {
+            w.add_document(&centroid_doc(&format!("keep-{i}"), &vec![1.0; dims])?)?;
+        }
+        for i in delete {
+            w.add_document(&centroid_doc(&format!("del-{i}"), &vec![100.0; dims])?)?;
+        }
+        w.commit()?;
+    }
+
+    // Delete every "del-" doc (all the 100.0-valued vectors).
+    for d in 0..num_delete {
+        w.delete_documents_by_terms(vec![Term::new(
+            "id",
+            BytesRef::new(format!("del-{d}").into_bytes()),
+        )])?;
+    }
+    w.commit()?;
+
+    // Force merge into a single segment: the centroid is recalculated over source segment(s)
+    // that carry deletions, which must be skipped.
+    w.force_merge(1)?;
+
+    {
+        let reader = directory_reader::open_with_writer(&*w)?;
+        let r = LuceneTestCase::get_only_leaf_reader(Arc::clone(&reader) as Arc<dyn IndexReader>)?;
+        let vector_values = r.get_float_vector_values("field")?.expect("the values");
+        Assert::assert_equals(num_keep, vector_values.size());
+        let centroid = vector_values
+            .as_any()
+            .and_then(|any| any.downcast_ref::<ScalarQuantizedVectorValues>())
+            .expect("quantized values")
+            .get_quantized_vector_values()
+            .get_centroid()
+            .expect("a centroid")
+            .to_vec();
+        // The correct centroid is exactly the all-ones vector.
+        assert_array_equals_f32(&vec![1.0; dims], &centroid, 1e-4);
+        drop(vector_values);
+        reader.close()?;
+    }
+    w.close()?;
+    dir.close()
+}
+
+/// A merge whose every vector was deleted writes a field with no vectors; the
+/// documents that stay live have none.
+fn sq_test_merge_of_only_deleted_vectors() -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let w = IndexWriter::new(
+        dir.as_directory(),
+        LuceneTestCase::new_index_writer_config(),
+    )?;
+    for segment in 0..2 {
+        for i in 0..5 {
+            w.add_document(&centroid_doc(&format!("del-{segment}-{i}"), &[100.0; 8])?)?;
+        }
+        let mut doc = Document::new();
+        doc.add(StringField::new("id", "keep".to_string(), Store::NO)?);
+        w.add_document(&doc)?;
+        w.commit()?;
+    }
+    for segment in 0..2 {
+        for i in 0..5 {
+            w.delete_documents_by_terms(vec![Term::new(
+                "id",
+                BytesRef::new(format!("del-{segment}-{i}").into_bytes()),
+            )])?;
+        }
+    }
+    w.commit()?;
+    w.force_merge(1)?;
+    {
+        let reader = directory_reader::open_with_writer(&*w)?;
+        let r = LuceneTestCase::get_only_leaf_reader(Arc::clone(&reader) as Arc<dyn IndexReader>)?;
+        Assert::assert_equals(2, r.num_docs());
+        let size = r
+            .get_float_vector_values("field")?
+            .map_or(0, |values| values.size());
+        Assert::assert_equals(0, size);
+        reader.close()?;
+    }
+    w.close()?;
+    dir.close()
+}
+
 /// Port of `TestLucene104ScalarQuantizedVectorsFormat.testSearch`.
 fn sq_test_search(suite: &KnnSuite) -> Result<()> {
     let field_name = "field";
@@ -1090,7 +1635,7 @@ fn sq_test_search(suite: &KnnSuite) -> Result<()> {
         let w = IndexWriter::new(dir.as_directory(), iwc)?;
         for _ in 0..num_vectors {
             let mut doc = Document::new();
-            knn_field.set_vector_value(&random_vector(dims))?;
+            knn_field.set_vector_value(random_vector(dims))?;
             doc.add(knn_field.clone());
             w.add_document(&doc)?;
         }
@@ -1157,7 +1702,7 @@ fn sq_test_quantized_vectors_write_and_read(suite: &KnnSuite) -> Result<()> {
         )?;
         for i in 0..num_vectors {
             let mut doc = Document::new();
-            knn_field.set_vector_value(&random_vector(dims))?;
+            knn_field.set_vector_value(random_vector(dims))?;
             doc.add(knn_field.clone());
             w.add_document(&doc)?;
             if i % 101 == 0 {
@@ -1354,7 +1899,7 @@ fn test_two_fields_two_formats() -> Result<()> {
         doc.add(LuceneTestCase::new_text_field("id", "1", Store::YES));
         doc.add(KnnFloatVectorField::with_euclidean(
             "field1",
-            &[1.0, 2.0, 3.0],
+            [1.0, 2.0, 3.0],
         )?);
         iwriter.add_document(&doc)?;
 
@@ -1362,7 +1907,7 @@ fn test_two_fields_two_formats() -> Result<()> {
         doc.add(LuceneTestCase::new_text_field("id", "2", Store::YES));
         doc.add(KnnFloatVectorField::with_euclidean(
             "field2",
-            &[4.0, 5.0, 6.0],
+            [4.0, 5.0, 6.0],
         )?);
         iwriter.add_document(&doc)?;
         iwriter.close()?;
@@ -1399,11 +1944,11 @@ fn test_merge_uses_new_format() -> Result<()> {
             doc.add(LuceneTestCase::new_text_field("id", "1", Store::YES));
             doc.add(KnnFloatVectorField::with_euclidean(
                 "field1",
-                &[1.0, 2.0, 3.0],
+                [1.0, 2.0, 3.0],
             )?);
             doc.add(KnnFloatVectorField::with_euclidean(
                 "field2",
-                &[1.0, 2.0, 3.0],
+                [1.0, 2.0, 3.0],
             )?);
             iw.add_document(&doc)?;
             iw.commit()?;
@@ -1453,7 +1998,7 @@ fn test_max_dimensions_per_field_format() -> Result<()> {
     {
         let writer = IndexWriter::new(directory.as_directory(), iwc)?;
         let mut doc1 = Document::new();
-        doc1.add(KnnFloatVectorField::with_euclidean("field1", &[0.0; 33])?);
+        doc1.add(KnnFloatVectorField::with_euclidean("field1", [0.0; 33])?);
         let exc = expect_throws("java.lang.IllegalArgumentException", || {
             writer.add_document(&doc1)
         });
@@ -1466,8 +2011,8 @@ fn test_max_dimensions_per_field_format() -> Result<()> {
         );
 
         let mut doc2 = Document::new();
-        doc2.add(KnnFloatVectorField::with_euclidean("field1", &[0.0; 32])?);
-        doc2.add(KnnFloatVectorField::with_euclidean("field2", &[0.0; 33])?);
+        doc2.add(KnnFloatVectorField::with_euclidean("field1", [0.0; 32])?);
+        doc2.add(KnnFloatVectorField::with_euclidean("field2", [0.0; 33])?);
         writer.add_document(&doc2)?;
         writer.close()?;
     }

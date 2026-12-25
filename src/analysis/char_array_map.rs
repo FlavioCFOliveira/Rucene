@@ -189,7 +189,7 @@ impl<V> CharArrayMap<V> {
             while i < stop {
                 let code_point_at = crate::analysis::character_utils::code_point_at(text, i, stop);
                 code = code.wrapping_mul(31).wrapping_add(
-                    crate::util::automaton::case_folding::to_lower_case(code_point_at),
+                    crate::util::automaton::case_expansion::to_lower_case(code_point_at),
                 );
                 i += crate::analysis::character_utils::char_count(code_point_at);
             }
@@ -424,7 +424,7 @@ impl<V> CharArrayMap<V> {
             let mut i = 0;
             while i < len {
                 let code_point_at = crate::analysis::character_utils::code_point_at(text, i, len);
-                if crate::util::automaton::case_folding::to_lower_case(code_point_at)
+                if crate::util::automaton::case_expansion::to_lower_case(code_point_at)
                     != crate::analysis::character_utils::code_point_at(key, i, key.len())
                 {
                     return false;

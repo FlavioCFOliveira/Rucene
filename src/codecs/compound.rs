@@ -32,7 +32,8 @@ pub trait CompoundFormat: Send + Sync + fmt::Debug {
     /// Returns a [`CompoundDirectory`] view for the compound files in this segment.
     ///
     /// `dir` is shared because a reader may keep it, as Java's
-    /// `Lucene90CompoundReader` keeps its `directory` for `toString()`.
+    /// `Lucene90CompoundReader` keeps its `directory` to open the data file again
+    /// and for `toString()`.
     fn get_compound_reader(
         &self,
         dir: &Arc<dyn Directory>,

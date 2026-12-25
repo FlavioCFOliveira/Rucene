@@ -1,5 +1,5 @@
 # TestFrameworkTypesOracle: LuceneTestCase.Nightly, SuppressSysoutChecks,
-# StringMockResourceLoader (Lucene 10.5.0, JDK 25). key<TAB>value.
+# StringMockResourceLoader (Lucene 10.6.1, JDK 25). key<TAB>value.
 nightly.name	006f.0072.0067.002e.0061.0070.0061.0063.0068.0065.002e.006c.0075.0063.0065.006e.0065.002e.0074.0065.0073.0074.0073.002e.0075.0074.0069.006c.002e.004c.0075.0063.0065.006e.0065.0054.0065.0073.0074.0043.0061.0073.0065.0024.004e.0069.0067.0068.0074.006c.0079
 nightly.simpleName	004e.0069.0067.0068.0074.006c.0079
 nightly.inherited	true

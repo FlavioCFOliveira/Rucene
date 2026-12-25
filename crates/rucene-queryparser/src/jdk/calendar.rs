@@ -40,9 +40,7 @@
 //!   `DAY_OF_WEEK_IN_MONTH`, and `getActualMinimum`/`getActualMaximum` of a
 //!   Buddhist or Japanese calendar, which
 //!   [`Calendar::get_actual_maximum`] and [`Calendar::get_actual_minimum`]
-//!   report as an `UnsupportedOperationException`; and the week-year computation of `getWeekYear` for the years up to
-//!   one after the Gregorian cutover year (its "slow path"), which
-//!   [`Calendar::get_week_year`] reports as an `UnsupportedOperationException`;
+//!   report as an `UnsupportedOperationException`;
 //! * `getMaximum` of a `GregorianCalendar` whose cutover year is not after
 //!   200 (a proleptic `iso8601` calendar), which the JDK derives from
 //!   `getActualMaximum` at the cutover; the emulation answers `MAX_VALUES`.
@@ -3228,25 +3226,25 @@ impl Calendar {
         (next1 - month1) as i32
     }
 
-    /// `getWeekYear()`, on its fast path (see the module documentation).
+    /// `GregorianCalendar.getWeekYear()`. A Buddhist calendar inherits it, so
+    /// that its Buddhist year is the one compared with the cutover year.
     ///
     /// # Errors
     ///
-    /// `UnsupportedOperationException` where the JDK takes the slow path or
-    /// the calendar does not support week dates, and the errors of
-    /// [`get`](Self::get).
+    /// `UnsupportedOperationException` for a calendar that does not support
+    /// week dates, and the errors of [`get`](Self::get).
     pub fn get_week_year(&mut self) -> Result<i32> {
         if !self.is_week_date_supported() {
             return Err(LuceneError::unsupported_operation(String::new()));
         }
         let mut year = self.get(YEAR)?;
-        if self.kind == CalendarKind::Buddhist {
-            year -= self.year_offset;
-        }
         if self.internal_get_era() == BC {
             year = 1 - year;
         }
-        if year > self.gregorian_cutover_year + 1 {
+
+        // Fast path for the Gregorian calendar years that are never affected
+        // by the Julian-Gregorian transition.
+        if year > self.gregorian_cutover_year.wrapping_add(1) {
             let week_of_year = self.internal_get(WEEK_OF_YEAR);
             if self.internal_get(MONTH) == JANUARY {
                 if week_of_year >= 52 {
@@ -3255,15 +3253,119 @@ impl Calendar {
             } else if week_of_year == 1 {
                 year += 1;
             }
-            if self.kind == CalendarKind::Buddhist {
-                year += self.year_offset;
-            }
             return Ok(year);
         }
-        Err(LuceneError::unsupported_operation(
-            "GregorianCalendar.getWeekYear is not emulated for the years up to the Gregorian cutover"
-                .to_string(),
-        ))
+
+        let day_of_year = self.internal_get(DAY_OF_YEAR);
+        let max_day_of_year = {
+            // `BuddhistCalendar.getActualMaximum` works as a Gregorian
+            // calendar.
+            let mut gregorian = self.clone();
+            gregorian.kind = CalendarKind::Gregorian;
+            gregorian.year_offset = 0;
+            gregorian.get_actual_maximum(DAY_OF_YEAR)?
+        };
+        let minimal_days = self.minimal_days_in_first_week;
+        // No year adjustment is possible away from both ends of the year.
+        if day_of_year > minimal_days && day_of_year < max_day_of_year - 6 {
+            return Ok(year);
+        }
+
+        // GMT keeps the date computations off the time-of-day fields.
+        let mut cal = self.clone();
+        cal.set_lenient(true);
+        cal.set_time_zone(&TimeZone::get_time_zone("GMT"));
+        cal.set(DAY_OF_YEAR, 1);
+        cal.complete()?;
+        let to_first_day_of_week = |cal: &mut Calendar| -> Result<()> {
+            let delta = (cal.first_day_of_week - cal.get(DAY_OF_WEEK)?).rem_euclid(7);
+            if delta != 0 {
+                cal.add(DAY_OF_YEAR, delta)?;
+            }
+            Ok(())
+        };
+        to_first_day_of_week(&mut cal)?;
+        let mut min_day_of_year = cal.get(DAY_OF_YEAR)?;
+        if day_of_year < min_day_of_year {
+            if min_day_of_year <= minimal_days {
+                year -= 1;
+            }
+        } else {
+            cal.set(YEAR, year + 1);
+            cal.set(DAY_OF_YEAR, 1);
+            cal.complete()?;
+            to_first_day_of_week(&mut cal)?;
+            min_day_of_year = cal.get(DAY_OF_YEAR)? - 1;
+            if min_day_of_year == 0 {
+                min_day_of_year = 7;
+            }
+            if min_day_of_year >= minimal_days {
+                let days = max_day_of_year - day_of_year + 1;
+                if days <= 7 - min_day_of_year {
+                    year += 1;
+                }
+            }
+        }
+        Ok(year)
+    }
+
+    /// `setWeekDate(int weekYear, int weekOfYear, int dayOfWeek)`.
+    ///
+    /// # Errors
+    ///
+    /// `IllegalArgumentException` for a day of the week out of range, or, in
+    /// a non-lenient calendar, for fields inconsistent with each other; and
+    /// `UnsupportedOperationException` for a calendar that does not support
+    /// week dates.
+    pub fn set_week_date(
+        &mut self,
+        week_year: i32,
+        week_of_year: i32,
+        day_of_week: i32,
+    ) -> Result<()> {
+        if !self.is_week_date_supported() {
+            return Err(LuceneError::unsupported_operation(String::new()));
+        }
+        if !(SUNDAY..=SATURDAY).contains(&day_of_week) {
+            return Err(LuceneError::illegal_argument(format!(
+                "invalid dayOfWeek: {day_of_week}"
+            )));
+        }
+        // A clone in GMT keeps the time-of-day fields from changing.
+        let mut gc = self.clone();
+        gc.set_lenient(true);
+        let era = gc.get(ERA)?;
+        gc.clear();
+        gc.set_time_zone(&TimeZone::get_time_zone("GMT"));
+        gc.set(ERA, era);
+        gc.set(YEAR, week_year);
+        gc.set(WEEK_OF_YEAR, 1);
+        gc.set(DAY_OF_WEEK, self.first_day_of_week);
+        let mut days = day_of_week - self.first_day_of_week;
+        if days < 0 {
+            days += 7;
+        }
+        days = days.wrapping_add(week_of_year.wrapping_sub(1).wrapping_mul(7));
+        if days != 0 {
+            gc.add(DAY_OF_YEAR, days)?;
+        } else {
+            gc.complete()?;
+        }
+        if !self.is_lenient()
+            && (gc.get_week_year()? != week_year
+                || gc.internal_get(WEEK_OF_YEAR) != week_of_year
+                || gc.internal_get(DAY_OF_WEEK) != day_of_week)
+        {
+            return Err(LuceneError::illegal_argument(String::new()));
+        }
+        self.set(ERA, gc.internal_get(ERA));
+        self.set(YEAR, gc.internal_get(YEAR));
+        self.set(MONTH, gc.internal_get(MONTH));
+        self.set(DAY_OF_MONTH, gc.internal_get(DAY_OF_MONTH));
+        // to avoid the IllegalArgumentException of a non-lenient calendar,
+        // WEEK_OF_YEAR is set without a stamp
+        self.internal_set(WEEK_OF_YEAR, week_of_year);
+        self.complete()
     }
 
     // ---------------------------------------------------------- display names
@@ -3271,8 +3373,8 @@ impl Calendar {
     /// `getDisplayName(int field, int style, Locale locale)` for the fields
     /// and styles `SimpleDateFormat.subFormat` asks for (`ERA`, `MONTH`,
     /// `DAY_OF_WEEK`, `AM_PM` in the short and long format styles, `MONTH`
-    /// also in the standalone styles), from the JDK 25 data of the locale's
-    /// class; `None` for Java's `null`.
+    /// also in the standalone styles, `YEAR` in the long style), from the JDK
+    /// 25 data of the locale's class; `None` for Java's `null`.
     ///
     /// # Errors
     ///
@@ -3284,6 +3386,18 @@ impl Calendar {
         locale: &Locale,
     ) -> Result<Option<String>> {
         let value = self.get(field)?;
+        if field == YEAR {
+            // Only a Japanese calendar names a year: the first of an era, in
+            // the long style.
+            if self.kind != CalendarKind::Japanese
+                || style != LONG
+                || value != 1
+                || self.get(ERA)? == 0
+            {
+                return Ok(None);
+            }
+            return Ok(data().year_name(self.calendar_type_index(), value, locale));
+        }
         data().display_name(
             self.calendar_type_index(),
             field as i32,

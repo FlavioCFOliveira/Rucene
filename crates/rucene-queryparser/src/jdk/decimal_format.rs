@@ -29,8 +29,8 @@
 //! the symbols of [`locale_data`](super::locale_data). What is not
 //! reproduced: `BigDecimal` and `BigInteger` values (`setParseBigDecimal`,
 //! formatting a `BigDecimal` or a `BigInteger` other than the `Long.MIN_VALUE`
-//! `format(long)` turns into one), the currency symbols (a pattern with
-//! `¤` formats them as the empty string), and `toPattern`.
+//! `format(long)` turns into one) and the currency symbols (a pattern with
+//! `¤` formats them as the empty string).
 
 use rucene::error::{LuceneError, Result};
 
@@ -604,6 +604,67 @@ pub struct DecimalFormat {
     super_minimum_integer_digits: i32,
     super_maximum_fraction_digits: i32,
     super_minimum_fraction_digits: i32,
+}
+
+/// `DecimalFormat.appendAffix(buffer, affixPattern, expAffix, false)`: the
+/// affix pattern as `toPattern` writes it, its literal text quoted where it
+/// holds a special character.
+fn append_affix(buffer: &mut Vec<u16>, affix_pattern: &[u16]) {
+    let mut pos = 0;
+    while pos < affix_pattern.len() {
+        let quote = affix_pattern[pos..]
+            .iter()
+            .position(|&c| c == QUOTE)
+            .map(|i| pos + i);
+        let end = quote.unwrap_or(affix_pattern.len());
+        append_literal(buffer, &affix_pattern[pos..end]);
+        let Some(quote) = quote else { break };
+        // The patterns `applyPattern` builds hold a character after a quote.
+        let Some(&c) = affix_pattern.get(quote + 1) else {
+            break;
+        };
+        pos = quote + 2;
+        if c == QUOTE {
+            buffer.push(c);
+        } else if c == CURRENCY_SIGN && affix_pattern.get(pos) == Some(&CURRENCY_SIGN) {
+            pos += 1;
+            buffer.push(c);
+        }
+        buffer.push(c);
+    }
+}
+
+/// `DecimalFormat.appendAffix(buffer, affix, false)`.
+fn append_literal(buffer: &mut Vec<u16>, affix: &[u16]) {
+    if affix.is_empty() {
+        return;
+    }
+    let need_quote = affix.iter().any(|c| {
+        [
+            PATTERN_ZERO_DIGIT,
+            PATTERN_GROUPING_SEPARATOR,
+            PATTERN_DECIMAL_SEPARATOR,
+            PATTERN_PERCENT,
+            PATTERN_PER_MILLE,
+            PATTERN_DIGIT,
+            PATTERN_SEPARATOR,
+            PATTERN_MINUS,
+            CURRENCY_SIGN,
+        ]
+        .contains(c)
+    });
+    if need_quote {
+        buffer.push(QUOTE);
+    }
+    for &c in affix {
+        buffer.push(c);
+        if c == QUOTE {
+            buffer.push(c);
+        }
+    }
+    if need_quote {
+        buffer.push(QUOTE);
+    }
 }
 
 impl DecimalFormat {
@@ -1229,6 +1290,74 @@ impl DecimalFormat {
         super_hash
             .wrapping_mul(37)
             .wrapping_add(super::string::hash_code(&self.positive_prefix))
+    }
+
+    /// `toPattern()`.
+    pub fn to_pattern(&self) -> String {
+        let mut result: Vec<u16> = Vec::new();
+        for positive in [true, false] {
+            append_affix(
+                &mut result,
+                if positive {
+                    &self.pos_prefix_pattern
+                } else {
+                    &self.neg_prefix_pattern
+                },
+            );
+            let digit_count = if self.use_exponential_notation {
+                self.get_maximum_integer_digits()
+            } else {
+                self.grouping_size.max(self.get_minimum_integer_digits()) + 1
+            };
+            for i in (1..=digit_count).rev() {
+                if i != digit_count
+                    && self.is_grouping_used()
+                    && self.grouping_size != 0
+                    && i % self.grouping_size == 0
+                {
+                    result.push(PATTERN_GROUPING_SEPARATOR);
+                }
+                result.push(if i <= self.get_minimum_integer_digits() {
+                    PATTERN_ZERO_DIGIT
+                } else {
+                    PATTERN_DIGIT
+                });
+            }
+            if self.get_maximum_fraction_digits() > 0 || self.decimal_separator_always_shown {
+                result.push(PATTERN_DECIMAL_SEPARATOR);
+            }
+            for i in 0..self.get_maximum_fraction_digits() {
+                result.push(if i < self.get_minimum_fraction_digits() {
+                    PATTERN_ZERO_DIGIT
+                } else {
+                    PATTERN_DIGIT
+                });
+            }
+            if self.use_exponential_notation {
+                result.extend(PATTERN_EXPONENT.encode_utf16());
+                result.extend(std::iter::repeat_n(
+                    PATTERN_ZERO_DIGIT,
+                    usize::try_from(self.min_exponent_digits).unwrap_or(0),
+                ));
+            }
+            if positive {
+                append_affix(&mut result, &self.pos_suffix_pattern);
+                // The negative subpattern is left out when it is the default
+                // one: the minus sign and the positive subpattern.
+                if self.neg_suffix_pattern == self.pos_suffix_pattern
+                    && self
+                        .neg_prefix_pattern
+                        .strip_prefix(&[QUOTE, PATTERN_MINUS])
+                        == Some(self.pos_prefix_pattern.as_slice())
+                {
+                    break;
+                }
+                result.push(PATTERN_SEPARATOR);
+            } else {
+                append_affix(&mut result, &self.neg_suffix_pattern);
+            }
+        }
+        String::from_utf16_lossy(&result)
     }
 
     /// `getDecimalFormatSymbols()`.

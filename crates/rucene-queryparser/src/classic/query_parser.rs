@@ -1165,7 +1165,12 @@ pub trait QueryParserOps: QueryParserBaseOps {
                 .to_string(),
             )?;
             first_query = this.get_field_query(__p7.as_deref(), &__p8, false)?;
-            this.add_multi_term_clauses(&mut (*clauses), first_query.clone());
+            this.add_clause(
+                &mut (*clauses),
+                super::query_parser_base::CONJ_NONE,
+                super::query_parser_base::MOD_NONE,
+                first_query.clone(),
+            )?;
         }
         {
             if true {

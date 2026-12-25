@@ -35,6 +35,12 @@ pub enum Match {
 /// Equivalent to `org.apache.lucene.search.SkipBlockRangeIterator`.
 pub struct SkipBlockRangeIterator {
     base: AbstractDocIdSetIterator,
+    /// `skipper.maxDocID(0)`, which only [`advance_block`](Self::advance_block)
+    /// changes.
+    ///
+    /// PERF: `advance` reads it once per candidate document, through a virtual
+    /// call that the JIT inlines in Java.
+    block_max_doc: i32,
     skipper: Box<dyn DocValuesSkipper>,
     min_value: i64,
     max_value: i64,
@@ -66,11 +72,33 @@ impl SkipBlockRangeIterator {
     pub fn new(skipper: Box<dyn DocValuesSkipper>, min_value: i64, max_value: i64) -> Self {
         Self {
             base: AbstractDocIdSetIterator::new(),
+            block_max_doc: skipper.max_doc_id(0),
             skipper,
             min_value,
             max_value,
             r#match: Match::Maybe,
         }
+    }
+
+    /// The part of `advance` that leaves the current block or positions the
+    /// iterator for the first time (`SkipBlockRangeIterator.java:52-76`).
+    #[inline(never)]
+    fn advance_block(&mut self, target: i32) -> Result<i32> {
+        if target > self.block_max_doc {
+            // Advance to target.
+            self.skipper.advance(target)?;
+        }
+
+        // Find the next matching block, which may be the current block.
+        self.skipper.advance_range(self.min_value, self.max_value)?;
+        self.block_max_doc = self.skipper.max_doc_id(0);
+        let next_doc = target.max(self.skipper.min_doc_id(0));
+        if next_doc == NO_MORE_DOCS {
+            self.r#match = Match::Maybe;
+        } else {
+            self.r#match = self.classify_block();
+        }
+        Ok(self.base.set(next_doc))
     }
 
     /// Equivalent to the private `SkipBlockRangeIterator.classifyBlock()`.
@@ -100,10 +128,10 @@ impl SkipBlockRangeIterator {
     /// the skipper reports — regardless of the match state.
     ///
     /// Equivalent to `SkipBlockRangeIterator.blockEnd()`, whose `int`
-    /// addition wraps (`SkipBlockRangeIterator.java:120-122`). Unlike
-    /// [`doc_id_run_end`](DocIdSetIterator::doc_id_run_end), which returns
-    /// `doc + 1` for a [`Match::Maybe`] block, this always returns the full
-    /// block boundary so that callers can bulk-evaluate the whole block at once.
+    /// addition wraps.
+    /// [`doc_id_run_end`](DocIdSetIterator::doc_id_run_end) returns the same
+    /// boundary for [`Match::Maybe`] and [`Match::YesIfPresent`] blocks, but
+    /// may extend beyond it for [`Match::Yes`] blocks.
     pub fn block_end(&self) -> i32 {
         self.skipper.max_doc_id(0).wrapping_add(1)
     }
@@ -118,48 +146,38 @@ impl DocIdSetIterator for SkipBlockRangeIterator {
         self.advance(self.base.doc.wrapping_add(1))
     }
 
+    #[inline]
     fn advance(&mut self, target: i32) -> Result<i32> {
-        if target <= self.skipper.max_doc_id(0) {
-            // Within the current block.
-            if self.base.doc > -1 {
-                // Already positioned, so bounds have been checked and this is a
-                // matching block.
-                return Ok(self.base.set(target));
-            }
-        } else {
-            // Advance to target.
-            self.skipper.advance(target)?;
+        if target <= self.block_max_doc && self.base.doc > -1 {
+            // Within the current block, and already positioned, so bounds have
+            // been checked and this is a matching block.
+            return Ok(self.base.set(target));
         }
-
-        // Find the next matching block, which may be the current block.
-        self.skipper.advance_range(self.min_value, self.max_value)?;
-        let next_doc = target.max(self.skipper.min_doc_id(0));
-        if next_doc == NO_MORE_DOCS {
-            self.r#match = Match::Maybe;
-        } else {
-            self.r#match = self.classify_block();
-        }
-        Ok(self.base.set(next_doc))
+        self.advance_block(target)
     }
 
+    /// The number of documents that have a value, `skipper.docCount()`.
     fn cost(&self) -> i64 {
-        i64::from(NO_MORE_DOCS)
+        i64::from(self.skipper.global_doc_count())
     }
 
+    /// The end of the current skip block for every match state, since this
+    /// iterator returns every document of a block that intersects the range;
+    /// for a [`Match::Yes`] block the run extends over the higher levels that
+    /// match in full.
     fn doc_id_run_end(&mut self) -> Result<i32> {
-        if self.r#match != Match::Yes {
-            return Ok(self.base.doc.wrapping_add(1));
-        }
         let mut max_doc = self.skipper.max_doc_id(0);
-        let mut next_level = 1;
-        while next_level < self.skipper.num_levels()
-            && self.skipper.min_value(next_level) >= self.min_value
-            && self.skipper.max_value(next_level) <= self.max_value
-            && self.skipper.max_doc_id(next_level) - self.skipper.min_doc_id(next_level)
-                == self.skipper.doc_count(next_level) - 1
-        {
-            max_doc = self.skipper.max_doc_id(next_level);
-            next_level += 1;
+        if self.r#match == Match::Yes {
+            let mut next_level = 1;
+            while next_level < self.skipper.num_levels()
+                && self.skipper.min_value(next_level) >= self.min_value
+                && self.skipper.max_value(next_level) <= self.max_value
+                && self.skipper.max_doc_id(next_level) - self.skipper.min_doc_id(next_level)
+                    == self.skipper.doc_count(next_level) - 1
+            {
+                max_doc = self.skipper.max_doc_id(next_level);
+                next_level += 1;
+            }
         }
         Ok(max_doc.wrapping_add(1))
     }

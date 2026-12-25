@@ -1179,6 +1179,25 @@ impl LeafReader for ExitableFilterLeafReader {
         ))))
     }
 
+    /// Equivalent to `ExitableFilterAtomicReader.getFloatVectorValues(String,
+    /// DataAccessHint)`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn crate::index::FloatVectorValues>>> {
+        let Some(vector_values) = self
+            .inner
+            .get_float_vector_values_with_access(field, access)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Box::new(ExitableFloatVectorValues::new(
+            vector_values,
+            Arc::clone(&self.query_timeout),
+        ))))
+    }
+
     fn get_byte_vector_values(
         &self,
         field: &str,
@@ -2858,19 +2877,17 @@ impl SlowCodecReaderWrapper {
     /// Returns a codec-reader view of `reader`.
     ///
     /// Equivalent to `SlowCodecReaderWrapper.wrap(LeafReader)`
-    /// (`SlowCodecReaderWrapper.java:51-60`): the reader is checked for
+    /// (`SlowCodecReaderWrapper.java:51-60`): a reader that already is a
+    /// [`CodecReader`] is returned as it is; any other is checked for
     /// integrity once and then served slowly over its own leaf-reader API.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java first returns a reader that
-    /// already is a `CodecReader` unchanged (`reader instanceof CodecReader`).
-    /// A `dyn LeafReader` cannot be asked that, so this always builds the slow
-    /// view; a caller that holds a [`CodecReader`] uses it as it is, which is
-    /// what that branch returns.
     ///
     /// # Errors
     ///
     /// Propagates whatever the integrity check raises.
     pub fn wrap(reader: Arc<dyn LeafReader>) -> Result<Arc<dyn CodecReader>> {
+        if let Some(codec_reader) = Arc::clone(&reader).as_codec_reader() {
+            return Ok(codec_reader);
+        }
         // Simulate it slowly, over the leaf-reader API.
         reader.check_integrity()?;
         Ok(Arc::new(SlowCodecReader::new(reader)))
@@ -3061,6 +3078,15 @@ impl LeafReader for SlowCodecReader {
         final_members::float_vector_values(self, field)
     }
 
+    /// `CodecReader.getFloatVectorValues(String, DataAccessHint)`, `final`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        final_members::float_vector_values_with_access(self, field, access)
+    }
+
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
         final_members::byte_vector_values(self, field)
     }
@@ -3192,6 +3218,55 @@ impl PointsReader for SlowPointsReader {
     }
 }
 
+/// Steps through the filters around `reader` to its `SegmentReader`, or answers
+/// `None` when it wraps none; [`LeafReader::as_segment_reader`] of the reader
+/// returned is always `Some`.
+///
+/// Equivalent to the static `unwrapSegmentReader(LeafReader)` of the anonymous
+/// reader `SlowCodecReaderWrapper.readerToVectorReader(LeafReader)` returns.
+fn unwrap_segment_reader(reader: &Arc<dyn LeafReader>) -> Option<Arc<dyn LeafReader>> {
+    let mut reader = Arc::clone(reader);
+    loop {
+        if reader.as_segment_reader().is_some() {
+            return Some(reader);
+        }
+        if reader.filter_leaf_reader_delegate().is_some() {
+            reader = crate::index::filter_reader::FilterLeafReader::unwrap(&reader);
+            continue;
+        }
+        let codec_reader = Arc::clone(&reader).as_codec_reader()?;
+        codec_reader.filter_codec_reader_delegate()?;
+        reader = crate::index::filter_reader::FilterCodecReader::unwrap(&codec_reader);
+    }
+}
+
+/// Calls `ask` with the vectors reader of `segment_reader` that holds the
+/// field: the field's own reader when the segment dispatches per field.
+///
+/// # Errors
+///
+/// `NullPointerException` when the segment has no vectors reader, or none for
+/// the field, which Java dereferences without a `null` check; and the error of
+/// `ask`.
+fn with_vectors_reader<T>(
+    segment_reader: &crate::index::segment_reader::SegmentReader,
+    field_info: &FieldInfo,
+    ask: impl FnOnce(&dyn KnnVectorsReader) -> Result<T>,
+) -> Result<T> {
+    let vectors_reader = segment_reader
+        .get_vector_reader()?
+        .ok_or_else(LuceneError::null_pointer)?;
+    match vectors_reader
+        .as_any()
+        .and_then(|any| any.downcast_ref::<crate::codecs::per_field::KnnFieldsReader>())
+    {
+        Some(fields_reader) => ask(fields_reader
+            .get_field_reader(&field_info.name)
+            .ok_or_else(LuceneError::null_pointer)?),
+        None => ask(vectors_reader.as_ref()),
+    }
+}
+
 /// The [`KnnVectorsReader`] a slow codec reader synthesises.
 ///
 /// Equivalent to the anonymous reader of the private
@@ -3211,6 +3286,17 @@ impl KnnVectorsReader for SlowKnnVectorsReader {
     /// answers `reader.getFloatVectorValues(field)` as it is, `null` included.
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>> {
         self.reader.get_float_vector_values(field)
+    }
+
+    /// Equivalent to the vectors reader of `SlowCodecReaderWrapper`, which
+    /// answers `reader.getFloatVectorValues(field, access)` as it is.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        self.reader
+            .get_float_vector_values_with_access(field, access)
     }
 
     /// Equivalent to the vectors reader of `SlowCodecReaderWrapper`, which
@@ -3247,26 +3333,46 @@ impl KnnVectorsReader for SlowKnnVectorsReader {
         }))
     }
 
+    /// Asks the vectors reader of the `SegmentReader` the wrapped reader
+    /// unwraps to, or counts the values when there is none.
+    ///
+    /// Equivalent to `getVectorCount(FieldInfo)` of
+    /// `SlowCodecReaderWrapper.readerToVectorReader(LeafReader)`.
+    fn get_vector_count(&self, field_info: &FieldInfo) -> Result<i32> {
+        let Some(reader) = unwrap_segment_reader(&self.reader) else {
+            return crate::codecs::knn_vectors::default_vector_count(self, field_info);
+        };
+        let segment_reader = reader
+            .as_segment_reader()
+            .expect("INVARIANT: unwrap_segment_reader answers a segment reader");
+        with_vectors_reader(segment_reader, field_info, |reader| {
+            reader.get_vector_count(field_info)
+        })
+    }
+
+    /// Asks the vectors reader of the `SegmentReader` the wrapped reader
+    /// unwraps to.
+    ///
+    /// Equivalent to `getOffHeapByteSize(FieldInfo)` of
+    /// `SlowCodecReaderWrapper.readerToVectorReader(LeafReader)`
+    /// (`SlowCodecReaderWrapper.java:205-212, 227-233`).
+    ///
+    /// # Errors
+    ///
+    /// `AssertionError("unexpected reader [...]")` when the wrapped reader
+    /// unwraps to no `SegmentReader`, and the error of the reader asked.
     fn get_off_heap_byte_size(&self, field_info: &FieldInfo) -> Result<HashMap<String, i64>> {
-        Ok({
-            // Java unwraps the reader down to its SegmentReader and asks its own
-            // vectors reader, going through PerFieldKnnVectorsFormat when one is in
-            // the way. `segmentReader(LeafReader)` (`SlowCodecReaderWrapper.java:
-            // 207-216`) steps through `FilterLeafReader.unwrap` and tests for a
-            // `SegmentReader` (`as_segment_reader`). Its `FilterCodecReader` branch
-            // has no counterpart: a `dyn LeafReader` cannot be asked whether it is a
-            // `FilterCodecReader`, so such a reader reaches the fallback below,
-            // which answers an empty map where Java throws `AssertionError`.
-            let reader = crate::index::filter_reader::FilterLeafReader::unwrap(&self.reader);
-            match reader.as_segment_reader() {
-                Some(segment_reader) => match segment_reader.get_vector_reader() {
-                    Ok(Some(vectors_reader)) => {
-                        vectors_reader.get_off_heap_byte_size(field_info)?
-                    }
-                    _ => HashMap::new(),
-                },
-                None => HashMap::new(),
-            }
+        let reader = unwrap_segment_reader(&self.reader).ok_or_else(|| {
+            LuceneError::from(LuceneErrorKind::AssertionError(format!(
+                "unexpected reader [{}]",
+                self.reader
+            )))
+        })?;
+        let segment_reader = reader
+            .as_segment_reader()
+            .expect("INVARIANT: unwrap_segment_reader answers a segment reader");
+        with_vectors_reader(segment_reader, field_info, |reader| {
+            reader.get_off_heap_byte_size(field_info)
         })
     }
 
@@ -4079,6 +4185,15 @@ impl LeafReader for SoftDeletesFilterCodecReader {
         final_members::float_vector_values(self, field)
     }
 
+    /// `CodecReader.getFloatVectorValues(String, DataAccessHint)`, `final`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        final_members::float_vector_values_with_access(self, field, access)
+    }
+
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
         final_members::byte_vector_values(self, field)
     }
@@ -4288,6 +4403,100 @@ mod tests {
     use crate::index::point_values::InMemoryPointValues;
     use crate::index::vector_values::from_floats;
     use std::sync::atomic::AtomicUsize;
+
+    /// `SlowCodecReaderWrapper.wrap` returns a reader that already is a
+    /// `CodecReader` (`SlowCodecReaderWrapper.java:52-53`): a merge fed by
+    /// `addIndexes` then reuses the segment's graph, bulk copies its stored
+    /// fields and so on.
+    #[test]
+    fn wrap_returns_a_codec_reader_as_it_is() {
+        use crate::codecs::{register_codec, Lucene104Codec};
+        use crate::document::Document;
+        use crate::index::filter_reader::FilterLeafReader;
+        use crate::index::index_writer::IndexWriter;
+        use crate::index::index_writer_config::IndexWriterConfig;
+        use crate::store::ByteBuffersDirectory;
+
+        let _ = register_codec("Lucene104", Lucene104Codec::new());
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
+        writer.add_document(&Document::new()).unwrap();
+        writer.close().unwrap();
+        let reader: Arc<dyn IndexReader> =
+            crate::index::directory_reader::open(Arc::clone(&dir)).unwrap();
+        let leaf = Arc::clone(&reader).leaves().unwrap()[0].leaf_reader();
+        let same = SlowCodecReaderWrapper::wrap(Arc::clone(&leaf)).unwrap();
+        assert!(std::ptr::addr_eq(Arc::as_ptr(&same), Arc::as_ptr(&leaf)));
+        let slow =
+            SlowCodecReaderWrapper::wrap(Arc::new(FilterLeafReader::new(leaf).unwrap())).unwrap();
+        assert!(slow.as_segment_reader().is_none());
+        reader.close().unwrap();
+    }
+
+    /// `SlowCodecReaderWrapper.readerToVectorReader(..).getOffHeapByteSize`
+    /// asks the segment reader below any `FilterLeafReader` and
+    /// `FilterCodecReader`; the segment then has no reader for a field it does
+    /// not know, which Java dereferences, and a leaf that wraps no segment is
+    /// an `AssertionError`.
+    #[test]
+    fn slow_vector_readers_ask_the_segment_for_the_off_heap_size() {
+        use crate::codecs::{register_codec, Lucene104Codec};
+        use crate::document::{Document, KnnFloatVectorField};
+        use crate::index::filter_reader::{FilterCodecReader, FilterLeafReader};
+        use crate::index::index_writer::IndexWriter;
+        use crate::index::index_writer_config::IndexWriterConfig;
+        use crate::store::ByteBuffersDirectory;
+
+        let _ = register_codec("Lucene104", Lucene104Codec::new());
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
+        for i in 0..3 {
+            let mut doc = Document::new();
+            doc.add(KnnFloatVectorField::with_euclidean("v", [i as f32, 1.0]).unwrap());
+            writer.add_document(&doc).unwrap();
+        }
+        writer.close().unwrap();
+        let reader: Arc<dyn IndexReader> =
+            crate::index::directory_reader::open(Arc::clone(&dir)).unwrap();
+        let leaf = Arc::clone(&reader).leaves().unwrap()[0].leaf_reader();
+        let known = leaf.get_field_infos().field_info("v").unwrap().clone();
+        let unknown = crate::index::FieldInfo::new("unknown", 9);
+
+        let codec_reader = Arc::clone(&leaf).as_codec_reader().unwrap();
+        let wrappers: [Arc<dyn LeafReader>; 3] = [
+            Arc::clone(&leaf),
+            Arc::new(FilterLeafReader::new(Arc::clone(&leaf)).unwrap()),
+            Arc::new(FilterCodecReader::new(codec_reader)),
+        ];
+        for wrapped in wrappers {
+            let slow = SlowKnnVectorsReader { reader: wrapped };
+            let sizes = slow.get_off_heap_byte_size(&known).unwrap();
+            assert_eq!(sizes.get("vec"), Some(&24), "three vectors of two floats");
+            let error = slow.get_off_heap_byte_size(&unknown).unwrap_err();
+            assert!(
+                matches!(
+                    error.kind(),
+                    LuceneErrorKind::Unchecked {
+                        class: "java.lang.NullPointerException",
+                        ..
+                    }
+                ),
+                "{error:?}"
+            );
+        }
+
+        let no_segment: Arc<dyn LeafReader> = Arc::new(
+            crate::index::parallel_reader::ParallelLeafReader::new(vec![Arc::clone(&leaf)])
+                .unwrap(),
+        );
+        let expected = format!("unexpected reader [{no_segment}]");
+        let slow = SlowKnnVectorsReader { reader: no_segment };
+        let error = slow.get_off_heap_byte_size(&known).unwrap_err();
+        assert!(
+            matches!(error.kind(), LuceneErrorKind::AssertionError(message) if *message == expected),
+            "{error:?} is not {expected}"
+        );
+    }
 
     /// Regression for rmp #663: `SoftDeletesDirectoryReaderWrapper` finds the
     /// soft-deleted documents with `FieldExistsQuery.getDocValuesDocIdSetIterator`

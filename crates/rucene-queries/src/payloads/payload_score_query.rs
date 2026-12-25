@@ -576,6 +576,12 @@ impl Scorable for PayloadSpanScorer {
 }
 
 impl Scorer for PayloadSpanScorer {
+    fn scorer_to_string(&self) -> String {
+        rucene::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.queries.payloads.PayloadScoreQuery$PayloadSpanScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.inner.doc_id()
     }

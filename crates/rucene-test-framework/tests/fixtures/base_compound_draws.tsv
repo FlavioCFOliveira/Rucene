@@ -1,4 +1,8 @@
-# seed	method	kind	value (BaseFormatSuitesOracle, Lucene 10.5.0, JDK 25): TestCompoundSuiteDraws, next random().nextLong() after each test and the class
+# seed	method	kind	value (BaseFormatSuitesOracle, Lucene 10.6.1, JDK 25): TestCompoundSuiteDraws, next random().nextLong() after each test and the class
+# property	os.arch	amd64
+# property	os.version	7.0.0-48-generic
+# property	java.vendor	Ubuntu
+# property	java.runtime.version	25.0.5.1+2-1-26.04.1-Ubuntu
 DEADBEEF	#class	next	6305349505348310994
 DEADBEEF	#counts	run=27 fail=0 assume=0	-
 DEADBEEF	testCheckIntegrity	next	-6293382384444283333
@@ -11,7 +15,7 @@ DEADBEEF	testDoubleClose	next	7579967503402832299
 DEADBEEF	testEmpty	next	6942326078795374823
 DEADBEEF	testFileNotFound	next	-1653916007232036996
 DEADBEEF	testLargeCFS	next	-310518903928367629
-DEADBEEF	testListAll	next	-3814429572490260198
+DEADBEEF	testListAll	next	-4128937139723639294
 DEADBEEF	testMakeLockDisabled	next	8328343619677244514
 DEADBEEF	testManySubFiles	next	8540807862455172823
 DEADBEEF	testMergeStability	next	6026678469593314916
@@ -20,7 +24,7 @@ DEADBEEF	testMultiClose	next	939768549329737948
 DEADBEEF	testPassIOContext	next	6077753039202539374
 DEADBEEF	testRandomAccess	next	-2820286164662162052
 DEADBEEF	testRandomAccessClones	next	4547768290969553574
-DEADBEEF	testRandomExceptions	next	-697186142386607911
+DEADBEEF	testRandomExceptions	next	6975566443355916005
 DEADBEEF	testRandomFiles	next	4800403888462215352
 DEADBEEF	testReadPastEOF	next	7363015208682938724
 DEADBEEF	testRenameFileDisabled	next	1569797529613643999
@@ -40,7 +44,7 @@ DEADBEEF	testTwoFiles	next	4426355930565194307
 1	testEmpty	next	-5516552653133592943
 1	testFileNotFound	next	7377041845271783117
 1	testLargeCFS	next	2429449883526128146
-1	testListAll	next	-2197201666048104017
+1	testListAll	next	-7613099254289346966
 1	testMakeLockDisabled	next	-529343198423735964
 1	testManySubFiles	next	3482498845618598836
 1	testMergeStability	next	-7192816207580791821
@@ -49,7 +53,7 @@ DEADBEEF	testTwoFiles	next	4426355930565194307
 1	testPassIOContext	next	-4305233031121203117
 1	testRandomAccess	next	5834726616013366843
 1	testRandomAccessClones	next	225952077103235615
-1	testRandomExceptions	next	3667557543962541175
+1	testRandomExceptions	next	-7680085066986516972
 1	testRandomFiles	next	6781218866124965595
 1	testReadPastEOF	next	5499582610271914277
 1	testRenameFileDisabled	next	-8494281645184082758
@@ -78,7 +82,7 @@ C0FFEE	testMultiClose	next	39453275133403513
 C0FFEE	testPassIOContext	next	2326404157036205113
 C0FFEE	testRandomAccess	next	-342364586973229190
 C0FFEE	testRandomAccessClones	next	-6283761299449433295
-C0FFEE	testRandomExceptions	next	-2118277062642448578
+C0FFEE	testRandomExceptions	next	2495324509616281668
 C0FFEE	testRandomFiles	next	1439944651593836872
 C0FFEE	testReadPastEOF	next	-1994669423798483909
 C0FFEE	testRenameFileDisabled	next	-2232000224455866380

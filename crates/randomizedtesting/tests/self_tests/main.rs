@@ -1,4 +1,4 @@
-//! randomizedtesting 2.8.1's own test suite (`randomized-runner/src/test`,
+//! randomizedtesting 2.9.2's own test suite (`randomized-runner/src/test`,
 //! package `com.carrotsearch.randomizedtesting`), ported (task #330) and run
 //! by the ported `RandomizedRunner` through the ported `JUnitCore`
 //! (`harness = false`).
@@ -55,6 +55,7 @@ mod with_nested_test_class;
 mod test_biased_numbers;
 mod test_child_test_group_threads;
 mod test_class_method_filtering;
+mod test_completable_future_threads;
 mod test_context_random;
 mod test_custom_method_provider;
 mod test_custom_test_context_supplier;
@@ -138,6 +139,10 @@ fn registry() -> Vec<Entry> {
         (
             "TestClassMethodFiltering",
             test_class_method_filtering::classes,
+        ),
+        (
+            "TestCompletableFutureThreads",
+            test_completable_future_threads::classes,
         ),
         ("TestContextRandom", test_context_random::classes),
         (

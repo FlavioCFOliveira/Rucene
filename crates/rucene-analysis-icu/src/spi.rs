@@ -41,7 +41,6 @@
 //! three jars in that order does (`moduleApi` dependencies of
 //! `lucene/analysis/icu/build.gradle`).
 
-use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use rucene::analysis::factories::{
@@ -119,30 +118,11 @@ pub fn class_loader() -> &'static Arc<ClassLoader> {
 /// The check every factory constructor of the module ends with, `if
 /// (!args.isEmpty()) throw new IllegalArgumentException("Unknown parameters: "
 /// + args)`.
-///
-/// **Divergence from Lucene 10.5.0 (inherited).** Java prints the caller's
-/// `HashMap`, in that map's iteration order. The leftovers are rendered here
-/// in the order of a `java.util.HashMap` holding them alone, filled in key
-/// order: the same order whenever the caller's map had the default capacity
-/// and no two leftover keys share a bucket, as
-/// `rucene_analysis_common::spi` and `rucene`'s `StandardTokenizerFactory`
-/// render them.
-pub(crate) fn check_unknown_parameters(args: &HashMap<String, String>) -> Result<()> {
+pub(crate) fn check_unknown_parameters(args: &JavaHashMap<String>) -> Result<()> {
     if args.is_empty() {
         return Ok(());
     }
-    let mut leftovers: Vec<(&String, &String)> = args.iter().collect();
-    leftovers.sort();
-    let mut map = JavaHashMap::new();
-    for (key, value) in leftovers {
-        map.insert(key.clone(), value.clone());
-    }
-    let rendered = map
-        .iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>()
-        .join(", ");
     Err(LuceneError::illegal_argument(format!(
-        "Unknown parameters: {{{rendered}}}"
+        "Unknown parameters: {args}"
     )))
 }

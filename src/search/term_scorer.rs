@@ -16,7 +16,7 @@ use crate::search::max_score_cache::MaxScoreCache;
 use crate::search::scorable::Scorable;
 use crate::search::scorer::Scorer;
 use crate::search::sim_scorer_source::{SharedSimScorer, SharedSimScorerRef};
-use crate::search::similarities::BulkSimScorer;
+use crate::search::similarities::{BulkSimScorer, SimScorer};
 use crate::util::Bits;
 
 /// A [`Box<dyn ImpactsEnum>`] seen as an [`ImpactsEnum`].
@@ -42,6 +42,10 @@ impl std::fmt::Debug for BoxedImpactsEnum {
 }
 
 impl DocIdSetIterator for BoxedImpactsEnum {
+    fn java_to_string(&self) -> String {
+        self.0.java_to_string()
+    }
+
     fn doc_id(&self) -> i32 {
         self.0.doc_id()
     }
@@ -65,6 +69,14 @@ impl DocIdSetIterator for BoxedImpactsEnum {
         offset: i32,
     ) -> Result<()> {
         self.0.into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.0.into_array(up_to, docs)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.0.doc_id_run_end()
     }
 }
 
@@ -166,9 +178,40 @@ impl Iteration {
         }
     }
 
+    /// The core's block postings enum, when it is iterated directly.
+    ///
+    /// PERF: the methods a scoring loop calls per document inline this case
+    /// and leave the others out of line.
+    #[inline(always)]
+    fn block(&self) -> Option<&BlockPostingsEnum> {
+        match self {
+            Self::SlowBlock(e, _) => Some(e.delegate_ref()),
+            Self::ImpactsBlock(e, _) => Some(e),
+            Self::Slow(..) | Self::Impacts(..) | Self::ImpactsDisi(_) => None,
+        }
+    }
+
+    /// The mutable form of [`block`](Self::block).
+    #[inline(always)]
+    fn block_mut(&mut self) -> Option<&mut BlockPostingsEnum> {
+        match self {
+            Self::SlowBlock(e, _) => Some(e.delegate_mut()),
+            Self::ImpactsBlock(e, _) => Some(e),
+            Self::Slow(..) | Self::Impacts(..) | Self::ImpactsDisi(_) => None,
+        }
+    }
+
     /// `postingsEnum.freq()`, called statically on the core's block postings.
     #[inline(always)]
     fn freq(&self) -> Result<i32> {
+        match self.block() {
+            Some(e) => e.freq(),
+            None => self.freq_of_other(),
+        }
+    }
+
+    #[inline(never)]
+    fn freq_of_other(&self) -> Result<i32> {
         match self {
             Self::SlowBlock(e, _) => e.delegate_ref().freq(),
             Self::ImpactsBlock(e, _) => e.freq(),
@@ -178,7 +221,16 @@ impl Iteration {
         }
     }
 
+    #[inline(always)]
     fn doc_id(&self) -> i32 {
+        match self.block() {
+            Some(e) => e.doc_id(),
+            None => self.doc_id_of_other(),
+        }
+    }
+
+    #[inline(never)]
+    fn doc_id_of_other(&self) -> i32 {
         match self {
             Self::Slow(e, _) => e.delegate_ref().doc_id(),
             Self::SlowBlock(e, _) => e.delegate_ref().doc_id(),
@@ -339,10 +391,9 @@ impl TermScorer {
     /// Propagates any I/O error raised while reading the postings.
     #[inline(always)]
     pub(crate) fn next_doc_in_window(&mut self) -> Result<i32> {
-        match &mut self.iteration {
-            Iteration::SlowBlock(e, _) => e.delegate_mut().next_doc_inlined(),
-            Iteration::ImpactsBlock(e, _) => e.next_doc_inlined(),
-            other => other.iterator().next_doc(),
+        match self.iteration.block_mut() {
+            Some(e) => e.next_doc_inlined(),
+            None => self.iteration.iterator().next_doc(),
         }
     }
 
@@ -365,10 +416,9 @@ impl TermScorer {
     /// Propagates any I/O error raised while reading the postings.
     #[inline(always)]
     pub(crate) fn advance_static(&mut self, target: i32) -> Result<i32> {
-        match &mut self.iteration {
-            Iteration::SlowBlock(e, _) => e.delegate_mut().advance_inlined(target),
-            Iteration::ImpactsBlock(e, _) => e.advance_inlined(target),
-            other => other.iterator().advance(target),
+        match self.iteration.block_mut() {
+            Some(e) => e.advance_inlined(target),
+            None => self.iteration.iterator().advance(target),
         }
     }
 
@@ -384,6 +434,15 @@ impl TermScorer {
         let freq = self.iteration.freq()?;
         let norm = self.norm(doc)?;
         Ok(self.scorer.score(freq as f32, norm))
+    }
+
+    /// This scorer over the core's own postings, when it iterates them directly.
+    pub(crate) fn block_term(&mut self) -> Option<BlockTerm<'_>> {
+        Some(BlockTerm {
+            postings: self.iteration.block_mut()?,
+            scorer: &*self.scorer,
+            norms: self.norms.as_mut(),
+        })
     }
 
     /// Returns the term frequency in the current document.
@@ -407,6 +466,34 @@ impl TermScorer {
             Some(norms) => norms.value_or(doc, 1),
             None => Ok(1),
         }
+    }
+}
+
+/// What a loop over [`TermScorer`]s reads of one whose postings are the core's:
+/// Java's `postingsEnum`, `scorer` and `norms` fields.
+///
+/// PERF: the kind of postings and the presence of the scorer's fields are
+/// resolved once, before the loop, as Java's JIT hoists them.
+pub(crate) struct BlockTerm<'a> {
+    pub(crate) postings: &'a mut BlockPostingsEnum,
+    scorer: &'a (dyn SimScorer + Send + Sync),
+    norms: Option<&'a mut TypedNorms>,
+}
+
+impl BlockTerm<'_> {
+    /// `TermScorer.score()`, as [`TermScorer::score_static`].
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while reading the frequency or norm.
+    #[inline(always)]
+    pub(crate) fn score(&mut self) -> Result<f32> {
+        let freq = self.postings.freq()?;
+        let norm = match &mut self.norms {
+            Some(norms) => norms.value_or(self.postings.doc_id(), 1)?,
+            None => 1,
+        };
+        Ok(self.scorer.score(freq as f32, norm))
     }
 }
 
@@ -435,6 +522,12 @@ impl Scorable for TermScorer {
 }
 
 impl Scorer for TermScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.TermScorer",
+        )
+    }
+
     /// This scorer answers with itself: Java tests `instanceof TermScorer`.
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
@@ -445,6 +538,12 @@ impl Scorer for TermScorer {
     /// through its concrete type (see
     /// `LeafCollector::collect_single_scorer_window`).
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
+    /// [`DisiWrapper`](crate::search::DisiWrapper) keeps a `TermScorer` by its
+    /// concrete type.
+    fn into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
         Some(self)
     }
 
@@ -551,7 +650,6 @@ impl Scorer for TermScorer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::search::similarities::SimScorer;
     use crate::search::NO_MORE_DOCS;
     use crate::util::FixedBitSet;
     use std::sync::atomic::{AtomicUsize, Ordering};

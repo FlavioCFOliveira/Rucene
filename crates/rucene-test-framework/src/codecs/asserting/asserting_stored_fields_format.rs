@@ -74,7 +74,7 @@ impl StoredFieldsFormat for AssertingStoredFieldsFormat {
 
     fn fields_reader(
         &self,
-        directory: &dyn Directory,
+        directory: &Arc<dyn Directory>,
         segment_info: &SegmentInfo,
         field_infos: &FieldInfos,
         context: &dyn IOContext,
@@ -155,6 +155,10 @@ impl StoredFieldsReader for AssertingStoredFieldsReader {
             self.max_doc,
             true,
         )))
+    }
+
+    fn finish_merge(&self) -> Result<()> {
+        self.r#in.finish_merge()
     }
 
     fn close(&mut self) -> Result<()> {

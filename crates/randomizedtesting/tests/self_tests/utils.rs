@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.Utils` (randomized-runner
-//! 2.8.1 test sources, Apache-2.0): assertions over nested-run results.
+//! 2.9.2 test sources, Apache-2.0): assertions over nested-run results.
 
 #![allow(dead_code)]
 

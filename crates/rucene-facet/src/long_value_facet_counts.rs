@@ -230,7 +230,10 @@ impl LongValueFacetCounts {
             // values APIs in the sparse case because we are doing a linear
             // scan across all hits, but this API is more flexible since a
             // LongValuesSource can compute interesting values at query time
-            let mut docs = hits.bits.iterator()?;
+            let mut docs = hits
+                .bits
+                .iterator()?
+                .ok_or_else(rucene::error::LuceneError::null_pointer)?;
             let mut doc = docs.next_doc()?;
             while doc != NO_MORE_DOCS {
                 // Skip missing docs:
@@ -277,7 +280,10 @@ impl LongValueFacetCounts {
 
             let mut multi_values = values_source.get_values(&hits.context)?;
 
-            let mut docs = hits.bits.iterator()?;
+            let mut docs = hits
+                .bits
+                .iterator()?
+                .ok_or_else(rucene::error::LuceneError::null_pointer)?;
             let mut doc = docs.next_doc()?;
             while doc != NO_MORE_DOCS {
                 if multi_values.advance_exact(doc)? {
@@ -301,7 +307,10 @@ impl LongValueFacetCounts {
             self.initialize_counters();
 
             let multi_values = DocValues::get_sorted_numeric(&*hits.context.leaf_reader(), field)?;
-            let mut bits = hits.bits.iterator()?;
+            let mut bits = hits
+                .bits
+                .iterator()?
+                .ok_or_else(rucene::error::LuceneError::null_pointer)?;
             match unwrap_singleton_numeric(multi_values)? {
                 NumericValuesView::Single(mut single_values) => loop {
                     if Intersect2::new(&mut *bits, &mut *single_values).next_doc()? == NO_MORE_DOCS

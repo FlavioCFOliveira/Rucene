@@ -55,11 +55,13 @@ pub static HAS_BUGGY_BREAKITERATORS: LazyLock<bool> = LazyLock::new(|| {
 ///
 /// **Divergence from Lucene 10.5.0.** Java keeps a reference to the caller's
 /// array, so a later write into that array shows through the iterator; Rust
-/// does not let the iterator alias a buffer its owner keeps writing, so
-/// [`set_text`](Self::set_text) takes a copy of the array. Lucene's callers
-/// set the text again after every change to their buffer
-/// (`SegmentingTokenizerBase.refill`, `ThaiTokenizer.setNextSentence`), so
-/// they see the same characters either way.
+/// does not let the iterator alias a buffer its owner keeps writing. This
+/// iterator therefore shares an array nobody writes
+/// ([`set_shared_text`](Self::set_shared_text), which stores the reference as
+/// Java does), or takes a copy of a plain slice
+/// ([`set_text`](Self::set_text)). Lucene's callers set the text again after
+/// every change to their buffer (`SegmentingTokenizerBase.refill`), so they
+/// see the same characters either way.
 #[derive(Clone, Debug)]
 pub struct CharArrayIterator {
     array: Arc<[u16]>,
@@ -86,7 +88,7 @@ impl CharArrayIterator {
     }
 
     /// Equivalent to `getText()`.
-    pub fn get_text(&self) -> &[u16] {
+    pub fn get_text(&self) -> &Arc<[u16]> {
         &self.array
     }
 
@@ -107,7 +109,13 @@ impl CharArrayIterator {
     /// Equivalent to `setText(char[], int, int)`; see the type's
     /// documentation for the copy of `array`.
     pub fn set_text(&mut self, array: &[u16], start: i32, length: i32) {
-        self.array = Arc::from(array);
+        self.set_shared_text(Arc::from(array), start, length);
+    }
+
+    /// [`set_text`](Self::set_text) over a shared array: stores the reference
+    /// and the region, and copies no text.
+    pub fn set_shared_text(&mut self, array: Arc<[u16]>, start: i32, length: i32) {
+        self.array = array;
         self.start = start;
         self.index = start;
         self.length = length;

@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.CloseableResourceInfo`
-//! (randomizedtesting 2.8.1, `CloseableResourceInfo.java`).
+//! (randomizedtesting 2.9.2, `CloseableResourceInfo.java`).
 
 use std::backtrace::Backtrace;
 use std::sync::Arc;

@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.AssertingRandom`
-//! (randomizedtesting 2.8.1, `AssertingRandom.java`).
+//! (randomizedtesting 2.9.2, `AssertingRandom.java`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Translate Lucene 10.5.0's generated Snowball stemmers into Rust.
+"""Translate Lucene 10.6.1's generated Snowball stemmers into Rust.
 
 Input: the 30 `lucene/analysis/common/src/java/org/tartarus/snowball/ext/*Stemmer.java`
 files, the output of the Snowball 2.2.0 Java generator as Lucene commits it (with
@@ -14,7 +14,7 @@ against a known construct; an unknown line, call, identifier, string escape or c
 transfer stops the run with an error naming the file and line (it never guesses).
 
 Usage: python3 tools/translate/snowball_java_to_rust.py [LUCENE_CHECKOUT]
-       (default /tmp/lucene1050); add --coverage to print the construct counts.
+       (default /tmp/lucene1061); add --coverage to print the construct counts.
 """
 
 from __future__ import annotations
@@ -943,7 +943,7 @@ def rust_file(model: ClassModel, java_path: Path) -> str:
 def main(argv: list[str]) -> int:
     args = [a for a in argv[1:] if not a.startswith("--")]
     coverage = "--coverage" in argv
-    lucene = Path(args[0]) if args else Path("/tmp/lucene1050")
+    lucene = Path(args[0]) if args else Path("/tmp/lucene1061")
     java_dir = lucene / JAVA_REL
     files = sorted(java_dir.glob("*Stemmer.java"))
     if len(files) != 30:

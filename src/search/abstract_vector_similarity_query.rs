@@ -265,13 +265,13 @@ impl KnnCollectorManager for VectorSimilarityCollectorManager {
         visit_limit: i32,
         search_strategy: Option<&KnnSearchStrategy>,
         _context: &LeafReaderContext,
-    ) -> Result<Box<dyn KnnCollector>> {
-        Ok(Box::new(VectorSimilarityCollector::with_strategy(
+    ) -> Result<Option<Box<dyn KnnCollector>>> {
+        Ok(Some(Box::new(VectorSimilarityCollector::with_strategy(
             self.result_similarity,
             self.decay,
             visit_limit as i64,
             search_strategy.cloned(),
-        )))
+        ))))
     }
 }
 
@@ -672,6 +672,12 @@ impl Scorable for VectorSimilarityScorer {
 }
 
 impl Scorer for VectorSimilarityScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.AbstractVectorSimilarityQuery$VectorSimilarityScorerSupplier$3",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.iterator.doc_id()
     }

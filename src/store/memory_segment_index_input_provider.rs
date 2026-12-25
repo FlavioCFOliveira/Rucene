@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use super::memory_segment::{
-    Arena, ConfinedArena, MemorySegment, RefCountedSharedArena, SharedArena, DEFAULT_MAX_PERMITS,
+    Arena, ConfinedArena, MemorySegment, OnClose, RefCountedSharedArena, SharedArena,
+    DEFAULT_MAX_PERMITS,
 };
 use super::memory_segment_index_input::{MemorySegmentIndexInput, ToReadAdvice};
 use super::native_access;
@@ -160,11 +161,16 @@ impl MemorySegmentIndexInputProvider {
             )?;
             let input = (|| -> Result<MemorySegmentIndexInput> {
                 let file_size = fc.size()?;
+                let advice = to_read_advice(context);
+                // preloaded or within a page, any advice reads the same
+                let within_a_page = self
+                    .native_access
+                    .is_some_and(|native| file_size < native.get_page_size() as i64);
                 let segments = self.map(
                     &arena,
                     &resource_description,
                     &*fc,
-                    to_read_advice(context),
+                    advice,
                     chunk_size_power,
                     preload,
                     file_size,
@@ -177,6 +183,11 @@ impl MemorySegmentIndexInputProvider {
                     chunk_size_power,
                     confined,
                     Arc::clone(&to_read_advice),
+                    if preload || within_a_page {
+                        None
+                    } else {
+                        Some(advice)
+                    },
                 )
             })();
             let closed = fc.close();
@@ -300,11 +311,16 @@ impl MemorySegmentIndexInputProvider {
     }
 
     /// Creates a reference-counted arena that removes itself from `arenas` when
-    /// its last reference is released.
+    /// its last reference is released, unless a newer arena took its place in
+    /// the map.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// Equivalent to `new RefCountedSharedArena(s, a -> arenas.remove(s, a),
+    /// sharedArenaMaxPermits)`: `ConcurrentHashMap.remove(key, value)` removes
+    /// the entry only when it still holds this arena.
     ///
-    /// Java's `onClose` runnable captures the map strongly and relies on the
+    /// # Divergence from Lucene 10.6.1
+    ///
+    /// Java's `onClose` consumer captures the map strongly and relies on the
     /// garbage collector to break the resulting cycle. Reference counting
     /// cannot, so the callback holds a [`std::sync::Weak`] and does nothing if
     /// the directory that owns the map is already gone.
@@ -315,12 +331,15 @@ impl MemorySegmentIndexInputProvider {
     ) -> Result<Arc<RefCountedSharedArena>> {
         let weak = Arc::downgrade(arenas);
         let owned_key = key.to_string();
-        let on_close = Box::new(move || {
+        let on_close: OnClose = Box::new(move |arena| {
             if let Some(map) = weak.upgrade() {
+                let mut guard = map
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if guard
+                    .get(&owned_key)
+                    .is_some_and(|current| std::ptr::eq(Arc::as_ptr(current), arena))
                 {
-                    let mut guard = map
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     guard.remove(&owned_key);
                 }
             }

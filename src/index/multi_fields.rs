@@ -2036,18 +2036,22 @@ impl SlowImpacts {
 }
 
 impl<P: ?Sized + PostingsEnum> DocIdSetIterator for SlowImpactsEnum<P> {
+    #[inline]
     fn doc_id(&self) -> i32 {
         self.delegate.doc_id()
     }
 
+    #[inline]
     fn next_doc(&mut self) -> Result<i32> {
         self.delegate.next_doc()
     }
 
+    #[inline]
     fn advance(&mut self, target: i32) -> Result<i32> {
         self.delegate.advance(target)
     }
 
+    #[inline]
     fn cost(&self) -> i64 {
         self.delegate.cost()
     }
@@ -2068,22 +2072,27 @@ impl<P: ?Sized + PostingsEnum> std::fmt::Display for SlowImpactsEnum<P> {
 }
 
 impl<P: ?Sized + PostingsEnum> PostingsEnum for SlowImpactsEnum<P> {
+    #[inline]
     fn freq(&self) -> Result<i32> {
         self.delegate.freq()
     }
 
+    #[inline]
     fn next_position(&mut self) -> Result<i32> {
         self.delegate.next_position()
     }
 
+    #[inline]
     fn start_offset(&self) -> i32 {
         self.delegate.start_offset()
     }
 
+    #[inline]
     fn end_offset(&self) -> i32 {
         self.delegate.end_offset()
     }
 
+    #[inline]
     fn get_payload(&self) -> Result<Option<&[u8]>> {
         self.delegate.get_payload()
     }

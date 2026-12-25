@@ -13,7 +13,6 @@ use rucene::search::abstract_vector_similarity_query::{
     AbstractVectorSimilarityQueryImpl,
 };
 use rucene::search::doc_id_set_iterator::AcceptDocs;
-use rucene::search::float_vector_similarity_query::FloatVectorSimilarityQuery;
 use rucene::search::index_searcher::IndexSearcher;
 use rucene::search::knn::knn_collector_manager::KnnCollectorManager;
 use rucene::search::knn::{KnnSearchStrategy, TopDocs};
@@ -21,6 +20,7 @@ use rucene::search::query_visitor::QueryVisitor;
 use rucene::search::score_mode::ScoreMode;
 use rucene::search::vector_scorer::VectorScorer;
 use rucene::search::weight::Weight;
+use rucene::search::FloatVectorSimilarityQueryAdaptive;
 use rucene::search::Query;
 use rucene_test_framework::util::LuceneTestCase;
 
@@ -31,7 +31,7 @@ use crate::core_support::{random, unchecked};
 
 /// `TestFloatVectorSimilarityQuery extends
 /// BaseVectorSimilarityQueryTestCase<float[], KnnFloatVectorField,
-/// FloatVectorSimilarityQuery>`.
+/// FloatVectorSimilarityQuery.Adaptive>`.
 pub struct FloatVectorSimilarityCase;
 
 /// `TestFloatVectorSimilarityQuery`.
@@ -64,7 +64,7 @@ fn java_float_to_int_bits(f: f32) -> u32 {
 
 impl VectorSimilarityCase for FloatVectorSimilarityCase {
     type V = Vec<f32>;
-    type Q = FloatVectorSimilarityQuery;
+    type Q = FloatVectorSimilarityQueryAdaptive;
 
     const SIMPLE_NAME: &'static str = "TestFloatVectorSimilarityQuery";
 
@@ -111,8 +111,14 @@ impl VectorSimilarityCase for FloatVectorSimilarityCase {
         result_similarity: f32,
         decay: f32,
         filter: Option<Arc<dyn Query>>,
-    ) -> Result<FloatVectorSimilarityQuery> {
-        FloatVectorSimilarityQuery::with_decay(field, vector, result_similarity, decay, filter)
+    ) -> Result<FloatVectorSimilarityQueryAdaptive> {
+        FloatVectorSimilarityQueryAdaptive::with_decay(
+            field,
+            vector,
+            result_similarity,
+            decay,
+            filter,
+        )
     }
 
     fn get_vector_query_with_strategy(
@@ -122,8 +128,8 @@ impl VectorSimilarityCase for FloatVectorSimilarityCase {
         decay: f32,
         filter: Option<Arc<dyn Query>>,
         search_strategy: Option<KnnSearchStrategy>,
-    ) -> Result<FloatVectorSimilarityQuery> {
-        FloatVectorSimilarityQuery::with_strategy(
+    ) -> Result<FloatVectorSimilarityQueryAdaptive> {
+        FloatVectorSimilarityQueryAdaptive::with_strategy(
             field,
             vector,
             result_similarity,
@@ -141,7 +147,7 @@ impl VectorSimilarityCase for FloatVectorSimilarityCase {
         filter: Option<Arc<dyn Query>>,
     ) -> Result<Arc<dyn Query>> {
         Ok(Arc::new(ThrowingFloatVectorSimilarityQuery {
-            inner: FloatVectorSimilarityQuery::with_decay(
+            inner: FloatVectorSimilarityQueryAdaptive::with_decay(
                 field,
                 vector,
                 result_similarity,
@@ -162,7 +168,7 @@ impl VectorSimilarityCase for FloatVectorSimilarityCase {
 /// own: `sameClassAs` tells it from a plain `FloatVectorSimilarityQuery`.
 #[derive(Debug, Clone)]
 struct ThrowingFloatVectorSimilarityQuery {
-    inner: FloatVectorSimilarityQuery,
+    inner: FloatVectorSimilarityQueryAdaptive,
 }
 
 impl AbstractVectorSimilarityQueryImpl for ThrowingFloatVectorSimilarityQuery {

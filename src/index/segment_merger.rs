@@ -15,8 +15,8 @@ use crate::index::merge::MergeState;
 use crate::index::merge_policy::OneMerge;
 use crate::index::segment_info::SegmentInfo;
 use crate::search::Executor;
-use crate::store::{Context, Directory, IOContext};
-use crate::util::{InfoStream, Version};
+use crate::store::{Context, Directory, IOContext, DEFAULT_IO_CONTEXT};
+use crate::util::{IOUtils, InfoStream, Version};
 
 /// Component name used in this merger's info-stream messages, as Java does.
 const SM: &str = "SM";
@@ -308,9 +308,11 @@ impl SegmentMerger {
         // try-with-resources (`SegmentMerger.java:246-251`): the writer is
         // closed on every exit; a failed merge keeps its own error, with the
         // close's failure suppressed into it.
-        let merged = writer.merge(self.merge_state());
-        let closed = writer.close();
-        try_with_resources(merged, closed)
+        IOUtils::try_with_resource(
+            &mut writer,
+            |writer| writer.merge(self.merge_state()),
+            |writer| writer.close(),
+        )
     }
 
     /// Copies the term vectors of every document into the merged segment.
@@ -325,12 +327,15 @@ impl SegmentMerger {
         // try-with-resources (`SegmentMerger.java:259-266`): the writer is
         // closed on every exit; a failed merge keeps its own error, with the
         // close's failure suppressed into it.
-        let merged = writer.merge(self.merge_state());
-        if let Ok(merged) = &merged {
-            debug_assert_eq!(Some(*merged), self.segment_info().max_doc().ok());
-        }
-        let closed = writer.close();
-        try_with_resources(merged, closed)
+        IOUtils::try_with_resource(
+            &mut writer,
+            |writer| {
+                let num_merged = writer.merge(self.merge_state())?;
+                debug_assert_eq!(Some(num_merged), self.segment_info().max_doc().ok());
+                Ok(num_merged)
+            },
+            |writer| writer.close(),
+        )
     }
 
     /// Merges the norms.
@@ -340,9 +345,11 @@ impl SegmentMerger {
         let state = self.segment_write_state();
         let mut consumer = self.codec.norms_format().norms_consumer(&state)?;
         // try-with-resources (`SegmentMerger.java:202-207`).
-        let merged = consumer.merge(self.merge_state());
-        let closed = consumer.close();
-        try_with_resources(merged, closed)
+        IOUtils::try_with_resource(
+            &mut consumer,
+            |consumer| consumer.merge(self.merge_state()),
+            |consumer| consumer.close(),
+        )
     }
 
     /// Merges the doc values.
@@ -352,9 +359,11 @@ impl SegmentMerger {
         let state = self.segment_write_state();
         let mut consumer = self.codec.doc_values_format().fields_consumer(&state)?;
         // try-with-resources (`SegmentMerger.java:186-191`).
-        let merged = consumer.merge(self.merge_state());
-        let closed = consumer.close();
-        try_with_resources(merged, closed)
+        IOUtils::try_with_resource(
+            &mut consumer,
+            |consumer| consumer.merge(self.merge_state()),
+            |consumer| consumer.close(),
+        )
     }
 
     /// Merges the points.
@@ -364,9 +373,11 @@ impl SegmentMerger {
         let state = self.segment_write_state();
         let mut writer = self.codec.points_format().fields_writer(&state)?;
         // try-with-resources (`SegmentMerger.java:194-199`).
-        let merged = writer.merge(self.merge_state());
-        let closed = writer.close();
-        try_with_resources(merged, closed)
+        IOUtils::try_with_resource(
+            &mut writer,
+            |writer| writer.merge(self.merge_state()),
+            |writer| writer.close(),
+        )
     }
 
     /// Merges the KNN vectors.
@@ -385,10 +396,13 @@ impl SegmentMerger {
             Arc::clone(&self.context),
         );
         let mut writer = self.codec.knn_vectors_format().fields_writer(&state)?;
-        // try-with-resources (`SegmentMerger.java:269-274`).
-        let merged = writer.merge(self.merge_state());
-        let closed = writer.close();
-        try_with_resources(merged, closed)
+        // try-with-resources, which closes the writer after a panic too: it
+        // owns the temporary files of the merge scorers its close deletes.
+        IOUtils::try_with_resource(
+            &mut writer,
+            |writer| writer.merge(self.merge_state()),
+            |writer| writer.close(),
+        )
     }
 
     /// Runs one merge phase and reports how long it took.
@@ -448,33 +462,63 @@ impl SegmentMerger {
 
         let mut norms = if has_norms {
             let read_state = SegmentReadState::new(
-                &*self.directory,
+                self.directory.clone(),
                 self.segment_info(),
                 &self.merge_state.merge_field_infos,
-                &*self.context,
+                // `new SegmentReadState(directory, segmentInfo,
+                // mergeFieldInfos, IOContext.DEFAULT, segmentWriteState
+                // .segmentSuffix)`: read as a search reads, not as a merge.
+                &*DEFAULT_IO_CONTEXT,
             );
             Some(self.codec.norms_format().norms_producer(&read_state)?)
         } else {
             None
         };
 
-        let merged = (|| -> Result<()> {
-            // Use the merge instance in order to reuse the same input for all
-            // terms.
-            let norms_merge_instance = norms
-                .as_ref()
-                .map(|norms| norms.get_merge_instance())
-                .transpose()?;
-            if self.merge_state.merge_field_infos.has_postings() {
-                let mut consumer = self.codec.postings_format().fields_consumer(&state)?;
-                let merged = consumer.merge(self.merge_state(), norms_merge_instance.as_deref());
-                let closed = consumer.close();
-                try_with_resources(merged, closed)?;
-            }
-            Ok(())
-        })();
-        let closed = norms.as_mut().map_or(Ok(()), |norms| norms.close());
-        try_with_resources(merged, closed)
+        IOUtils::try_with_resource(
+            &mut norms,
+            |norms| {
+                // Use the merge instance in order to reuse the same input for
+                // all terms.
+                let norms_merge_instance = norms
+                    .as_ref()
+                    .map(|norms| norms.get_merge_instance())
+                    .transpose()?;
+                if self.merge_state.merge_field_infos.has_postings() {
+                    let mut consumer = self.codec.postings_format().fields_consumer(&state)?;
+                    IOUtils::try_with_resource(
+                        &mut consumer,
+                        |consumer| {
+                            consumer.merge(self.merge_state(), norms_merge_instance.as_deref())
+                        },
+                        |consumer| consumer.close(),
+                    )?;
+                }
+                Ok(())
+            },
+            |norms| norms.as_mut().map_or(Ok(()), |norms| norms.close()),
+        )
+    }
+
+    /// Finishes the merge of every source reader that owns merge resources: the
+    /// vectors readers, then the stored-fields readers. The caller runs it
+    /// after every merge, whether or not it succeeded.
+    ///
+    /// Equivalent to `SegmentMerger.cleanupMerge()`; package-private in Java,
+    /// `pub` for the core tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error a reader's `finish_merge` raises, which leaves
+    /// the readers after it as they are, as in Java.
+    pub fn cleanup_merge(&self) -> Result<()> {
+        for reader in self.merge_state.knn_vectors_readers.iter().flatten() {
+            reader.finish_merge()?;
+        }
+        for reader in self.merge_state.stored_fields_readers.iter().flatten() {
+            reader.finish_merge()?;
+        }
+        Ok(())
     }
 
     /// Consumes the merger and returns the merged segment's info, carrying
@@ -497,7 +541,7 @@ impl SegmentMerger {
     /// Merges the field infos of every reader into the merged segment's,
     /// registering each field in the index's global field numbers.
     ///
-    /// Equivalent to the public `SegmentMerger.mergeFieldInfos()`
+    /// Equivalent to the private `SegmentMerger.mergeFieldInfos()`
     /// (`SegmentMerger.java:230-237`): every field of every reader is added to
     /// the builder, in reader order, and the result becomes
     /// `mergeState.mergeFieldInfos`.
@@ -506,7 +550,7 @@ impl SegmentMerger {
     ///
     /// Propagates whatever adding a field to the builder raises, such as a
     /// field whose schema conflicts with the index's.
-    pub fn merge_field_infos(&mut self) -> Result<()> {
+    fn merge_field_infos(&mut self) -> Result<()> {
         for reader_field_infos in &self.merge_state.field_infos {
             for fi in reader_field_infos.iter() {
                 self.field_infos_builder.add(fi)?;
@@ -532,24 +576,6 @@ impl SegmentMerger {
     }
 }
 
-/// The outcome of a Java try-with-resources statement whose body produced
-/// `body` and whose resource's `close()` then produced `closed`.
-///
-/// Equivalent to the bytecode `javac` emits for `try (R r = ...) { body }`
-/// (JLS 14.20.3.1): when the body throws, a failing `close()` is attached to
-/// that exception with `Throwable.addSuppressed` and the body's exception is
-/// thrown; when the body completes, a failing `close()` is thrown alone.
-fn try_with_resources<T>(body: Result<T>, closed: Result<()>) -> Result<T> {
-    match (body, closed) {
-        (Err(mut error), Err(suppressed)) => {
-            error.add_suppressed(suppressed);
-            Err(error)
-        }
-        (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
-        (Ok(value), Ok(())) => Ok(value),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -566,7 +592,7 @@ mod tests {
     use crate::index::{FieldNumbers, SegmentCommitInfo};
     use crate::search::Sort;
     use crate::search::NO_MORE_DOCS;
-    use crate::store::{ByteBuffersDirectory, DEFAULT_IO_CONTEXT};
+    use crate::store::ByteBuffersDirectory;
     use crate::util::BytesRef;
     use std::sync::Mutex;
 
@@ -803,6 +829,88 @@ mod tests {
         assert!(error.get_suppressed().is_empty());
 
         merge_with(false, false).unwrap();
+    }
+
+    /// Regression (#741): a consumer whose `merge` throws unchecked, a panic in
+    /// this port, is closed all the same, as Java's try-with-resources closes
+    /// it before the throwable leaves (`SegmentMerger.mergeNorms`).
+    #[test]
+    fn a_consumer_that_panics_in_merge_is_closed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug)]
+        struct Panicking(Arc<AtomicUsize>);
+        impl crate::codecs::NormsConsumer for Panicking {
+            fn add_norms_field(
+                &mut self,
+                _field: &crate::index::FieldInfo,
+                _values: &dyn crate::codecs::NormsProducer,
+            ) -> Result<()> {
+                Ok(())
+            }
+            fn merge(&mut self, _merge_state: &MergeState) -> Result<()> {
+                panic!("java.lang.IllegalStateException: merge panicked")
+            }
+            fn close(&mut self) -> Result<()> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        #[derive(Debug)]
+        struct PanickingFormat(Arc<AtomicUsize>);
+        impl crate::codecs::NormsFormat for PanickingFormat {
+            fn name(&self) -> &str {
+                "PanickingNorms"
+            }
+            fn norms_consumer(
+                &self,
+                _state: &SegmentWriteState,
+            ) -> Result<Box<dyn crate::codecs::NormsConsumer>> {
+                Ok(Box::new(Panicking(Arc::clone(&self.0))))
+            }
+            fn norms_producer(
+                &self,
+                _state: &SegmentReadState,
+            ) -> Result<Box<dyn crate::codecs::NormsProducer>> {
+                Err(LuceneError::illegal_state("not read"))
+            }
+        }
+
+        let (_dir, infos) = stored_only_segments(1);
+        let readers = vec![reader_with_min_version(
+            &infos[0],
+            Some(Version::LATEST),
+            10,
+        )];
+        let target: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let closes = Arc::new(AtomicUsize::new(0));
+        let codec: Arc<dyn Codec> = Arc::new(
+            crate::codecs::FilterCodec::new(
+                "Lucene104",
+                crate::codecs::for_name("Lucene104").unwrap(),
+            )
+            .with_norms_format(PanickingFormat(Arc::clone(&closes))),
+        );
+        let context = Arc::from(crate::store::merge_io_context(
+            crate::store::MergeInfo::new(1, -1, false, -1),
+        ));
+        let mut merger = merger_with_codec(
+            &readers,
+            &target,
+            context,
+            None,
+            Arc::new(crate::util::NoOutputInfoStream),
+            codec,
+        )
+        .unwrap();
+        let payload =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| merger.merge_norms()))
+                .unwrap_err();
+        assert_eq!(
+            payload.downcast_ref::<&str>().copied(),
+            Some("java.lang.IllegalStateException: merge panicked")
+        );
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
     }
 
     /// Records the messages of the components it is enabled for.
@@ -1225,12 +1333,12 @@ mod tests {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
         let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
         let mut doc = Document::new();
-        doc.add(KnnFloatVectorField::with_euclidean("v1", &[0.0, 1.0]).unwrap());
-        doc.add(KnnFloatVectorField::with_euclidean("v2", &[1.0, 0.0]).unwrap());
+        doc.add(KnnFloatVectorField::with_euclidean("v1", [0.0, 1.0]).unwrap());
+        doc.add(KnnFloatVectorField::with_euclidean("v2", [1.0, 0.0]).unwrap());
         writer.add_document(&doc).unwrap();
         writer.commit().unwrap();
         let mut doc = Document::new();
-        doc.add(KnnFloatVectorField::with_euclidean("v1", &[0.0, 2.0]).unwrap());
+        doc.add(KnnFloatVectorField::with_euclidean("v1", [0.0, 2.0]).unwrap());
         writer.add_document(&doc).unwrap();
         writer.commit().unwrap();
         writer.close().unwrap();
@@ -1295,7 +1403,7 @@ mod tests {
             doc.add(StringField::new("id", format!("doc-{i}"), Store::NO).unwrap());
             doc.add(IntPoint::new("rank", &[i * 3]).unwrap());
             doc.add(NumericDocValuesField::new("dv", i64::from(i) * 7));
-            doc.add(KnnFloatVectorField::with_euclidean("v", &[i as f32, 1.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("v", [i as f32, 1.0]).unwrap());
             writer.add_document(&doc).unwrap();
         }
         writer.commit().unwrap();

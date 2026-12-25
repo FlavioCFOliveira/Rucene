@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.generators` (randomizedtesting
-//! 2.8.1, `generators/`): numbers, strings, bytes and picks drawn from a
+//! 2.9.2, `generators/`): numbers, strings, bytes and picks drawn from a
 //! `Random`.
 //!
 //! Every function takes the generator as `&R` with `R: Random + ?Sized`, so

@@ -52,6 +52,15 @@ import org.apache.lucene.util.CharsRef;
  * analyze} ({@code analyzeSimpleWord}), {@code sug} ({@code Suggester.suggestNoTimeout}), {@code
  * forms} ({@code getAllWordForms}) and {@code compress} ({@code compress} of the forms). Text is
  * escaped as {@code AnalysisOracle.escape} does; an exception prints {@code !<simple class>}.
+ *
+ * <p>For Lucene 10.6 and later (rmp tasks #750 and #751): the dump starts with {@code case <word>
+ * <WordCase>} lines for every word of one to three characters of {@link #CASE_CHARS}; {@code sug} is
+ * followed by {@code sugCache}, the same with the suggestible-entry cache; after its words a
+ * dictionary prints {@code custom <word> ...} lines ({@link #custom}, dictionary {@code simple}
+ * only), {@code entry <root> <lower-case root> <title case> <forms>} lines, the suggestible entries
+ * of its cache, and {@code clean <word> <needsInputCleaning> <cleanInput>} lines, followed by the
+ * two values of the ignore-case dictionary, for words built from the keys of its {@code ICONV}
+ * table and its {@code IGNORE} characters.
  */
 public final class HunspellOracle {
 
@@ -172,6 +181,27 @@ public final class HunspellOracle {
         words.merge(w.substring(1) + w.charAt(0), n <= 15 ? "S" : "", (x, y) -> x + y);
       }
     }
+    // the entries with their escapes undone, up to the flags
+    for (int i = 1; i < dicLines.size(); i++) {
+      String line = dicLines.get(i);
+      if (line.indexOf('\\') < 0) continue;
+      StringBuilder entry = new StringBuilder();
+      for (int k = 0; k < line.length(); k++) {
+        char c = line.charAt(k);
+        if (c == '\\' && k + 1 < line.length()) {
+          entry.append(line.charAt(++k));
+        } else if (c == '/' || c == '\t') {
+          break;
+        } else {
+          entry.append(c);
+        }
+      }
+      String w = entry.toString().trim();
+      if (!w.isEmpty()) {
+        words.merge(w, "", (x, y) -> x + y);
+        words.merge(w + "s", "", (x, y) -> x + y);
+      }
+    }
     // the port's public API takes Rust strings: no unpaired surrogate
     words.keySet().removeIf(HunspellOracle::hasUnpairedSurrogate);
     words.replaceAll((k, v) -> v.chars().distinct().sorted().collect(
@@ -219,6 +249,7 @@ public final class HunspellOracle {
     Stemmer stemmerIC = new Stemmer(ignoreCase);
     Hunspell hunspell = new Hunspell(dictionary, TimeoutPolicy.NO_TIMEOUT, () -> {});
     Suggester suggester = new Suggester(dictionary);
+    Suggester cached = suggester.withSuggestibleEntryCache();
     for (Map.Entry<String, String> e : words.entrySet()) {
       String w = e.getKey();
       String flags = e.getValue();
@@ -230,6 +261,7 @@ public final class HunspellOracle {
       out.println(" analyze " + safe(() -> hunspell.analyzeSimpleWord(w)));
       if (flags.contains("S")) {
         out.println(" sug " + safe(() -> suggester.suggestNoTimeout(w, () -> {})));
+        out.println(" sugCache " + safe(() -> cached.suggestNoTimeout(w, () -> {})));
       }
       if (flags.contains("F")) {
         out.println(" forms " + safe(() -> hunspell.getAllWordForms(w)));
@@ -242,6 +274,158 @@ public final class HunspellOracle {
                       EntrySuggestion s = hunspell.compress(forms);
                       return s == null ? null : s.internalsToString();
                     }));
+      }
+    }
+    if (name.equals("simple")) {
+      custom(out, dictionary);
+    }
+    try {
+      SuggestibleEntryCache.buildCache(dictionary.words, () -> {})
+          .processSuggestibleWords(
+              1,
+              Integer.MAX_VALUE,
+              e -> {
+                StringBuilder forms = new StringBuilder();
+                for (int i = 0; i < e.forms().length; i++) {
+                  forms.append(i == 0 ? "" : ",").append(e.forms().ints[e.forms().offset + i]);
+                }
+                out.println(
+                    "entry "
+                        + escape(e.root()).replace(" ", "\\u0020")
+                        + " "
+                        + escape(e.lowerCaseRoot()).replace(" ", "\\u0020")
+                        + " "
+                        + e.hasTitleCase()
+                        + " "
+                        + forms);
+              });
+      for (String w : cleanWords(aff, dictionary)) {
+        out.println(
+            "clean "
+                + escape(w).replace(" ", "\\u0020")
+                + " "
+                + clean(dictionary, w)
+                + " "
+                + clean(ignoreCase, w));
+      }
+    } catch (Exception e) {
+      out.println("tail-error " + e);
+    }
+  }
+
+  /** {@code needsInputCleaning} and {@code cleanInput} of {@code word}. */
+  static String clean(Dictionary dictionary, String word) {
+    return dictionary.needsInputCleaning(word)
+        + " "
+        + escape(dictionary.cleanInput(word, new StringBuilder())).replace(" ", "\\u0020");
+  }
+
+  /**
+   * 400 seeded random words of zero to eight pieces: a key of the {@code ICONV} table, its first
+   * character, its last one, a prefix or a suffix of it, an {@code IGNORE} character, or a letter;
+   * none for a dictionary with neither.
+   */
+  static List<String> cleanWords(Path aff, Dictionary dictionary) throws Exception {
+    List<String> pieces = new ArrayList<>();
+    for (String line : lines(aff, dictionary.decoder.charset())) {
+      String[] f = line.trim().split("\\s+");
+      if (f.length > 2 && f[0].equals("ICONV")) {
+        String key = f[1];
+        pieces.add(key);
+        pieces.add(key);
+        pieces.add(key.substring(0, 1));
+        pieces.add(key.substring(key.length() - 1));
+        pieces.add(key.substring(0, (key.length() + 1) / 2));
+        pieces.add(key.substring(key.length() / 2));
+      } else if (f.length > 1 && f[0].equals("IGNORE")) {
+        for (char c : f[1].toCharArray()) {
+          pieces.add(String.valueOf(c));
+        }
+      }
+    }
+    List<String> words = new ArrayList<>();
+    if (pieces.isEmpty()) return words;
+    java.util.Random random = new java.util.Random(751);
+    for (int i = 0; i < 400; i++) {
+      StringBuilder b = new StringBuilder();
+      int n = random.nextInt(9);
+      for (int k = 0; k < n; k++) {
+        if (random.nextInt(4) == 0) {
+          b.append("abcXYZ\u00e9\u0430".charAt(random.nextInt(8)));
+        } else {
+          b.append(pieces.get(random.nextInt(pieces.size())));
+        }
+      }
+      words.add(b.toString());
+    }
+    return words;
+  }
+
+  /**
+   * A custom {@code DictionarySuggester} that records what it receives and answers {@code lucene},
+   * a misspelling and the empty phase's repetition: {@code custom <word> <variant> <lower case>
+   * <WordCase> <whether it got a cache> <raw earlier suggestions> <their results> -> <final list>}.
+   */
+  static void custom(PrintWriter out, Dictionary dictionary) {
+    for (String w : new String[] {"apac", "Apac", "APAC", "aPac", "qqzx", "QQZX", "Foo-apac"}) {
+      for (String variant : new String[] {"plain", "cache", "checker", "rep"}) {
+        StringBuilder seen = new StringBuilder();
+        DictionarySuggester custom =
+            (speller, cache, lower, wordCase, suggestions) -> {
+              List<String> raw = new ArrayList<>();
+              List<String> results = new ArrayList<>();
+              for (Suggestion s : suggestions) {
+                raw.add(s.getRaw());
+                results.addAll(s.getResult());
+              }
+              seen.append(escape(lower))
+                  .append(' ')
+                  .append(wordCase)
+                  .append(' ')
+                  .append(cache != null)
+                  .append(' ')
+                  .append(speller.spell("lucene"))
+                  .append(' ')
+                  .append(list(raw))
+                  .append(' ')
+                  .append(list(results))
+                  .append(' ');
+              return List.of("lucene", "zzqq", "lucene");
+            };
+        Suggester s = new Suggester(dictionary).withDictionarySuggester(custom);
+        s =
+            switch (variant) {
+              case "cache" -> s.withSuggestibleEntryCache();
+              case "checker" -> s.withFragmentChecker(FragmentChecker.EVERYTHING_POSSIBLE);
+              case "rep" -> s.proceedPastRep();
+              default -> s;
+            };
+        Suggester suggester = s;
+        String result = safe(() -> suggester.suggestNoTimeout(w, () -> {}));
+        out.println("custom " + w + " " + variant + " " + seen + "-> " + result);
+      }
+    }
+  }
+
+  /** Upper case, lower case, title case, and characters without case or without a counterpart. */
+  static final char[] CASE_CHARS = {
+    'A', 'z', '\u01C5', '1', '-', '\u00DF', '\u0130', '\u0131', '\u00AA', '\u4E2D', '\uD835',
+    '\u03A3', '\u03C2'
+  };
+
+  static void cases(PrintWriter out) {
+    for (int length = 1; length <= 3; length++) {
+      int count = (int) Math.pow(CASE_CHARS.length, length);
+      for (int n = 0; n < count; n++) {
+        char[] word = new char[length];
+        for (int i = 0, rest = n; i < length; i++, rest /= CASE_CHARS.length) {
+          word[i] = CASE_CHARS[rest % CASE_CHARS.length];
+        }
+        WordCase wordCase = WordCase.caseOf(word, length);
+        if (wordCase != WordCase.caseOf(new String(word))) {
+          throw new AssertionError("the two forms of caseOf differ");
+        }
+        out.println("case " + escape(new String(word)) + " " + wordCase);
       }
     }
   }
@@ -325,6 +509,7 @@ public final class HunspellOracle {
     }
     PrintWriter out =
         new PrintWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8), false);
+    cases(out);
     for (String[] d : dicts) {
       check(out, d[0], Path.of(d[1]), Path.of(d[2]), d[3]);
     }

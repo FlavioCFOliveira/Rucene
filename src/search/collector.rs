@@ -199,6 +199,10 @@ impl DocIdSetIterator for CompetitiveIterator {
         self.inner_mut().into_bit_set(up_to, bit_set, offset)
     }
 
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.inner_mut().into_array(up_to, docs)
+    }
+
     fn doc_id_run_end(&mut self) -> Result<i32> {
         self.inner_mut().doc_id_run_end()
     }
@@ -209,6 +213,10 @@ impl DocIdSetIterator for CompetitiveIterator {
 
     fn disi_as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         self.inner_mut().disi_as_any_mut()
+    }
+
+    fn disi_into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        self.into_boxed().disi_into_any()
     }
 }
 

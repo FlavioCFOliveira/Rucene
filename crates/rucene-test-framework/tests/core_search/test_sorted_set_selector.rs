@@ -8,10 +8,12 @@ use std::sync::Arc;
 use randomizedtesting::jdk::reflect::Class;
 use rucene::document::{Document, KeywordField, SortedSetDocValuesField, Store};
 use rucene::error::Result;
+use rucene::index::{DocValues, IndexReader};
 use rucene::search::sort::{MissingValue, Sort, SortField};
-use rucene::search::sorted_set_selector::SortedSetSelectorType;
+use rucene::search::sorted_set_selector::{SortedSetSelector, SortedSetSelectorType};
 use rucene::search::sorted_set_sort_field::SortedSetSortField;
 use rucene::search::MatchAllDocsQuery;
+use rucene::util::FixedBitSet;
 use rucene_test_framework::index::random_index_writer::RandomIndexWriter;
 use rucene_test_framework::util::lucene_test_case::SuppressCodecs;
 use rucene_test_framework::util::LuceneTestCase;
@@ -38,6 +40,22 @@ pub fn class_def() -> Arc<Class> {
             test("testMiddleMaxMissingFirst", test_middle_max_missing_first),
             test("testMiddleMaxMissingLast", test_middle_max_missing_last),
             test("testMiddleMaxSingleton", test_middle_max_singleton),
+            test(
+                "testMinIntoBitSetAtOrPastUpTo",
+                test_min_into_bit_set_at_or_past_up_to,
+            ),
+            test(
+                "testMaxIntoBitSetAtOrPastUpTo",
+                test_max_into_bit_set_at_or_past_up_to,
+            ),
+            test(
+                "testMiddleMinIntoBitSetAtOrPastUpTo",
+                test_middle_min_into_bit_set_at_or_past_up_to,
+            ),
+            test(
+                "testMiddleMaxIntoBitSetAtOrPastUpTo",
+                test_middle_max_into_bit_set_at_or_past_up_to,
+            ),
         ],
         |b| {
             b.annotate(SuppressCodecs {
@@ -446,4 +464,75 @@ fn test_middle_max_singleton() -> Result<()> {
         2,
         &["1", "2"],
     )
+}
+
+/// Port of `TestSortedSetSelector.testMinIntoBitSetAtOrPastUpTo`.
+fn test_min_into_bit_set_at_or_past_up_to() -> Result<()> {
+    do_test_into_bit_set_at_or_past_up_to(SortedSetSelectorType::MIN, "a", "e")
+}
+
+/// Port of `TestSortedSetSelector.testMaxIntoBitSetAtOrPastUpTo`.
+fn test_max_into_bit_set_at_or_past_up_to() -> Result<()> {
+    do_test_into_bit_set_at_or_past_up_to(SortedSetSelectorType::MAX, "d", "f")
+}
+
+/// Port of `TestSortedSetSelector.testMiddleMinIntoBitSetAtOrPastUpTo`.
+fn test_middle_min_into_bit_set_at_or_past_up_to() -> Result<()> {
+    do_test_into_bit_set_at_or_past_up_to(SortedSetSelectorType::MIDDLE_MIN, "b", "e")
+}
+
+/// Port of `TestSortedSetSelector.testMiddleMaxIntoBitSetAtOrPastUpTo`.
+fn test_middle_max_into_bit_set_at_or_past_up_to() -> Result<()> {
+    do_test_into_bit_set_at_or_past_up_to(SortedSetSelectorType::MIDDLE_MAX, "c", "f")
+}
+
+/// `private void doTestIntoBitSetAtOrPastUpTo(SortedSetSelector.Type, String, String)`.
+fn do_test_into_bit_set_at_or_past_up_to(
+    selector: SortedSetSelectorType,
+    expected0: &str,
+    expected1: &str,
+) -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let writer = RandomIndexWriter::new_with_mock_analyzer(&*random(), dir.as_directory())?;
+    writer.add_document(&build_doc(&[v("a"), v("b"), v("c"), v("d")])?)?;
+    writer.add_document(&build_doc(&[v("e"), v("f")])?)?;
+    writer.force_merge(1)?;
+    let ir = writer.get_reader()?;
+    writer.close()?;
+    let leaf = LuceneTestCase::get_only_leaf_reader(Arc::clone(&ir) as Arc<dyn IndexReader>)?;
+
+    let mut values =
+        SortedSetSelector::wrap(DocValues::get_sorted_set(&*leaf, "value")?, selector)?;
+    assert_equals(&0, &values.next_doc()?);
+    let ord = values.ord_value()?;
+    assert_equals(
+        &LuceneTestCase::new_bytes_ref_str(expected0),
+        values.lookup_ord(ord)?,
+    );
+
+    // Already at upTo: this must be a no-op and keep the current value
+    let mut bit_set = FixedBitSet::new(leaf.max_doc() as usize);
+    values.into_bit_set(0, &mut bit_set, 0)?;
+    assert_equals(&0, &values.doc_id());
+    assert_equals(&0, &bit_set.cardinality());
+    let ord = values.ord_value()?;
+    assert_equals(
+        &LuceneTestCase::new_bytes_ref_str(expected0),
+        values.lookup_ord(ord)?,
+    );
+
+    values.into_bit_set(1, &mut bit_set, 0)?;
+    assert_equals(&1, &values.doc_id());
+    assert_equals(&true, &bit_set.get(0));
+    let ord = values.ord_value()?;
+    assert_equals(
+        &LuceneTestCase::new_bytes_ref_str(expected1),
+        values.lookup_ord(ord)?,
+    );
+
+    drop(values);
+    drop(leaf);
+    ir.close()?;
+    dir.close()?;
+    Ok(())
 }

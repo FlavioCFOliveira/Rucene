@@ -124,6 +124,12 @@ impl<I: IndriDisjunctionScoring> Scorable for IndriDisjunctionScorer<I> {
 }
 
 impl<I: IndriDisjunctionScoring> Scorer for IndriDisjunctionScorer<I> {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.IndriAndScorer",
+        )
+    }
+
     fn as_indri_scorer(&mut self) -> Option<&mut dyn IndriScorer> {
         Some(self)
     }

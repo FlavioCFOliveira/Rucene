@@ -152,14 +152,8 @@ impl BaseDocIdSetTestCase for TestRoaringDocIdSet {
         Ok(JavaShaped { set, shape })
     }
 
-    /// `RoaringDocIdSet.iterator()` returns `null` for an empty set
-    /// (`RoaringDocIdSet.java:392-397`).
-    fn iterator_is_null(&self, set: &Self::T) -> bool {
-        set.cardinality() == 0
-    }
-
     fn assert_equals_sets(&self, num_bits: i32, ds1: &JavaBitSet, ds2: &Self::T) -> Result<()> {
-        base_assert_equals_sets(num_bits, ds1, ds2, self.iterator_is_null(ds2))?;
+        base_assert_equals_sets(num_bits, ds1, ds2)?;
         Assert::assert_equals(ds1.cardinality(), ds2.cardinality());
         Ok(())
     }
@@ -218,7 +212,7 @@ impl BaseDocIdSetTestCase for TestNotDocIdSet {
     }
 
     fn assert_equals_sets(&self, num_bits: i32, ds1: &JavaBitSet, ds2: &Self::T) -> Result<()> {
-        base_assert_equals_sets(num_bits, ds1, ds2, self.iterator_is_null(ds2))?;
+        base_assert_equals_sets(num_bits, ds1, ds2)?;
         let bits2 = ds2.bits()?;
         // since we wrapped a FixedBitSet
         let bits2 = bits2.unwrap_or_else(|| Assert::fail_without_message());
@@ -270,7 +264,7 @@ impl BaseDocIdSetTestCase for TestSparseFixedBitDocIdSet {
             Assert::assert_equals(ds1.get(i), ds2.set().get(i));
         }
         Assert::assert_equals(ds1.cardinality(), ds2.set().cardinality());
-        base_assert_equals_sets(num_bits, ds1, ds2, self.iterator_is_null(ds2))
+        base_assert_equals_sets(num_bits, ds1, ds2)
     }
 }
 
@@ -461,11 +455,10 @@ fn test_fixed_bit_doc_id_set() {
 }
 
 // -----------------------------------------------------------------------------
-// A `null` iterator: `assertEquals(int, BitSet, T)` never calls `iterator()`
+// A `null` iterator in `assertEquals(int, BitSet, T)`
 // -----------------------------------------------------------------------------
 
-/// A set standing for one whose `iterator()` is `null`: any call to
-/// `iterator()` fails, so a call the Java code would not make is visible.
+/// A set whose `iterator()` is `null`.
 struct NullIteratorSet;
 
 impl rucene::util::Accountable for NullIteratorSet {
@@ -475,28 +468,28 @@ impl rucene::util::Accountable for NullIteratorSet {
 }
 
 impl DocIdSet for NullIteratorSet {
-    fn iterator(&self) -> Result<Box<dyn rucene::search::doc_id_set_iterator::DocIdSetIterator>> {
-        Err(rucene::error::LuceneError::illegal_state(
-            "iterator() called on a set whose iterator is null",
-        ))
+    fn iterator(
+        &self,
+    ) -> Result<Option<Box<dyn rucene::search::doc_id_set_iterator::DocIdSetIterator>>> {
+        Ok(None)
     }
 }
 
 /// `BaseDocIdSetTestCase.java:127-143`: with a `null` iterator both the
 /// `nextDoc` and the `nextDoc`/`advance` sections only assert that the bit
-/// set is empty; neither asks the set for another iterator.
+/// set is empty.
 fn null_iterator_class() -> Arc<Class> {
     Class::builder("org.apache.lucene.util.TestNullIteratorDocIdSet")
         .extends(&LuceneTestCase::class())
         .constructor(Constructor::no_args(|| ()))
-        .method(own_test("testNullIteratorIsNeverAsked", || {
-            base_assert_equals_sets(64, &JavaBitSet::new(), &NullIteratorSet, true)
+        .method(own_test("testNullIterator", || {
+            base_assert_equals_sets(64, &JavaBitSet::new(), &NullIteratorSet)
         }))
         .build()
 }
 
 #[test]
-fn test_null_iterator_is_never_asked() {
+fn test_null_iterator() {
     let _one = SUITES.lock().unwrap_or_else(|e| e.into_inner());
     run_suite(null_iterator_class);
 }

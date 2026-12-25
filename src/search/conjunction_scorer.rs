@@ -4,7 +4,9 @@
 #![deny(unsafe_code)]
 
 use crate::error::Result;
-use crate::search::conjunction_disi::{ConjunctionDISI, ConjunctionMember};
+use crate::search::conjunction_disi::{
+    ConjunctionDISI, ConjunctionMember, ConjunctionOp, ConjunctionParts,
+};
 use crate::search::conjunction_utils::ConjunctionUtils;
 use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
 use crate::search::scorable::{ChildScorable, Scorable};
@@ -93,6 +95,12 @@ impl ConjunctionScorer {
 }
 
 impl DocIdSetIterator for ConjunctionScorer {
+    /// Java's `iterator()` is the view `TwoPhaseIterator.asDocIdSetIterator`
+    /// returns when a clause has a two-phase view.
+    fn wraps_two_phase_iterator(&self) -> bool {
+        self.disi.has_two_phase()
+    }
+
     fn doc_id(&self) -> i32 {
         self.disi.doc_id()
     }
@@ -117,6 +125,24 @@ impl DocIdSetIterator for ConjunctionScorer {
 
     fn cost(&self) -> i64 {
         DocIdSetIterator::cost(&self.disi)
+    }
+
+    /// Java's iterator is a `TwoPhaseIteratorAsDocIdSetIterator` over the
+    /// conjunction; without a two-phase clause `iterator()` returns the
+    /// conjunction itself, which answers these calls.
+    fn conjunction_parts(&mut self) -> ConjunctionParts {
+        ConjunctionParts::of_confirming(&mut self.disi)
+    }
+
+    fn conjunction_part(&mut self, part: Option<usize>, op: ConjunctionOp<'_>) -> Result<i32> {
+        match part {
+            None => op.apply_to(self),
+            Some(part) => ConjunctionParts::move_confirming(&mut self.disi, part, op),
+        }
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        ConjunctionParts::confirm_two_phase(&mut self.disi, two_phase)
     }
 }
 
@@ -160,6 +186,12 @@ impl Scorable for ConjunctionScorer {
 }
 
 impl Scorer for ConjunctionScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.ConjunctionScorer",
+        )
+    }
+
     /// This scorer answers with itself: Java tests `instanceof ConjunctionScorer`.
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
@@ -169,8 +201,14 @@ impl Scorer for ConjunctionScorer {
         DocIdSetIterator::doc_id(self)
     }
 
+    /// `ConjunctionScorer.iterator()`: the conjunction iterator itself
+    /// (`disi`), which is a two-phase view only when a clause has one.
     fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
-        self
+        if self.disi.has_two_phase() {
+            self
+        } else {
+            &mut self.disi
+        }
     }
 
     fn two_phase_iterator(&mut self) -> Option<&mut dyn TwoPhaseIterator> {

@@ -27,7 +27,7 @@
 mod support;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 
 use randomizedtesting::jdk::random::Random;
@@ -53,6 +53,7 @@ use rucene::util::atomic_ref_cell::AtomicRefCell;
 use rucene::util::automaton::{Automaton, CharacterRunAutomaton, Operations};
 use rucene::util::bit_sets::SparseFixedBitSet;
 use rucene::util::extra::Version;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::ResourceLoaderAware;
 use rucene::util::BytesRef;
 use rucene_analysis_common::analysis::core::decimal_digit_filter::new_decimal_digit_filter;
@@ -1049,7 +1050,7 @@ fn kt_test_simple() -> Result<()> {
 }
 
 fn kt_test_factory() -> Result<()> {
-    let mut args = HashMap::new();
+    let mut args = JavaHashMap::new();
     let factory = KeywordTokenizerFactory::new(&mut args)?;
     let attribute_factory = B::new_attribute_factory();
     let tokenizer = factory.create_with_factory(attribute_factory)?;
@@ -1318,7 +1319,7 @@ fn uwt_test_nbsp() -> Result<()> {
 }
 
 fn uwt_test_factory() -> Result<()> {
-    let mut args = HashMap::new();
+    let mut args = JavaHashMap::new();
     args.insert("rule".to_string(), "unicode".to_string());
     let factory = WhitespaceTokenizerFactory::new(&mut args)?;
     let tokenizer = factory.create_with_factory(B::new_attribute_factory())?;

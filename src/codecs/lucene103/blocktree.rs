@@ -2092,14 +2092,16 @@ impl<'a> Lucene103BlockTreeTermsWriter<'a> {
     ) -> Result<Self> {
         // terms, index and meta outputs, in the order Java opens them.
         let mut outputs: [Option<Box<dyn IndexOutput>>; 3] = [None, None, None];
-        let opened = Self::open(
-            state,
-            postings_writer.as_mut(),
-            min_items_in_block,
-            max_items_in_block,
-            version,
-            &mut outputs,
-        );
+        let opened = IOUtils::try_block(|| {
+            Self::open(
+                state,
+                postings_writer.as_mut(),
+                min_items_in_block,
+                max_items_in_block,
+                version,
+                &mut outputs,
+            )
+        });
         let max_doc = match opened {
             Ok(max_doc) => max_doc,
             Err(error) => {
@@ -2120,7 +2122,7 @@ impl<'a> Lucene103BlockTreeTermsWriter<'a> {
                     IOUtils::close_while_handling_exception([Some(|| postings_writer.close())]);
                 writer_closed?;
                 outputs_closed?;
-                return Err(error);
+                return Err(error.rethrow());
             }
         };
         let [terms_out, index_out, meta_out] = outputs;
@@ -2416,7 +2418,8 @@ impl Lucene103BlockTreeTermsReader {
         let mut postings_reader: Arc<dyn PostingsReaderBase> = Arc::from(postings_reader);
         // `indexIn` and `termsIn`, once opened.
         let mut inputs: [Option<Arc<SharedIndexInput>>; 2] = [None, None];
-        let error = match Self::open(&mut postings_reader, &mut inputs, state) {
+        let opened = IOUtils::try_block(|| Self::open(&mut postings_reader, &mut inputs, state));
+        let error = match opened {
             Ok(reader) => return Ok(reader),
             Err(error) => error,
         };
@@ -2436,7 +2439,7 @@ impl Lucene103BlockTreeTermsReader {
             IOUtils::close_while_handling_exception([Some(|| postings_reader.close())]);
         caller_closed?;
         this_closed?;
-        Err(error)
+        Err(error.rethrow())
     }
 
     /// The `try` block of the constructor: opens `termsIn` and `indexIn` into
@@ -3697,7 +3700,6 @@ mod tests {
     #[test]
     fn segment_terms_enum_clones_the_terms_input_lazily() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
-        let dir_ref: &dyn Directory = &*dir;
         let segment_info = test_segment_info("_0", 10);
         let field_infos = FieldInfos::new(vec![indexed_body_field()]).expect("valid field infos");
         {
@@ -3722,7 +3724,7 @@ mod tests {
         }
 
         let read_state = SegmentReadState::new(
-            dir_ref,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -3758,7 +3760,6 @@ mod tests {
     #[test]
     fn segment_terms_enum_lends_its_own_term_buffer() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
-        let dir_ref: &dyn Directory = &*dir;
         let segment_info = test_segment_info("_0", 10);
         let field_infos = FieldInfos::new(vec![indexed_body_field()]).expect("valid field infos");
         {
@@ -3782,7 +3783,7 @@ mod tests {
             writer.close().expect("close should succeed");
         }
         let read_state = SegmentReadState::new(
-            dir_ref,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -3859,7 +3860,7 @@ mod tests {
             writer.close().expect("close should succeed");
         }
         let read_state = SegmentReadState::new(
-            &*dir,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -3961,7 +3962,7 @@ mod tests {
             writer.close().expect("close should succeed");
         }
         let read_state = SegmentReadState::new(
-            &*dir,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -4091,7 +4092,7 @@ mod tests {
             writer.close().expect("close should succeed");
         }
         let read_state = SegmentReadState::new(
-            &**dir,
+            dir.clone(),
             segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -4234,7 +4235,7 @@ mod close_family_tests {
         write_empty_terms(&dir, &info, &fis);
         let before = log.closed().len();
         let producer = Lucene104PostingsFormat::new()
-            .fields_producer(&read_state(&*dir, &info, &fis))
+            .fields_producer(&read_state(&dir, &info, &fis))
             .unwrap();
         producer.close().unwrap();
         let closed: Vec<String> = log.closed()[before..]
@@ -4257,7 +4258,7 @@ mod close_family_tests {
         write_empty_terms(&dir, &info, &fis);
         let before = log.closed().len();
         let producer = Lucene104PostingsFormat::new()
-            .fields_producer(&read_state(&*dir, &info, &fis))
+            .fields_producer(&read_state(&dir, &info, &fis))
             .unwrap();
         let merge_instance = producer.get_merge_instance().unwrap();
         producer.close().unwrap();
@@ -4284,7 +4285,7 @@ mod close_family_tests {
         write_empty_terms(&dir, &info, &fis);
         let before = log.closed().len();
         let producer = Lucene104PostingsFormat::new()
-            .fields_producer(&read_state(&*dir, &info, &fis))
+            .fields_producer(&read_state(&dir, &info, &fis))
             .unwrap();
         producer.close().unwrap();
         drop(producer);
@@ -4310,7 +4311,7 @@ mod close_family_tests {
         // `retrieveChecksum(termsIn, termsLength)`, after everything is open.
         rewrite_file(&tracking, "_0.tim", |bytes| bytes.push(0));
         let Err(error) =
-            Lucene104PostingsFormat::new().fields_producer(&read_state(&*dir, &info, &fis))
+            Lucene104PostingsFormat::new().fields_producer(&read_state(&dir, &info, &fis))
         else {
             panic!("a .tim longer than recorded is refused");
         };

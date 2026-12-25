@@ -15,7 +15,9 @@ use rucene::util::quantization::optimized_scalar_quantizer::MINIMUM_MSE_GRID;
 use rucene::util::quantization::quantized_byte_vector_values::ScalarEncoding;
 use rucene::util::quantization::{OptimizedScalarQuantizer, QuantizationResult};
 
-use crate::core_support::{assert_array_equals, assert_equals, class, random, test};
+use crate::core_support::{
+    assert_array_equals, assert_equals, assert_equals_msg, class, random, test,
+};
 use crate::test_scalar_quantizer::{l2normalize, SIMILARITY_FUNCTIONS};
 
 /// `TestOptimizedScalarQuantizer`.
@@ -28,6 +30,10 @@ pub fn class_def() -> Arc<Class> {
             test("testMathematicalConsistency", test_mathematical_consistency),
             test("testUnpackBinary", test_unpack_binary),
             test("testPackTransposeDibit", test_pack_transpose_dibit),
+            test(
+                "testMultiScalarQuantizeMatchesScalarQuantize",
+                test_multi_scalar_quantize_matches_scalar_quantize,
+            ),
         ],
     )
 }
@@ -221,6 +227,76 @@ fn test_pack_transpose_dibit() -> Result<()> {
     OptimizedScalarQuantizer::untranspose_dibit(&packed, &mut unpacked);
     assert_array_equals(&scratch, &unpacked);
     Ok(())
+}
+
+/// Verifies that `multiScalarQuantize` matches independent `scalarQuantize`
+/// calls at both bit widths. The merge path depends on byte-identical
+/// index-side and query-side records.
+fn test_multi_scalar_quantize_matches_scalar_quantize() -> Result<()> {
+    for _ in 0..25 {
+        let dims = random_int_between(1, 1024) as usize;
+        let mut vector = vec![0f32; dims];
+        let mut centroid = vec![0f32; dims];
+        for i in 0..dims {
+            vector[i] = random_float();
+            centroid[i] = random_float();
+        }
+        for similarity_function in SIMILARITY_FUNCTIONS {
+            let mut scratch = vector.clone();
+            let mut centroid_copy = centroid.clone();
+            if similarity_function == VectorSimilarityFunction::COSINE {
+                l2normalize(&mut scratch)?;
+                l2normalize(&mut centroid_copy)?;
+            }
+            let osq = OptimizedScalarQuantizer::new(similarity_function);
+            for bits in [[1u8, 4], [2, 4], [4, 8]] {
+                let (mut multi_low, mut multi_high) = (vec![0u8; dims], vec![0u8; dims]);
+                let multi = osq.multi_scalar_quantize(
+                    &mut scratch.clone(),
+                    &mut [&mut multi_low, &mut multi_high],
+                    &bits,
+                    &centroid_copy,
+                )?;
+                let (mut single_low, mut single_high) = (vec![0u8; dims], vec![0u8; dims]);
+                // each single-width call gets its own copy: both center the vector in place
+                let low = osq.scalar_quantize(
+                    &mut scratch.clone(),
+                    &mut single_low,
+                    bits[0],
+                    &centroid_copy,
+                )?;
+                let high = osq.scalar_quantize(
+                    &mut scratch.clone(),
+                    &mut single_high,
+                    bits[1],
+                    &centroid_copy,
+                )?;
+                let context = format!("{similarity_function:?} dims={dims} bits={bits:?}");
+                assert_equals_msg(Some(&context), &single_low, &multi_low);
+                assert_equals_msg(Some(&context), &single_high, &multi_high);
+                assert_identical_results(&context, &low, &multi[0]);
+                assert_identical_results(&context, &high, &multi[1]);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `assertIdenticalResults(where, expected, actual)`.
+fn assert_identical_results(
+    context: &str,
+    expected: &QuantizationResult,
+    actual: &QuantizationResult,
+) {
+    let raw = |r: &QuantizationResult| {
+        (
+            r.lower_interval.to_bits(),
+            r.upper_interval.to_bits(),
+            r.additional_correction.to_bits(),
+            r.quantized_component_sum,
+        )
+    };
+    assert_equals_msg(Some(context), &raw(expected), &raw(actual));
 }
 
 /// `assertValidQuantizedRange(byte[] quantized, byte bits)`: Java's signed

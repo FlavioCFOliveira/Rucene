@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::codecs::hnsw::graph_provider::HnswGraphProvider;
 use crate::codecs::knn_vectors::KnnVectorsReader;
+use crate::codecs::per_field::KnnFieldsReader;
 use crate::error::{LuceneError, Result};
 use crate::index::field_infos::FieldInfo;
 use crate::index::merge::DocMap;
@@ -13,7 +14,7 @@ use crate::index::VectorEncoding;
 use crate::search::NO_MORE_DOCS;
 use crate::util::{Bits, FixedBitSet, InfoStream};
 
-use super::builder::{HnswBuilder, HnswGraphBuilder};
+use super::builder::{AbortCheck, HnswBuilder, HnswGraphBuilder};
 use super::merger::HnswGraphMerger;
 use super::merging_builder::MergingHnswGraphBuilder;
 use super::on_heap::OnHeapHnswGraph;
@@ -28,34 +29,64 @@ use super::HnswGraph;
 /// they may have degraded connectivity. A value of 40 means that if more than 40% of
 /// the graph's original vectors have been deleted, the graph is not selected as the
 /// base.
-const DELETE_PCT_THRESHOLD: i32 = 40;
+#[doc(hidden)]
+pub const DELETE_PCT_THRESHOLD: i32 = 40;
 
 /// Represents a vector reader that contains graph info.
 ///
 /// Equivalent to the `IncrementalHnswGraphMerger.GraphReader` record.
 #[derive(Clone)]
 pub struct GraphReader {
-    /// The reader the vectors come from; always an `HnswGraphProvider`
-    /// ([`GraphReader::graph_provider`]).
+    /// The reader handed to [`HnswGraphMerger::add_reader`], which owns the
+    /// one the graph and the vectors come from ([`GraphReader::field_reader`]).
     pub reader: Arc<dyn KnnVectorsReader>,
+    /// The field being merged, which selects the reader of a per-field one.
+    field_name: String,
     /// Maps this reader's doc ids into the merged segment.
     pub init_doc_map: Arc<DocMap>,
-    /// How many nodes the reader's graph holds.
+    /// Total number of nodes in the graph, including deleted ones.
     pub graph_size: i32,
+    /// Number of nodes in the graph whose documents are live.
+    pub live_vector_count: i32,
     /// Identifies this reader among the ones added, standing in for the record
     /// identity Java's `List.contains` compares.
     id: usize,
 }
 
 impl GraphReader {
+    /// The vectors reader that provides the graph.
+    ///
+    /// Equivalent to the record's `reader` component: the field's reader when
+    /// the merge handed a per-field one, which owns it and so is what this
+    /// record keeps alive.
+    pub fn field_reader(&self) -> &dyn KnnVectorsReader {
+        curr_knn_vectors_reader(self.reader.as_ref(), &self.field_name)
+            .expect("INVARIANT: add_reader records only readers that hold the field")
+    }
+
     /// `(HnswGraphProvider) reader`: the cast Java applies before each
-    /// `getGraph` (`IncrementalHnswGraphMerger.java:151`,
-    /// `ConcurrentHnswMerger.java:66`). It cannot fail, because
-    /// [`HnswGraphMerger::add_reader`] only records readers that are providers.
+    /// `getGraph`. It cannot fail, because [`HnswGraphMerger::add_reader`] only
+    /// records readers that are providers.
     pub fn graph_provider(&self) -> &dyn HnswGraphProvider {
-        self.reader
+        self.field_reader()
             .as_hnsw_graph_provider()
             .expect("INVARIANT: add_reader records only HnswGraphProvider readers")
+    }
+}
+
+/// The `currKnnVectorsReader` of `IncrementalHnswGraphMerger.addReader`: the
+/// reader `field_name` is dispatched to when `reader` is a
+/// `PerFieldKnnVectorsFormat.FieldsReader`, or else `reader` itself.
+fn curr_knn_vectors_reader<'a>(
+    reader: &'a dyn KnnVectorsReader,
+    field_name: &str,
+) -> Option<&'a dyn KnnVectorsReader> {
+    match reader
+        .as_any()
+        .and_then(|any| any.downcast_ref::<KnnFieldsReader>())
+    {
+        Some(candidate_reader) => candidate_reader.get_field_reader(field_name),
+        None => Some(reader),
     }
 }
 
@@ -67,8 +98,10 @@ pub struct IncrementalHnswGraphMerger {
     scorer_supplier: Arc<dyn RandomVectorScorerSupplier>,
     m: i32,
     beam_width: i32,
+    abort_check: Option<AbortCheck>,
     pub(crate) graph_readers: Vec<GraphReader>,
-    pub(crate) largest_graph_reader: Option<GraphReader>,
+    #[doc(hidden)]
+    pub largest_graph_reader: Option<GraphReader>,
     num_readers: usize,
 }
 
@@ -80,11 +113,28 @@ impl IncrementalHnswGraphMerger {
         m: i32,
         beam_width: i32,
     ) -> Self {
+        Self::with_abort_check(field_info, scorer_supplier, m, beam_width, None)
+    }
+
+    /// Creates a merger for the field being merged, with a check invoked while
+    /// the base graph is initialized and before every node insertion; it may
+    /// fail to abort the build when the surrounding merge has been aborted.
+    ///
+    /// Equivalent to the `IncrementalHnswGraphMerger` constructor that takes an
+    /// `IORunnable abortCheck`.
+    pub fn with_abort_check(
+        field_info: FieldInfo,
+        scorer_supplier: Arc<dyn RandomVectorScorerSupplier>,
+        m: i32,
+        beam_width: i32,
+        abort_check: Option<AbortCheck>,
+    ) -> Self {
         Self {
             field_info,
             scorer_supplier,
             m,
             beam_width,
+            abort_check,
             graph_readers: Vec::new(),
             largest_graph_reader: None,
             num_readers: 0,
@@ -99,6 +149,11 @@ impl IncrementalHnswGraphMerger {
     /// The scorer supplier the merged graph is built with.
     pub(crate) fn scorer_supplier(&self) -> &Arc<dyn RandomVectorScorerSupplier> {
         &self.scorer_supplier
+    }
+
+    /// The check that stops the build of an aborted merge, if any.
+    pub(crate) fn abort_check(&self) -> Option<&AbortCheck> {
+        self.abort_check.as_ref()
     }
 
     /// The maximum number of connections per node.
@@ -183,16 +238,19 @@ impl IncrementalHnswGraphMerger {
             }
             graphs.push(graph);
         }
-        Ok(Box::new(MergingHnswGraphBuilder::from_graphs(
-            self.scorer_supplier.as_ref(),
-            self.m,
-            self.beam_width,
-            HnswGraphBuilder::rand_seed(),
-            graphs,
-            ord_maps,
-            max_ord,
-            initialized_nodes,
-        )?))
+        Ok(Box::new(
+            MergingHnswGraphBuilder::from_graphs_with_abort_check(
+                self.scorer_supplier.as_ref(),
+                self.m,
+                self.beam_width,
+                HnswGraphBuilder::rand_seed(),
+                graphs,
+                ord_maps,
+                max_ord,
+                initialized_nodes,
+                self.abort_check.clone(),
+            )?,
+        ))
     }
 
     /// Builds the old-to-new ordinal maps of every graph reader.
@@ -214,7 +272,7 @@ impl IncrementalHnswGraphMerger {
             // `graphReaders.get(i).reader.get{Byte,Float}VectorValues(fieldInfo.name)
             // .iterator()` (`IncrementalHnswGraphMerger.java:175-181`).
             let values = self
-                .vector_values(graph_reader.reader.as_ref())?
+                .vector_values(graph_reader.field_reader())?
                 .ok_or_else(|| {
                     super::merger::vector_values_iterator_npe(self.field_info.get_vector_encoding())
                 })?;
@@ -294,17 +352,9 @@ impl HnswGraphMerger for IncrementalHnswGraphMerger {
     ) -> Result<()> {
         let id = self.num_readers;
         self.num_readers += 1;
-        // `IncrementalHnswGraphMerger.java:89-96`: Java narrows a
-        // `PerFieldKnnVectorsFormat.FieldsReader` to its field's reader
-        // (`currKnnVectorsReader`), but then tests `reader instanceof
-        // HnswGraphProvider` on the reader it was handed and returns when that
-        // reader is not a provider. A per-field reader is never a provider, so
-        // a merge whose readers are per-field rebuilds the graph — measured on
-        // Lucene 10.5.0, where `AssertingCodec` (a `PerFieldKnnVectorsFormat`)
-        // logs `build graph from N vectors` — and `currKnnVectorsReader` is
-        // only reached when it is the reader itself. The test and the
-        // `getGraph` call are therefore both made on `reader`.
-        let Some(graph_provider) = reader.as_hnsw_graph_provider() else {
+        let Some(graph_provider) = curr_knn_vectors_reader(reader.as_ref(), &self.field_info.name)
+            .and_then(KnnVectorsReader::as_hnsw_graph_provider)
+        else {
             return Ok(());
         };
         let graph = graph_provider.get_graph(&self.field_info.name)?;
@@ -312,9 +362,9 @@ impl HnswGraphMerger for IncrementalHnswGraphMerger {
             return Ok(());
         }
 
+        // Java reads the vectors through `reader`, not `currKnnVectorsReader`.
         // `countLiveVectors(liveDocs, knnVectorValues)` dereferences a `null`
-        // `knnVectorValues` first (`IncrementalHnswGraphMerger.java:101-107,
-        // 222-228`): `size()` without live docs, `iterator()` with them.
+        // `knnVectorValues` first: `size()` without live docs, `iterator()` with them.
         let knn_vector_values = self.vector_values(reader.as_ref())?.ok_or_else(|| {
             LuceneError::null_pointer_with_message(format!(
                 "Cannot invoke \"org.apache.lucene.index.KnnVectorValues.{}()\" because \
@@ -333,16 +383,19 @@ impl HnswGraphMerger for IncrementalHnswGraphMerger {
 
         let graph_reader = GraphReader {
             reader,
+            field_name: self.field_info.name.clone(),
             init_doc_map: doc_map,
             graph_size,
+            live_vector_count: candidate_vector_count,
             id,
         };
 
-        let delete_pct = ((graph_size - candidate_vector_count) * 100) / graph_size;
+        // Java's `int` arithmetic wraps.
+        let delete_pct = (graph_size - candidate_vector_count).wrapping_mul(100) / graph_size;
 
         let beats_largest = match &self.largest_graph_reader {
             None => true,
-            Some(largest) => candidate_vector_count > largest.graph_size,
+            Some(largest) => candidate_vector_count > largest.live_vector_count,
         };
         if delete_pct <= DELETE_PCT_THRESHOLD && beats_largest {
             self.largest_graph_reader = Some(graph_reader.clone());
@@ -364,6 +417,9 @@ impl HnswGraphMerger for IncrementalHnswGraphMerger {
     ) -> Result<OnHeapHnswGraph> {
         let mut builder = self.create_builder(merged_vector_values, max_ord)?;
         builder.set_info_stream(info_stream);
+        if let Some(abort_check) = &self.abort_check {
+            builder.set_abort_check(Arc::clone(abort_check))?;
+        }
         builder.build(max_ord)?;
         builder.into_completed_graph()
     }

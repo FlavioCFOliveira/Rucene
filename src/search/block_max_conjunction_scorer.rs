@@ -302,6 +302,12 @@ impl BlockMaxConjunctionScorer {
 }
 
 impl DocIdSetIterator for BlockMaxConjunctionScorer {
+    /// Java's `iterator()` is the view `TwoPhaseIterator.asDocIdSetIterator`
+    /// returns when a clause has a two-phase view.
+    fn wraps_two_phase_iterator(&self) -> bool {
+        self.approximation.has_two_phase()
+    }
+
     fn doc_id(&self) -> i32 {
         self.approximation.doc_id()
     }
@@ -358,6 +364,12 @@ impl Scorable for BlockMaxConjunctionScorer {
 }
 
 impl Scorer for BlockMaxConjunctionScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.BlockMaxConjunctionScorer",
+        )
+    }
+
     /// This scorer answers with itself: Java tests `instanceof BlockMaxConjunctionScorer`.
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)

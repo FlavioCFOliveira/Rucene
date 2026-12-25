@@ -2141,6 +2141,10 @@ fn ensure_consistent_field_infos(old: &FieldInfos, after: &FieldInfos) {
 fn test_delete_unused_updates_files() -> Result<()> {
     let dir = LuceneTestCase::new_directory();
     let conf = new_iwc();
+    // Asserts the dense-rewrite behavior of superseding a field's prior generation, so it disables
+    // the sparse incremental path, which intentionally retains prior overlays to layer them at read
+    // time.
+    conf.set_max_doc_values_overlays(0)?;
     let writer = IndexWriter::new(dir.as_directory(), conf)?;
 
     let mut doc = Document::new();

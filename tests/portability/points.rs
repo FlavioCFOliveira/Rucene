@@ -680,7 +680,7 @@ fn read_java_index(dir: &Path, case: &str) -> Vec<String> {
         .read(directory.as_ref(), &segment_info, "", &*DEFAULT_IO_CONTEXT)
         .expect("field infos");
     let read_state = SegmentReadState::new(
-        directory.as_ref(),
+        directory.clone(),
         &segment_info,
         &field_infos,
         &*DEFAULT_IO_CONTEXT,

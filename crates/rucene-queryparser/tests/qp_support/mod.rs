@@ -191,9 +191,9 @@ fn sync_jdk_defaults() -> Result<()> {
     Locale::set_default(
         rucene_test_framework::jdk::locale::get_default().map(|l| to_queryparser_locale(&l)),
     );
-    TimeZone::set_default(
-        LuceneTestCase::get_default_time_zone().map(|z| TimeZone::get_time_zone(z.get_id())),
-    );
+    TimeZone::set_default(Some(TimeZone::get_time_zone(
+        LuceneTestCase::get_default_time_zone().get_id(),
+    )));
     Ok(())
 }
 

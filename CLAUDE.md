@@ -6,16 +6,16 @@ Rucene is a port of **Apache Lucene Core** to **Rust**. It aims to provide a Rus
 
 **Rucene is a faithful port of the `Apache Lucene` library to Rust.** Every work effort must focus on translating Lucene faithfully and empirically: reproduce what the Lucene source does, and prove it with evidence (see sections 7, 8, 14.5 and 16.4).
 
-- **Reference source:** Apache Lucene Core `10.5.0`
+- **Reference source:** Apache Lucene Core `10.6.1`
 - **Project type:** Rust library crate
 - **Reference site/organization:** [Apache Lucene](https://lucene.apache.org/)
 
 ### Port goals
 
-The project pursues two dimensions of parity with Apache Lucene Core 10.5.0, whenever feasible:
+The project pursues two dimensions of parity with Apache Lucene Core 10.6.1, whenever feasible:
 
 1. **Functional parity** — same functionality and same modular organization, only in a different language (Rust).
-2. **100% index compatibility** — the crate must be able to **read and write index files** that are 100% compatible with Apache Lucene Core 10.5.0.
+2. **100% index compatibility** — the crate must be able to **read and write index files** that are 100% compatible with Apache Lucene Core 10.6.1.
 
 ### Expected project structure
 
@@ -65,6 +65,7 @@ Internal module organization should mirror the Lucene Core Java structure as clo
    - **Create** and interpret tasks objectively, specifically, and concretely, without digressions or assumptions.
    - Before starting any development, determine the shortest path (strategy) to its objectives and requirements, taking convergences and synergies into account (rule 6); only then proceed with that strategy. The shortest path never lowers the quality of the delivery.
 8. **Effectiveness first, always.** Every deliverable is effective first and efficient second; efficiency never overrides effectiveness. See section 17.
+9. **Data defects come first.** Every defect (error or bug) that makes the project store, update, delete, query, produce, project, or return wrong data is a bug of the **highest severity and the highest priority**, without exception. In `rmp`, register it as a `BUG` with severity `9` and priority `9`, and handle it before any other work. A data defect found outside the scope of the task in progress is reported to the user immediately (see 3.2).
 
 ---
 
@@ -213,7 +214,7 @@ The Knowledge Graph (KG) is managed exclusively through the `knowledge-authority
 
 The Knowledge Graph holds a **central responsibility in coordinating the porting work**. It is not a passive record of what happened; it is the instrument that says what to do next.
 
-- **The KG must know, at any moment, what is already ported and what is still missing.** It must therefore model *both* sides in depth — the structure of Apache Lucene Core 10.5.0 and the structure of Rucene — and the mapping between them, so that the port's coverage can be answered by a query rather than by reading code.
+- **The KG must know, at any moment, what is already ported and what is still missing.** It must therefore model *both* sides in depth — the structure of Apache Lucene Core 10.6.1 and the structure of Rucene — and the mapping between them, so that the port's coverage can be answered by a query rather than by reading code.
 - **Coverage must be answerable and defensible.** The set of Lucene elements that are *in scope* for the port must be explicit in the graph; a ratio computed against an implicit or unstated denominator is not an answer. Every component must carry a status that reflects reality.
 - The graph must record not only what exists, but what each missing piece **blocks** — so that the cost and the consequence of a gap are both visible.
 
@@ -221,7 +222,7 @@ The Knowledge Graph holds a **central responsibility in coordinating the porting
 
 The KG also holds a **central role in coordinating development tasks**, so that it can always present the **most optimized paths** through the remaining work, and the work proceeds as quickly and efficiently as possible.
 
-**The KG is the right instrument for setting priorities because it holds the widest view of the port** — it is the only place that knows, at the same time, the **current state** of the project and the **target state** the port is trying to reach: the structure of Apache Lucene Core 10.5.0. A priority decided from either half alone is a guess about the other. Seen from the graph, the distance between the two states is a measurable thing, and the ordering of the work follows from it.
+**The KG is the right instrument for setting priorities because it holds the widest view of the port** — it is the only place that knows, at the same time, the **current state** of the project and the **target state** the port is trying to reach: the structure of Apache Lucene Core 10.6.1. A priority decided from either half alone is a guess about the other. Seen from the graph, the distance between the two states is a measurable thing, and the ordering of the work follows from it.
 
 - Dependencies between components, and between tasks and the components they need, must be modeled so that the graph can compute what unlocks the most work.
 - **Use the graph to plan**, in the sense of rule 5.1: identify foundational tasks, tasks that unblock others, and the shortest route to a solid deliverable. The prioritization stated in 5.1 is meant to be *derived from the graph*, not asserted from memory or from reading files.
@@ -259,7 +260,7 @@ Every delivered development comes with the tests that prove it meets its require
 
 ### 9.2 Regression prevention
 
-Whenever a bug is fixed, create the necessary regression tests to ensure the same bug does not recur as a result of future development. When the bug relates to functional parity or index-file compatibility with Lucene Core 10.5.0, the regression test should be a **portability test** that reproduces the divergence and locks in the correct behavior.
+Whenever a bug is fixed, create the necessary regression tests to ensure the same bug does not recur as a result of future development. When the bug relates to functional parity or index-file compatibility with Lucene Core 10.6.1, the regression test should be a **portability test** that reproduces the divergence and locks in the correct behavior.
 
 ### 9.3 Test execution — logical and efficient
 
@@ -307,7 +308,7 @@ When deciding what is expected from the project — whether during evaluations a
 
 If conflicts arise between these criteria, or if difficulty arises in following them, ask the user immediately how to proceed, presenting the possible options.
 
-This framework is applied **within** the fidelity principle of 14.5: the port reproduces Lucene Core 10.5.0 unless doing so would be incorrect or unsafe. A faster or more elegant alternative is not, by itself, a reason to diverge.
+This framework is applied **within** the fidelity principle of 14.5: the port reproduces Lucene Core 10.6.1 unless doing so would be incorrect or unsafe. A faster or more elegant alternative is not, by itself, a reason to diverge.
 
 ---
 
@@ -456,22 +457,22 @@ Follow this sequence for each component:
 
 ### 14.2 Index compatibility
 
-Binary index-file compatibility with Apache Lucene Core 10.5.0 is one of the central goals. This means:
+Binary index-file compatibility with Apache Lucene Core 10.6.1 is one of the central goals. This means:
 
-- Respect the file formats, codecs, headers, checksums, and naming conventions of Lucene 10.5.0.
+- Respect the file formats, codecs, headers, checksums, and naming conventions of Lucene 10.6.1.
 - Test interoperability with indexes generated by the original Java version whenever possible.
 - Do not change write formats without updating the corresponding documentation and ensuring backward compatibility.
 
 ### 14.3 Portability and parity
 
-Every development effort, whenever justified, must actively seek to guarantee both **functional parity** and **index-file compatibility** with Apache Lucene Core 10.5.0. Porting a feature is not complete until:
+Every development effort, whenever justified, must actively seek to guarantee both **functional parity** and **index-file compatibility** with Apache Lucene Core 10.6.1. Porting a feature is not complete until:
 
 - the Rust implementation matches the behavior and contract of the corresponding Lucene Core component (functional parity);
 - the produced artifacts are byte-compatible with those generated by the original Java implementation (index compatibility).
 
 To prove this, each feature or module must include **portability tests** that demonstrate parity. These tests should, whenever feasible:
 
-- compare outputs (index files, search results, statistics, or serialized structures) against reference data or behavior from Lucene Core 10.5.0;
+- compare outputs (index files, search results, statistics, or serialized structures) against reference data or behavior from Lucene Core 10.6.1;
 - read indexes written by the Java implementation and assert that Rucene interprets them correctly;
 - write indexes with Rucene and validate that the Java implementation can read them back correctly;
 - cover both happy-path and edge cases that could diverge between the two implementations.
@@ -480,10 +481,10 @@ Portability tests are treated as first-class citizens: they must pass before a t
 
 ### 14.4 Recommended workflow
 
-1. Before implementing a new feature, identify the corresponding module in Lucene Core 10.5.0.
+1. Before implementing a new feature, identify the corresponding module in Lucene Core 10.6.1.
 2. Create or adapt the equivalent Rust module structure.
 3. Implement with unit tests; when applicable, include integration tests that verify index compatibility.
-4. Add or update **portability tests** that prove functional parity and index-file compatibility with Lucene Core 10.5.0.
+4. Add or update **portability tests** that prove functional parity and index-file compatibility with Lucene Core 10.6.1.
 5. Run the tests that cover the changed code (see 9.3), `cargo fmt`, and `cargo clippy`.
 6. Update `README.md` and relevant documentation if there are changes to public behavior.
 
@@ -491,7 +492,7 @@ Portability tests are treated as first-class citizens: they must pass before a t
 
 Rucene is a **port**, not a reinterpretation. The governing principle for every design and implementation decision is therefore:
 
-> **Be as faithful as possible to Apache Lucene Core 10.5.0, and keep the number and the size of divergences to a minimum.**
+> **Be as faithful as possible to Apache Lucene Core 10.6.1, and keep the number and the size of divergences to a minimum.**
 
 This principle applies to structure, behavior, contracts, and file formats alike:
 
@@ -499,7 +500,7 @@ This principle applies to structure, behavior, contracts, and file formats alike
 - **A divergence is an exception that must be earned.** It is only acceptable when Lucene's approach is genuinely impossible or unsafe in Rust (for example, a construct that Rust's ownership or thread-safety rules forbid), or when it would violate rule 11 (correct → safe → fast) in that order. Convenience, taste, and "it was easier" are never sufficient reasons.
 - **Never paper over a divergence with an arbitrary limit.** If the port's own design (rather than Lucene's) creates a hazard, the correct fix is to remove the divergence that caused it, not to add a constant, threshold, or cap that Lucene does not have. Introducing a bound Lucene lacks changes which indexes the crate accepts and is itself a new divergence.
 - **A divergence must be minimal in blast radius.** Where one is unavoidable, confine it to the smallest possible surface and keep everything around it faithful.
-- **Every divergence must be declared.** Document it at the point of divergence (module or item docs), stating exactly what Lucene does, what this port does instead, and why the Lucene approach could not be used. Record it in the Knowledge Graph as well, citing the Lucene 10.5.0 source file and lines that define the original behavior.
+- **Every divergence must be declared.** Document it at the point of divergence (module or item docs), stating exactly what Lucene does, what this port does instead, and why the Lucene approach could not be used. Record it in the Knowledge Graph as well, citing the Lucene 10.6.1 source file and lines that define the original behavior.
 - **Any new divergence requires prior user approval** (see rule 1). Present the options and the reasoning; never introduce one unilaterally.
 - **Existing divergences are debt.** When a task touches code that already diverges, re-evaluate whether the divergence is still justified, and propose removing it when it is not.
 
@@ -509,50 +510,50 @@ This principle applies to structure, behavior, contracts, and file formats alike
 
 - When suggesting code, prefer approaches that preserve functional parity and index compatibility.
 - When creating new files, keep consistency with Lucene Core's modular structure.
-- If a design decision would compromise compatibility with Lucene 10.5.0, highlight this explicitly and, if possible, propose alternatives.
+- If a design decision would compromise compatibility with Lucene 10.6.1, highlight this explicitly and, if possible, propose alternatives.
 - Always consider whether a change needs new or updated **portability tests** before marking it complete.
 
 ---
 
 ## 16. Authoritative sources of truth
 
-Because Rucene is a port of Apache Lucene Core 10.5.0, every implementation detail, behavioral contract, file format, and API design decision must be anchored in **verified, official sources**. The following locations are the **absolute sources of truth** for this project.
+Because Rucene is a port of Apache Lucene Core 10.6.1, every implementation detail, behavioral contract, file format, and API design decision must be anchored in **verified, official sources**. The following locations are the **absolute sources of truth** for this project.
 
-Whenever a subagent or this assistant needs to determine how Lucene Core 10.5.0 behaves, what a class or method does, how an index file is structured, or how a feature is supposed to work, these are the **first and primary places to look**. Do not rely on secondary blog posts, forum answers, outdated tutorials, or memory — always verify against the sources below.
+Whenever a subagent or this assistant needs to determine how Lucene Core 10.6.1 behaves, what a class or method does, how an index file is structured, or how a feature is supposed to work, these are the **first and primary places to look**. Do not rely on secondary blog posts, forum answers, outdated tutorials, or memory — always verify against the sources below.
 
 ### 16.1 Official source code
 
-The canonical source code for Apache Lucene 10.5.0:
+The canonical source code for Apache Lucene 10.6.1:
 
 - **Official repository (GitHub mirror):** https://github.com/apache/lucene
-- **Release tag for 10.5.0:** https://github.com/apache/lucene/releases/tag/releases/lucene/10.5.0
-- **Lucene Core source tree (10.5.0):** https://github.com/apache/lucene/tree/releases/lucene/10.5.0/lucene/core
-- **Demo / examples source tree (10.5.0):** https://github.com/apache/lucene/tree/releases/lucene/10.5.0/lucene/demo
+- **Release tag for 10.6.1:** https://github.com/apache/lucene/releases/tag/releases/lucene/10.6.1
+- **Lucene Core source tree (10.6.1):** https://github.com/apache/lucene/tree/releases/lucene/10.6.1/lucene/core
+- **Demo / examples source tree (10.6.1):** https://github.com/apache/lucene/tree/releases/lucene/10.6.1/lucene/demo
 
-Use the release tag/branch for the exact 10.5.0 sources. Use the `main` branch only when explicitly comparing against future development, never as the primary reference for the 10.5.0 target.
+Use the release tag/branch for the exact 10.6.1 sources. Use the `main` branch only when explicitly comparing against future development, never as the primary reference for the 10.6.1 target.
 
 #### Local reference clone
 
-For all porting and verification work, prefer reading the Lucene Core 10.5.0 sources directly from a local clone instead of issuing web requests. When the clone is not present, obtain it with:
+For all porting and verification work, prefer reading the Lucene Core 10.6.1 sources directly from a local clone instead of issuing web requests. When the clone is not present, obtain it with:
 
 ```bash
-git clone --branch releases/lucene/10.5.0 --single-branch https://github.com/apache/lucene.git /tmp/lucene1050
+git clone --branch releases/lucene/10.6.1 --single-branch https://github.com/apache/lucene.git /tmp/lucene1061
 ```
 
 The canonical local paths are:
 
-- Lucene Core source tree: `/tmp/lucene1050/lucene/core/src/java/org/apache/lucene/`
-- Demo source tree: `/tmp/lucene1050/lucene/demo/src/java/org/apache/lucene/demo/`
+- Lucene Core source tree: `/tmp/lucene1061/lucene/core/src/java/org/apache/lucene/`
+- Demo source tree: `/tmp/lucene1061/lucene/demo/src/java/org/apache/lucene/demo/`
 
 Consult files directly from this local repository. Do not use `WebFetch` or `WebSearch` for Lucene source lookups when the local clone is available; reading the exact Java files on disk is faster, works offline, and avoids stale or mismatched content.
 
 ### 16.2 Official documentation
 
-The canonical documentation and API reference for Apache Lucene 10.5.0:
+The canonical documentation and API reference for Apache Lucene 10.6.1:
 
-- **Main documentation page:** https://lucene.apache.org/core/10_5_0/index.html
-- **Core API Javadoc:** https://lucene.apache.org/core/10_5_0/core/index.html
-- **Demo API Javadoc / examples reference:** https://lucene.apache.org/core/10_5_0/demo/index.html
+- **Main documentation page:** https://lucene.apache.org/core/10_6_1/index.html
+- **Core API Javadoc:** https://lucene.apache.org/core/10_6_1/core/index.html
+- **Demo API Javadoc / examples reference:** https://lucene.apache.org/core/10_6_1/demo/index.html
 
 The main documentation page also links to reference documents such as file formats, query parser syntax, scoring formulas, migration guides, and the changelog. These are the authoritative references for behavior, contracts, and formats.
 
@@ -560,8 +561,8 @@ The main documentation page also links to reference documents such as file forma
 
 The official examples and demo code are part of the `lucene/demo` module:
 
-- **Demo module source tree:** https://github.com/apache/lucene/tree/releases/lucene/10.5.0/lucene/demo
-- **Key demo classes (verified against the 10.5.0 demo Javadoc):**
+- **Demo module source tree:** https://github.com/apache/lucene/tree/releases/lucene/10.6.1/lucene/demo
+- **Key demo classes (verified against the 10.6.1 demo Javadoc):**
   - `org.apache.lucene.demo.IndexFiles` — indexing example
   - `org.apache.lucene.demo.SearchFiles` — searching example
   - `org.apache.lucene.demo.SimpleFacetsExample` — facet counting example
@@ -574,8 +575,8 @@ The official examples and demo code are part of the `lucene/demo` module:
 All work on this project must be empirical:
 
 - Base decisions on evidence from the sources above, not on assumptions, guesses, or recollection.
-- When behavior is unclear, read the relevant Lucene Core 10.5.0 source code and/or Javadoc directly.
-- When file format details are unclear, consult the File Formats reference linked from the main documentation page and cross-check with the `org.apache.lucene.codecs` source code in the 10.5.0 tree.
+- When behavior is unclear, read the relevant Lucene Core 10.6.1 source code and/or Javadoc directly.
+- When file format details are unclear, consult the File Formats reference linked from the main documentation page and cross-check with the `org.apache.lucene.codecs` source code in the 10.6.1 tree.
 - When a subagent needs to understand a Lucene feature or behavior, point it to the exact source file, Javadoc URL, or reference document that defines it.
 - Record any non-obvious findings in the Knowledge Graph, citing the exact source URL and/or commit hash so they can be re-verified later.
 

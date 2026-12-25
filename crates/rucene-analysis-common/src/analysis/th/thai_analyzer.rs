@@ -30,6 +30,9 @@ use rucene::error::Result;
 use rucene::util::atomic_ref_cell::AtomicRefCell;
 use rucene::util::IOUtils;
 
+use super::thai_char_filter::ThaiCharFilter;
+use super::thai_normalization_filter::new_thai_normalization_filter;
+use super::thai_repeat_filter::new_thai_repeat_filter;
 use super::thai_tokenizer::new_thai_tokenizer;
 use crate::analysis::core::decimal_digit_filter::new_decimal_digit_filter;
 use crate::resources::get_resource_as_stream;
@@ -86,6 +89,12 @@ impl DefaultSetHolder {
 
 /// `Analyzer` for Thai language. It uses `java.text.BreakIterator` to break
 /// words.
+///
+/// Since Lucene 10.6.0 the text is repaired by [`ThaiCharFilter`] before the
+/// tokenizer and the terms by `ThaiNormalizationFilter` after it, a Maiyamok
+/// (U+0E46) becomes a second copy of the word it repeats, and the default stop
+/// words differ. The terms are therefore not those of the Lucene 10.5.0
+/// analyzer: text indexed with it must be indexed again.
 ///
 /// Equivalent to `org.apache.lucene.analysis.th.ThaiAnalyzer` (since 3.1),
 /// which extends `StopwordAnalyzerBase`: the stop words live in the
@@ -147,7 +156,8 @@ impl Analyzer for ThaiAnalyzer {
 
     /// Creates `TokenStreamComponents` used to tokenize all the text in the
     /// provided `Reader`: a `ThaiTokenizer` filtered with
-    /// `LowerCaseFilter`, `DecimalDigitFilter` and `StopFilter`.
+    /// `LowerCaseFilter`, `DecimalDigitFilter`, `ThaiNormalizationFilter`,
+    /// `ThaiRepeatFilter` and `StopFilter`.
     ///
     /// Equivalent to `ThaiAnalyzer.createComponents(String)`.
     fn create_components(&self, _field_name: Option<&str>) -> Result<TokenStreamComponents> {
@@ -160,6 +170,8 @@ impl Analyzer for ThaiAnalyzer {
             SharedTokenStream::new(source),
         ))?);
         result = Box::new(new_decimal_digit_filter(result)?);
+        result = Box::new(new_thai_normalization_filter(result)?);
+        result = Box::new(new_thai_repeat_filter(result)?);
         let result: Arc<AtomicRefCell<dyn TokenStream>> = Arc::new(AtomicRefCell::new(
             new_stop_filter(result, self.base.stopwords().clone())?,
         ));
@@ -167,7 +179,8 @@ impl Analyzer for ThaiAnalyzer {
     }
 
     /// Equivalent to `ThaiAnalyzer.normalize(String, TokenStream)`: `new
-    /// DecimalDigitFilter(new LowerCaseFilter(in))`.
+    /// ThaiNormalizationFilter(new DecimalDigitFilter(new
+    /// LowerCaseFilter(in)))`.
     fn normalize_token_stream(
         &self,
         _field_name: Option<&str>,
@@ -175,12 +188,35 @@ impl Analyzer for ThaiAnalyzer {
     ) -> Box<dyn TokenStream> {
         // `Analyzer.normalize` hands this a `StringTokenStream`, which holds
         // the `CharTermAttribute` already, so the filters' `addAttribute`
-        // find it and cannot fail.
+        // find it and cannot fail; the default attribute factory implements
+        // the `KeywordAttribute` the last one adds.
         let result = new_lower_case_filter(input)
             .expect("INVARIANT: the normalization input holds the CharTermAttribute");
+        let result = new_decimal_digit_filter(Box::new(result))
+            .expect("INVARIANT: the normalization input holds the CharTermAttribute");
         Box::new(
-            new_decimal_digit_filter(Box::new(result))
-                .expect("INVARIANT: the normalization input holds the CharTermAttribute"),
+            new_thai_normalization_filter(Box::new(result))
+                .expect("INVARIANT: the default attribute factory implements the KeywordAttribute"),
         )
+    }
+
+    /// Wraps the Reader with [`ThaiCharFilter`]
+    ///
+    /// Equivalent to `ThaiAnalyzer.initReader(String, Reader)`.
+    fn init_reader(
+        &self,
+        _field_name: Option<&str>,
+        reader: Box<dyn CharReader>,
+    ) -> Box<dyn CharReader> {
+        Box::new(ThaiCharFilter::new(reader))
+    }
+
+    /// Equivalent to `ThaiAnalyzer.initReaderForNormalization(String, Reader)`.
+    fn init_reader_for_normalization(
+        &self,
+        _field_name: Option<&str>,
+        reader: Box<dyn CharReader>,
+    ) -> Box<dyn CharReader> {
+        Box::new(ThaiCharFilter::new(reader))
     }
 }

@@ -659,11 +659,32 @@ impl Query for BooleanQuery {
         if self.clause_count(Occur::MUST_NOT) > 0 {
             let match_all = QueryKey::new(Arc::new(MatchAllDocsQuery));
             for key in self.clause_sets.must_not.iter() {
-                if self.clause_sets.contains(Occur::MUST, key)
-                    || self.clause_sets.contains(Occur::FILTER, key)
+                if self.clause_sets.contains(Occur::FILTER, key) {
+                    return Ok(Some(Arc::new(MatchNoDocsQuery::new(
+                        "FILTER clause also in MUST_NOT",
+                    ))));
+                }
+            }
+            for key in self.clause_sets.must.iter() {
+                // One boost and then one constant score are unwrapped: nested
+                // boosts were merged by an earlier rewrite of `BoostQuery`.
+                let mut unwrapped = Arc::clone(key.query());
+                let boosted = unwrapped
+                    .as_any()
+                    .downcast_ref::<BoostQuery>()
+                    .map(BoostQuery::get_query);
+                unwrapped = boosted.unwrap_or(unwrapped);
+                let constant = unwrapped
+                    .as_any()
+                    .downcast_ref::<ConstantScoreQuery>()
+                    .map(ConstantScoreQuery::get_query);
+                unwrapped = constant.unwrap_or(unwrapped);
+                if self
+                    .clause_sets
+                    .contains(Occur::MUST_NOT, &QueryKey::new(unwrapped))
                 {
                     return Ok(Some(Arc::new(MatchNoDocsQuery::new(
-                        "FILTER or MUST clause also in MUST_NOT",
+                        "MUST clause also in MUST_NOT",
                     ))));
                 }
             }

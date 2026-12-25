@@ -24,13 +24,14 @@ use std::sync::Arc;
 use rucene::analysis::{
     default_token_attribute_factory, CharReader, OffsetAttribute, Tokenizer, TokenizerLogic,
 };
-use rucene::error::Result;
+use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::{AttributeFactory, AttributeSource};
 
 use super::char_array_iterator::CharArrayIterator;
 use crate::jdk::break_iterator::{BreakIterator, DONE};
 
-/// `SegmentingTokenizerBase.BUFFERMAX`: the size of the buffer, 1024 units.
+/// `SegmentingTokenizerBase.BUFFERMAX`: the default size of the buffer, 1024
+/// units.
 pub const BUFFERMAX: usize = 1024;
 
 /// The members of `SegmentingTokenizerBase` a subclass supplies: its two
@@ -40,8 +41,9 @@ pub trait SegmentingTokenizerBaseLogic: Debug + Send + Sync {
     ///
     /// Equivalent to the abstract `setNextSentence(int, int)`. Java's
     /// subclass reads the protected `buffer` field; here it is `buffer`,
-    /// the base's buffer of UTF-16 units.
-    fn set_next_sentence(&mut self, buffer: &[u16], sentence_start: i32, sentence_end: i32);
+    /// the base's buffer of UTF-16 units, shared so that a `CharArrayIterator`
+    /// can keep the reference as Java's does.
+    fn set_next_sentence(&mut self, buffer: &Arc<[u16]>, sentence_start: i32, sentence_end: i32);
 
     /// Returns true if another word is available.
     ///
@@ -94,7 +96,7 @@ pub trait SegmentingTokenizerBaseLogic: Debug + Send + Sync {
 pub struct SegmentingTokenizerBaseAdapter<T: SegmentingTokenizerBaseLogic> {
     logic: T,
     /// The protected `buffer`, UTF-16 units.
-    buffer: Vec<u16>,
+    buffer: Arc<[u16]>,
     /// true length of text in the buffer
     length: i32,
     /// length in buffer that can be evaluated safely, up to a safe end point
@@ -113,9 +115,31 @@ impl<T: SegmentingTokenizerBaseLogic> SegmentingTokenizerBaseAdapter<T> {
     /// TokenStreams, instead a newly created or cloned one should always be
     /// provided to this constructor.
     pub fn new(iterator: Box<dyn BreakIterator>, logic: T) -> Self {
+        Self::with_buffer(iterator, logic, vec![0; BUFFERMAX])
+    }
+
+    /// The fields of a `SegmentingTokenizerBase` built over `iterator`, with
+    /// an internal buffer of `buffer_size` UTF-16 units.
+    ///
+    /// Equivalent to what `SegmentingTokenizerBase(AttributeFactory,
+    /// BreakIterator, int)` sets (Lucene 10.6.0).
+    ///
+    /// # Errors
+    ///
+    /// `IllegalArgumentException("bufferSize must be > 0")` for a size below 1.
+    pub fn with_buffer_size(
+        iterator: Box<dyn BreakIterator>,
+        logic: T,
+        buffer_size: i32,
+    ) -> Result<Self> {
+        let size = check_buffer_size(buffer_size)?;
+        Ok(Self::with_buffer(iterator, logic, vec![0; size]))
+    }
+
+    fn with_buffer(iterator: Box<dyn BreakIterator>, logic: T, buffer: Vec<u16>) -> Self {
         Self {
             logic,
-            buffer: vec![0; BUFFERMAX],
+            buffer: Arc::from(buffer),
             length: 0,
             usable_length: 0,
             offset: 0,
@@ -164,17 +188,16 @@ impl<T: SegmentingTokenizerBaseLogic> SegmentingTokenizerBaseAdapter<T> {
     fn refill(&mut self, input: &mut dyn CharReader) -> Result<()> {
         self.offset += self.usable_length;
         let leftover = self.length - self.usable_length;
-        self.buffer.copy_within(
+        // Java writes into the array its iterators still reference; here a
+        // buffer an iterator shares is replaced by a copy first, once per
+        // refill (see `CharArrayIterator`)
+        let buffer = Arc::make_mut(&mut self.buffer);
+        buffer.copy_within(
             self.usable_length as usize..(self.usable_length + leftover) as usize,
             0,
         );
-        let requested = self.buffer.len() as i32 - leftover;
-        let returned = read(
-            input,
-            &mut self.buffer,
-            leftover as usize,
-            requested as usize,
-        )?;
+        let requested = buffer.len() as i32 - leftover;
+        let returned = read(input, buffer, leftover as usize, requested as usize)?;
         self.length = if returned < 0 {
             leftover
         } else {
@@ -194,7 +217,7 @@ impl<T: SegmentingTokenizerBaseLogic> SegmentingTokenizerBaseAdapter<T> {
         }
 
         self.wrapper
-            .set_text(&self.buffer, 0, self.usable_length.max(0));
+            .set_shared_text(Arc::clone(&self.buffer), 0, self.usable_length.max(0));
         self.iterator.set_text(Box::new(self.wrapper.clone()));
         Ok(())
     }
@@ -231,6 +254,20 @@ impl<T: SegmentingTokenizerBaseLogic> SegmentingTokenizerBaseAdapter<T> {
                 return true;
             }
         }
+    }
+}
+
+/// The constructor's check of `bufferSize`: the size as a length.
+///
+/// # Errors
+///
+/// `IllegalArgumentException("bufferSize must be > 0")` for a size below 1.
+pub(crate) fn check_buffer_size(buffer_size: i32) -> Result<usize> {
+    match usize::try_from(buffer_size) {
+        Ok(size) if size > 0 => Ok(size),
+        _ => Err(LuceneError::illegal_argument(
+            "bufferSize must be > 0".to_string(),
+        )),
     }
 }
 
@@ -302,7 +339,7 @@ impl<T: SegmentingTokenizerBaseLogic> TokenizerLogic for SegmentingTokenizerBase
     /// Equivalent to `SegmentingTokenizerBase.reset()`; `Tokenizer::reset`
     /// has run `super.reset()`, and the subclass's reset follows.
     fn reset(&mut self, source: &mut AttributeSource, _reader: &mut dyn CharReader) -> Result<()> {
-        self.wrapper.set_text(&self.buffer, 0, 0);
+        self.wrapper.set_shared_text(Arc::clone(&self.buffer), 0, 0);
         self.iterator.set_text(Box::new(self.wrapper.clone()));
         self.length = 0;
         self.usable_length = 0;
@@ -363,6 +400,28 @@ pub fn new_segmenting_tokenizer_base<T: SegmentingTokenizerBaseLogic>(
     logic: T,
 ) -> SegmentingTokenizerBase<T> {
     Tokenizer::with_source(source, SegmentingTokenizerBaseAdapter::new(iterator, logic))
+}
+
+/// Construct a new SegmenterBase as [`new_segmenting_tokenizer_base`] does,
+/// with an internal buffer of `buffer_size` UTF-16 units.
+///
+/// Equivalent to `SegmentingTokenizerBase(BreakIterator, int)` and
+/// `SegmentingTokenizerBase(AttributeFactory, BreakIterator, int)` (Lucene
+/// 10.6.0).
+///
+/// # Errors
+///
+/// `IllegalArgumentException("bufferSize must be > 0")` for a size below 1.
+pub fn new_segmenting_tokenizer_base_with_buffer_size<T: SegmentingTokenizerBaseLogic>(
+    source: AttributeSource,
+    iterator: Box<dyn BreakIterator>,
+    logic: T,
+    buffer_size: i32,
+) -> Result<SegmentingTokenizerBase<T>> {
+    Ok(Tokenizer::with_source(
+        source,
+        SegmentingTokenizerBaseAdapter::with_buffer_size(iterator, logic, buffer_size)?,
+    ))
 }
 
 /// [`segmenting_tokenizer_base_source`] over

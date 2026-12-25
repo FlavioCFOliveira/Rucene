@@ -2,7 +2,7 @@
 // License & terms of use: http://www.unicode.org/copyright.html
 
 //! This crate ports, from ICU4J 77.1 (`com.ibm.icu:icu4j:77.1`, tag
-//! `release-77-1`, Unicode License v3), the classes Apache Lucene 10.5.0
+//! `release-77-1`, Unicode License v3), the classes Apache Lucene 10.6.1
 //! `lucene/analysis/icu` reaches, whole files (user decision D1 on rmp task
 //! #640), together with every ICU data file those classes load statically,
 //! embedded byte-identical (decision D2). The full ICU `LICENSE`, including

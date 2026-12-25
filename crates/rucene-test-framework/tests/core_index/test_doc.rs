@@ -252,6 +252,7 @@ fn merge(
     )?;
 
     merger.merge()?;
+    merger.cleanup_merge()?;
     let mut si = merger.into_segment_info();
     Arc::clone(&r1).as_index_reader().close()?;
     Arc::clone(&r2).as_index_reader().close()?;

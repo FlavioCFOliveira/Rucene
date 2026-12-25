@@ -4,8 +4,9 @@
 #![deny(unsafe_code)]
 
 use crate::error::Result;
+use crate::search::conjunction_disi::{ConjunctionOp, ConjunctionParts};
 use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
-use crate::util::FixedBitSet;
+use crate::util::{BitSet, FixedBitSet};
 
 /// Exposes an approximation of a [`DocIdSetIterator`], returned by
 /// [`Scorer::two_phase_iterator`](crate::search::Scorer::two_phase_iterator).
@@ -17,13 +18,21 @@ use crate::util::FixedBitSet;
 /// must be checked in order to know whether the returned doc ID actually
 /// matches.
 ///
-/// **Divergence from Lucene 10.5.0.** Java stores the approximation in a
+/// **Divergence from Lucene 10.6.1.** Java stores the approximation in a
 /// `protected final` field and exposes it through a single `approximation()`
 /// accessor that callers use both to read and to advance. Rust needs the two
 /// uses kept apart, so this trait declares the shared-borrow
 /// [`approximation_ref`](Self::approximation_ref) beside the exclusive-borrow
 /// [`approximation`](Self::approximation). Both must return the same object.
 pub trait TwoPhaseIterator {
+    /// This object's `toString()`: `java.lang.Object.toString()` for every
+    /// two-phase iterator of Lucene Core, none of which declares one. The
+    /// default names the Rust type (see
+    /// [`java_object_to_string_stand_in`](crate::index::index_reader::java_object_to_string_stand_in)).
+    fn two_phase_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(std::any::type_name::<Self>())
+    }
+
     /// Returns the approximation for iteration.
     ///
     /// Equivalent to `TwoPhaseIterator.approximation()`. The returned iterator
@@ -37,6 +46,47 @@ pub trait TwoPhaseIterator {
     /// The shared-borrow sibling of [`approximation`](Self::approximation); see
     /// the trait documentation for why it exists.
     fn approximation_ref(&self) -> &dyn DocIdSetIterator;
+
+    /// `approximation().next_doc()` in one call; see
+    /// [`advance_approximation`](Self::advance_approximation).
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while advancing.
+    #[doc(hidden)]
+    fn next_approximation_doc(&mut self) -> Result<i32> {
+        self.approximation().next_doc()
+    }
+
+    /// `approximation().advance(target)` in one call.
+    ///
+    /// **This has no counterpart in Lucene.** Java's callers hold the
+    /// approximation in a field; here it is reached through its owner on each
+    /// call, and a method of the trait compiles both calls once per
+    /// implementation. An override makes the same call through the concrete
+    /// type of its approximation, with the same result.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while advancing.
+    #[doc(hidden)]
+    fn advance_approximation(&mut self, target: i32) -> Result<i32> {
+        self.approximation().advance(target)
+    }
+
+    /// This iterator as the range check over the numeric doc values of the
+    /// default format that it is, or `None` for any other.
+    ///
+    /// **This has no counterpart in Lucene**, where the JIT sees the concrete
+    /// class of `filter.twoPhaseView` and inlines its methods in the leap-frog
+    /// loop of `MaxScoreBulkScorer`. The view returned confirms the same
+    /// documents.
+    #[doc(hidden)]
+    fn numeric_range_filter(
+        &mut self,
+    ) -> Option<crate::search::doc_values_range_iterator::NumericRangeFilter<'_>> {
+        None
+    }
 
     /// Returns whether the current doc ID that the approximation is on matches.
     ///
@@ -63,11 +113,20 @@ pub trait TwoPhaseIterator {
     /// iterator and that contains the current doc ID of the approximation, that
     /// is: one plus the last doc ID of the run.
     ///
-    /// Equivalent to `TwoPhaseIterator.docIDRunEnd()`, whose default returns
-    /// the current doc ID of the approximation.
+    /// Equivalent to `TwoPhaseIterator.docIDRunEnd()`. It is illegal to call
+    /// this method when the approximation is exhausted or not positioned.
     ///
-    /// It is illegal to call this method when the approximation is exhausted or
-    /// not positioned.
+    /// The default implementation is conservative and returns the current doc
+    /// ID of the approximation, that is, it reports no matching run. Unlike a
+    /// positioned [`DocIdSetIterator`], whose current doc is by definition a
+    /// match, a positioned two-phase iterator has not yet confirmed that the
+    /// current doc matches, so the default cannot claim it as part of a
+    /// matching run without a potentially side-effecting
+    /// [`matches`](Self::matches) call. Callers must therefore treat a return
+    /// value equal to the approximation's doc ID as "no known matching run" and
+    /// fall back to confirming each doc. Implementations that can cheaply prove
+    /// that a run of docs matches, such as a doc-values skipper reporting a
+    /// fully matching block, should override this to return the real run end.
     ///
     /// # Errors
     ///
@@ -108,6 +167,34 @@ pub trait TwoPhaseIterator {
         Ok(())
     }
 
+    /// Confirms [`matches`](Self::matches) only for the doc IDs whose bit is
+    /// set in `bit_set`, the document whose ID is `i` being stored at bit
+    /// `i - offset`, and clears the bits of the docs that turn out not to
+    /// match.
+    ///
+    /// Equivalent to `TwoPhaseIterator.applyMask(int, FixedBitSet, int)`. Upon
+    /// return the approximation is positioned on the first doc that is
+    /// `>= up_to`, mirroring [`into_bit_set`](Self::into_bit_set).
+    ///
+    /// Prefer this over [`into_bit_set`](Self::into_bit_set) followed by a
+    /// separate intersection when `bit_set` already holds a candidate set
+    /// narrowed down by other clauses of a conjunction: it avoids confirming
+    /// docs that are already known not to be candidates.
+    ///
+    /// The default implementation walks the set bits of `bit_set` one at a
+    /// time, advancing the approximation to each and calling
+    /// [`matches`](Self::matches). Implementations that can classify a whole
+    /// span of a sparse candidate set in bulk, such as a block-based skip index
+    /// that can tell that an entire span is fully matching or fully
+    /// non-matching without visiting doc values, should override this.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while iterating or confirming.
+    fn apply_mask(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        default_apply_mask(self, up_to, bit_set, offset)
+    }
+
     /// Returns this two-phase iterator as [`Any`](std::any::Any), so that a
     /// caller can test its concrete type, or `None` when the type does not
     /// take part in such a test.
@@ -122,15 +209,88 @@ pub trait TwoPhaseIterator {
     fn two_phase_as_any(&self) -> Option<&dyn std::any::Any> {
         None
     }
+
+    /// The match costs of the two-phase iterators this one adds to the
+    /// conjunction it is a clause of, beside those of its approximation.
+    ///
+    /// Equivalent to the class test of `ConjunctionDISI.addTwoPhaseIterator`:
+    /// the default is this two-phase iterator, and a
+    /// `ConjunctionTwoPhaseIterator` answers its clauses; see
+    /// [`conjunction_disi`](crate::search::conjunction_disi). A wrapper Java
+    /// does not have forwards this and
+    /// [`conjunction_matches`](Self::conjunction_matches).
+    fn conjunction_two_phases(&self) -> Vec<f32> {
+        vec![self.match_cost()]
+    }
+
+    /// `matches()` of the two-phase iterator at position `two_phase` of
+    /// [`conjunction_two_phases`](Self::conjunction_two_phases).
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while confirming.
+    fn conjunction_matches(&mut self, _two_phase: usize) -> Result<bool> {
+        self.matches()
+    }
+}
+
+/// The default body of [`TwoPhaseIterator::apply_mask`], which an override
+/// reaches as Java's does through `super.applyMask`.
+pub(crate) fn default_apply_mask<T: TwoPhaseIterator + ?Sized>(
+    two_phase: &mut T,
+    up_to: i32,
+    bit_set: &mut FixedBitSet,
+    offset: i32,
+) -> Result<()> {
+    let length = bit_set.length() as i32;
+    let upper_bound = length.min(up_to - offset);
+    let mut i = BitSet::next_set_bit(&*bit_set, 0);
+    while i != NO_MORE_DOCS && i < upper_bound {
+        let doc = offset + i;
+        let mut approx_doc = two_phase.approximation_ref().doc_id();
+        if approx_doc < doc {
+            approx_doc = two_phase.approximation().advance(doc)?;
+        }
+        if approx_doc != doc || !two_phase.matches()? {
+            bit_set.clear(i as usize);
+        }
+        i = if i + 1 >= length {
+            NO_MORE_DOCS
+        } else {
+            BitSet::next_set_bit(&*bit_set, i + 1)
+        };
+    }
+    if two_phase.approximation_ref().doc_id() < up_to {
+        two_phase.approximation().advance(up_to)?;
+    }
+    Ok(())
 }
 
 impl<T: TwoPhaseIterator + ?Sized> TwoPhaseIterator for Box<T> {
+    fn two_phase_to_string(&self) -> String {
+        (**self).two_phase_to_string()
+    }
+
     fn approximation(&mut self) -> &mut dyn DocIdSetIterator {
         (**self).approximation()
     }
 
     fn approximation_ref(&self) -> &dyn DocIdSetIterator {
         (**self).approximation_ref()
+    }
+
+    fn next_approximation_doc(&mut self) -> Result<i32> {
+        (**self).next_approximation_doc()
+    }
+
+    fn advance_approximation(&mut self, target: i32) -> Result<i32> {
+        (**self).advance_approximation(target)
+    }
+
+    fn numeric_range_filter(
+        &mut self,
+    ) -> Option<crate::search::doc_values_range_iterator::NumericRangeFilter<'_>> {
+        (**self).numeric_range_filter()
     }
 
     fn matches(&mut self) -> Result<bool> {
@@ -149,8 +309,20 @@ impl<T: TwoPhaseIterator + ?Sized> TwoPhaseIterator for Box<T> {
         (**self).into_bit_set(up_to, bit_set, offset)
     }
 
+    fn apply_mask(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        (**self).apply_mask(up_to, bit_set, offset)
+    }
+
     fn two_phase_as_any(&self) -> Option<&dyn std::any::Any> {
         (**self).two_phase_as_any()
+    }
+
+    fn conjunction_two_phases(&self) -> Vec<f32> {
+        (**self).conjunction_two_phases()
+    }
+
+    fn conjunction_matches(&mut self, two_phase: usize) -> Result<bool> {
+        (**self).conjunction_matches(two_phase)
     }
 }
 
@@ -228,6 +400,21 @@ impl<T: TwoPhaseIterator + ?Sized> DocIdSetIterator for TwoPhaseIteratorAsDocIdS
 
     fn cost(&self) -> i64 {
         self.two_phase.approximation_ref().cost()
+    }
+
+    fn conjunction_parts(&mut self) -> ConjunctionParts {
+        ConjunctionParts::of_confirming(&mut *self.two_phase)
+    }
+
+    fn conjunction_part(&mut self, part: Option<usize>, op: ConjunctionOp<'_>) -> Result<i32> {
+        match part {
+            None => op.apply_to(self),
+            Some(part) => ConjunctionParts::move_confirming(&mut *self.two_phase, part, op),
+        }
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        ConjunctionParts::confirm_two_phase(&mut *self.two_phase, two_phase)
     }
 }
 

@@ -4,6 +4,7 @@ use crate::error::Result;
 
 use super::automaton::{Automaton, MAX_CODE_POINT};
 use super::run_automaton::RunAutomaton;
+use std::sync::Arc;
 
 /// Automaton representation for matching Unicode code points.
 ///
@@ -20,7 +21,7 @@ impl CharacterRunAutomaton {
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument)
     /// if the automaton is not deterministic.
-    pub fn new(a: Automaton) -> Result<Self> {
+    pub fn new(a: impl Into<Arc<Automaton>>) -> Result<Self> {
         Ok(Self {
             inner: RunAutomaton::new(a, MAX_CODE_POINT + 1)?,
         })
@@ -87,7 +88,7 @@ impl CharacterRunAutomaton {
     }
 
     /// Returns the source automaton used to build this table.
-    pub fn automaton(&self) -> &Automaton {
+    pub fn automaton(&self) -> &Arc<Automaton> {
         self.inner.automaton()
     }
 

@@ -1092,10 +1092,10 @@ fn mock_random_codec<const SEED: i64>() -> Arc<dyn Codec> {
 /// `TEST_FRAMEWORK_JARS` and Hamcrest 2.2, which `LuceneTestCase` needs:
 /// `MockRandomPostingsFormat` reads `LuceneTestCase.VERBOSE`.
 const TEST_FRAMEWORK_RUNTIME_JARS: &[&str] = &[
-    "org/apache/lucene/lucene-test-framework/10.5.0/lucene-test-framework-10.5.0.jar",
-    "com/carrotsearch/randomizedtesting/randomizedtesting-runner/2.8.1/randomizedtesting-runner-2.8.1.jar",
-    "junit/junit/4.13.1/junit-4.13.1.jar",
-    "org/hamcrest/hamcrest/2.2/hamcrest-2.2.jar",
+    "lucene-test-framework",
+    "randomizedtesting-runner",
+    "junit",
+    "hamcrest",
 ];
 
 const fn postings_oracle(
@@ -1873,8 +1873,13 @@ fn ram_only_other_instance_reads_no_postings() {
     let field_infos = rucene::index::FieldInfos::default();
     let context = &*rucene::store::DEFAULT_IO_CONTEXT;
     // The per-field suffix of the format's first (only) instance.
-    let state =
-        SegmentReadState::with_suffix(&*dir, &si, &field_infos, context, "RAMOnly_0".to_string());
+    let state = SegmentReadState::with_suffix(
+        dir.clone(),
+        &si,
+        &field_infos,
+        context,
+        "RAMOnly_0".to_string(),
+    );
     let producer = RAMOnlyPostingsFormat::new()
         .fields_producer(&state)
         .unwrap();

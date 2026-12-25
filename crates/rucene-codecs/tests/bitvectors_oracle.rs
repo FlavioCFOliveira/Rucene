@@ -151,7 +151,7 @@ fn bitvectors_refuses_float_fields() {
     .unwrap();
     let mut doc = Document::new();
     doc.add(
-        KnnFloatVectorField::new("vb", &[1.0, 2.0], VectorSimilarityFunction::EUCLIDEAN).unwrap(),
+        KnnFloatVectorField::new("vb", [1.0, 2.0], VectorSimilarityFunction::EUCLIDEAN).unwrap(),
     );
     let err = w.add_document(&doc).expect_err("a float field is refused");
     assert_eq!(

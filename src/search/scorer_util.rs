@@ -106,11 +106,18 @@ impl DocAndScoreAccBuffer {
     /// preserving the existing content.
     ///
     /// Equivalent to `DocAndScoreAccBuffer.grow(int)`.
+    #[inline]
     pub fn grow(&mut self, min_size: usize) {
         if self.docs.len() < min_size {
-            self.docs.resize(min_size, 0);
-            self.scores.resize(self.docs.len(), 0.0);
+            self.resize(min_size);
         }
+    }
+
+    /// The reallocation of [`grow`](Self::grow).
+    #[inline(never)]
+    fn resize(&mut self, size: usize) {
+        self.docs.resize(size, 0);
+        self.scores.resize(size, 0.0);
     }
 
     /// Copies the content of a [`DocAndFloatFeatureBuffer`], widening the
@@ -342,16 +349,17 @@ impl ScorerUtil {
         clause: &mut C,
     ) -> Result<()> {
         let mut intersection_size = 0;
-        let mut cur_doc = clause.clause_iterator().doc_id();
-        for i in 0..buffer.size {
-            let target_doc = buffer.docs[i];
+        let mut cur_doc = clause.clause_doc_id();
+        let docs = &mut buffer.docs[..buffer.size];
+        let scores = &mut buffer.scores[..docs.len()];
+        for i in 0..docs.len() {
+            let target_doc = docs[i];
             if cur_doc < target_doc {
-                cur_doc = clause.clause_iterator().advance(target_doc)?;
+                cur_doc = clause.clause_advance(target_doc)?;
             }
             if cur_doc == target_doc {
-                buffer.docs[intersection_size] = target_doc;
-                buffer.scores[intersection_size] =
-                    buffer.scores[i] + f64::from(clause.clause_scorable().score()?);
+                docs[intersection_size] = target_doc;
+                scores[intersection_size] = scores[i] + f64::from(clause.clause_score()?);
                 intersection_size += 1;
             }
         }
@@ -376,14 +384,15 @@ impl ScorerUtil {
         buffer: &mut DocAndScoreAccBuffer,
         clause: &mut C,
     ) -> Result<()> {
-        let mut cur_doc = clause.clause_iterator().doc_id();
-        for i in 0..buffer.size {
-            let target_doc = buffer.docs[i];
+        let mut cur_doc = clause.clause_doc_id();
+        let docs = &buffer.docs[..buffer.size];
+        let scores = &mut buffer.scores[..docs.len()];
+        for (&target_doc, score) in docs.iter().zip(scores) {
             if cur_doc < target_doc {
-                cur_doc = clause.clause_iterator().advance(target_doc)?;
+                cur_doc = clause.clause_advance(target_doc)?;
             }
             if cur_doc == target_doc {
-                buffer.scores[i] += f64::from(clause.clause_scorable().score()?);
+                *score += f64::from(clause.clause_score()?);
             }
         }
         Ok(())
@@ -399,6 +408,63 @@ pub trait ScorerClause {
     fn clause_iterator(&mut self) -> &mut dyn DocIdSetIterator;
     /// The clause's scorable, Java's `Scorable` argument.
     fn clause_scorable(&mut self) -> &mut dyn Scorable;
+
+    /// `iterator.docID()`. An override makes the same call statically.
+    #[doc(hidden)]
+    #[inline]
+    fn clause_doc_id(&mut self) -> i32 {
+        self.clause_iterator().doc_id()
+    }
+
+    /// `iterator.advance(target)`. An override makes the same call statically.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while advancing.
+    #[doc(hidden)]
+    #[inline]
+    fn clause_advance(&mut self, target: i32) -> Result<i32> {
+        self.clause_iterator().advance(target)
+    }
+
+    /// `scorable.score()`. An override makes the same call statically.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while scoring.
+    #[doc(hidden)]
+    #[inline]
+    fn clause_score(&mut self) -> Result<f32> {
+        self.clause_scorable().score()
+    }
+}
+
+/// A term clause: Java's JIT inlines the monomorphic `advance` and `score`
+/// calls of the two loops, which `likelyImpactsEnum` and `likelyTermScorer`
+/// keep monomorphic (`ScorerUtil.java:60-87`).
+impl ScorerClause for crate::search::term_scorer::TermScorer {
+    fn clause_iterator(&mut self) -> &mut dyn DocIdSetIterator {
+        crate::search::scorer::Scorer::iterator(self)
+    }
+
+    fn clause_scorable(&mut self) -> &mut dyn Scorable {
+        self
+    }
+
+    #[inline(always)]
+    fn clause_doc_id(&mut self) -> i32 {
+        self.doc_id_static()
+    }
+
+    #[inline(always)]
+    fn clause_advance(&mut self, target: i32) -> Result<i32> {
+        self.advance_static(target)
+    }
+
+    #[inline(always)]
+    fn clause_score(&mut self) -> Result<f32> {
+        self.score_static()
+    }
 }
 
 impl ScorerClause for crate::search::disi_wrapper::DisiWrapper {

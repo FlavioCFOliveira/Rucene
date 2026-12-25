@@ -1322,8 +1322,12 @@ impl RandomPostingsTester {
 
         self.current_field_infos = Some(new_field_infos.clone());
 
-        let read_state =
-            SegmentReadState::new(&*dir, &segment_info, &new_field_infos, &*DEFAULT_IO_CONTEXT);
+        let read_state = SegmentReadState::new(
+            dir.clone(),
+            &segment_info,
+            &new_field_infos,
+            &*DEFAULT_IO_CONTEXT,
+        );
 
         codec.postings_format().fields_producer(&read_state)
     }

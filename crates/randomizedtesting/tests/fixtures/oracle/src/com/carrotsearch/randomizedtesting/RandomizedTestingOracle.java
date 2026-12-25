@@ -1,4 +1,4 @@
-// Oracle for the Rucene port of randomizedtesting 2.8.1 (crates/randomizedtesting).
+// Oracle for the Rucene port of randomizedtesting 2.9.2 (crates/randomizedtesting).
 //
 // Runs java.util.Random (JDK 25), Xoroshiro128PlusRandom, AssertingRandom, the
 // seed chain under RandomizedRunner, RandomizedContext resource disposal, the

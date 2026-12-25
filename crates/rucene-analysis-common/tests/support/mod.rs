@@ -37,6 +37,7 @@ use rucene::analysis::{
     TokenStreamComponents,
 };
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::ClasspathResourceLoader;
 use rucene_analysis_common::resources::class_loader_resources;
 use rucene_analysis_common::spi;
@@ -271,6 +272,7 @@ pub static TEST_RESOURCES: &[(&str, &[u8])] = &[
     test_resource!(
         "org/apache/lucene/analysis/synonym/word2vec/word2vec-corrupted-vector-dimension-model.zip"
     ),
+    test_resource!("org/apache/lucene/analysis/th/customThaiDictionary.txt"),
     test_resource!("org/apache/lucene/analysis/util/frenchArticles.txt"),
     test_resource!("org/apache/lucene/analysis/snowball/languages.txt"),
     test_resource!("org/apache/lucene/analysis/charfilter/htmlStripReaderTest.html"),
@@ -502,8 +504,8 @@ pub fn iae_message<T>(runnable: impl FnOnce() -> Result<T>) -> String {
 }
 
 /// A `Map<String, String>` of key-value pairs.
-pub fn make_args(args: &[&str]) -> HashMap<String, String> {
-    let mut ret = HashMap::new();
+pub fn make_args(args: &[&str]) -> JavaHashMap<String> {
+    let mut ret = JavaHashMap::new();
     for pair in args.chunks(2) {
         ret.insert(pair[0].to_string(), pair[1].to_string());
     }
@@ -523,7 +525,7 @@ pub fn boxed<T: TokenStream + 'static>(t: T) -> Box<dyn TokenStream> {
 /// factory's own accessors builds it this way.
 pub fn concrete_factory<T: rucene::util::resource_loader::ResourceLoaderAware>(
     package: &str,
-    ctor: impl FnOnce(&mut HashMap<String, String>) -> Result<T>,
+    ctor: impl FnOnce(&mut JavaHashMap<String>) -> Result<T>,
     keys_and_values: &[&str],
 ) -> Result<T> {
     let mut args = make_args(keys_and_values);

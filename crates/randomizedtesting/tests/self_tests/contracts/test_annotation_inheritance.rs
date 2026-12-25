@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.contracts.TestAnnotationInheritance`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): annotations on
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): annotations on
 //! overridden and shadowed hooks.
 
 use std::sync::{Arc, LazyLock, Mutex};

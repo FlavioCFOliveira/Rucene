@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.timeouts.Test015TimeoutOverride`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): the global timeout
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): the global timeout
 //! override (`-Dtests.timeout=1000!`).
 
 use std::sync::{Arc, LazyLock};

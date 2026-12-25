@@ -25,6 +25,7 @@ pub fn class_def() -> Arc<Class> {
             test("testIntoBitset", test_into_bitset),
             test("testDocIDRunEndAll", test_doc_id_run_end_all),
             test("testDocIDRunEndRange", test_doc_id_run_end_range),
+            test("testIntoArray", test_into_array),
         ],
     )
 }
@@ -188,5 +189,32 @@ fn test_doc_id_run_end_range() -> Result<()> {
     assert_equals(&10, &it.advance(10)?);
     assert_equals(&13, &it.doc_id_run_end()?);
     assert_equals(&NO_MORE_DOCS, &it.advance(13)?);
+    Ok(())
+}
+
+fn test_into_array() -> Result<()> {
+    let mut disi = range(5, 20)?;
+    assert_equals(&5, &disi.next_doc()?);
+
+    // Stops when the array is full and leaves the iterator on the first doc that was not copied.
+    let mut docs = [0; 4];
+    assert_equals(&4, &disi.into_array(20, &mut docs)?);
+    assert_array_equals(&[5, 6, 7, 8], &docs);
+    assert_equals(&9, &disi.doc_id());
+
+    // Stops on upTo, which is exclusive.
+    assert_equals(&2, &disi.into_array(11, &mut docs)?);
+    assert_equals(&9, &docs[0]);
+    assert_equals(&10, &docs[1]);
+    assert_equals(&11, &disi.doc_id());
+
+    // No doc left below upTo.
+    assert_equals(&0, &disi.into_array(11, &mut docs)?);
+    assert_equals(&11, &disi.doc_id());
+
+    let mut docs = [0; 16];
+    assert_equals(&9, &disi.into_array(NO_MORE_DOCS, &mut docs)?);
+    assert_equals(&NO_MORE_DOCS, &disi.doc_id());
+    assert_equals(&0, &disi.into_array(NO_MORE_DOCS, &mut docs)?);
     Ok(())
 }

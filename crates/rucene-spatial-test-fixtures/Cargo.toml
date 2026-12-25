@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.100"
 authors = ["Flavio CF Oliveira"]
 license = "MIT"
-description = "Rust port of Apache Lucene 10.5.0 lucene/spatial-test-fixtures (random spatial3d shapes for tests)."
+description = "Rust port of Apache Lucene 10.6.1 lucene/spatial-test-fixtures (random spatial3d shapes for tests)."
 repository = "https://github.com/FlavioCFOliveira/Rucene"
 publish = false
 
