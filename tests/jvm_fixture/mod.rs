@@ -206,7 +206,7 @@ pub fn published_sha1(lucene: LuceneVersion, artifact: &str) -> &'static str {
 
 /// Artifact, version and published SHA-1 of the jars whose digest the
 /// harnesses check.
-const PUBLISHED_SHA1: [(&str, &str, &str); 38] = [
+const PUBLISHED_SHA1: [(&str, &str, &str); 39] = [
     (
         "lucene-core",
         "10.5.0",
@@ -346,6 +346,11 @@ const PUBLISHED_SHA1: [(&str, &str, &str); 38] = [
         "lucene-benchmark",
         "10.6.1",
         "8644de70c77d5e17a08e8d78a1b9d9b74bf06d40",
+    ),
+    (
+        "lucene-replicator",
+        "10.6.1",
+        "b1166052c501c3b7f146bca0919713f10e2d46fa",
     ),
     (
         "randomizedtesting-runner",

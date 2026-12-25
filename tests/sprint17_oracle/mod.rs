@@ -18,7 +18,7 @@
 //! The Java-oracle harness of the sprint-17 modules (rmp #628): Lucene
 //! 10.5.0 `memory`, `facet`, `highlighter`, `spatial3d`, `spatial-extras`,
 //! `benchmark` and `analysis/icu` run side by side with Rucene on one seed, and their dumps are
-//! compared line for line.
+//! compared line for line. `replicator` joined them in sprint 24 (rmp #798).
 //!
 //! It follows the harness of the query modules (rmp #475,
 //! `crates/rucene-queries/tests/query_oracle/mod.rs`): a single-source Java
@@ -80,6 +80,8 @@ pub enum Module {
     Benchmark,
     /// `lucene/analysis/icu` (over ICU4J 77.1).
     AnalysisIcu,
+    /// `lucene/replicator`.
+    Replicator,
 }
 
 /// The test framework and its runtime dependencies (`MockAnalyzer`,
@@ -94,7 +96,7 @@ const TEST_JARS: [&str; 5] = [
 
 impl Module {
     /// Every module, in the order of the sprint.
-    pub const ALL: [Module; 7] = [
+    pub const ALL: [Module; 8] = [
         Module::Memory,
         Module::Facet,
         Module::Highlighter,
@@ -102,6 +104,7 @@ impl Module {
         Module::SpatialExtras,
         Module::Benchmark,
         Module::AnalysisIcu,
+        Module::Replicator,
     ];
 
     /// The name of the module's Java program (without `.java`).
@@ -114,6 +117,7 @@ impl Module {
             Module::SpatialExtras => "SpatialExtrasOracle",
             Module::Benchmark => "BenchmarkOracle",
             Module::AnalysisIcu => "AnalysisIcuOracle",
+            Module::Replicator => "ReplicatorOracle",
         }
     }
 
@@ -166,6 +170,9 @@ impl Module {
                 "lucene-analysis-icu",
                 "icu4j",
             ],
+            Module::Replicator => {
+                vec!["lucene-core", "lucene-replicator", "lucene-analysis-common"]
+            }
         };
         module
             .into_iter()
