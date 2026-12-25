@@ -113,6 +113,11 @@ is derived from Unicode data such as the Unicode Character Database.
 See http://unicode.org/copyright.html for more details.
 Rucene port: crates/rucene-test-framework/src/analysis/standard/word_break_test_unicode_12_1_0.rs
 
+The Java test sources of lucene/replicator (under
+replicator/src/test/org/apache/lucene/replicator/nrt/, tag
+releases/lucene/10.6.1) are copied unchanged, as test fixtures, to
+tests/fixtures/replicator-java/org/apache/lucene/replicator/nrt/.
+
 ===========================================================================
 ICU Thai word list
 ===========================================================================

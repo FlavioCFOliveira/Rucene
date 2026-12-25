@@ -458,26 +458,11 @@ fn print(info_stream: Option<&dyn PrintStream>, text: &str) {
     }
 }
 
-/// `e.printStackTrace(infoStream)`: the throwable's `toString()` and its
-/// causes.
-///
-/// **Divergence from Lucene 10.6.1.** Java also prints one `\tat` line per
-/// stack frame of the JVM; a Rust error carries no Java frames, so only the
-/// `Throwable.toString()` line and its `Caused by: ` lines are printed.
+/// `if (infoStream != null) e.printStackTrace(infoStream)`: see
+/// [`print_stream::print_stack_trace`](crate::util::print_stream::print_stack_trace).
 fn print_stack_trace(info_stream: Option<&dyn PrintStream>, error: &LuceneError) {
-    let Some(stream) = info_stream else {
-        return;
-    };
-    stream.println(&crate::util::concurrent::throwable_to_string(error));
-    // `LuceneErrorKind::Io` and the I/O error it holds are one `IOException`:
-    // that error is not its own cause.
-    let mut cause = match error.kind() {
-        LuceneErrorKind::Io(io) => std::error::Error::source(io),
-        _ => std::error::Error::source(error),
-    };
-    while let Some(current) = cause {
-        stream.println(&format!("Caused by: {current}"));
-        cause = current.source();
+    if let Some(stream) = info_stream {
+        crate::util::print_stream::print_stack_trace(stream, error);
     }
 }
 

@@ -1792,6 +1792,10 @@ impl LeafReader for SegmentReader {
         Some(self)
     }
 
+    fn into_segment_reader(self: Arc<Self>) -> Option<Arc<SegmentReader>> {
+        Some(self)
+    }
+
     fn core(&self) -> &IndexReaderCore {
         &self.core
     }

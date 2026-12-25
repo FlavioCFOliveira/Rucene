@@ -1,0 +1,22 @@
+[package]
+name = "rucene-replicator"
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.100"
+authors = ["Flavio CF Oliveira"]
+license = "MIT"
+description = "Rust port of Apache Lucene 10.6.1 lucene/replicator (near-real-time index replication)."
+repository = "https://github.com/FlavioCFOliveira/Rucene"
+publish = false
+
+[lib]
+name = "rucene_replicator"
+
+[dependencies]
+rucene = { path = "../.." }
+
+[dev-dependencies]
+# The ported Lucene tests run on lucene/test-framework and its randomized
+# testing base.
+rucene-test-framework = { path = "../rucene-test-framework" }
+randomizedtesting = { path = "../randomizedtesting" }

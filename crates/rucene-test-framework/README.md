@@ -7,7 +7,8 @@ Rust port of Apache Lucene 10.6.1 `lucene/test-framework`.
 `tests/sprint17_oracle/mod.rs` (repository root) runs Lucene 10.6.1 `memory`,
 `facet`, `highlighter`, `spatial3d`, `spatial-extras` and `benchmark` side by
 side with Rucene on one seed (rmp #628). It follows the harness of the query
-modules (`crates/rucene-queries/tests/query_oracle/mod.rs`, rmp #475).
+modules (`crates/rucene-queries/tests/query_oracle/mod.rs`, rmp #475). It also
+runs `analysis/icu` and `replicator` (rmp #798).
 
 ### Setup
 
@@ -19,7 +20,7 @@ file Maven Central publishes beside it:
 | Artifact | Version |
 |---|---|
 | `org.apache.lucene:lucene-{core,codecs,analysis-common,queries,queryparser,test-framework}` | 10.6.1 |
-| `org.apache.lucene:lucene-{memory,highlighter,facet,spatial3d,spatial-extras,benchmark,analysis-icu}` | 10.6.1 |
+| `org.apache.lucene:lucene-{memory,highlighter,facet,spatial3d,spatial-extras,benchmark,analysis-icu,replicator}` | 10.6.1 |
 | `org.locationtech.spatial4j:spatial4j` | 0.8 |
 | `io.sgr:s2-geometry-library-java` | 1.0.0 |
 | `org.apache.commons:commons-compress` | 1.19 |

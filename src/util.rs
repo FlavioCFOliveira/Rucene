@@ -2455,6 +2455,65 @@ impl ArrayUtil {
 }
 
 // ---------------------------------------------------------------------------
+// System.nanoTime()
+// ---------------------------------------------------------------------------
+
+/// The current value of the monotonic clock, in nanoseconds: only the
+/// difference of two values has a meaning.
+///
+/// Equivalent to `System.nanoTime()`, which HotSpot on Linux reads from
+/// `CLOCK_MONOTONIC`. That clock is one for the host, so a value of one
+/// process can be subtracted from a value of another, as the nodes of
+/// `lucene/replicator` do with `Node.globalStartNS` (`Node.java:77`).
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "emscripten",
+        target_os = "espidf",
+        target_os = "fuchsia",
+        target_os = "horizon",
+        target_os = "redox",
+        target_os = "vita",
+        target_os = "wasi"
+    ))
+))]
+pub fn nano_time() -> i64 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    // Java's `long` arithmetic (`jlong(tp.tv_sec) * NANOSECS_PER_SEC +
+    // jlong(tp.tv_nsec)`) wraps.
+    #[allow(clippy::unnecessary_cast)]
+    (now.tv_sec as i64)
+        .wrapping_mul(1_000_000_000)
+        .wrapping_add(now.tv_nsec as i64)
+}
+
+/// The current value of the monotonic clock, in nanoseconds: only the
+/// difference of two values has a meaning.
+///
+/// Equivalent to `System.nanoTime()`.
+///
+/// **Divergence from Lucene 10.6.1 (the JDK).** On this target the value
+/// counts from the first call in the process, because the standard library
+/// exposes no origin: values of two processes cannot be compared.
+#[cfg(not(all(
+    unix,
+    not(any(
+        target_os = "emscripten",
+        target_os = "espidf",
+        target_os = "fuchsia",
+        target_os = "horizon",
+        target_os = "redox",
+        target_os = "vita",
+        target_os = "wasi"
+    ))
+)))]
+pub fn nano_time() -> i64 {
+    static ORIGIN: std::sync::LazyLock<std::time::Instant> =
+        std::sync::LazyLock::new(std::time::Instant::now);
+    i64::try_from(ORIGIN.elapsed().as_nanos()).unwrap_or(i64::MAX)
+}
+
+// ---------------------------------------------------------------------------
 // IOUtils
 // ---------------------------------------------------------------------------
 
@@ -2499,7 +2558,7 @@ impl Thrown {
     /// A suppressed panic is kept as the error it stands for. A panic whose
     /// payload is a [`LuceneError`] takes a suppressed one too; any other
     /// payload is a text, which has no place for it.
-    fn add_suppressed(&mut self, other: Thrown) {
+    pub(crate) fn add_suppressed(&mut self, other: Thrown) {
         let first = match self {
             Self::Error(first) => Some(first),
             Self::Panic(payload) => payload.downcast_mut::<LuceneError>(),
@@ -6439,6 +6498,62 @@ pub fn java_float_compare(a: f32, b: f32) -> std::cmp::Ordering {
 
 #[cfg(test)]
 mod tests {
+
+    /// `System.nanoTime()` reads one clock for the host, as HotSpot does on
+    /// Linux: the value of a child process lies between two values of its
+    /// parent (`Node.java:77` subtracts one from the other; rmp #789). The
+    /// child is this test binary run again on this one test.
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "emscripten",
+            target_os = "espidf",
+            target_os = "fuchsia",
+            target_os = "horizon",
+            target_os = "redox",
+            target_os = "vita",
+            target_os = "wasi"
+        ))
+    ))]
+    #[test]
+    fn nano_time_is_comparable_between_processes() {
+        /// Set in the child, which prints its value and returns.
+        const NANO_TIME_CHILD: &str = "RUCENE_NANO_TIME_CHILD";
+        if std::env::var_os(NANO_TIME_CHILD).is_some() {
+            println!("nanoTime={}", super::nano_time());
+            return;
+        }
+        let test_name = concat!(
+            module_path!(),
+            "::nano_time_is_comparable_between_processes"
+        )
+        .split_once("::")
+        .expect("INVARIANT: module_path! starts with the crate name")
+        .1;
+        let before = super::nano_time();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test_name, "--exact", "--nocapture", "--test-threads=1"])
+            .env(NANO_TIME_CHILD, "1")
+            .output()
+            .unwrap();
+        let after = super::nano_time();
+        assert!(output.status.success(), "{output:?}");
+        // With `--nocapture` the harness may write `test <name> ... ` before
+        // the test's own output, on the same line.
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let child: i64 = stdout
+            .lines()
+            .find_map(|line| line.split_once("nanoTime="))
+            .unwrap_or_else(|| panic!("the child printed no value: {stdout}"))
+            .1
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            before < child && child < after,
+            "{before} < {child} < {after}"
+        );
+    }
 
     /// `BytesRef::cmp` orders as the byte-by-byte unsigned comparison
     /// followed by the length, for every length pair and difference position,

@@ -918,13 +918,11 @@ impl LuceneErrorKind {
     /// Used where Java keeps a reference to a `Throwable` that is also thrown,
     /// such as `IndexWriter.tragedy` (`IndexWriter.java:5847-5859`): a
     /// [`LuceneError`] has a single owner, so the writer keeps this copy.
-    /// [`LuceneErrorKind::Io`] and the lock variants' I/O sources are rebuilt from
-    /// their kind and rendered message, which is all a `java.io.IOException`
-    /// carries besides its own cause.
+    /// [`LuceneErrorKind::Io`] and the lock variants' I/O sources keep their
+    /// Java class, file fields, suppressed exceptions and cause (see
+    /// [`java_nio_file::duplicate`](crate::store::java_nio_file::duplicate)).
     pub fn duplicate(&self) -> Self {
-        fn io(error: &std::io::Error) -> std::io::Error {
-            std::io::Error::new(error.kind(), error.to_string())
-        }
+        use crate::store::java_nio_file::duplicate as io;
         match self {
             Self::Io(error) => Self::Io(io(error)),
             Self::CorruptIndex {
@@ -1211,11 +1209,12 @@ impl LuceneError {
     /// Equivalent to `new CorruptIndexException(String, String, Throwable)`
     /// and, with `Objects.toString(input)` as the description, to the
     /// `DataInput` and `DataOutput` forms with a cause
-    /// (`CorruptIndexException.java:41-60`).
+    /// (`CorruptIndexException.java:41-60`). A cause that is held elsewhere
+    /// too, as Java's reference is, is passed as its shared handle.
     pub fn corrupt_index_with_cause(
         message: impl AsRef<str>,
         resource_description: impl AsRef<str>,
-        cause: LuceneError,
+        cause: impl Into<Arc<LuceneError>>,
     ) -> Self {
         Self::from(LuceneErrorKind::CorruptIndex {
             message: format!(
@@ -1226,7 +1225,7 @@ impl LuceneError {
             original_message: message.as_ref().to_string(),
             resource_description: Some(resource_description.as_ref().to_string()),
             segment_name: None,
-            cause: Some(Arc::new(cause)),
+            cause: Some(cause.into()),
         })
     }
 

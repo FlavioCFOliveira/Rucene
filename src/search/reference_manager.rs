@@ -26,9 +26,10 @@
 
 #![deny(unsafe_code)]
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, TryLockError};
 
-use crate::error::{LuceneError, LuceneErrorKind, Result};
+use crate::error::{LuceneError, Result};
+use crate::util::IOUtils;
 
 /// Message used when an operation is attempted on a closed manager.
 ///
@@ -195,7 +196,8 @@ impl<G: ManagedReference + ?Sized + 'static> ReferenceManager<G> {
     ///
     /// # Errors
     ///
-    /// Returns [`LuceneErrorKind::AlreadyClosed`] if the manager is closed.
+    /// Returns [`LuceneErrorKind::AlreadyClosed`](crate::error::LuceneErrorKind::AlreadyClosed)
+    /// if the manager is closed.
     ///
     /// [`release`]: ReferenceManager::release
     pub fn acquire(&self) -> Result<Arc<G>> {
@@ -293,17 +295,20 @@ impl<G: ManagedReference + ?Sized + 'static> ReferenceManager<G> {
     ///
     /// # Errors
     ///
-    /// Returns an error if refreshing fails, or [`LuceneErrorKind::AlreadyClosed`]
+    /// Returns an error if refreshing fails, or
+    /// [`LuceneErrorKind::AlreadyClosed`](crate::error::LuceneErrorKind::AlreadyClosed)
     /// if the manager is closed.
     pub fn maybe_refresh(&self) -> Result<bool> {
         self.ensure_open()?;
-        match self.refresh_lock.try_lock() {
-            Ok(_guard) => {
-                self.do_maybe_refresh()?;
-                Ok(true)
-            }
-            Err(_) => Ok(false),
-        }
+        // A panic in an earlier refresh poisons the mutex; Java's `finally`
+        // unlocks the lock whatever the refresh threw, so the lock is free.
+        let _guard = match self.refresh_lock.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return Ok(false),
+        };
+        self.do_maybe_refresh()?;
+        Ok(true)
     }
 
     /// Refreshes the managed reference, blocking if another thread is currently
@@ -313,7 +318,8 @@ impl<G: ManagedReference + ?Sized + 'static> ReferenceManager<G> {
     ///
     /// # Errors
     ///
-    /// Returns an error if refreshing fails, or [`LuceneErrorKind::AlreadyClosed`]
+    /// Returns an error if refreshing fails, or
+    /// [`LuceneErrorKind::AlreadyClosed`](crate::error::LuceneErrorKind::AlreadyClosed)
     /// if the manager is closed.
     pub fn maybe_refresh_blocking(&self) -> Result<()> {
         self.ensure_open()?;
@@ -337,12 +343,18 @@ impl<G: ManagedReference + ?Sized + 'static> ReferenceManager<G> {
     /// Returns an error if releasing the current reference or
     /// [`RefreshSource::after_close`] fails.
     pub fn close(&self) -> Result<()> {
-        match self.swap_reference(None) {
-            Ok(()) => self.source.after_close(),
-            Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::AlreadyClosed { .. }) => {
-                Ok(())
+        let old = self
+            .current
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        match old {
+            // `if (current != null) { swapReference(null); afterClose(); }`.
+            Some(old) => {
+                self.release(old)?;
+                self.source.after_close()
             }
-            Err(e) => Err(e),
+            None => Ok(()),
         }
     }
 
@@ -390,81 +402,70 @@ impl<G: ManagedReference + ?Sized + 'static> ReferenceManager<G> {
 
     /// Atomically swaps the current reference, releasing the old one.
     ///
-    /// Passing `None` clears the slot (used by `close`). The old reference is
-    /// released *after* dropping the write lock so that a potentially slow
-    /// `do_close` does not block concurrent `acquire` reads.
+    /// The old reference is released *after* dropping the write lock so that a
+    /// potentially slow `do_close` does not block concurrent `acquire` reads.
+    /// A failure of that release is returned with the new reference already
+    /// installed, as in Java.
     ///
-    /// Equivalent to `ReferenceManager.swapReference(G)`.
-    fn swap_reference(&self, new_ref: Option<Arc<G>>) -> Result<()> {
-        let old = {
-            let mut current = self
-                .current
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if current.is_none() {
-                // `new_ref` is dropped here.
-                return Err(LuceneError::already_closed(
-                    REFERENCE_MANAGER_CLOSED_MSG.to_string(),
-                ));
-            }
-            let old = current.take();
-            *current = new_ref;
-            old
-        };
-        if let Some(old) = old {
-            old.release_ref()?;
+    /// Equivalent to `ReferenceManager.swapReference(G)`; `close`, which passes
+    /// `null` in Java, empties the slot itself.
+    fn swap_reference(&self, new_ref: Arc<G>) -> Result<()> {
+        let old = self
+            .current
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+            .map(|current| std::mem::replace(current, new_ref));
+        match old {
+            Some(old) => self.release(old),
+            None => Err(LuceneError::already_closed(
+                REFERENCE_MANAGER_CLOSED_MSG.to_string(),
+            )),
         }
-        Ok(())
     }
 
     /// Core refresh logic, executed while holding `refresh_lock`.
     ///
-    /// Equivalent to `ReferenceManager.doMaybeRefresh()`.
+    /// Equivalent to `ReferenceManager.doMaybeRefresh()`
+    /// (`ReferenceManager.java:154-188`). Its `finally` blocks run after a
+    /// panic too, and what one of them raises replaces what the block before
+    /// it raised: a failing release of the reference also skips the listeners.
     fn do_maybe_refresh(&self) -> Result<()> {
         let reference = self.acquire()?;
         let mut refreshed = false;
-        let inner: Result<()> = (|| {
-            self.notify_refresh_listeners_before()?;
-            let new_ref = self.source.refresh_if_needed(&reference)?;
-            if let Some(new_ref) = new_ref {
+        IOUtils::try_finally(
+            &mut refreshed,
+            |refreshed| {
+                self.notify_refresh_listeners_before()?;
+                let Some(new_reference) = self.source.refresh_if_needed(&reference)? else {
+                    return Ok(());
+                };
                 debug_assert!(
-                    !Arc::ptr_eq(&new_ref, &reference),
+                    !Arc::ptr_eq(&new_reference, &reference),
                     "refreshIfNeeded should return null if refresh wasn't needed"
                 );
-                match self.swap_reference(Some(Arc::clone(&new_ref))) {
-                    Ok(()) => {
-                        refreshed = true;
+                IOUtils::try_finally(
+                    refreshed,
+                    |refreshed| {
+                        self.swap_reference(Arc::clone(&new_reference))?;
+                        *refreshed = true;
                         Ok(())
-                    }
-                    Err(e) => {
-                        // Swap failed (e.g. the manager was closed mid-refresh):
-                        // release the fresh reference; the old one is still
-                        // current. Mirrors Java's
-                        // `finally { if (!refreshed) release(newReference); }`.
-                        let _ = new_ref.release_ref();
-                        Err(e)
-                    }
-                }
-            } else {
-                Ok(())
-            }
-        })();
-        // finally: release the acquired reference and notify listeners.
-        let _ = reference.release_ref();
-        let notify = self.notify_refresh_listeners_refreshed(refreshed);
-        match inner {
-            Ok(()) => {
-                notify?;
-                self.source.after_maybe_refresh()?;
-                Ok(())
-            }
-            Err(e) => {
-                // Propagate the original error; a listener error is swallowed
-                // to avoid masking the real failure.
-                let _ = notify;
-                Err(e)
-            }
-        }
+                    },
+                    |refreshed| {
+                        if *refreshed {
+                            Ok(())
+                        } else {
+                            self.release(Arc::clone(&new_reference))
+                        }
+                    },
+                )
+            },
+            |refreshed| {
+                self.release(Arc::clone(&reference))?;
+                self.notify_refresh_listeners_refreshed(*refreshed)
+            },
+        )?;
+        self.source.after_maybe_refresh()
     }
 
     /// Snapshots the listeners and calls `before_refresh` on each.
@@ -522,6 +523,198 @@ impl<G: ManagedReference + ?Sized + 'static> Drop for ReferenceManager<G> {
             .take();
         if let Some(old) = old {
             let _ = old.release_ref();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::LuceneErrorKind;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    /// A reference whose release fails with `failure`, once it is counted.
+    struct Reference {
+        count: AtomicI32,
+        failure: Option<&'static str>,
+    }
+
+    impl Reference {
+        fn new(failure: Option<&'static str>) -> Arc<Self> {
+            Arc::new(Self {
+                count: AtomicI32::new(1),
+                failure,
+            })
+        }
+    }
+
+    impl ManagedReference for Reference {
+        fn release_ref(&self) -> Result<()> {
+            self.count.fetch_sub(1, Ordering::SeqCst);
+            self.failure
+                .map_or(Ok(()), |message| Err(LuceneError::illegal_state(message)))
+        }
+
+        fn try_acquire_ref(&self) -> bool {
+            self.count.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+
+        fn ref_count(&self) -> i32 {
+            self.count.load(Ordering::SeqCst)
+        }
+    }
+
+    type Refresh = dyn Fn() -> Result<Option<Arc<Reference>>> + Send + Sync;
+
+    struct Source(Box<Refresh>);
+
+    impl RefreshSource<Reference> for Source {
+        fn refresh_if_needed(&self, _: &Arc<Reference>) -> Result<Option<Arc<Reference>>> {
+            (self.0)()
+        }
+    }
+
+    /// Records the `did_refresh` of each notification, and fails with
+    /// `failure`.
+    #[derive(Default)]
+    struct Listener {
+        refreshed: Mutex<Vec<bool>>,
+        failure: Option<&'static str>,
+    }
+
+    impl RefreshListener for Listener {
+        fn before_refresh(&self) -> Result<()> {
+            Ok(())
+        }
+
+        fn after_refresh(&self, did_refresh: bool) -> Result<()> {
+            self.refreshed.lock().unwrap().push(did_refresh);
+            self.failure
+                .map_or(Ok(()), |message| Err(LuceneError::illegal_state(message)))
+        }
+    }
+
+    fn manager(
+        current: &Arc<Reference>,
+        listener: &Arc<Listener>,
+        refresh: impl Fn() -> Result<Option<Arc<Reference>>> + Send + Sync + 'static,
+    ) -> ReferenceManager<Reference> {
+        let manager = ReferenceManager::new(
+            Arc::clone(current),
+            Arc::new(Source(Box::new(refresh))) as Arc<dyn RefreshSource<Reference>>,
+        );
+        manager.add_listener(Arc::clone(listener) as Arc<dyn RefreshListener>);
+        manager
+    }
+
+    fn message(outcome: Result<bool>) -> String {
+        match outcome.unwrap_err().kind() {
+            LuceneErrorKind::IllegalState { message, .. } => message.clone(),
+            kind => panic!("{kind:?}"),
+        }
+    }
+
+    /// `doMaybeRefresh` releases the reference and notifies the listeners in
+    /// its `finally`, and `maybeRefresh` unlocks `refreshLock` in its own
+    /// (`ReferenceManager.java:154-221`): a refresh that panicked leaves a
+    /// manager that refreshes again.
+    #[test]
+    fn a_panicking_refresh_leaves_the_manager_able_to_refresh() {
+        let current = Reference::new(None);
+        let next = Reference::new(None);
+        let listener = Arc::new(Listener::default());
+        let calls = AtomicI32::new(0);
+        let fresh = Arc::clone(&next);
+        let manager = manager(&current, &listener, move || {
+            let call = calls.fetch_add(1, Ordering::SeqCst);
+            assert!(call > 0, "first refresh");
+            // Never the reference passed in (`ReferenceManager.java:167`).
+            Ok((call == 1).then(|| Arc::clone(&fresh)))
+        });
+
+        assert!(catch_unwind(AssertUnwindSafe(|| manager.maybe_refresh())).is_err());
+        assert_eq!(current.ref_count(), 1);
+        assert_eq!(*listener.refreshed.lock().unwrap(), [false]);
+
+        assert!(manager.maybe_refresh().unwrap());
+        assert_eq!((current.ref_count(), next.ref_count()), (0, 1));
+        assert_eq!(*listener.refreshed.lock().unwrap(), [false, true]);
+        manager.maybe_refresh_blocking().unwrap();
+        assert_eq!(*listener.refreshed.lock().unwrap(), [false, true, false]);
+    }
+
+    /// `maybeRefresh` returns `false` only while another thread refreshes.
+    #[test]
+    fn maybe_refresh_returns_false_while_another_thread_refreshes() {
+        let manager = manager(
+            &Reference::new(None),
+            &Arc::new(Listener::default()),
+            || Ok(None),
+        );
+        let guard = manager.refresh_lock.lock().unwrap();
+        assert!(!manager.maybe_refresh().unwrap());
+        drop(guard);
+        assert!(manager.maybe_refresh().unwrap());
+    }
+
+    /// What `release(reference)` throws in the `finally` replaces what the
+    /// refresh threw, and skips the listeners.
+    #[test]
+    fn a_failing_release_replaces_the_refresh_failure() {
+        let current = Reference::new(Some("release"));
+        let listener = Arc::new(Listener::default());
+        let manager = manager(&current, &listener, || {
+            Err(LuceneError::illegal_state("refresh"))
+        });
+        assert_eq!(message(manager.maybe_refresh()), "release");
+        assert!(listener.refreshed.lock().unwrap().is_empty());
+    }
+
+    /// What a listener throws in the `finally` replaces what the refresh
+    /// threw.
+    #[test]
+    fn a_failing_listener_replaces_the_refresh_failure() {
+        let listener = Arc::new(Listener {
+            failure: Some("listener"),
+            ..Listener::default()
+        });
+        let current = Reference::new(None);
+        let manager = manager(&current, &listener, || {
+            Err(LuceneError::illegal_state("refresh"))
+        });
+        assert_eq!(message(manager.maybe_refresh()), "listener");
+        assert_eq!(current.ref_count(), 1);
+    }
+
+    /// `swapReference` installs the new reference before it releases the old
+    /// one: when that release fails, `refreshed` stays `false`, the new
+    /// reference is released, and what that release throws is thrown.
+    #[test]
+    fn a_failing_swap_releases_the_new_reference() {
+        let current = Reference::new(None);
+        let old_failing = Reference::new(Some("old"));
+        for (reference, expected) in [(old_failing, "old"), (current, "new")] {
+            let listener = Arc::new(Listener::default());
+            let next = Reference::new(Some("new"));
+            let fresh = Arc::clone(&next);
+            let calls = AtomicI32::new(0);
+            let manager = manager(&reference, &listener, move || {
+                Ok((calls.fetch_add(1, Ordering::SeqCst) == 0).then(|| Arc::clone(&fresh)))
+            });
+            if expected == "old" {
+                // The failure of the swap, then of `release(newReference)`,
+                // then of `release(reference)`: the last one is thrown.
+                assert_eq!(message(manager.maybe_refresh()), "old");
+                assert_eq!((reference.ref_count(), next.ref_count()), (0, 0));
+                assert!(listener.refreshed.lock().unwrap().is_empty());
+            } else {
+                assert!(manager.maybe_refresh().unwrap());
+                // The new reference is current now, and its release fails.
+                assert_eq!(message(manager.maybe_refresh()), "new");
+                assert_eq!((reference.ref_count(), next.ref_count()), (0, 1));
+            }
         }
     }
 }

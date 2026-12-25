@@ -24,11 +24,12 @@ use crate::index::index_reader::{
 use crate::index::index_writer_config::LeafComparator;
 use crate::index::leaf_reader::{LeafReader, TermVectors};
 use crate::index::reader_context::IndexReaderContext;
-use crate::index::segment_infos::SegmentInfos;
+use crate::index::segment_infos::{SegmentInfos, SharedSegmentInfos};
 use crate::index::segment_reader::SegmentReader;
 use crate::index::Term;
 use crate::store::{Directory, DEFAULT_IO_CONTEXT};
 use crate::util::java_collections::JavaHashSet;
+use crate::util::{IOUtils, Thrown};
 
 // -----------------------------------------------------------------------------
 // IndexWriter (minimal trait for NRT signatures)
@@ -204,7 +205,10 @@ pub struct StandardDirectoryReader {
     core: IndexReaderCore,
     directory: Arc<dyn Directory>,
     segment_readers: Vec<Arc<SegmentReader>>,
-    segment_infos: SegmentInfos,
+    /// Java's `final SegmentInfos segmentInfos`
+    /// (`StandardDirectoryReader.java:46`): the object the reader was opened
+    /// on, which whoever opened it may still hold and change.
+    segment_infos: SharedSegmentInfos,
     writer: Option<Arc<dyn IndexWriter>>,
     /// The comparator the segment readers were sorted with.
     ///
@@ -229,10 +233,14 @@ pub struct StandardDirectoryReader {
 
 impl Debug for StandardDirectoryReader {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let (segments, version) = {
+            let infos = self.segment_infos.lock();
+            (infos.size(), infos.version())
+        };
         f.debug_struct("StandardDirectoryReader")
             .field("directory_type", &self.directory.directory_type_name())
-            .field("segments", &self.segment_infos.size())
-            .field("version", &self.segment_infos.version())
+            .field("segments", &segments)
+            .field("version", &version)
             .finish()
     }
 }
@@ -249,8 +257,12 @@ impl Display for StandardDirectoryReader {
     /// `StandardDirectoryReader(segments_1:6 _0(10.5.0):C3 _1(10.5.0):C3)`.
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.write_str("StandardDirectoryReader(")?;
-        if let Some(segments_file) = self.segment_infos.segments_file_name() {
-            write!(f, "{}:{}", segments_file, self.segment_infos.version())?;
+        let (segments_file, version) = {
+            let infos = self.segment_infos.lock();
+            (infos.segments_file_name(), infos.version())
+        };
+        if let Some(segments_file) = segments_file {
+            write!(f, "{segments_file}:{version}")?;
         }
         if self.writer.is_some() {
             f.write_str(":nrt")?;
@@ -275,7 +287,7 @@ impl StandardDirectoryReader {
     fn new(
         directory: Arc<dyn Directory>,
         mut segment_readers: Vec<Arc<SegmentReader>>,
-        segment_infos: SegmentInfos,
+        segment_infos: impl Into<SharedSegmentInfos>,
         writer: Option<Arc<dyn IndexWriter>>,
         leaf_sorter: Option<Arc<dyn LeafComparator>>,
         apply_all_deletes: bool,
@@ -323,7 +335,7 @@ impl StandardDirectoryReader {
             core,
             directory,
             segment_readers,
-            segment_infos,
+            segment_infos: segment_infos.into(),
             writer,
             leaf_sorter,
             apply_all_deletes,
@@ -343,7 +355,8 @@ impl StandardDirectoryReader {
         reader
     }
 
-    /// Opens a reader from an already-loaded `SegmentInfos`.
+    /// Opens a reader from an already-loaded `SegmentInfos`, keeping the
+    /// handle it is given.
     ///
     /// `old_readers` are reused, segment by segment, on reopen
     /// ([`Self::create_segment_readers`]); for the initial `open` it is `None`.
@@ -354,13 +367,16 @@ impl StandardDirectoryReader {
     /// `leafSorter` to the new reader.
     fn open_from_infos(
         directory: Arc<dyn Directory>,
-        infos: SegmentInfos,
+        infos: impl Into<SharedSegmentInfos>,
         old_readers: Option<&[Arc<SegmentReader>]>,
         writer: Option<Arc<dyn IndexWriter>>,
         leaf_sorter: Option<Arc<dyn LeafComparator>>,
         executor: Option<&Arc<dyn crate::search::Executor>>,
     ) -> Result<Arc<dyn DirectoryReader>> {
-        let segment_readers = Self::create_segment_readers(&infos, old_readers, executor)?;
+        let infos = infos.into();
+        // A snapshot, so that the handle is not locked while files are opened.
+        let segment_readers =
+            Self::create_segment_readers(&infos.snapshot(), old_readers, executor)?;
         Ok(StandardDirectoryReader::new(
             directory,
             segment_readers,
@@ -609,13 +625,15 @@ impl StandardDirectoryReader {
         }
         // No Executor Service has been passed in fallback to sequentially
         // processing on the caller thread.
-        let mut readers: Vec<Arc<SegmentReader>> = Vec::with_capacity(infos.size());
+        // `SegmentReader[] readers = new SegmentReader[sis.size()]`, filled from
+        // the last segment down to the first (`StandardDirectoryReader.java:234`).
+        let mut readers: Vec<Option<Arc<SegmentReader>>> = vec![None; infos.size()];
         // Equivalent to the `try`/`catch (Throwable t)` of the sequential branch
         // of `StandardDirectoryReader.createSegmentReaders`: on any failure,
         // every reader already opened must still be released before the error
         // escapes.
-        let outcome: Result<()> = (|| {
-            for i in 0..infos.size() {
+        let outcome = IOUtils::try_block(|| {
+            for i in (0..infos.size()).rev() {
                 let commit_info = infos.info(i);
                 let old_reader = Self::get_old_segment_reader(
                     old_readers,
@@ -624,17 +642,19 @@ impl StandardDirectoryReader {
                         .copied(),
                     commit_info,
                 )?;
-                readers.push(Self::create_or_reuse_segment_reader(
+                readers[i] = Some(Self::create_or_reuse_segment_reader(
                     commit_info,
                     old_reader,
                     index_created_version,
                 )?);
             }
             Ok(())
-        })();
+        });
+        // The array in index order, without its `null` elements.
+        let readers: Vec<Arc<SegmentReader>> = readers.into_iter().flatten().collect();
         match outcome {
             Ok(()) => Ok(readers),
-            Err(error) => Err(Self::dec_ref_while_suppressing_exception(error, &readers)),
+            Err(thrown) => Err(Self::dec_ref_while_suppressing(thrown, &readers)),
         }
     }
 
@@ -649,15 +669,24 @@ impl StandardDirectoryReader {
     /// [`LuceneError::add_suppressed`], as `Throwable.addSuppressed` does
     /// (`StandardDirectoryReader.java:365-375`).
     fn dec_ref_while_suppressing_exception(
-        mut error: LuceneError,
+        error: LuceneError,
+        readers: &[Arc<SegmentReader>],
+    ) -> LuceneError {
+        Self::dec_ref_while_suppressing(Thrown::Error(error), readers)
+    }
+
+    /// `decRefWhileSuppressingException(t, readers); throw t;` for anything a
+    /// `catch (Throwable t)` catches, a panic included.
+    fn dec_ref_while_suppressing(
+        mut thrown: Thrown,
         readers: &[Arc<SegmentReader>],
     ) -> LuceneError {
         for reader in readers {
-            if let Err(release_error) = reader.dec_ref() {
-                error.add_suppressed(release_error);
+            if let Err(rt) = IOUtils::try_block(|| reader.dec_ref()) {
+                thrown.add_suppressed(rt);
             }
         }
-        error
+        thrown.rethrow()
     }
 
     /// Indexes the old readers by segment name.
@@ -749,10 +778,15 @@ impl StandardDirectoryReader {
             return Ok(Arc::clone(old_reader));
         }
 
-        debug_assert!(Arc::ptr_eq(
-            &commit_info.info.directory,
-            &old_reader.get_segment_info().info.directory
-        ));
+        // Java asserts it in the branch of a reader that is not an NRT one only
+        // (`StandardDirectoryReader.java:327`).
+        debug_assert!(
+            old_reader.is_nrt()
+                || Arc::ptr_eq(
+                    &commit_info.info.directory,
+                    &old_reader.get_segment_info().info.directory
+                )
+        );
         if del_gen_unchanged && !old_reader.is_nrt() {
             // Only the doc values changed; the live docs carry over: the old
             // reader's `liveDocs` and `hardLiveDocs` objects themselves.
@@ -798,10 +832,13 @@ impl StandardDirectoryReader {
         .map(Arc::new)
     }
 
-    /// Returns the `SegmentInfos` for this reader.
+    /// Returns the `SegmentInfos` for this reader: the very object the reader
+    /// holds, so that a caller can keep it, compare it with
+    /// [`SharedSegmentInfos::ptr_eq`] and change it.
     ///
-    /// Equivalent to `StandardDirectoryReader.getSegmentInfos()`.
-    pub fn segment_infos(&self) -> &SegmentInfos {
+    /// Equivalent to `StandardDirectoryReader.getSegmentInfos()`
+    /// (`StandardDirectoryReader.java:526`).
+    pub fn segment_infos(&self) -> &SharedSegmentInfos {
         &self.segment_infos
     }
 
@@ -826,24 +863,75 @@ impl StandardDirectoryReader {
     /// Opens a reader over `infos`, reusing the segment readers of
     /// `old_readers` whose segments are unchanged.
     ///
+    /// The reader keeps the handle it is given, as Java's keeps the object
+    /// (`StandardDirectoryReader.java:62`): what the caller later changes
+    /// through its own clone of the [`SharedSegmentInfos`] is what the reader
+    /// sees. A `SegmentInfos` passed by value is wrapped in a new handle.
+    ///
     /// Equivalent to the public `org.apache.lucene.index.StandardDirectoryReader.open(Directory,
     /// SegmentInfos, List<? extends LeafReader>, Comparator<LeafReader>,
     /// ExecutorService)` (`StandardDirectoryReader.java:175-185`).
     ///
     /// # Errors
     ///
-    /// Propagates whatever opening the segment readers raises.
+    /// Java's `ClassCastException` when an old reader is not a
+    /// [`SegmentReader`] (`StandardDirectoryReader.java:247-261` casts each);
+    /// otherwise propagates whatever opening the segment readers raises.
     pub fn open_with_segment_infos(
         directory: Arc<dyn Directory>,
-        infos: SegmentInfos,
-        old_readers: Option<&[Arc<SegmentReader>]>,
+        infos: impl Into<SharedSegmentInfos>,
+        old_readers: Option<&[Arc<dyn LeafReader>]>,
         leaf_sorter: Option<Arc<dyn LeafComparator>>,
         executor: Option<&Arc<dyn crate::search::Executor>>,
     ) -> Result<Arc<dyn DirectoryReader>> {
         // `new StandardDirectoryReader(directory, newReaders, null, infos,
         // leafSorter, false, false)`: no writer.
-        Self::open_from_infos(directory, infos, old_readers, None, leaf_sorter, executor)
+        let old_readers = old_readers
+            .map(|readers| {
+                readers
+                    .iter()
+                    .map(|reader| {
+                        // `(SegmentReader) oldReaders.get(i)`.
+                        Arc::clone(reader)
+                            .into_segment_reader()
+                            .ok_or_else(|| not_a_segment_reader(&reader.to_string()))
+                    })
+                    .collect::<Result<Vec<Arc<SegmentReader>>>>()
+            })
+            .transpose()?;
+        Self::open_from_infos(
+            directory,
+            infos,
+            old_readers.as_deref(),
+            None,
+            leaf_sorter,
+            executor,
+        )
     }
+}
+
+/// The `ClassCastException` the JVM raises for `(SegmentReader) reader`, where
+/// `reader` prints as `text`: Java's text names both classes and places them in
+/// the unnamed module of the application class loader, where a class path puts
+/// Lucene.
+///
+/// **Divergence from Lucene 10.6.1.** Rust has no run-time class to name.
+/// `Object.toString()` prints the class before an `@`, and it is read from
+/// there; a reader whose `toString()` does not show its class gives that text
+/// in the class's place.
+fn not_a_segment_reader(text: &str) -> LuceneError {
+    const TO: &str = "org.apache.lucene.index.SegmentReader";
+    let from = match text.rsplit_once('@') {
+        Some((class, hash)) if u64::from_str_radix(hash, 16).is_ok() => class,
+        _ => text,
+    };
+    LuceneError::unchecked(
+        "java.lang.ClassCastException",
+        format!(
+            "class {from} cannot be cast to class {TO} \
+             ({from} and {TO} are in unnamed module of loader 'app')"
+        ),
+    )
 }
 
 impl IndexReader for StandardDirectoryReader {
@@ -916,38 +1004,35 @@ impl IndexReader for StandardDirectoryReader {
     /// the writer's deleter lets go of this reader's files. That finalizer
     /// swallows only `AlreadyClosedException` — the writer was closed first,
     /// and its next open deletes the files left behind — and any other
-    /// failure of it is raised when the sub-readers closed cleanly.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java attaches the later failures to
-    /// the one it raises through `Throwable.addSuppressed`; [`LuceneError`]
-    /// has no suppressed list, so they are dropped.
+    /// failure of it is raised when the sub-readers closed cleanly. Every
+    /// later failure, the finalizer's included, is suppressed into the first.
     fn do_close(&self) -> Result<()> {
-        // Try to close each reader, even if an exception is thrown.
-        let mut first_failure: Option<LuceneError> = None;
-        for reader in &self.segment_readers {
-            if let Err(error) = reader.dec_ref() {
-                first_failure.get_or_insert(error);
-            }
-        }
-        let dec_ref_deleter = match self.writer.as_ref() {
-            Some(writer) => match writer.dec_ref_deleter(&self.segment_infos) {
-                // This is OK, it just means our original writer was closed
-                // before we were, and this may leave some un-referenced files
-                // in the index, which is harmless. The next time IW is opened
-                // on the index, it will delete them.
-                Err(ref __lerr)
-                    if matches!(&__lerr.kind, LuceneErrorKind::AlreadyClosed { .. }) =>
-                {
-                    Ok(())
-                }
-                other => other,
+        IOUtils::try_with_resource(
+            &mut (),
+            // Try to close each reader, even if an exception is thrown.
+            |()| {
+                IOUtils::close(
+                    self.segment_readers
+                        .iter()
+                        .map(|reader| Some(|| reader.dec_ref())),
+                )
             },
-            None => Ok(()),
-        };
-        match first_failure {
-            Some(error) => Err(error),
-            None => dec_ref_deleter,
-        }
+            |()| match self.writer.as_ref() {
+                Some(writer) => match writer.dec_ref_deleter(&self.segment_infos.snapshot()) {
+                    // This is OK, it just means our original writer was closed
+                    // before we were, and this may leave some un-referenced
+                    // files in the index, which is harmless. The next time IW
+                    // is opened on the index, it will delete them.
+                    Err(ref __lerr)
+                        if matches!(&__lerr.kind, LuceneErrorKind::AlreadyClosed { .. }) =>
+                    {
+                        Ok(())
+                    }
+                    other => other,
+                },
+                None => Ok(()),
+            },
+        )
     }
 
     fn get_reader_cache_helper(&self) -> Option<Box<dyn CacheHelper>> {
@@ -1229,7 +1314,7 @@ impl DirectoryReader for StandardDirectoryReader {
         self.ensure_open()?;
         if let Some(ref writer) = self.writer {
             if !writer.is_closed() {
-                return writer.nrt_is_current(&self.segment_infos);
+                return writer.nrt_is_current(&self.segment_infos.snapshot());
             }
         }
         let latest = SegmentInfos::read_latest_commit(Arc::clone(&self.directory))?;
@@ -1242,7 +1327,7 @@ impl DirectoryReader for StandardDirectoryReader {
         // (`StandardDirectoryReader.java:574-577`).
         Ok(Box::new(ReaderCommit::new(
             self.self_ref.get().and_then(Weak::upgrade),
-            self.segment_infos.clone(),
+            self.segment_infos.snapshot(),
             Arc::clone(&self.directory),
         )?))
     }
@@ -1354,7 +1439,7 @@ impl StandardDirectoryReader {
             .writer
             .as_ref()
             .expect("INVARIANT: do_open_from_writer is only called when this reader has a writer");
-        if writer.nrt_is_current(&self.segment_infos)? {
+        if writer.nrt_is_current(&self.segment_infos.snapshot())? {
             return Ok(None);
         }
         let reader = writer.get_reader(self.apply_all_deletes, self.write_all_deletes)?;
@@ -2805,6 +2890,123 @@ mod tests {
         writer.close().unwrap();
     }
 
+    /// A directory of two commits over the documents "a" and "b", one segment
+    /// each, and the infos of both.
+    fn two_commits() -> (Arc<dyn Directory>, SegmentInfos, SegmentInfos) {
+        use crate::document::{Document, Store, StringField};
+        use crate::index::index_writer::IndexWriter as RealIndexWriter;
+        use crate::index::index_writer_config::IndexWriterConfig;
+
+        let _ = register_codec("Lucene104", crate::codecs::Lucene104Codec::new());
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let config = IndexWriterConfig::new();
+        config
+            .set_merge_policy(Some(crate::index::merge_policy::NoMergePolicy::instance()))
+            .unwrap();
+        let writer = RealIndexWriter::new(Arc::clone(&dir), config).unwrap();
+        let commit = |id: &str| {
+            let mut doc = Document::new();
+            doc.add(StringField::new("id", id.to_string(), Store::NO).unwrap());
+            writer.add_document(&doc).unwrap();
+            writer.commit().unwrap();
+            SegmentInfos::read_latest_commit(Arc::clone(&dir)).unwrap()
+        };
+        // The first commit is read before the second replaces its file.
+        let first = commit("a");
+        let second = commit("b");
+        writer.close().unwrap();
+        (dir, first, second)
+    }
+
+    /// The reader holds the very `SegmentInfos` it was opened on
+    /// (`StandardDirectoryReader.java:62,175-185`): what the caller changes on
+    /// them later, as `ReplicaNode.commit` does (`ReplicaNode.java:376-384`),
+    /// the open reader shows (rmp #788).
+    #[test]
+    fn a_reader_sees_the_changes_of_the_segment_infos_it_was_opened_on() {
+        let (dir, _, infos) = two_commits();
+        let infos = SharedSegmentInfos::new(infos);
+        let version = infos.version();
+        let reader = StandardDirectoryReader::open_with_segment_infos(
+            Arc::clone(&dir),
+            &infos,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let text =
+            |segments_file: &str| format!("StandardDirectoryReader({segments_file}:{version} ");
+        let before = reader.to_string();
+        assert!(before.starts_with(&text("segments_2")), "{before}");
+
+        let data = [("key".to_string(), "value".to_string())];
+        infos.set_user_data(data.into_iter().collect(), false);
+        assert_eq!(infos.commit(dir.as_ref()).unwrap(), "segments_3");
+
+        let after = reader.to_string();
+        assert!(after.starts_with(&text("segments_3")), "{after}");
+        let commit = reader.index_commit().unwrap();
+        assert_eq!(commit.get_segments_file_name(), "segments_3");
+        assert_eq!(commit.get_generation(), 3);
+        let user_data = commit.get_user_data().unwrap();
+        assert_eq!(user_data.len(), 1);
+        assert_eq!(user_data.get("key"), Some(&"value".to_string()));
+
+        // `ReplicaNode.java:384`: both sides may be one object. In a thread of
+        // its own, so that a deadlock fails the test instead of hanging it.
+        let (returned, wait) = std::sync::mpsc::channel();
+        let same = infos.clone();
+        std::thread::spawn(move || {
+            same.update_generation(&same);
+            returned.send(()).unwrap();
+        });
+        wait.recv_timeout(std::time::Duration::from_secs(30))
+            .expect("update_generation returns with one handle on both sides");
+        assert_eq!(infos.generation(), 3);
+        assert_eq!(infos.lock().last_generation(), 3);
+        IndexReader::close(reader.as_ref()).unwrap();
+    }
+
+    /// `StandardDirectoryReader.open(Directory, SegmentInfos, List, …)` shares
+    /// the reader of every unchanged segment among the leaves it is given
+    /// (`StandardDirectoryReader.java:195-275`), as
+    /// `SegmentInfosSearcherManager.refreshIfNeeded` relies on (rmp #789).
+    #[test]
+    fn opening_advanced_segment_infos_shares_the_unchanged_leaves() {
+        let (dir, first, second) = two_commits();
+        let leaves = |reader: &Arc<dyn DirectoryReader>| -> Vec<Arc<dyn LeafReader>> {
+            let leaves = Arc::clone(reader).leaves().unwrap();
+            leaves.iter().map(|leaf| leaf.leaf_reader()).collect()
+        };
+        let old = StandardDirectoryReader::open_with_segment_infos(
+            Arc::clone(&dir),
+            first,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let old_leaves = leaves(&old);
+        assert_eq!(old_leaves.len(), 1);
+        let new = StandardDirectoryReader::open_with_segment_infos(
+            dir,
+            second,
+            Some(&old_leaves),
+            None,
+            None,
+        )
+        .unwrap();
+        let new_leaves = leaves(&new);
+        assert_eq!(new_leaves.len(), 2);
+        assert!(
+            Arc::ptr_eq(&old_leaves[0], &new_leaves[0]),
+            "the reader of the unchanged segment is shared"
+        );
+        IndexReader::close(old.as_ref()).unwrap();
+        IndexReader::close(new.as_ref()).unwrap();
+    }
+
     /// What the writer of the `doClose` tests answers to `decRefDeleter`.
     #[derive(Debug, Clone, Copy)]
     enum DeleterOutcome {
@@ -3011,5 +3213,62 @@ mod tests {
         assert_eq!(IndexReader::max_doc(&built), 42);
         IndexReader::close(&built).unwrap();
         IndexReader::close(reader.as_ref()).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod fidelity_tests {
+    use super::*;
+    use crate::document::{Document, Store, TextField};
+    use crate::index::index_writer::IndexWriter as RealIndexWriter;
+    use crate::index::index_writer_config::IndexWriterConfig;
+    use crate::store::ByteBuffersDirectory;
+
+    /// `createSegmentReaders` opens the segments from the last one down
+    /// (`StandardDirectoryReader.java:234`): with the files of both segments
+    /// gone, the last segment's is the one reported.
+    #[test]
+    fn segment_readers_are_opened_from_the_last_segment_down() {
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let config = IndexWriterConfig::new();
+        config
+            .set_merge_policy(Some(crate::index::merge_policy::NoMergePolicy::instance()))
+            .unwrap();
+        let writer = RealIndexWriter::new(Arc::clone(&dir), config).unwrap();
+        for text in ["a", "b"] {
+            let mut doc = Document::new();
+            doc.add(TextField::new("body", text.to_string(), Store::NO).unwrap());
+            writer.add_document(&doc).unwrap();
+            writer.commit().unwrap();
+        }
+        writer.close().unwrap();
+        for file in dir.list_all().unwrap() {
+            if file.starts_with('_') && !file.ends_with(".si") {
+                dir.delete_file(&file).unwrap();
+            }
+        }
+        let error = open(dir).map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("_1"), "{error}");
+        assert!(!error.contains("_0"), "{error}");
+    }
+
+    /// The JVM's text for a failed cast, with the class read from
+    /// `Object.toString()`.
+    #[test]
+    fn a_failed_reader_cast_names_the_classes_as_the_jvm_does() {
+        let message = |text| match not_a_segment_reader(text).kind() {
+            LuceneErrorKind::Unchecked { class, message, .. } => {
+                assert_eq!(*class, "java.lang.ClassCastException");
+                message.clone().unwrap()
+            }
+            kind => panic!("{kind:?}"),
+        };
+        assert_eq!(
+            message("org.example.MyReader@1b2c3d"),
+            "class org.example.MyReader cannot be cast to class \
+             org.apache.lucene.index.SegmentReader (org.example.MyReader and \
+             org.apache.lucene.index.SegmentReader are in unnamed module of loader 'app')"
+        );
+        assert!(message("MyReader(_0)").starts_with("class MyReader(_0) cannot"));
     }
 }

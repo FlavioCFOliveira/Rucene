@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Test-class census of the sprint-17 modules against their Rust ports.
+"""Test-class census of ported Lucene modules against their Rust ports.
 
 For each module (``memory``, ``facet``, ``highlighter``, ``spatial3d``,
-``spatial-extras``, ``benchmark``) the script counts, from the Lucene 10.5.0
-clone, the JUnit test classes and test methods exactly as Lucene's build runs
-them, and matches each one against the Rust port under
-``crates/rucene-<module>/tests``.
+``spatial-extras``, ``benchmark``, ported in sprint 17, and ``replicator``,
+ported in sprint 24) the script counts, from the Lucene clone, the JUnit test
+classes and test methods exactly as Lucene's build runs them, and matches each
+one against the Rust port under ``crates/rucene-<module>/tests``.
+
+The default clone is Lucene 10.5.0, the release sprint 17 ported.
+``replicator`` is a port of Lucene 10.6.1: run it with
+``--lucene /tmp/lucene1061/lucene``.
 
 What counts as a Java test (Lucene 10.5.0):
 
@@ -49,7 +53,15 @@ import os
 import re
 import sys
 
-MODULES = ["memory", "facet", "highlighter", "spatial3d", "spatial-extras", "benchmark"]
+MODULES = [
+    "memory",
+    "facet",
+    "highlighter",
+    "spatial3d",
+    "spatial-extras",
+    "benchmark",
+    "replicator",
+]
 
 GROUP_ANNOTATIONS = {"Nightly", "Weekly", "Monster", "Slow", "AwaitsFix", "BadApple", "Ignore"}
 

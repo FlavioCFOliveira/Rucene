@@ -13,6 +13,7 @@ use crate::search::reference_manager::{ManagedReference, ReferenceManager, Refre
 use crate::search::refresh_commit_supplier::{LatestCommitSupplier, RefreshCommitSupplier};
 use crate::search::searcher_factory::{DefaultSearcherFactory, SearcherFactory};
 use crate::store::Directory;
+use crate::util::IOUtils;
 
 /// The reference a [`SearcherManager`] manages: an [`IndexSearcher`] together
 /// with the [`DirectoryReader`] it searches.
@@ -230,9 +231,11 @@ impl SearcherManager {
     /// Propagates any I/O error raised while checking the reader.
     pub fn is_searcher_current(&self) -> Result<bool> {
         let managed = self.acquire()?;
-        let current = managed.reader.is_current();
-        self.release(managed)?;
-        current
+        IOUtils::try_finally(
+            &mut (),
+            |()| managed.reader.is_current(),
+            |()| self.release(Arc::clone(&managed)),
+        )
     }
 }
 
@@ -241,7 +244,9 @@ impl SearcherManager {
 ///
 /// Equivalent to the static
 /// `SearcherManager.getSearcher(SearcherFactory, IndexReader, IndexReader)`,
-/// which decrements the incoming reader's reference count when it throws.
+/// which decrements the incoming reader's reference count when it throws, a
+/// panic of the factory included; a failure of that decrement replaces what
+/// was thrown, as Java's `finally` does.
 ///
 /// # Errors
 ///
@@ -257,21 +262,68 @@ pub fn get_searcher(
     // reader reaches the factory (`SearcherManager.java:248-270`).
     let index_reader: Arc<dyn IndexReader> = Arc::clone(&reader) as Arc<dyn IndexReader>;
     let previous_index_reader = previous_reader.map(|previous| previous as Arc<dyn IndexReader>);
-    let outcome = searcher_factory.new_searcher(Arc::clone(&index_reader), previous_index_reader);
-    let searcher = match outcome {
-        Err(error) => {
-            reader.dec_ref()?;
-            return Err(error);
-        }
-        Ok(searcher) => searcher,
-    };
-    if !Arc::ptr_eq(searcher.get_index_reader(), &index_reader) {
-        reader.dec_ref()?;
-        return Err(LuceneError::illegal_state(format!(
-            "SearcherFactory must wrap exactly the provided reader (got {} but expected {})",
-            searcher.get_index_reader(),
-            index_reader
-        )));
-    }
+    let mut success = false;
+    let searcher = IOUtils::try_finally(
+        &mut success,
+        |success| {
+            let searcher =
+                searcher_factory.new_searcher(Arc::clone(&index_reader), previous_index_reader)?;
+            if !Arc::ptr_eq(searcher.get_index_reader(), &index_reader) {
+                return Err(LuceneError::illegal_state(format!(
+                    "SearcherFactory must wrap exactly the provided reader (got {} but expected {})",
+                    searcher.get_index_reader(),
+                    index_reader
+                )));
+            }
+            *success = true;
+            Ok(searcher)
+        },
+        |success| {
+            if *success {
+                Ok(())
+            } else {
+                reader.dec_ref()
+            }
+        },
+    )?;
     Ok(ManagedSearcher { searcher, reader })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::index_writer::IndexWriter;
+    use crate::index::index_writer_config::IndexWriterConfig;
+    use crate::search::IndexSearcher;
+    use crate::store::ByteBuffersDirectory;
+
+    #[derive(Debug)]
+    struct PanickingFactory;
+
+    impl SearcherFactory for PanickingFactory {
+        fn new_searcher(
+            &self,
+            _: Arc<dyn IndexReader>,
+            _: Option<Arc<dyn IndexReader>>,
+        ) -> Result<IndexSearcher> {
+            panic!("newSearcher")
+        }
+    }
+
+    /// `getSearcher` releases the reader in its `finally`
+    /// (`SearcherManager.java:248-270`), whatever the factory threw.
+    #[test]
+    fn get_searcher_releases_the_reader_when_the_factory_panics() {
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
+        writer.commit().unwrap();
+        writer.close().unwrap();
+        let reader = crate::index::directory_reader::open(dir).unwrap();
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            get_searcher(&PanickingFactory, Arc::clone(&reader), None)
+        }));
+        assert!(outcome.is_err());
+        assert_eq!(reader.get_ref_count(), 0);
+    }
 }
