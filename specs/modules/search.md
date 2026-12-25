@@ -20,7 +20,7 @@ Implement the search engine: query execution, scoring, collectors, sorting, and 
 
 ## 3. Design notes
 
-- `IndexSearcher` exposes an async API; queries run as `tokio` tasks.
+- `IndexSearcher` has a synchronous API, as Lucene's; the slices of a search run on the caller's `Executor` and on the calling thread when one is provided.
 - Scorers and collectors are generic where possible, trait objects only where query types are dynamic.
 - Per-thread scorer contexts use OS thread-local storage.
 

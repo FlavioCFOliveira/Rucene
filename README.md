@@ -35,7 +35,9 @@ the documentation of the item concerned.
   project; use the Git repository (see [Installation](#installation)).
 * **Verified against Lucene by tests**: portability tests and Java-oracle
   tests run Lucene 10.6.1 and compare its results and index files with
-  Rucene's (see [Building and testing](#building-and-testing)).
+  Rucene's (see [Building and testing](#building-and-testing)). Index
+  compatibility is certified in both directions (see
+  [Index compatibility](#index-compatibility)).
 * **Known limitations** of each release are listed in
   [`CHANGELOG.md`](CHANGELOG.md) and in the [release notes](docs/releases/).
 
@@ -133,27 +135,40 @@ The complete list, with the migration of each breaking change, is in
 
 ## Index compatibility
 
-Rucene writes Lucene 10.6.1's default codec (`Lucene104`) and its file
-formats, headers, checksums and file names. The portability tests read
-indexes written by Lucene 10.6.1 and have Lucene read indexes written by
-Rucene (for example `tests/portability/index_interop.rs`). Indexes written by
-Lucene 10.5.0 with the same codec are read and can be updated; Lucene 10.5.0
-cannot read them after that. Rucene reads only the formats that Lucene 10.6.1's
-`lucene/core` and `lucene/codecs` read; formats that only Lucene's
-`backward-codecs` module reads are not supported. The
+Rucene writes Lucene 10.6.1's default codec (`Lucene104`) and its file formats,
+headers, checksums and file names. The portability tests give the same
+operations to both engines and compare the indexes file by file: they are equal
+byte for byte wherever Lucene itself writes the same bytes twice, and each
+engine reads, updates and merges the indexes of the other
+(`tests/portability/index_interop.rs`). Indexes written by Lucene 10.5.0 to
+10.6.0 with the same codec are read, updated and merged as Lucene 10.6.1 does;
+Lucene 10.5.0 cannot read them after an update. Rucene reads only the formats
+that Lucene 10.6.1's `lucene/core` and `lucene/codecs` read; formats that only
+Lucene's `backward-codecs` module reads are not supported. The
 `BEST_COMPRESSION` stored-fields mode is byte-identical to Lucene's only with
 the `zlib-c` feature (see [Features](#features)). The details are in
 [`specs/compatibility.md`](specs/compatibility.md).
 
 ## Performance
 
-Release 0.3.0 was compared with Lucene 10.5.0 on Lucene's own benchmark: the
-`byTask` algorithms of `lucene/benchmark/conf`, run unchanged by both engines
-through [`tools/bench-compare`](tools/bench-compare/README.md). At commit
-`f22e657a` (release 0.3.0), all 28 algorithms with a comparable total ran in
-less wall time in Rucene than in Lucene 10.5.0 on JDK 25, with a total time
-ratio of 0.733, on one AMD Ryzen 9 5900HX host. Method, per-algorithm figures
-and caveats: [release notes 0.3.0](docs/releases/0.3.0.md#performance-compared-with-lucene).
+Rucene is compared with Lucene on Lucene's own benchmark: the `byTask`
+algorithms of `lucene/benchmark/conf`, run unchanged by both engines through
+[`tools/bench-compare`](tools/bench-compare/README.md). The figures are wall
+time of Rucene divided by wall time of Lucene, on JDK 25, for the 28 algorithms
+with a comparable total, one run per engine and host.
+
+| Rucene | Lucene | Host | Total time | Geometric mean | Slowest algorithm |
+|---|---|---|---:|---:|---|
+| `e7abe366` (unreleased) | 10.6.1 | Intel Core i5-9500T | 0.634 | 0.627 | `spatial` 1.03 |
+| `e7abe366` (unreleased) | 10.6.1 | Intel Core i5-10310U | 0.631 | 0.609 | `collation` 0.93 |
+| `f22e657a` (release 0.3.0) | 10.5.0 | AMD Ryzen 9 5900HX | 0.733 | 0.705 | `collation` 0.97 |
+
+`spatial` varies from run to run in both engines with the merges that the
+flushes of its four threads start: over 16 runs of Rucene and 9 of Lucene on the
+i5-9500T, Rucene takes 0.98 of the time of Lucene on average.
+
+Method, per-algorithm figures and caveats of release 0.3.0:
+[release notes 0.3.0](docs/releases/0.3.0.md#performance-compared-with-lucene).
 
 ## Crate library (Rust)
 
@@ -201,7 +216,19 @@ Prerequisites: Rust 1.100 or later (`rust-version` of every workspace crate).
 On x86-64 Linux, `.cargo/config.toml` builds for `target-cpu=x86-64-v3`, so the
 binaries require a CPU with AVX2, FMA and BMI2 (bit counts compile to `popcnt`
 and the vectorised kernels use 256-bit AVX2 lanes, as Lucene's JIT emits on the
-same hardware).
+same hardware). It also keeps jumps within 32-byte boundaries, which Intel CPUs
+of the Skylake family need to run them at full speed and which HotSpot does by
+default. Cargo does not pass these flags on to the projects that depend on
+`rucene`: to get the same speed there, set them in that project:
+
+```toml
+# .cargo/config.toml
+[target.x86_64-unknown-linux-gnu]
+rustflags = [
+    "-C", "target-cpu=x86-64-v3",
+    "-C", "llvm-args=-x86-branches-within-32B-boundaries",
+]
+```
 
 ```bash
 cargo build                                   # the rucene crate
@@ -225,8 +252,10 @@ The root `Cargo.toml` declares no `default-members`, so `cargo build` and
 `default = ["std", "mmap"]`. The `zlib-c` feature links `flate2` against the C
 zlib, which makes `BEST_COMPRESSION` stored fields byte-identical to Lucene's;
 it requires a C compiler at build time. Without it the pure-Rust `zlib-rs`
-backend is used. `--all-features` enables `zlib-c`, so the `clippy` command
-above needs a C toolchain.
+backend is used, which reads every valid index alike but can differ from Lucene
+on corrupted `BEST_COMPRESSION` data (see
+[`specs/compatibility.md`](specs/compatibility.md)). `--all-features` enables
+`zlib-c`, so the `clippy` command above needs a C toolchain.
 
 ### Java-oracle tests
 

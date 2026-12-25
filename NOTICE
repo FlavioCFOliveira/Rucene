@@ -6,8 +6,8 @@ from Apache Lucene and resources copied from it, together with the third-party
 material listed below. The attributions for Apache Lucene are taken from the
 NOTICE.txt file of Apache Lucene 10.6.1, limited to the material Rucene embeds.
 
-Apache Lucene, spatial4j, s2-geometry-library-java, NekoHTML and Apache
-Xerces-J are licensed under the Apache License, Version 2.0, whose full text is
+Apache Lucene, randomizedtesting, spatial4j, s2-geometry-library-java, NekoHTML
+and Apache Xerces-J are licensed under the Apache License, Version 2.0, whose full text is
 in licenses/Apache-2.0.txt. ICU4J is licensed under the Unicode License V3,
 whose full text is in crates/icu4j/LICENSE.
 
@@ -153,6 +153,28 @@ ICU4J and its data are distributed under the Unicode License V3
 notices of the Chinese/Japanese, Lao and Burmese word-break dictionaries and
 the other third-party software ICU includes, is in crates/icu4j/LICENSE: the
 LICENSE file of ICU at tag release-77-1, unchanged.
+
+===========================================================================
+randomizedtesting
+===========================================================================
+
+crates/randomizedtesting/ is a Rust translation of the test runner of
+randomizedtesting 2.9.2
+(com.carrotsearch.randomizedtesting:randomizedtesting-runner:2.9.2, tag
+release/2.9.2), which the tests of Apache Lucene 10.6.1 run on, and of its test
+suite. The material the crate takes from other sources (fdlibm, OpenJDK and
+Unicode data) is listed in crates/randomizedtesting/NOTICE.
+
+randomizedtesting is licensed under the Apache License, Version 2.0. It ships
+no NOTICE file; its LICENSE.txt reads:
+
+  Copyright 2011--, Carrot Search s.c.
+
+Some of its rules carry the header of the Apache
+Software Foundation:
+
+  Licensed to the Apache Software Foundation (ASF) under one or more
+  contributor license agreements.
 
 ===========================================================================
 spatial4j

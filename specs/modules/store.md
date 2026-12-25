@@ -25,8 +25,8 @@ Abstract all index file I/O through `Directory`, `IndexInput`, and `IndexOutput`
 
 ## 3. Design notes
 
-- Public API is async; implementations may use synchronous OS calls internally.
-- Use async locking primitives (`tokio::sync`) because the API surface is async.
+- Public API is synchronous, as Lucene's.
+- Shared state is protected by the locks and atomics of `std::sync`.
 - `mmap` is gated behind the `mmap` Cargo feature and only enabled for trusted indexes.
 - All directory types are first-class Rust implementations from the start.
 

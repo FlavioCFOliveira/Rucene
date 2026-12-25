@@ -6,8 +6,11 @@ module randomized-runner, package com.carrotsearch.randomizedtesting),
 Copyright Carrot Search s.c. and the randomizedtesting contributors,
 licensed under the Apache License, Version 2.0
 (http://www.apache.org/licenses/LICENSE-2.0). The ported files carry no
-per-file copyright header in the original; this notice preserves the
-attribution the license requires. The port is a derivative work distributed
+per-file copyright header in the original, except RamUsageEstimator,
+RequireAssertionsRule, NoClassHooksShadowingRule and
+NoInstanceHooksOverridesRule, which carry the license header of the Apache
+Software Foundation; this notice preserves the attribution the license
+requires. The port is a derivative work distributed
 under the same license.
 
 src/jdk/strict_math.rs is derived from fdlibm 5.3 (e_log.c):

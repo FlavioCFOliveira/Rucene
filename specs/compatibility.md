@@ -57,6 +57,17 @@ Sources: `SegmentInfos.java`, `Lucene90DocValuesFormat.java`, `Lucene90DocValues
 | `doc_values_of_a_10_5_0_segment_read_as_lucene_reads_them` (`tests/portability/doc_values.rs`) | Doc values whose `IndexedDISI` is in `.dvd` read as Lucene 10.5.0 reads them |
 | `a_10_5_0_index_is_read_and_updated_as_lucene_does` (`tests/doc_values_overlays_portability.rs`) | An overlay over a 10.5.0 generation is written and read as Lucene 10.6.1 does |
 | `a_version_9_segments_file_has_no_overlays` (`tests/doc_values_overlays_portability.rs`) | A `segments_N` file of version 9 is read |
+| `rucene_reads_the_matrix_fields_of_lucene_10_5_0`, `rucene_reads_the_matrix_vectors_of_lucene_10_5_0` (`tests/portability/index_interop.rs`) | Every field kind and vector encoding of a 10.5.0 index reads as Lucene 10.6.1 reads it |
+| `rucene_rewrites_an_index_of_lucene_10_5_0_in_the_10_6_1_format`, `rucene_rewrites_the_vectors_of_lucene_10_5_0_as_lucene_10_6_1_does` (same file) | A merge of a 10.5.0 index writes the files Lucene 10.6.1 writes |
+| `lucenes_backward_indexes_*`, `lucenes_sorted_backward_indexes_*` (same file) | The twelve backward-compatibility indexes Lucene ships for 10.5.0 to 10.6.0 open, verify, update and merge |
+
+### 2.3 Certification against Lucene 10.6.1
+
+Task #783 certified both directions. `tests/index_ops` gives the same operations to both engines; `tests/portability/index_interop.rs` compares the results.
+
+- **Byte equality.** The files of both engines are equal wherever Lucene writes the same bytes on every run. Exceptions: random segment and commit ids, and what depends on them; the order of doc-values generations when one commit updates several fields, which Lucene salts per JVM (`Map.copyOf`, `FrozenBufferedUpdates.java:105`).
+- **`BEST_COMPRESSION`.** Its stored fields are equal byte for byte with the `zlib-c` feature. The default backend, `zlib-rs`, deflates into other valid bytes that Lucene reads.
+- **Overlays.** Each engine updates and merges an index with doc-values overlays that the other wrote.
 
 ## 3. Byte-level requirements
 
@@ -67,6 +78,11 @@ The following metadata must match byte-for-byte for the same logical operation:
 - Checksum algorithms (`CRC32` / `CRC32C` as used by Lucene).
 - Segment info (`SegmentInfo`) serialization.
 - Codec footer format.
+
+`BEST_COMPRESSION` stored fields depend on the zlib library, as they do in Lucene, whose output follows the zlib the JVM is linked against:
+
+- With the default `zlib-rs` backend, Lucene reads every byte Rucene writes and Rucene reads every byte Lucene writes, but the compressed payloads, and the length prefixes that record their sizes, can differ. With the `zlib-c` feature they are byte-identical when Rucene and the JVM use the same zlib.
+- On corrupted data the default backend can leave other bytes than Java's zlib in the part of the buffer past the inflated output, which Lucene reads too. Of 19,626 reads of corrupted chunks compared with Lucene 10.6.1, 65 reads of one `BEST_COMPRESSION` chunk differed. With `zlib-c` all of them were equal.
 
 Non-deterministic elements (timestamps, segment generation counters, checksum random salts) are compared after normalization or excluded from strict byte comparison as documented per file type.
 

@@ -8,7 +8,7 @@
 
 ## 1. Purpose
 
-Rucene is a Rust port of **Apache Lucene Core 10.6.1**. It is published as a single Cargo crate that mirrors Lucene Core's modular organization so that contributors can navigate directly between the Java reference and the Rust implementation.
+Rucene is a Rust port of **Apache Lucene Core 10.6.1**. Its Cargo crate, `rucene`, mirrors Lucene Core's modular organization so that contributors can navigate directly between the Java reference and the Rust implementation.
 
 The project pursues two dimensions of parity, whenever technically feasible:
 
@@ -25,14 +25,14 @@ The project pursues two dimensions of parity, whenever technically feasible:
 | Topic | Decision |
 |-------|----------|
 | Rust edition / MSRV | 2021 / 1.100+ |
-| Crate structure | Single crate with Cargo features per module |
+| Crate structure | One crate (`rucene`) for Lucene Core; one crate per other ported module, in `crates/` |
 | API style | Mirror Java Lucene class/method names and organization as closely as idiomatic Rust permits |
-| Async model | Public API is fully async with `tokio`; backpressure and cancellation required from the start |
+| Threading model | Public API is synchronous, as Lucene's; parallel search runs on an `Executor` the caller provides and on the calling thread; `ConcurrentMergeScheduler`, the default, merges on background OS threads |
 | Directory I/O | First-class Rust implementations; `mmap` via `memmap2` for trusted indexes; buffered I/O otherwise |
 | Core abstractions | Generic traits with associated types where possible; `dyn` trait objects only where runtime polymorphism is required |
 | Error handling | `Result`-based `LuceneError` hierarchy; selective mapping of important Java exceptions |
 | `unsafe` | Prohibited by default; only allowed with explicit justification and review |
-| Dependencies | Minimal; prefer `std` + hand-picked essential crates: `tokio`, `log`, `thiserror`, `crc32fast`, `flate2` (`zlib-rs` backend; C zlib with feature `zlib-c`), `chrono`, `fancy-regex`, optional `memmap2` (feature `mmap`), and `rustix` on the Unix targets that have `fcntl` record locks |
+| Dependencies | Minimal; prefer `std` + hand-picked essential crates: `log`, `thiserror`, `crc32fast`, `flate2` (`zlib-rs` backend; C zlib with feature `zlib-c`), `chrono`, `fancy-regex`, optional `memmap2` (feature `mmap`), `rustix` on the Unix targets that have `fcntl` record locks, and `libc` on Unix |
 | Compatibility | Read and write full index trees byte-compatible with Lucene 10.6.1, and read indexes written by Lucene 10.5.0; compare complete directory trees |
 | Codecs | Default Lucene 10.6.1 codec (`Lucene104`) only, including the format versions Lucene 10.5.0 writes with it; no legacy codec support in the initial phase |
 | Similarity / scoring | `BM25Similarity` and `ClassicSimilarity` |
@@ -70,7 +70,7 @@ A Rucene release is considered functionally ready when:
 
 ## 6. References
 
-- `specs/architecture.md` — Rust architecture, async model, traits, and crate layout.
+- `specs/architecture.md` — Rust architecture, threading model, traits, and crate layout.
 - `specs/compatibility.md` — index-file compatibility and portability testing.
 - `specs/security.md` — threat model, resource limits, trusted/untrusted indexes.
 - `specs/testing.md` — unit, integration, fuzzing, and benchmark strategy.

@@ -11,7 +11,7 @@ an `rmp` task or sprint of the `rucene` roadmap.
 ## [Unreleased]
 
 The reference version moves from Lucene 10.5.0 to **Lucene 10.6.1** (sprint 23
-of the `rucene` roadmap, tasks #692–#785). Task #692 compared the two releases
+of the `rucene` roadmap, tasks #692–#786). Task #692 compared the two releases
 and gave every change of a ported module a task. Lucene changes to modules
 Rucene does not port, such as `join`, `grouping`, `monitor`, `expressions` and
 `sandbox` outside `FuzzyLikeThisQuery`, have no counterpart here. The log of
@@ -22,7 +22,8 @@ see [Changed — index format](#changed--index-format),
 [Changed — breaking API changes](#changed--breaking-api-changes)
 and [Migration from Lucene 10.5 to Lucene 10.6](#migration-from-lucene-105-to-lucene-106).
 The API changes were found by comparing the rustdoc output of `cb0bea7d` and
-`554223c2` for every workspace crate.
+`554223c2` for every workspace crate, and from the later commits up to
+`e7abe366`.
 
 ### Added — new API
 
@@ -94,6 +95,11 @@ The API changes were found by comparing the rustdoc output of `cb0bea7d` and
 * **Indexes of Lucene 10.5.0 are read** and can be updated. **Lucene 10.5.0 and
   Rucene 0.3.0 cannot open an index** once this version has committed to it.
   Keep a copy of the index if you need to go back.
+* **Certified in both directions**: the same operations give the same files in
+  Rucene and in Lucene 10.6.1, and the twelve backward-compatibility indexes of
+  Lucene 10.5.0 to 10.6.0 open, update and merge as in Java; see
+  [`specs/compatibility.md`](specs/compatibility.md#23-certification-against-lucene-1061).
+  #783 (`5cba7b3d`).
 
 The layout of both formats is in
 [`specs/compatibility.md`](specs/compatibility.md#21-formats-changed-between-lucene-1050-and-1061).
@@ -189,6 +195,12 @@ The codec name stays `Lucene104`.
   suggester instead of a `Result` (`8f241508`, `be3d31d7`).
 * **`rucene-highlighter`**: `wrap_byte_run_automaton` takes
   `Option<Arc<ByteRunAutomaton>>` (`f0b52e51`).
+* **`PhraseQueue`** and its module `search::phrase_queue` are no longer public,
+  as Java's class is package-private. #786 (`a1df5a40`).
+* **`rucene-benchmark`**: `DocMakerClass::make_document` and
+  `make_document_of_size` return `Arc<Document>`, the document the maker reuses,
+  as in Java; `PerfRunData::get_doc_maker` returns a reference. #786
+  (`ee68d901`).
 
 Methods with default bodies were added to `KnnVectorsReader`, `LeafReader`,
 `DocIdSetIterator`, `TwoPhaseIterator`, `Scorer`, `SlotComparator`, `Bits`,
@@ -244,8 +256,29 @@ These optimisations of Lucene 10.6.x are ported:
   ordinal is in its cache (#752).
 * **Analysis:** Hunspell dictionaries load with fewer allocations (#751).
 
-The filtered path of #768 no longer takes a lock per doc value or makes a dynamic
-call per filtered document, which Lucene does not do either (`554223c2`).
+Work that only the port did, and Lucene does not, is gone (#786):
+
+* **Filtered disjunctions** take no lock per doc value and make no dynamic call
+  per filtered document (`554223c2`, `8fa65048`).
+* **Phrases:** `PhraseScorer` holds its matcher by concrete type, and the queue of
+  a sloppy phrase compares integers (`a1df5a40`).
+* **Doc-values ranges** decode packed values in groups, with one range check per
+  run (`a1df5a40`).
+* **Conjunctions of terms and phrases** read the core's postings directly, a
+  phrase reads the norm of a document once, and byte norms are read eight
+  documents at a time (`2e0f1133`).
+* **`rucene-benchmark`** reads tokens without taking 155 locks per document, and
+  copies the text of line files in blocks (`ee68d901`).
+
+The builds of this repository keep jumps within 32-byte boundaries on x86-64
+Linux, as HotSpot does on the Intel CPUs that need it: 5 to 6 % less total time
+over the same algorithms. Projects that depend on `rucene` set the flag
+themselves (see [`README.md`](README.md#building-and-testing)). #786
+(`e7abe366`).
+
+On the 28 comparable algorithms of `lucene/benchmark/conf`, Rucene takes 0.634
+(Intel Core i5-9500T) and 0.631 (Intel Core i5-10310U) of the total wall time of
+Lucene 10.6.1 on JDK 25, at `e7abe366`.
 
 ### Fixed — defects
 
@@ -279,6 +312,12 @@ Defects of the port itself, which Lucene does not have:
 * **Regular expressions and dates** match `java.util.regex` over UTF-16 units and
   `SimpleDateFormat` in zone names and week dates (`cdd6cb7c`,
   `fcb39038`, `0b964849`).
+* **Order of field attributes** in `.fnm`: the attributes that a doc-values
+  generation writes follow the order of a Java `HashMap`, as Lucene's do. #783
+  (`5cba7b3d`).
+* **Doc-values generations** of `IndexWriter::try_update_doc_value` with several
+  fields: they were numbered in a random order; they follow Lucene's now. #783
+  (`5cba7b3d`).
 * **Stored fields** are decompressed slice by slice, and decoding stops when the
   visitor stops. #741 (`48a40b3b`).
 * **`CheckIndex`** printed each I/O error twice. #707 (`6c301c98`).
