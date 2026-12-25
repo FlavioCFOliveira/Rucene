@@ -109,7 +109,7 @@ pub fn map_old_ord_to_new_ord(
         std::collections::HashMap::with_capacity(cardinality);
     let mut new_doc_ids = Vec::with_capacity(cardinality);
 
-    // **Divergence from Lucene 10.5.0.** Java takes the `DocsWithFieldSet` and
+    // **Divergence from Lucene 10.6.1.** Java takes the `DocsWithFieldSet` and
     // iterates it here. Iterating it produces exactly this list — the documents
     // that carry the field, in ordinal order — and every caller in this port
     // already holds that list, so it is taken directly rather than rebuilt.
@@ -742,7 +742,7 @@ impl KnnVectorValues for MergedFloat32VectorValues {
     ///
     /// # Errors
     ///
-    /// **Divergence from Lucene 10.5.0.** When there is no sub — every source
+    /// **Divergence from Lucene 10.6.1.** When there is no sub — every source
     /// reader answered `null` for the field, which only a corrupt index can
     /// make happen — Java's `subs.get(0)` throws `IndexOutOfBoundsException`,
     /// which `IndexWriter` reports as the merge's failure. Rust has no
@@ -915,7 +915,7 @@ impl KnnVectorValues for MergedByteVectorValues {
     ///
     /// # Errors
     ///
-    /// **Divergence from Lucene 10.5.0.** When there is no sub — every source
+    /// **Divergence from Lucene 10.6.1.** When there is no sub — every source
     /// reader answered `null` for the field, which only a corrupt index can
     /// make happen — Java's `subs.get(0)` throws `IndexOutOfBoundsException`,
     /// which `IndexWriter` reports as the merge's failure. Rust has no
@@ -1915,9 +1915,9 @@ pub trait KnnVectorsReader: Send + Sync + fmt::Debug {
     /// Returns the reader this one dispatches `field` to, when it dispatches
     /// per field at all.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java narrows the reader with
+    /// **Divergence from Lucene 10.6.1.** Java narrows the reader with
     /// `vectorsReader instanceof PerFieldKnnVectorsFormat.FieldsReader` before
-    /// calling `getFieldReader(field)` on it (`CheckIndex.java:2863-2869`).
+    /// calling `getFieldReader(field)` on it (`CheckIndex.java:2881-2887`).
     /// Rust cannot narrow a `dyn KnnVectorsReader`, so the question is asked of
     /// the reader itself: only the per-field reader answers, and the default
     /// answers `None` — which a caller reads the same way it reads Java's
@@ -1936,8 +1936,8 @@ pub trait KnnVectorsReader: Send + Sync + fmt::Debug {
     /// cannot answer a nearest-neighbour search; this is how a caller finds
     /// that out.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java writes
-    /// `vectorsReader instanceof FlatVectorsReader` (`CheckIndex.java:2869`).
+    /// **Divergence from Lucene 10.6.1.** Java writes
+    /// `vectorsReader instanceof FlatVectorsReader` (`CheckIndex.java:2886`).
     /// Rust cannot narrow a `dyn KnnVectorsReader` to a `dyn FlatVectorsReader`,
     /// so the test is a method the flat readers override, in the same shape as
     /// [`FlatVectorsReader::as_quantized_vectors_reader`]. The default answers
@@ -1960,13 +1960,13 @@ pub trait KnnVectorsReader: Send + Sync + fmt::Debug {
     /// [`as_flat_vectors_reader`](Self::as_flat_vectors_reader): Rust cannot
     /// narrow a `dyn KnnVectorsReader` to a `dyn HnswGraphProvider`, so the
     /// question is asked of the reader itself. Its callers are the HNSW graph
-    /// mergers (`IncrementalHnswGraphMerger.java:93-96,151`,
-    /// `ConcurrentHnswMerger.java:66`), which reuse the graph of every source
+    /// mergers (`IncrementalHnswGraphMerger.java:118-121,178`,
+    /// `ConcurrentHnswMerger.java:85`), which reuse the graph of every source
     /// reader that is a provider.
     ///
     /// The default answers `None`, which is what the `instanceof` answers for
     /// every reader that is not a provider; the readers that implement
-    /// `HnswGraphProvider` in Lucene 10.5.0 (`Lucene99HnswVectorsReader`, the
+    /// `HnswGraphProvider` in Lucene 10.6.1 (`Lucene99HnswVectorsReader`, the
     /// test framework's `AssertingKnnVectorsReader`) override it with
     /// `Some(self)`.
     ///

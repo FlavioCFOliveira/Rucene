@@ -1408,7 +1408,7 @@ impl DocIdSetIterator for RoaringBitSetIter {
 /// What `docIdSets[i]` of a `RoaringDocIdSet` holds, as the reflective walk
 /// of `org.apache.lucene.tests.util.RamUsageTester` reads it.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `RamUsageTester` reads the
+/// **Divergence from Lucene 10.6.1.** Java's `RamUsageTester` reads the
 /// private `docIdSets` array by reflection; Rust has none, so
 /// [`RoaringDocIdSet::block_layouts`] exposes the classes and array lengths
 /// that walk sees, and nothing else.
@@ -1957,10 +1957,10 @@ impl FilteredDocIdSetIterator {
     /// Equivalent to
     /// `FilteredDocIdSetIterator(int maxDoc, int cost, IntPredicate predicate)`.
     ///
-    /// In Lucene 10.5.0 this type has exactly two callers, both in the same
-    /// package: `DenseLiveDocs.deletedDocsIterator()` (`DenseLiveDocs.java:139`,
+    /// In Lucene 10.6.1 this type has exactly two callers, both in the same
+    /// package: `DenseLiveDocs.deletedDocsIterator()` (`DenseLiveDocs.java:177`,
     /// predicate `doc -> !liveDocs.get(doc)`) and
-    /// `SparseLiveDocs.liveDocsIterator()` (`SparseLiveDocs.java:133`,
+    /// `SparseLiveDocs.liveDocsIterator()` (`SparseLiveDocs.java:160`,
     /// predicate `doc -> !deletedDocs.get(doc)`). Both are reachable here:
     /// [`DenseLiveDocs`] and [`SparseLiveDocs`] hold their bit set behind an
     /// [`Arc`], so the predicate closure captures a reference-counted handle
@@ -2809,10 +2809,10 @@ mod tests {
     #[test]
     fn filtered_doc_id_set_iterator_reproduces_the_two_lucene_call_sites() {
         // Portability test (CLAUDE.md §14.3) for the only two callers in
-        // Lucene 10.5.0:
-        //   DenseLiveDocs.java:139
+        // Lucene 10.6.1:
+        //   DenseLiveDocs.java:177
         //     new FilteredDocIdSetIterator(maxDoc, deletedCount, doc -> !liveDocs.get(doc))
-        //   SparseLiveDocs.java:133
+        //   SparseLiveDocs.java:160
         //     new FilteredDocIdSetIterator(maxDoc, maxDoc - deletedCount, doc -> !deletedDocs.get(doc))
         let max_doc = 10usize;
         let deleted = [1usize, 3, 7];
@@ -3095,7 +3095,7 @@ impl fmt::Display for SparseFixedBitSet {
     ///
     /// Java builds `"SparseFixedBitSet(size=" + length + ",cardinality=~" +
     /// approximateCardinality()` — the closing parenthesis is missing in
-    /// `SparseFixedBitSet.java:369` of Lucene 10.5.0, and this port reproduces
+    /// `SparseFixedBitSet.java:813` of Lucene 10.6.1, and this port reproduces
     /// the string as Lucene emits it rather than repairing it, because the text
     /// is the observable contract.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

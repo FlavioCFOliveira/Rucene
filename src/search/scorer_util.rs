@@ -230,7 +230,7 @@ impl ScorerUtil {
     ///
     /// Equivalent to `ScorerUtil.likelyTermScorer(Scorable)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java wraps a scorable that is
+    /// **Divergence from Lucene 10.6.1.** Java wraps a scorable that is
     /// neither a `TermScorer` nor a `FilterScorable` in a `FilterScorable`
     /// (`ScorerUtil.java:82-87`), a transparent delegation kept only to make
     /// `score()` call sites bimorphic for HotSpot. The callers here hold the
@@ -333,7 +333,7 @@ impl ScorerUtil {
     /// Scorable)` (`ScorerUtil.java:177-202`). The buffer must contain doc IDs
     /// in sorted order, with no duplicates.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's callers pass the clause's
+    /// **Divergence from Lucene 10.6.1.** Java's callers pass the clause's
     /// iterator and its scorable as two arguments that are often aliases of
     /// one object (`MaxScoreBulkScorer` passes `w.iterator, w.scorable`,
     /// `BlockMaxConjunctionBulkScorer` a scorer's `iterator()` and the scorer

@@ -593,7 +593,7 @@ impl FieldComparatorSource for LongValuesComparatorSource {
 /// The `DoubleValues` of `DoubleValuesSource.fromScorer(scorer)`, read
 /// through the score the comparator publishes before each comparison.
 ///
-/// **Divergence from Lucene 10.5.0.** Java captures the `Scorable` in
+/// **Divergence from Lucene 10.6.1.** Java captures the `Scorable` in
 /// `setScorer` and the producer's values read `scorer.score()` through it.
 /// Rust's collector contract hands the scorable to each comparison rather than
 /// keeping it, so the comparator publishes the score into this cell — when the

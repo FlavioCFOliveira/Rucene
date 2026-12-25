@@ -212,8 +212,8 @@ impl HnswConcurrentMergeBuilder {
     /// Freezes the workers' builders.
     ///
     /// Equivalent to the private `HnswConcurrentMergeBuilder.finish()`
-    /// (`HnswConcurrentMergeBuilder.java:149-151`), which calls
-    /// `workers[0].finish()`. That only marks worker 0 frozen — Lucene 10.5.0
+    /// (`HnswConcurrentMergeBuilder.java:243-245`), which calls
+    /// `workers[0].finish()`. That only marks worker 0 frozen — Lucene 10.6.1
     /// has the component repair commented out of `HnswGraphBuilder.finish()` —
     /// and the workers here live only for the `build` that runs them, so there
     /// is no worker left to mark; `frozen` on this builder is the state that

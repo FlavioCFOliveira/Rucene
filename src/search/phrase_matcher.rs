@@ -23,7 +23,7 @@ use crate::util::FixedBitSet;
 /// A postings list shared between the conjunction that iterates it and the
 /// phrase matcher that reads positions from it.
 ///
-/// **Divergence from Lucene 10.5.0.** Java hands the same `PostingsEnum` object
+/// **Divergence from Lucene 10.6.1.** Java hands the same `PostingsEnum` object
 /// to `ConjunctionUtils.intersectIterators`, to the impacts source and to the
 /// `PostingsAndPosition` / `PhrasePositions` that reads its positions; all
 /// three then advance and query one object. Rust forbids that aliasing, so the
@@ -252,7 +252,7 @@ impl ImpactsSource for SharedPostings {
     /// enum's view, which reads the enum's fields until it is advanced. A
     /// view the enum builds per call (Java's `new Impacts()`) cannot outlive
     /// that borrow here, so it is copied, level by level, into an owned
-    /// [`CopiedImpacts`].
+    /// `CopiedImpacts`.
     fn get_impacts(&mut self) -> Result<ImpactsRef<'_>> {
         let mut built: Option<Result<CopiedImpacts>> = None;
         let lent = std::cell::RefMut::filter_map(self.inner.borrow_mut(), |inner| {
@@ -316,7 +316,7 @@ impl PostingsEnum for SharedPostings {
         SharedPostings::end_offset(self)
     }
 
-    /// **Divergence from Lucene 10.5.0.** The payload of the current position
+    /// **Divergence from Lucene 10.6.1.** The payload of the current position
     /// cannot travel out of the shared borrow, so this handle reports no
     /// payload. Nothing that shares a postings list this way — the phrase
     /// matchers, [`SynonymQuery`](crate::search::SynonymQuery) and
@@ -792,7 +792,7 @@ impl ImpactsSource for PhraseConjunction {
 
 /// A [`DocIdSetIterator`] paired with the [`ImpactsSource`] that describes it.
 ///
-/// **This has no counterpart in Lucene 10.5.0.** Java passes the iterator and
+/// **This has no counterpart in Lucene 10.6.1.** Java passes the iterator and
 /// the impacts source to `new ImpactsDISI(iterator, new MaxScoreCache(source,
 /// scorer))` as two separate objects. This port's
 /// [`MaxScoreCache`](crate::search::MaxScoreCache) does not hold its source —
@@ -937,7 +937,7 @@ impl PhraseScoring {
 /// [`reset_positions`](Self::reset_positions); the matches are then iterated
 /// with [`next_match`](Self::next_match).
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `impactsApproximation()` hands the
+/// **Divergence from Lucene 10.6.1.** Java's `impactsApproximation()` hands the
 /// `ImpactsDISI` itself to `PhraseScorer`, which then reads its `MaxScoreCache`
 /// and pushes the minimum competitive score into it. That object owns the
 /// approximation in this port, and the two matchers wrap different iterators,
@@ -1226,7 +1226,7 @@ impl Impacts for DummyImpacts {
 
 /// A copy of every level of an [`Impacts`] view.
 ///
-/// **This has no counterpart in Lucene 10.5.0.** It exists only for the
+/// **This has no counterpart in Lucene 10.6.1.** It exists only for the
 /// [`SharedPostings`] divergence: a view the shared enum builds per call
 /// (Java's `new Impacts()`, such as `SlowImpactsEnum`'s) may borrow the enum,
 /// and cannot outlive the `RefCell` borrow that reached it, so

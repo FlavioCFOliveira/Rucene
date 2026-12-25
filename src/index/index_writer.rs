@@ -50,6 +50,7 @@ use crate::store::{
     LockValidatingDirectoryWrapper, DEFAULT_IO_CONTEXT,
 };
 use crate::util::extra::Version;
+use crate::util::reentrant_lock::{ReentrantGuard, ReentrantLock};
 use crate::util::string_helper::StringHelper;
 use crate::util::{Accountable, Bits, InfoStream};
 
@@ -106,7 +107,7 @@ impl Drop for InitWriteLockRelease<'_> {
 
 /// The state an [`IndexWriter`] guards behind one lock.
 ///
-/// **Divergence from Lucene 10.5.0.** Java synchronises on the `IndexWriter`
+/// **Divergence from Lucene 10.6.1.** Java synchronises on the `IndexWriter`
 /// object itself and lets each field be `volatile` or guarded ad hoc. Rust needs
 /// the guarded state named, so the fields Java protects with `synchronized` live
 /// in this struct behind a single mutex. The locking discipline is the same: one
@@ -217,7 +218,7 @@ struct WriterState {
 ///
 /// Equivalent to `org.apache.lucene.index.IndexWriter`.
 ///
-/// Like Lucene 10.5.0's `IndexWriter`, which has no `numDocs()`, this type
+/// Like Lucene 10.6.1's `IndexWriter`, which has no `numDocs()`, this type
 /// has no `num_docs`; the document counts come from
 /// [`get_doc_stats`](Self::get_doc_stats). The same body with
 /// `writer.get_doc_stats()` compiles:
@@ -451,7 +452,7 @@ pub struct IndexWriter {
 /// The protected methods a Java subclass of `IndexWriter` overrides:
 /// `merge(OneMerge)`, `doBeforeFlush()` and `doAfterFlush()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java tests extend `IndexWriter`
+/// **Divergence from Lucene 10.6.1.** Java tests extend `IndexWriter`
 /// (`TestForceMergeForever.MyIndexWriter`, `TestIndexWriter.MockIndexWriter`)
 /// and override these methods, reaching the inherited body with `super.…`.
 /// Rust has no subclassing: an implementation of this trait, installed with
@@ -498,78 +499,6 @@ impl std::fmt::Debug for IndexWriter {
         f.debug_struct("IndexWriter")
             .field("closed", &self.closed.load(Ordering::Acquire))
             .finish_non_exhaustive()
-    }
-}
-
-/// A mutual-exclusion lock the thread holding it may take again.
-///
-/// Equivalent to a Java monitor (`synchronized (commitLock)`), which is
-/// reentrant. `std::sync::Mutex` is not, and the writer re-enters its commit
-/// lock when a tragedy inside a commit closes it (see
-/// [`IndexWriter::commit_lock`]).
-#[derive(Default)]
-struct ReentrantLock {
-    /// The owning thread and how many times it holds the lock.
-    owner: Mutex<(Option<std::thread::ThreadId>, usize)>,
-    /// Signalled when the owner releases the lock for the last time.
-    released: std::sync::Condvar,
-}
-
-impl ReentrantLock {
-    /// Takes the lock, waiting while another thread holds it.
-    fn lock(&self) -> ReentrantGuard<'_> {
-        let me = std::thread::current().id();
-        let mut owner = self
-            .owner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        loop {
-            match owner.0 {
-                None => {
-                    *owner = (Some(me), 1);
-                    break;
-                }
-                Some(holder) if holder == me => {
-                    owner.1 += 1;
-                    break;
-                }
-                Some(_) => {
-                    owner = self
-                        .released
-                        .wait(owner)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
-            }
-        }
-        ReentrantGuard {
-            lock: self,
-            _not_send: std::marker::PhantomData,
-        }
-    }
-}
-
-/// One hold of a [`ReentrantLock`], released when dropped.
-///
-/// The hold belongs to the thread that took it, as a Java monitor's does, so
-/// the guard is `!Send`: dropping it on another thread would release a lock
-/// that thread does not own.
-struct ReentrantGuard<'a> {
-    lock: &'a ReentrantLock,
-    _not_send: std::marker::PhantomData<*const ()>,
-}
-
-impl Drop for ReentrantGuard<'_> {
-    fn drop(&mut self) {
-        let mut owner = self
-            .lock
-            .owner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        owner.1 -= 1;
-        if owner.1 == 0 {
-            owner.0 = None;
-            self.lock.released.notify_one();
-        }
     }
 }
 
@@ -3965,7 +3894,7 @@ impl IndexWriter {
     /// hold on to the merges it queued so it can pull their readers and wait
     /// for them.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's specification holds the very
+    /// **Divergence from Lucene 10.6.1.** Java's specification holds the very
     /// `OneMerge` objects that `registerMerge` mutated and `getNextMerge` hands
     /// to the scheduler. This port's [`OneMerge`] is a value that
     /// `register_merge` moves into the pending list, so the returned
@@ -4880,7 +4809,7 @@ impl IndexWriter {
         // field infos are built by `SegmentMerger::merge`, as Java's
         // `mergeFieldInfos()` is (`SegmentMerger.java:115-119`).
         //
-        // **Divergence from Lucene 10.5.0.** A `SegmentCommitInfo` owns its
+        // **Divergence from Lucene 10.6.1.** A `SegmentCommitInfo` owns its
         // `SegmentInfo` by value, so the merger receives a clone, and the
         // `SegmentInfo` it mutated is moved back into `merge.info` as soon as
         // the merge has run, before anything else touches it. Every change the
@@ -5254,7 +5183,7 @@ impl IndexWriter {
     /// being merged it counts as a running `addIndexes` merge, which
     /// `abortMerges` waits for (`IndexWriter.java:3573-3584`).
     ///
-    /// **Divergence from Lucene 10.5.0.** Java walks
+    /// **Divergence from Lucene 10.6.1.** Java walks
     /// `reader.codecReader.leaves()` to decide `hasBlocks`; a `CodecReader`
     /// *is* a leaf, so its own metadata is consulted directly here.
     ///
@@ -6962,7 +6891,7 @@ impl IndexWriter {
 
 /// An `Arc`-shared `Directory` handle that never closes what it wraps.
 ///
-/// **This has no counterpart in Lucene 10.5.0.** Java passes `Directory`
+/// **This has no counterpart in Lucene 10.6.1.** Java passes `Directory`
 /// references around freely because the JVM owns their lifetime. In Rucene a
 /// `Directory` is shared through an `Arc`, while `TrackingDirectoryWrapper`
 /// owns a `Box<dyn Directory>`. Closing the
@@ -7820,7 +7749,7 @@ impl IndexWriter {
     /// Installs the overrides of a Java subclass of `IndexWriter`; see
     /// [`IndexWriterOverrides`]. The first installation wins.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, where the subclass is
+    /// **This has no counterpart in Lucene 10.6.1**, where the subclass is
     /// the override.
     pub fn set_overrides(&self, overrides: Arc<dyn IndexWriterOverrides>) {
         let _ = self.overrides.set(overrides);
@@ -11047,7 +10976,7 @@ impl IndexWriter {
     ///
     /// Equivalent to the private `IndexWriter.preparePointInTimeMerge`.
     ///
-    /// **Divergences from Lucene 10.5.0**, both forced by the shape of this
+    /// **Divergences from Lucene 10.6.1**, both forced by the shape of this
     /// port's [`OneMerge`]:
     ///
     /// * Java wraps each merge in an anonymous `OneMerge` subclass that
@@ -12560,21 +12489,6 @@ mod tests {
             2,
             "the rollback must not touch the commit on disk"
         );
-    }
-
-    /// The hold of the commit lock belongs to the thread that took it, as a
-    /// Java monitor's does: [`ReentrantGuard`] must not be `Send`. The
-    /// assertion is `static_assertions::assert_not_impl_any!`'s: were the
-    /// guard `Send`, both blanket impls would apply and the item reference
-    /// below would be ambiguous, failing to compile.
-    #[test]
-    fn the_commit_lock_guard_is_not_send() {
-        trait AmbiguousIfSend<A> {
-            fn some_item() {}
-        }
-        impl<T: ?Sized> AmbiguousIfSend<()> for T {}
-        impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
-        let _ = <ReentrantGuard<'static> as AmbiguousIfSend<_>>::some_item;
     }
 
     /// `deleteAll` re-enables merges through `Merges.enable()`, which calls

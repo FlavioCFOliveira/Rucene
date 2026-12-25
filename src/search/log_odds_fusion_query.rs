@@ -630,7 +630,7 @@ impl ScorerSupplier for LogOddsFusionScorerSupplier {
     }
 
     fn cost(&self) -> i64 {
-        // **Divergence from Lucene 10.5.0.** Java memoises the sum in a mutable
+        // **Divergence from Lucene 10.6.1.** Java memoises the sum in a mutable
         // field read from `cost()`. `ScorerSupplier::cost` takes `&self` in this
         // port, so the sum is recomputed; `ScorerSupplier::cost` is documented
         // as costly and is called sparingly, and the value is the same.

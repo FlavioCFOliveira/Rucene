@@ -17,7 +17,7 @@ use crate::util::BytesRef;
 
 /// Accumulates the expanded terms of a multi-term query into a query.
 ///
-/// **Divergence from Lucene 10.5.0.** Java parameterises
+/// **Divergence from Lucene 10.6.1.** Java parameterises
 /// `TermCollectingRewrite<B>` over the builder type and declares
 /// `getTopLevelBuilder()`, `build(B)` and `addClause(B, Term, int, float,
 /// TermStates)` on the rewrite. A type parameter cannot survive on a
@@ -85,7 +85,7 @@ pub trait TermCollectingRewrite: Send + Sync + Debug {
 /// Equivalent to the abstract nested class
 /// `TermCollectingRewrite.TermCollector`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `setNextEnum(TermsEnum)` stores
+/// **Divergence from Lucene 10.6.1.** Java's `setNextEnum(TermsEnum)` stores
 /// the enum on the collector and `collect(BytesRef)` reads it back. Rust cannot
 /// hold that borrow across calls, so the enum is passed to every method
 /// instead — the same adaptation
@@ -137,7 +137,7 @@ pub trait TermCollector {
 /// Equivalent to the package-private
 /// `TermCollectingRewrite.collectTerms(IndexReader, MultiTermQuery, TermCollector)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java takes the `IndexReader` and reads
+/// **Divergence from Lucene 10.6.1.** Java takes the `IndexReader` and reads
 /// `reader.getContext()` off it; this port takes the searcher, which already
 /// exposes the same top-level context and its leaves, and is what both callers
 /// hold. Java also skips a segment whose terms enum is the `TermsEnum.EMPTY`

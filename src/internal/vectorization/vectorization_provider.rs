@@ -26,7 +26,7 @@ use crate::util::Constants;
 /// obtain the singleton for the current runtime; see the [module docs](super)
 /// for which implementations exist in this port.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * **Trait, not an abstract class.** Java hides the constructor so that only
 ///   classes in the same package can extend `VectorizationProvider`; Rust has
@@ -107,7 +107,7 @@ pub(crate) fn note_new_posting_decoding_util() {
 /// enforces it in `ensureCaller()` with a `StackWalker`, throwing
 /// `IllegalCallerException` for anybody else.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Rust has no stack walker that can report the *caller's* type, so the list
 /// itself is documentation; [`ensure_caller`] enforces the rule against the
@@ -197,7 +197,7 @@ pub fn get_upper_java_feature_version() -> i32 {
 /// The setting that stands in for the JVM option `--add-modules
 /// jdk.incubator.vector`: `rucene.vectorization.addVectorModule`.
 ///
-/// **Divergence from Lucene 10.5.0, declared.** Java enables its Panama
+/// **Divergence from Lucene 10.6.1, declared.** Java enables its Panama
 /// vectorization provider when the JVM is HotSpot and the
 /// `jdk.incubator.vector` module was added to the boot layer at launch; a Java
 /// launch without the module runs the scalar provider. A Rust binary has
@@ -228,7 +228,7 @@ pub fn vector_module_added() -> bool {
 /// unnamed — for `jdk.incubator.vector`, so that [`lookup`] can refuse the
 /// Panama provider when the JVM was launched without it.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// A Rust binary has no module layer. The module counts as present exactly
 /// when [`ADD_VECTOR_MODULE_SYSPROP`] is set to `true`, the port's form of
@@ -294,7 +294,7 @@ fn is_valid_caller_file(file: &str, crate_root_prefix: &str) -> bool {
 /// comparison is then made against [`VALID_CALLER_FILES`] rather than against
 /// class names. The caller's path must be rucene's own source path, whichever
 /// form the compiler gives it (workspace-relative or absolute, see
-/// [`CRATE_ROOT_PREFIX`]), so the check also holds when rucene is a dependency
+/// `CRATE_ROOT_PREFIX`), so the check also holds when rucene is a dependency
 /// of another workspace.
 ///
 /// # Errors

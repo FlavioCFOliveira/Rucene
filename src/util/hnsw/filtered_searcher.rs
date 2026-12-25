@@ -27,7 +27,7 @@ const EXPANDED_EXPLORATION_LAMBDA: f32 = 0.10;
 /// a filtered lambda, and the number of additional candidates explored is predicated
 /// on the original candidate's filtered percentage.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * Java derives this class from `HnswGraphSearcher` and reuses the inherited
 ///   `candidates`, `visited` and `bulkScores` fields for both `findBestEntryPoint`

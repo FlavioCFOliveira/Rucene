@@ -496,11 +496,11 @@ pub trait IndexableFieldType: std::fmt::Display + Send + Sync {
     /// The identity of this type when it is a frozen
     /// [`FieldType`](crate::document::FieldType), or `None` for any other type.
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** `IndexingChain` skips
+    /// **This has no counterpart in Lucene 10.6.1.** `IndexingChain` skips
     /// re-validating a field whose type is the very frozen `FieldType` it
     /// validated last: it tests `candidateFieldType instanceof FieldType ft &&
     /// ft.isFrozen()` and compares types by reference
-    /// (`IndexingChain.java:1803-1825`). The predefined Rust fields own a clone
+    /// (`IndexingChain.java:1812-1834`). The predefined Rust fields own a clone
     /// of their frozen type, so neither the downcast nor the reference is
     /// available; two types are
     /// the same Java object exactly when this returns the same `Some` for both.
@@ -605,7 +605,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     /// [`FieldType`](crate::document::FieldType) when it is one, `None`
     /// otherwise (the default). Not part of Lucene's API.
     ///
-    /// **Internal deviation from Lucene 10.5.0 (user decision P2, sprint 21).**
+    /// **Internal deviation from Lucene 10.6.1 (user decision P2, sprint 21).**
     /// `IndexingChain.processDocument` reads the field type's properties for
     /// every field of every document; in Java `fieldType()` returns a
     /// `FieldType` in practice, so those getter calls are monomorphic and the
@@ -678,7 +678,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     /// The value [`binary_value`](Self::binary_value) returns, borrowed from
     /// the field when the field can lend it.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, whose `binaryValue()`
+    /// **This has no counterpart in Lucene 10.6.1**, whose `binaryValue()`
     /// returns the field's own `BytesRef` by reference: `KeywordField` and
     /// `StringField` hand the indexing chain the object they hold
     /// (`KeywordField.java:107-109`, `StringField.java:95-97`). The port's
@@ -695,7 +695,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     /// The value [`string_value`](Self::string_value) returns, borrowed from
     /// the field when the field can lend it.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, whose `stringValue()`
+    /// **This has no counterpart in Lucene 10.6.1**, whose `stringValue()`
     /// returns the field's own `String` by reference. The port's
     /// `string_value` returns an owned copy; the indexing chain reads the
     /// value through this method instead, so a field that holds its string
@@ -760,7 +760,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     /// The value [`stored_value`](Self::stored_value) returns, with a string
     /// or binary value borrowed from the field when the field can lend it.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, whose `storedValue()`
+    /// **This has no counterpart in Lucene 10.6.1**, whose `storedValue()`
     /// returns a `StoredValue` that refers to the field's own `String` or
     /// `BytesRef`. The port's `stored_value` copies them; the indexing chain
     /// reads the value through this method instead. The default is
@@ -780,7 +780,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     /// code makes on an `IndexableField` (`TestUtil.cloneDocument` narrows to
     /// `KeywordField` and `IntField`, `TestUtil.java:1533-1546`).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object exposes its concrete type only
     /// through `Any`, which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, answers `false` to every such test.
@@ -809,7 +809,7 @@ pub trait IndexableFieldIterable {
     /// The iteration [`iterator`](Self::iterator) gives, without boxing it
     /// when the fields are a slice.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, whose `iterator()` the
+    /// **This has no counterpart in Lucene 10.6.1**, whose `iterator()` the
     /// JIT keeps off the heap. The indexing chain iterates a document through
     /// this method; the default is `iterator()` itself, so the items and
     /// where an iteration fails are the same.
@@ -937,7 +937,7 @@ pub trait DocumentsIterable {
     /// The iteration [`iterator`](Self::iterator) gives, without boxing it
     /// for a one-document block.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, whose `iterator()` the
+    /// **This has no counterpart in Lucene 10.6.1**, whose `iterator()` the
     /// JIT keeps off the heap. `DocumentsWriterPerThread.updateDocuments`
     /// iterates a block through this method; the default is `iterator()`
     /// itself, so the documents and where an iteration fails are the same.

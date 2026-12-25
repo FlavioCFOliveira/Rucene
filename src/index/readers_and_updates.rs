@@ -468,12 +468,12 @@ impl PendingDeletes {
     /// IOSupplier<CodecReader>)` (`PendingDeletes.java:235-238`):
     /// `policy.numDeletesToMerge(info, getDelCount(), readerIOSupplier)`.
     /// `ReadersAndUpdates.numDeletesToMerge` hands it `this::getLatestReader`
-    /// (`ReadersAndUpdates.java:238-240`).
+    /// (`ReadersAndUpdates.java:272-274`).
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's supplier takes no argument:
+    /// **Divergence from Lucene 10.6.1.** Java's supplier takes no argument:
     /// `getLatestReader` reaches this very tracker through the enclosing
     /// `ReadersAndUpdates`, and calls `onNewReader` on it
-    /// (`ReadersAndUpdates.java:177-183, 242-252`), while this method is still
+    /// (`ReadersAndUpdates.java:211-217, 276-286`), while this method is still
     /// running on it. Rust cannot reach an object a method already borrows
     /// mutably, so the supplier is handed the tracker explicitly — see
     /// [`PendingDeletesReaderSupplier`] — and returns the `SegmentReader`
@@ -503,9 +503,9 @@ impl PendingDeletes {
 /// The reader supplier `PendingDeletes.numDeletesToMerge` and
 /// `PendingSoftDeletes.ensureInitialized` call: Java's
 /// `IOSupplier<CodecReader>`, which `ReadersAndUpdates` binds to its own
-/// `getLatestReader` (`ReadersAndUpdates.java:238-252`).
+/// `getLatestReader` (`ReadersAndUpdates.java:272-286`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java's supplier takes no argument and
+/// **Divergence from Lucene 10.6.1.** Java's supplier takes no argument and
 /// re-enters the tracker it was handed to through the enclosing object. Here
 /// the tracker (`P`) is passed to it explicitly by the method that holds it,
 /// which is the only way Rust lets the supplier reach it while that method
@@ -805,7 +805,7 @@ impl PendingSoftDeletes {
     /// document whose soft-delete value was removed counts `-1`, which is how a
     /// soft delete is undone.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java decides whether a document
+    /// **Divergence from Lucene 10.6.1.** Java decides whether a document
     /// carries a value by testing at run time whether the iterator is a
     /// `DocValuesFieldUpdates.Iterator`; here the caller states it, as the
     /// second element of each entry. A caller passing a plain doc-values
@@ -1185,7 +1185,7 @@ impl PendingSoftDeletes {
 
 /// Enum over hard-deletes and soft-deletes pending-deletes implementations.
 ///
-/// **This has no counterpart in Lucene 10.5.0**: Java expresses the choice by
+/// **This has no counterpart in Lucene 10.6.1**: Java expresses the choice by
 /// subclassing, `PendingSoftDeletes extends PendingDeletes`, and stores the
 /// result in a `PendingDeletes` field. Rust has no implementation inheritance,
 /// so the two are held in an enum that dispatches to whichever is present.
@@ -1235,7 +1235,7 @@ impl PendingDeletesKind {
 /// The members of `PendingDeletes` that `ReadersAndUpdates.getLatestReader`
 /// reaches, over whichever tracker it is handed.
 ///
-/// **This has no counterpart in Lucene 10.5.0.** Java calls these through
+/// **This has no counterpart in Lucene 10.6.1.** Java calls these through
 /// virtual dispatch on the `PendingDeletes` field, where
 /// `PendingSoftDeletes` overrides some of them. This port's latest-reader logic
 /// must also run over a tracker handed to it apart from the rest of the
@@ -3549,10 +3549,10 @@ impl ReaderPool {
     /// When `reader` is given — the writer opens on that reader's commit —
     /// every one of its segment readers is enrolled up front, so the in-memory
     /// NRT live docs carry over and NRT readers pulled from the writer share
-    /// the same segment readers (`ReaderPool.java:87-111`). `segment_infos` is
+    /// the same segment readers (`ReaderPool.java:90-115`). `segment_infos` is
     /// the writer's, whose `i`-th segment the reader's `i`-th leaf stands for.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java keeps `segmentInfos` as a field,
+    /// **Divergence from Lucene 10.6.1.** Java keeps `segmentInfos` as a field,
     /// read again for its created version major on every `get`; this port's
     /// [`get`](Self::get) takes that version as an argument, so the pool reads
     /// `segment_infos` here only.
@@ -4032,9 +4032,9 @@ impl ReaderPool {
 
     /// Returns readers sorted by RAM usage (descending).
     ///
-    /// Equivalent to `ReaderPool.getReadersByRam()` (`ReaderPool.java:280-306`).
+    /// Equivalent to `ReaderPool.getReadersByRam()` (`ReaderPool.java:284-310`).
     ///
-    /// **Divergence from Lucene 10.5.0.** Readers of equal RAM keep the order
+    /// **Divergence from Lucene 10.6.1.** Readers of equal RAM keep the order
     /// in which the pool's map yields them, in both implementations. Java's
     /// `readerMap` is a `HashMap` keyed by `SegmentCommitInfo`, whose
     /// `hashCode` is the JVM identity hash (`ReaderPool.java:47`), and it sorts
@@ -5246,7 +5246,7 @@ mod tests {
 
     /// `incRef` asserts the incremented count is above one and `decRef` that
     /// the decremented one is not negative, both with the message
-    /// `"seg=" + info` (`ReadersAndUpdates.java:110-118`). Measured with `-ea`
+    /// `"seg=" + info` (`ReadersAndUpdates.java:130-138`). Measured with `-ea`
     /// against `lucene-core-10.5.0.jar` (`oracle6/Probe13.java`, cases D1 and
     /// D2): `seg=_2(10.5.0):C3` for both.
     #[cfg(debug_assertions)]

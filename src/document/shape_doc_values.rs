@@ -43,7 +43,7 @@ pub const VERSION: u8 = 0;
 /// implementations, in `LatLonShapeDocValues.getEncoder()` and
 /// `XYShapeDocValues.getEncoder()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java expresses the choice as an abstract
+/// **Divergence from Lucene 10.6.1.** Java expresses the choice as an abstract
 /// method returning a freshly allocated `Encoder` object. There are exactly two
 /// implementations and they are stateless, so this port names them as an enum:
 /// the dispatch is the same, the allocation disappears, and
@@ -160,7 +160,7 @@ impl<'a> SliceDataInput<'a> {
     /// Equivalent to `Reader.clone()`: `new Reader(ShapeDocValues.this.data)`,
     /// a reader over the same bytes positioned at their start (not a copy of
     /// this reader's position).
-    #[allow(dead_code)] // `Reader` overrides `DataInput.clone()`; Lucene 10.5.0 never calls it.
+    #[allow(dead_code)] // `Reader` overrides `DataInput.clone()`; Lucene 10.6.1 never calls it.
     fn clone_reader(&self) -> SliceDataInput<'a> {
         SliceDataInput::new(self.bytes)
     }
@@ -314,7 +314,7 @@ pub struct EncodedBounds {
 ///
 /// Equivalent to the private inner class `ShapeDocValues.TreeNode`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java links nodes with object references.
+/// **Divergence from Lucene 10.6.1.** Java links nodes with object references.
 /// This port keeps them in an arena and links them with indices, which is the
 /// standard Rust rendering of a mutable graph and changes nothing observable:
 /// the traversal order, the pulled-up bounds and the computed byte sizes are
@@ -877,7 +877,7 @@ fn compute_binary_value(
 /// centroid needs the area of each original geometry, and a binary doc value
 /// holds a single value per document.
 ///
-/// **Divergence from Lucene 10.5.0.** Java splits the class in two: an
+/// **Divergence from Lucene 10.6.1.** Java splits the class in two: an
 /// abstract base plus a per-coordinate-system subclass that supplies the
 /// `Encoder` and materialises the centroid and bounding box as `Geometry`
 /// objects. Rust has no implementation inheritance, so this type carries the
@@ -896,7 +896,7 @@ pub struct ShapeDocValues {
 }
 
 impl ShapeDocValues {
-    /// Creates a geometry query over shape doc values; in Lucene 10.5.0 there
+    /// Creates a geometry query over shape doc values; in Lucene 10.6.1 there
     /// is none, so this always returns `None`.
     ///
     /// Equivalent to the static `ShapeDocValues#newGeometryQuery`
@@ -1599,7 +1599,7 @@ fn shape_doc_values_field_type_shared() -> &'static Arc<FieldType> {
 /// `org.apache.lucene.document.ShapeDocValuesField`, whose two concrete
 /// subclasses are [`LatLonShapeDocValuesField`] and [`XYShapeDocValuesField`].
 ///
-/// **Divergence from Lucene 10.5.0.** Java's class extends `Field` and leaves
+/// **Divergence from Lucene 10.6.1.** Java's class extends `Field` and leaves
 /// the centroid, the bounding box and the coordinate decoding abstract. Rust
 /// has no implementation inheritance, so this type holds the shared state and
 /// the shared behaviour, and the two subclasses wrap it and add the typed
@@ -2032,7 +2032,7 @@ mod tests {
         );
     }
 
-    /// Lucene 10.5.0's `ShapeDocValues.newGeometryQuery` is `return null;`
+    /// Lucene 10.6.1's `ShapeDocValues.newGeometryQuery` is `return null;`
     /// for every field and relation (`ShapeDocValues.java:156-161`).
     #[test]
     fn new_geometry_query_returns_none_for_every_relation() {

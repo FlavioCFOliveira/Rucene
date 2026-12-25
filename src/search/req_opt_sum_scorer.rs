@@ -25,7 +25,7 @@ const TWO_PHASE_INVARIANT: &str =
 /// that drives iteration — plain when scores are not pruned, impact-aware under
 /// [`ScoreMode::TOP_SCORES`] — and the `TwoPhaseIterator` built around it.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's inner classes read and write the
+/// **Divergence from Lucene 10.6.1.** Java's inner classes read and write the
 /// outer scorer's `minScore`, `optIsRequired` and `upTo` fields and hold
 /// references to the very scorers the outer one holds. Rust forbids that, so
 /// the state and the two scorers live here once and the outer type is a thin

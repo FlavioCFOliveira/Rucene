@@ -154,7 +154,7 @@ impl WildcardQuery {
 
     /// Returns the underlying automaton query.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `WildcardQuery` *is* an
+    /// **Divergence from Lucene 10.6.1.** Java's `WildcardQuery` *is* an
     /// `AutomatonQuery`; Rust has no inheritance, so it holds one and exposes
     /// it here.
     pub fn automaton_query(&self) -> &AutomatonQuery {

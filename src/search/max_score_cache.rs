@@ -14,7 +14,7 @@ use crate::search::similarities::SimScorer;
 ///
 /// Equivalent to the `final class org.apache.lucene.search.MaxScoreCache`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's cache holds the
+/// **Divergence from Lucene 10.6.1.** Java's cache holds the
 /// [`ImpactsSource`] it reads from, which is the very
 /// [`ImpactsEnum`](crate::index::ImpactsEnum) the enclosing scorer iterates.
 /// Rust forbids that aliasing, so the source is passed to every method instead

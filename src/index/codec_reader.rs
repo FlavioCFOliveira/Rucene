@@ -18,9 +18,9 @@ use crate::index::{DocValuesType, FieldInfo};
 /// Equivalent to `org.apache.lucene.index.CodecReader`, which every merge, filter,
 /// sorting and validation path in Lucene operates against rather than against
 /// `SegmentReader` directly. It declares the same seven accessors as Lucene
-/// 10.5.0, in the same order.
+/// 10.6.1, in the same order.
 ///
-/// **Divergence from Lucene 10.5.0.** Java returns the producer object itself,
+/// **Divergence from Lucene 10.6.1.** Java returns the producer object itself,
 /// which is shared by reference. Rust cannot hand out a bare reference that
 /// outlives the reader's internal lock, so each accessor returns
 /// `Option<Arc<dyn …>>`: `Arc` reproduces Java's sharing semantics, and `Option`
@@ -36,7 +36,7 @@ pub trait CodecReader: LeafReader {
     /// carries no doc values, or carries a different kind of doc values, has no
     /// values of the requested kind.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java declares this `private`, so it
+    /// **Divergence from Lucene 10.6.1.** Java declares this `private`, so it
     /// is reachable only from the `final` accessors that sit beside it. Rust
     /// has no private trait method: a default body must be at least as visible
     /// as its trait, so the helper is public here. It returns an owned

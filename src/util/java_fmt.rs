@@ -531,7 +531,7 @@ pub(crate) fn to_hex_string(value: i32) -> String {
 
 /// Decodes `bytes` as `new String(bytes, StandardCharsets.UTF_8)` does.
 ///
-/// **This has no counterpart in Lucene 10.5.0**: Java delegates to the JDK,
+/// **This has no counterpart in Lucene 10.6.1**: Java delegates to the JDK,
 /// whose decoder replaces every malformed sequence with U+FFFD and never
 /// fails. Its notion of a malformed sequence is not Unicode's "maximal
 /// subpart" that [`String::from_utf8_lossy`] follows — an encoded surrogate

@@ -17,7 +17,7 @@ use crate::search::DocIdSetIterator;
 /// `org.apache.lucene.search.VectorSimilarityValuesSource`, which extends
 /// `DoubleValuesSource`.
 ///
-/// **Divergence from Lucene 10.5.0.** Rust has no implementation inheritance,
+/// **Divergence from Lucene 10.6.1.** Rust has no implementation inheritance,
 /// so the abstract class becomes this trait — carrying the one abstract method,
 /// `getScorer` — plus the free function [`vector_similarity_values`], which is
 /// the shared `getValues` body. The two concrete subclasses implement both this

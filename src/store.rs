@@ -2,7 +2,7 @@
 //!
 //! `DataInput` and `DataOutput` define the primitive Lucene data types and
 //! variable-length encodings. Byte order is little-endian, matching Apache
-//! Lucene Core 10.5.0.
+//! Lucene Core 10.6.1.
 
 #![deny(unsafe_code)]
 
@@ -205,7 +205,7 @@ pub trait DataInput {
     /// Java's `IndexInput.toString()` returns, and every other input the
     /// `toString()` of its Java class.
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** It stands for the
+    /// **This has no counterpart in Lucene 10.6.1.** It stands for the
     /// `toString()` every Java object inherits; Rust has no such method on a
     /// trait object, so the trait carries it. It has no default, so that every
     /// input states the text of its Java class rather than inherit one.
@@ -546,7 +546,7 @@ pub trait DataOutput {
     /// (`IndexOutput.java:83-86`), and [`ByteBuffersDataOutput`] with its own
     /// `toString()`.
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** It stands for the
+    /// **This has no counterpart in Lucene 10.6.1.** It stands for the
     /// `toString()` every Java object has; a Rust trait object has none, so
     /// the trait carries it. Rust has no identity hash: the address of the
     /// value stands in for it, the crate's convention for
@@ -804,7 +804,7 @@ pub trait DataOutput {
     /// A trait method cannot hold Java's per-instance `copyBuffer`, so this
     /// default allocates the 16 KiB buffer per call; the outputs that copy
     /// large files keep one buffer each instead, as Java does
-    /// ([`CopyBuffer`]).
+    /// (`CopyBuffer`).
     fn copy_bytes(&mut self, input: &mut dyn DataInput, num_bytes: i64) -> Result<()> {
         let mut buffer = vec![0u8; COPY_BUFFER_SIZE];
         copy_bytes_through(self, &mut buffer, input, num_bytes)
@@ -2939,7 +2939,7 @@ impl DataInput for ByteArrayDataInput<'_> {
 /// A [`DataOutput`] backed by an owned, growable [`Vec<u8>`].
 ///
 /// This type is **not** a port of any Lucene class: it has no counterpart in
-/// Apache Lucene Core 10.5.0. It is a crate-local test and utility sink that
+/// Apache Lucene Core 10.6.1. It is a crate-local test and utility sink that
 /// appends to a buffer it owns and never runs out of room, and it takes every
 /// encoding (`writeVInt`, `writeString`, ...) from the [`DataOutput`] default
 /// methods, so the bytes it produces are the ones Lucene's `DataOutput`
@@ -3223,7 +3223,7 @@ impl<R: Read> InputStreamDataInput<R> {
     /// `java.io.Closeable` the class implements: `is.close()`
     /// (`InputStreamDataInput.java:51-54`).
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `close()` leaves the
+    /// **Divergence from Lucene 10.6.1.** Java's `close()` leaves the
     /// `InputStreamDataInput` alive, and a read after it fails at run time with
     /// whatever the closed stream raises. Rust has no `close` on
     /// [`Read`] — a handle is released when its owner is dropped
@@ -3361,7 +3361,7 @@ impl<W: Write> OutputStreamDataOutput<W> {
     /// [`BufWriter`](std::io::BufWriter) flushes on drop but discards any error
     /// it hits, so a truncated file would be reported as a successful write.
     ///
-    /// **Divergence from Lucene 10.5.0.** As with
+    /// **Divergence from Lucene 10.6.1.** As with
     /// [`InputStreamDataInput::close`], Java's `close()` leaves the object
     /// alive and later writes fail at run time; this takes `self`, so the
     /// release of the handle happens when the owned writer is dropped and a
@@ -3682,7 +3682,7 @@ impl IndexOutput for MockIndexOutput {
 
 /// Context in which a [`Directory`] operation is being performed.
 ///
-/// Equivalent to `org.apache.lucene.store.IOContext.Context`. Lucene 10.5.0
+/// Equivalent to `org.apache.lucene.store.IOContext.Context`. Lucene 10.6.1
 /// distinguishes merge, flush, and default contexts; read/write hints are
 /// expressed separately via [`FileOpenHint`] values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -3728,7 +3728,7 @@ pub trait FileOpenHint: AsAny + std::fmt::Debug + Send + Sync {
     /// Returns `true` if `other` is the same concrete hint type as `self`.
     ///
     /// This is used to enforce that a context contains at most one hint of
-    /// each type, matching `DefaultIOContext`'s validation in Lucene 10.5.0.
+    /// each type, matching `DefaultIOContext`'s validation in Lucene 10.6.1.
     fn same_type(&self, other: &dyn FileOpenHint) -> bool;
 
     /// Returns `true` if `other` is the same hint as `self`: of the same type
@@ -4117,11 +4117,11 @@ pub trait IOContext: std::fmt::Debug + Send + Sync {
 /// Returns the hints of `context` whose concrete type is `T`.
 ///
 /// Equivalent to the default method `IOContext#hints(Class)`
-/// (`lucene/core/src/java/org/apache/lucene/store/IOContext.java:136-138`,
-/// tag `releases/lucene/10.5.0`), which filters `hints()` by class and casts.
-/// Nothing in Lucene 10.5.0 calls it — `grep -rn "hints(.*\.class"` over the
-/// whole tree at that tag finds no caller — but it is part of the interface's
-/// published contract, so the port carries it.
+/// (`lucene/core/src/java/org/apache/lucene/store/IOContext.java:163-165`,
+/// tag `releases/lucene/10.6.1`), which filters `hints()` by class and casts.
+/// No main code of Lucene 10.6.1 calls it — `grep -rn "hints(.*\.class"` over
+/// the whole tree at that tag finds only a test, `TestVectorAccessHints` — but
+/// it is part of the interface's published contract, so the port carries it.
 ///
 /// # Divergence: a free function, not a trait method
 ///
@@ -4517,7 +4517,7 @@ pub trait LockFactory: Send + Sync {
     /// [`directory_type_name`](Self::directory_type_name) ends with; a factory
     /// declared elsewhere overrides this method.
     ///
-    /// **Divergence from Lucene 10.5.0.** Rust has no identity hash; the
+    /// **Divergence from Lucene 10.6.1.** Rust has no identity hash; the
     /// address of the value stands in for it, as in
     /// [`Directory::directory_to_string`]. A stateless factory is a
     /// zero-sized value, whose boxes all share one address, so every such
@@ -4569,7 +4569,7 @@ pub trait FSLockFactory: LockFactory {
     /// Returns the default filesystem lock factory, which is
     /// [`NativeFSLockFactory`].
     ///
-    /// Equivalent to `FSLockFactory.getDefault()` in Lucene 10.5.0.
+    /// Equivalent to `FSLockFactory.getDefault()` in Lucene 10.6.1.
     fn get_default() -> Box<dyn FSLockFactory>
     where
         Self: Sized,
@@ -5055,7 +5055,7 @@ mod channel_lock {
 /// Windows and the other non-Unix targets, and the Unix targets Emscripten,
 /// ESP-IDF, Fuchsia, Horizon, Redox and Vita.
 ///
-/// **Divergence from Lucene 10.5.0.** The JDK takes `FileChannel.tryLock()`
+/// **Divergence from Lucene 10.6.1.** The JDK takes `FileChannel.tryLock()`
 /// with its platform's own call; this port falls back to the standard
 /// library's [`File::try_lock`](std::fs::File::try_lock) and
 /// [`File::unlock`](std::fs::File::unlock). In the Rust 1.99.1 standard
@@ -5441,7 +5441,7 @@ impl Lock for SimpleFSLock {
 
 /// Size of the skip buffer used by [`ChecksumIndexInput`] forward seeks.
 ///
-/// Equivalent to `ChecksumIndexInput.SKIP_BUFFER_SIZE` in Lucene 10.5.0.
+/// Equivalent to `ChecksumIndexInput.SKIP_BUFFER_SIZE` in Lucene 10.6.1.
 pub const CHECKSUM_SKIP_BUFFER_SIZE: usize = 1024;
 
 /// Wraps a CRC-32 hasher with an internal buffer to speed up checksum
@@ -5646,7 +5646,7 @@ impl std::fmt::Debug for BufferedChecksum {
 /// Closes `input` once the body of a Java try-with-resources over it has
 /// produced `result`, and returns what the statement completes with.
 ///
-/// **This has no counterpart in Lucene 10.5.0.** It stands for the
+/// **This has no counterpart in Lucene 10.6.1.** It stands for the
 /// `try (IndexInput in = ...) { ... }` statement Lucene's readers open their
 /// files with (JLS 14.20.3): the resource is closed on every exit; when the
 /// body succeeded, a failure to close is the statement's failure; when the
@@ -5691,7 +5691,7 @@ pub trait ChecksumIndexInput: IndexInput {
 
     /// Forward-only seek that updates the checksum over skipped bytes.
     ///
-    /// Equivalent to `ChecksumIndexInput.seek` in Lucene 10.5.0. Backward seeks
+    /// Equivalent to `ChecksumIndexInput.seek` in Lucene 10.6.1. Backward seeks
     /// are rejected with [`LuceneErrorKind::IllegalState`]. Forward seeks advance the
     /// file pointer by reading the skipped bytes through the per-instance skip
     /// buffer, so the digest remains correct.
@@ -6077,7 +6077,7 @@ pub trait Directory: Send + Sync {
 
     /// Creates a temporary file name from prefix, suffix, and counter.
     ///
-    /// Equivalent to `Directory.getTempFileName` in Lucene 10.5.0.
+    /// Equivalent to `Directory.getTempFileName` in Lucene 10.6.1.
     fn get_temp_file_name(prefix: &str, suffix: &str, counter: u64) -> String
     where
         Self: Sized,
@@ -6161,7 +6161,7 @@ pub trait Directory: Send + Sync {
     /// `Lucene90CompoundReader`. Their [`std::fmt::Display`] implementations
     /// write what this method returns.
     ///
-    /// **Divergence from Lucene 10.5.0.** Rust has no identity hash; the
+    /// **Divergence from Lucene 10.6.1.** Rust has no identity hash; the
     /// address of the value stands in for it, the convention this port already
     /// uses for `Object.hashCode()` (see `IndexCommit`). The digits therefore
     /// differ from a JVM's, exactly as two JVM runs differ from each other.
@@ -7356,7 +7356,7 @@ impl NRTCachingDirectory {
     /// under the directory's monitor. Its caller is the cache directory's
     /// output-close callback (`NRTCachingDirectory.java:79`).
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's callback is a lambda over
+    /// **Divergence from Lucene 10.6.1.** Java's callback is a lambda over
     /// `this`, the directory under construction. Rust cannot hand a callback
     /// the value it is being built into, so the method takes the two parts of
     /// `this` it reads — the shared monitor and the cache directory — instead
@@ -9371,7 +9371,7 @@ impl ByteBuffersDataOutput {
     /// `PrefixCodedTerms.Builder.finish()` is the one Lucene has
     /// (`PrefixCodedTerms.java:103`).
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `toBufferList()` hands out
+    /// **Divergence from Lucene 10.6.1.** Java's `toBufferList()` hands out
     /// read-only `ByteBuffer` views over the very blocks the output still owns,
     /// so the payload is shared rather than moved; Rust cannot hand out a view
     /// into a buffer whose owner is about to be dropped, so the blocks are moved
@@ -9431,7 +9431,7 @@ impl ByteBuffersDataOutput {
     /// (`ByteBuffersDataOutput.java:277-279`) over `toBufferList()`
     /// (`:236-247`): the input views the output's filled blocks, sharing
     /// them, as Java's read-only views do. The block being filled is viewed
-    /// too once [`share_current_block`](Self::share_current_block) shared it
+    /// too once `share_current_block` shared it
     /// (a closing [`ByteBuffersDirectory`] file); otherwise its bytes so far
     /// are copied, because this output keeps writing into it (see
     /// `share_current_block`). Either way the input reads the content written
@@ -9481,7 +9481,7 @@ impl ByteBuffersDataOutput {
 
     /// Copies the current content of this output into another [`DataOutput`].
     ///
-    /// Equivalent to `ByteBuffersDataOutput.copyTo` in Lucene 10.5.0.
+    /// Equivalent to `ByteBuffersDataOutput.copyTo` in Lucene 10.6.1.
     pub fn copy_to(&self, output: &mut dyn DataOutput) -> Result<()> {
         for block in &self.completed {
             output.write_bytes(block, 0, block.len())?;
@@ -10737,7 +10737,7 @@ impl std::fmt::Debug for ByteBuffersIndexOutput {
 /// Maximum chunk size for [`FSIndexOutput`].
 ///
 /// Equivalent to `org.apache.lucene.store.FSIndexOutput.CHUNK_SIZE` in Lucene
-/// 10.5.0. Writes to the underlying file are broken into chunks of this size.
+/// 10.6.1. Writes to the underlying file are broken into chunks of this size.
 const FS_INDEX_OUTPUT_CHUNK_SIZE: usize = 8192;
 
 /// Minimum buffer size for [`OutputStreamIndexOutput`].
@@ -10750,7 +10750,7 @@ const OUTPUT_STREAM_MIN_BUFFER_SIZE: usize = 8;
 /// `chunk_size` bytes.
 ///
 /// Equivalent to the anonymous `FilterOutputStream` used by
-/// `org.apache.lucene.store.FSIndexOutput` in Lucene 10.5.0. This avoids
+/// `org.apache.lucene.store.FSIndexOutput` in Lucene 10.6.1. This avoids
 /// issues with very large single writes on some platforms/filesystems.
 struct ChunkedOutput<W: Write> {
     inner: W,
@@ -11114,7 +11114,7 @@ impl IndexOutput for FSIndexOutput {
 /// `NIOFSDirectory` share. It extends `BaseDirectory` (`FSDirectory.java:90`),
 /// whose state it holds as a [`BaseDirectory`].
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `FSDirectory` is abstract, and its
+/// **Divergence from Lucene 10.6.1.** Java's `FSDirectory` is abstract, and its
 /// subclasses supply `openInput`. Rust has no abstract classes and a
 /// [`Directory`] implementation must provide every method, so this struct is
 /// concrete: the two subclasses compose it and delegate everything but
@@ -11148,7 +11148,7 @@ impl std::fmt::Debug for FSDirectory {
 /// platform: [`MMapDirectory`](mmap::MMapDirectory) on 64-bit targets, and
 /// [`NIOFSDirectory`] otherwise.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `FSDirectory.open` returns the
+/// **Divergence from Lucene 10.6.1.** Java's `FSDirectory.open` returns the
 /// abstract `FSDirectory`, of which both are subclasses. Rust cannot return an
 /// abstract base class by value, and this port's `FSDirectory` is the concrete
 /// state the two compose, so the return type is the one implementation the
@@ -11825,7 +11825,7 @@ pub struct NIOFSDirectory {
 impl NIOFSDirectory {
     /// Opens a new `NIOFSDirectory` at `path` using the default lock factory.
     ///
-    /// Equivalent to `NIOFSDirectory(Path)` in Lucene 10.5.0.
+    /// Equivalent to `NIOFSDirectory(Path)` in Lucene 10.6.1.
     pub fn open(path: impl nio::IntoNioPath) -> Result<Self> {
         // `this(path, FSLockFactory.getDefault())`
         Self::with_lock_factory(path, Box::new(NativeFSLockFactory))
@@ -11833,7 +11833,7 @@ impl NIOFSDirectory {
 
     /// Opens a new `NIOFSDirectory` at `path` with the supplied lock factory.
     ///
-    /// Equivalent to `NIOFSDirectory(Path, LockFactory)` in Lucene 10.5.0.
+    /// Equivalent to `NIOFSDirectory(Path, LockFactory)` in Lucene 10.6.1.
     ///
     /// # Errors
     ///
@@ -17476,7 +17476,7 @@ mod tests {
     /// The little-endian overrides must produce exactly the bytes the
     /// [`DataOutput`] defaults produce, and the inherited variable-length and
     /// string encodings must reach the fixed buffer unchanged: index-file
-    /// compatibility with Lucene 10.5.0 depends on both.
+    /// compatibility with Lucene 10.6.1 depends on both.
     #[test]
     fn byte_array_data_output_matches_the_data_output_defaults() {
         fn write_all(out: &mut dyn DataOutput) -> Result<()> {
@@ -17687,7 +17687,7 @@ mod tests {
 
     /// The little-endian overrides must decode exactly what the byte-at-a-time
     /// [`DataInput`] defaults decode — index-file compatibility with Lucene
-    /// 10.5.0 depends on it. When the whole width is not there the read fails,
+    /// 10.6.1 depends on it. When the whole width is not there the read fails,
     /// and the position still moves past it, as Java's `finally { pos +=
     /// Integer.BYTES; }` moves it (`ByteArrayDataInput.java:93-100`).
     #[test]

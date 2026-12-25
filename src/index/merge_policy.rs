@@ -282,7 +282,7 @@ impl MergeCompletion {
 /// ([`merge_readers`](Self::get_merge_reader)), the abort flag and the pause
 /// lock the rate limiter drives, and the completion the caller awaits.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * Java's `OneMerge` is one object every holder shares. It is `Clone` here,
 ///   and every field a holder may change after the policy built it lives
@@ -985,7 +985,7 @@ impl OneMerge {
     /// Equivalent to `OneMerge.getMergeProgress().getPauseTimes()`
     /// (`MergePolicy.java:165-168, 416-418`).
     ///
-    /// **Divergence from Lucene 10.5.0.** Java collects the `EnumMap` into a
+    /// **Divergence from Lucene 10.6.1.** Java collects the `EnumMap` into a
     /// `HashMap` (`Collectors.toMap`), whose iteration order follows the
     /// identity hash codes of the enum constants and so is not fixed from one
     /// JVM run to the next. This port returns the entries in declaration
@@ -1325,7 +1325,7 @@ impl MergeSpecification {
 
 /// Completes once every merge of a [`MergeSpecification`] has finished.
 ///
-/// **Divergence from Lucene 10.5.0.** Stands in for the JDK
+/// **Divergence from Lucene 10.6.1.** Stands in for the JDK
 /// `CompletableFuture<Void>` that
 /// `MergeSpecification.getMergeCompletedFutures()` builds with
 /// `CompletableFuture.allOf` over each merge's `mergeCompleted` future, and
@@ -1912,7 +1912,7 @@ pub trait MergePolicy: Send + Sync + std::fmt::Display {
     /// code makes on a `MergePolicy` (`TestUtil.reduceOpenFiles` narrows to
     /// `LogMergePolicy` or `TieredMergePolicy`, `TestUtil.java:1460-1466`).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object exposes its concrete type only
     /// through `Any`, which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, answers `false` to every such test.
@@ -2522,7 +2522,7 @@ impl MergeScore for TieredMergeScore {
 /// The kind of merge `doFindMerges` selects.
 ///
 /// Equivalent to the private enum `TieredMergePolicy.MERGE_TYPE`
-/// (`TieredMergePolicy.java:118-122`). Lucene 10.5.0 passes only `NATURAL`
+/// (`TieredMergePolicy.java:118-122`). Lucene 10.6.1 passes only `NATURAL`
 /// (from `findMerges`) and `FORCE_MERGE_DELETES` (from
 /// `findForcedDeletesMerges`); `FORCE_MERGE` is declared and never passed,
 /// and is kept so the conditions on the type read as Java's.
@@ -2683,7 +2683,7 @@ impl Clone for LiveBool {
 /// Selects merges by grouping segments into size tiers.
 ///
 /// Equivalent to `org.apache.lucene.index.TieredMergePolicy`, the default merge
-/// policy of Lucene 10.5.0. It separates how many segments may be merged at once
+/// policy of Lucene 10.6.1. It separates how many segments may be merged at once
 /// from how many are allowed per tier, and refuses to build a segment larger
 /// than `max_merged_segment_bytes` unless deletes make it worthwhile.
 #[derive(Debug, Clone)]
@@ -2705,7 +2705,7 @@ impl Default for TieredMergePolicy {
 }
 
 impl TieredMergePolicy {
-    /// Creates the policy with Lucene 10.5.0's defaults.
+    /// Creates the policy with Lucene 10.6.1's defaults.
     pub fn new() -> Self {
         Self {
             max_merge_at_once: LiveI32::new(10),
@@ -3694,7 +3694,7 @@ pub const LEVEL_LOG_SPAN: f64 = 0.75;
 /// user implements this trait where Java code would subclass `LogMergePolicy`
 /// and override `size`, and builds the policy with [`LogMergePolicy::new`].
 ///
-/// **Divergence from Lucene 10.5.0.** Rust has no implementation inheritance,
+/// **Divergence from Lucene 10.6.1.** Rust has no implementation inheritance,
 /// so the overridable method lives on this strategy object, which receives the
 /// policy whose protected helpers ([`LogMergePolicy::size_bytes`],
 /// [`LogMergePolicy::size_docs`]) and settings Java's override reaches through
@@ -3777,7 +3777,7 @@ struct SegmentInfoAndLevel {
 /// Equivalent to `org.apache.lucene.index.LogMergePolicy`, whose two concrete
 /// subclasses differ only in how they measure a segment.
 ///
-/// **Divergence from Lucene 10.5.0.** Java splits this into the abstract
+/// **Divergence from Lucene 10.6.1.** Java splits this into the abstract
 /// `LogMergePolicy` plus `LogByteSizeMergePolicy` and `LogDocMergePolicy`, which
 /// override the single method `size`. Rust has no implementation inheritance, so
 /// the overridable `size` is the [`LogMergeSize`] the policy holds, and the two
@@ -3822,7 +3822,7 @@ impl LogMergePolicy {
     /// Answers `policy instanceof LogByteSizeMergePolicy`: whether this
     /// policy is the one [`by_byte_size`](Self::by_byte_size) models.
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the runtime
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the runtime
     /// subclass; this port models the subclass as the policy's
     /// [`LogMergeSize`], so the test reads its simple name. Needed by
     /// `Test2BPoints`, `Test2BPositions`, … (`if (mp instanceof
@@ -4974,7 +4974,7 @@ impl Default for TemporalMergePolicy {
 }
 
 impl TemporalMergePolicy {
-    /// Creates the policy with Lucene 10.5.0's defaults.
+    /// Creates the policy with Lucene 10.6.1's defaults.
     pub fn new() -> Self {
         Self {
             temporal_field: String::new(),
@@ -7088,7 +7088,7 @@ mod merge_completion_tests {
 mod tiered_merge_policy_selection_tests {
     //! rmp #256: `TieredMergePolicy.findMerges`, `doFindMerges`,
     //! `findForcedMerges` and `findForcedDeletesMerges`
-    //! (`TieredMergePolicy.java:353-1018`) as Lucene 10.5.0 writes them: the
+    //! (`TieredMergePolicy.java:355-1020`) as Lucene 10.6.1 writes them: the
     //! `MERGE_TYPE` conditions, the compound `bytesLeft -= segsPerTier *
     //! levelSize`, and the `MP` diagnostic lines.
     use super::*;
@@ -7288,7 +7288,7 @@ mod tiered_merge_policy_selection_tests {
 
     /// `findForcedDeletesMerges` passes `FORCE_MERGE_DELETES`, for which
     /// `doFindMerges` keeps every too-large merge it finds in one call
-    /// (`TieredMergePolicy.java:678-685`); a natural selection keeps one.
+    /// (`TieredMergePolicy.java:680-687`); a natural selection keeps one.
     /// Four 60-byte segments, each half deleted, under a 100-byte maximum:
     /// every pair is too large, so each round selects one segment alone.
     /// The last round's candidate has no next segment to overflow it, so it

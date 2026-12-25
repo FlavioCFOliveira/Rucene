@@ -64,7 +64,7 @@ impl NamedMatches {
     /// Equivalent to `NamedMatches.findNamedMatches(Matches)`, which walks the
     /// tree breadth-first through `getSubMatches()`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java returns a
+    /// **Divergence from Lucene 10.6.1.** Java returns a
     /// `List<NamedMatches>`. Rust cannot narrow an `Arc<dyn Matches>` to an
     /// `Arc<NamedMatches>` without `Arc<dyn Any + Send + Sync>`, which the
     /// [`Matches`] trait is not, so the elements keep the erased type. Every

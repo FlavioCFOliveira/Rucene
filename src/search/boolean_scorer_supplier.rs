@@ -183,7 +183,7 @@ fn constant_score_of_zero(scorer: Box<dyn Scorer>, score_mode: ScoreMode) -> Box
 /// [`BooleanWeight`](crate::search::BooleanWeight), which builds it, lives in a
 /// sibling module.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's constructor also takes the
+/// **Divergence from Lucene 10.6.1.** Java's constructor also takes the
 /// `Weight` that built it and never uses it; this port does not carry the dead
 /// parameter.
 pub struct BooleanScorerSupplier {

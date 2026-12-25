@@ -579,7 +579,7 @@ impl TermWeight {
 /// Equivalent to the anonymous `ScorerSupplier` returned by
 /// `TermWeight.scorerSupplier(LeafReaderContext)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java positions the terms enum lazily, on
+/// **Divergence from Lucene 10.6.1.** Java positions the terms enum lazily, on
 /// the first `get()` or `cost()` call, and reads the term state through an
 /// `IOSupplier` that schedules the term-dictionary I/O in the background. This
 /// port positions it when the supplier is built, because `cost()` is declared

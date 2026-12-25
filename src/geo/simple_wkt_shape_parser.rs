@@ -5,7 +5,7 @@
 //! Complies with the OGC® document 12-063r5 and the ISO/IEC 13249-3:2016
 //! standard located at <http://docs.opengeospatial.org/is/12-063r5/12-063r5.html>.
 //!
-//! # Divergences from Lucene 10.5.0
+//! # Divergences from Lucene 10.6.1
 //!
 //! * **The returned geometry is an enum.** Java's `parse` returns `Object`, and
 //!   the caller recovers the shape with `instanceof`: `double[]`,

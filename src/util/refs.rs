@@ -1,6 +1,6 @@
 //! Reference types and builders ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`LongsRef`] | `LongsRef` |
 //! | [`CharsRefBuilder`] | `CharsRefBuilder` |
@@ -32,7 +32,7 @@ pub const EMPTY_LONGS: &[i64] = &[];
 ///
 /// Port of `org.apache.lucene.util.LongsRef`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `LongsRef` is a view over a shared
+/// **Divergence from Lucene 10.6.1.** Java's `LongsRef` is a view over a shared
 /// `long[]` and `clone()` is shallow. Rucene's reference types own their
 /// buffer, matching [`crate::util::BytesRef`] and
 /// [`crate::util::chars_ref::CharsRef`], so `clone()` copies. The content

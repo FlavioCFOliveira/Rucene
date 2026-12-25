@@ -2012,7 +2012,7 @@ impl SegmentCommitInfo {
     /// segment id and whichever of the three generations and the soft-delete
     /// count are set to [`SegmentInfo::to_string_verbose`].
     ///
-    /// **Divergence from Lucene 10.5.0.** Java guards the id with
+    /// **Divergence from Lucene 10.6.1.** Java guards the id with
     /// `this.id != null`. This port's [`id`](Self::id) is a `[u8; ID_LENGTH]`
     /// and is always present — every format the crate reads carries one — so
     /// the guard has no counterpart and the clause is always emitted.

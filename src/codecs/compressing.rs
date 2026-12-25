@@ -5,7 +5,7 @@
 //! the shared engine used by `Lucene90CompressingStoredFieldsFormat` and
 //! `Lucene90CompressingTermVectorsFormat`.
 //!
-//! **Divergence from Lucene 10.5.0.** Lucene declares two more modes outside
+//! **Divergence from Lucene 10.6.1.** Lucene declares two more modes outside
 //! this package: `org.apache.lucene.codecs.lucene90.LZ4WithPresetDictCompressionMode`
 //! and `DeflateWithPresetDictCompressionMode`, each a file of its own, and the
 //! anonymous `SortingStoredFieldsConsumer.NO_COMPRESSION`
@@ -312,7 +312,7 @@ pub trait Decompressor: Send + Sync + std::fmt::Debug {
     ///
     /// Equivalent to the abstract `Decompressor.clone()`. Rust's [`Clone`] is
     /// not object safe, so the contract is expressed as a boxed factory method,
-    /// exactly as [`IndexInput::clone_input`](crate::store::IndexInput::clone_input)
+    /// exactly as [`IndexInput::clone_input`]
     /// expresses `IndexInput.clone()`.
     fn clone_decompressor(&self) -> Box<dyn Decompressor>;
 }
@@ -1413,7 +1413,7 @@ fn java_inflate(
 /// `Deflater` with `new Deflater(level, true)` — the `true` means **no zlib
 /// wrapper** — so the bytes are a bare RFC 1951 stream, not RFC 1950.
 ///
-/// This one keeps Lucene's level 6 on every backend: no format in Lucene 10.5.0
+/// This one keeps Lucene's level 6 on every backend: no format in Lucene 10.6.1
 /// selects [`HIGH_COMPRESSION`] — only `FAST`, from
 /// `Lucene90TermVectorsFormat.java:170` — so it writes no index file this port
 /// produces, and the faithful constant is the useful one.

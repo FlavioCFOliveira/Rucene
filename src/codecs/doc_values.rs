@@ -294,7 +294,7 @@ pub trait DocValuesFormat: Send + Sync + fmt::Debug {
     /// code makes on a `DocValuesFormat` (`TestUtil.getDocValuesFormat(Codec, String)` narrows
     /// to `PerFieldDocValuesFormat`, `TestUtil.java:1409-1416`).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object exposes its concrete type only
     /// through `Any`, which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, answers `false` to every such test.
@@ -2029,7 +2029,7 @@ pub fn singleton_view(
 /// ordinals — deliberately constructed with `startWithSeek == false`, so it
 /// walks the dictionary linearly.
 ///
-/// **Divergence from Lucene 10.5.0.** This port wraps the delegate directly
+/// **Divergence from Lucene 10.6.1.** This port wraps the delegate directly
 /// rather than going through [`FilteredTermsEnum`](crate::index::terms::FilteredTermsEnum),
 /// because that type's filter is handed only the term bytes and this decision
 /// is made on the delegate's *ordinal*. Wrapping keeps the delegate reachable;
@@ -2058,7 +2058,7 @@ impl<'a> BitsFilteredTermsEnum<'a> {
 }
 
 impl std::fmt::Display for BitsFilteredTermsEnum<'_> {
-    /// `BitsFilteredTermsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `BitsFilteredTermsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)

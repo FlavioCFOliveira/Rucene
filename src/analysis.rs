@@ -424,7 +424,7 @@ pub fn default_token_attribute_factory() -> Arc<dyn AttributeFactory> {
 /// `TermToBytesRefAttribute` has no `TermToBytesRefAttributeImpl`, so asking
 /// for it fails, as Java's lookup does.
 ///
-/// **Divergence from Lucene 10.5.0.** An attribute defined outside the crate
+/// **Divergence from Lucene 10.6.1.** An attribute defined outside the crate
 /// cannot be discovered; a caller registers it in its own
 /// [`DefaultAttributeFactory`].
 pub fn default_attribute_factory() -> Arc<dyn AttributeFactory> {
@@ -1494,7 +1494,7 @@ pub trait ReuseStrategy: Debug + Send + Sync {
     /// reproduces, so that a consumer reading its attribute source sees what
     /// it sees with the shared stream.
     ///
-    /// **No counterpart in Lucene 10.5.0** (rmp #679 owned chain).
+    /// **No counterpart in Lucene 10.6.1** (rmp #679 owned chain).
     #[doc(hidden)]
     fn shares_components_across_fields(&self) -> Option<bool> {
         None
@@ -1710,7 +1710,7 @@ pub trait Analyzer: Debug + Send + Sync {
     /// core analyzer type; `None` (the default) keeps every consumer on the
     /// generic path.
     ///
-    /// **No counterpart in Lucene 10.5.0**: a hidden devirtualisation hook,
+    /// **No counterpart in Lucene 10.6.1**: a hidden devirtualisation hook,
     /// as the other hot traits' `as_any` (rmp #679 ownership prototype).
     #[doc(hidden)]
     fn as_any(&self) -> Option<&dyn Any> {
@@ -1723,7 +1723,7 @@ pub trait Analyzer: Debug + Send + Sync {
     /// exactly the tokenizer and filters `create_components(field_name)`
     /// builds, with the analyzer's current settings, and no `init_reader`.
     ///
-    /// **No counterpart in Lucene 10.5.0** (rmp #679 owned chain).
+    /// **No counterpart in Lucene 10.6.1** (rmp #679 owned chain).
     #[doc(hidden)]
     fn owned_stages(&self, _field_name: Option<&str>) -> Option<Result<owned::OwnedStages>> {
         None
@@ -1867,7 +1867,7 @@ pub trait Analyzer: Debug + Send + Sync {
     /// Equivalent to `Analyzer.tokenStream(String, String)`
     /// (`Analyzer.java:172-190`).
     ///
-    /// **Divergence from Lucene 10.5.0 (declared, user decision 2026-11-18).**
+    /// **Divergence from Lucene 10.6.1 (declared, user decision 2026-11-18).**
     /// Java hands the tokenizer the components' own `ReusableStringReader` on
     /// every call (`Analyzer.java:183-200, 275-277`), so no object is created per
     /// value. This port reuses the same reader and its buffer, but wraps the

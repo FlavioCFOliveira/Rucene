@@ -122,7 +122,7 @@ fn java_hash_set_copy_of(source: &JavaObjectHashSet<QueryKey>) -> JavaObjectHash
 ///
 /// Equivalent to the static `BooleanQuery.Builder`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `add` returns `this` so that calls
+/// **Divergence from Lucene 10.6.1.** Java's `add` returns `this` so that calls
 /// chain; here it can fail, so it returns
 /// `Result<&mut Self>` and a chain is written with `?`.
 #[derive(Debug, Default, Clone)]

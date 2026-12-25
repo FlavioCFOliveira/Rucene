@@ -3,7 +3,7 @@
 //! This module provides the building blocks for Lucene's dimensional point
 //! indexing: configuration, point readers/writers, doc-id encoding, and the
 //! BKD writer/reader pair. It is intended to be functionally equivalent to
-//! Apache Lucene Core 10.5.0's `util.bkd` package while remaining fully safe
+//! Apache Lucene Core 10.6.1's `util.bkd` package while remaining fully safe
 //! Rust.
 //!
 //! # Byte order
@@ -21,7 +21,7 @@
 //! # Deviations from Java byte-for-byte layout
 //!
 //! - `DocIdsWriter` implements the full set of doc-id encodings from Lucene
-//!   10.5.0, including the vectorized `BPV_24` layout and `BPV_21`, selected by
+//!   10.6.1, including the vectorized `BPV_24` layout and `BPV_21`, selected by
 //!   the BKD format version exactly as the Java reference does.
 //! - `BKDWriter` buffers the points [`BKDWriter::add`] receives in heap or, past
 //!   its heap budget, in a temporary file of the directory it was given, and
@@ -30,7 +30,7 @@
 //!   `build(…, PathSlice, …)` do (`BKDWriter.java:222-232, 930-1034,
 //!   1922-2126`).
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`BKDConfig`] | `BKDConfig` |
 //! | [`BKDRadixSelector`] | `BKDRadixSelector` |
@@ -1238,7 +1238,7 @@ pub struct DocIdsWriter;
 
 /// Rounds `n` down to the nearest multiple of 16.
 ///
-/// Equivalent to `DocIdsWriter.floorToMultipleOf16` in Lucene Core 10.5.0,
+/// Equivalent to `DocIdsWriter.floorToMultipleOf16` in Lucene Core 10.6.1,
 /// which masks off the low four bits.
 fn floor_to_multiple_of_16(n: i32) -> i32 {
     debug_assert!(n >= 0);
@@ -1251,7 +1251,7 @@ impl DocIdsWriter {
     /// `version` is the BKD format version of the index being written; it
     /// selects between the scalar and vectorized `BPV_24` layouts and gates the
     /// availability of `BPV_21`, exactly as `DocIdsWriter.writeDocIds` does in
-    /// Lucene Core 10.5.0.
+    /// Lucene Core 10.6.1.
     pub fn write_doc_ids(out: &mut dyn IndexOutput, doc_ids: &[i32], version: i32) -> Result<()> {
         // `int min = docIds[0]`: the JVM's `ArrayIndexOutOfBoundsException`
         // for an empty block.
@@ -1329,7 +1329,7 @@ impl DocIdsWriter {
     /// ints (21 bits each, two per int plus the low 11 bits of a third), the
     /// following ids are packed three per long, and the residual ids are
     /// written as a short plus a byte. Mirrors `DocIdsWriter.writeDocIds` in
-    /// Lucene Core 10.5.0.
+    /// Lucene Core 10.6.1.
     fn write_ints21(out: &mut dyn IndexOutput, doc_ids: &[i32]) -> Result<()> {
         let count = doc_ids.len();
         let one_third = floor_to_multiple_of_16((count / 3) as i32) as usize;
@@ -1368,7 +1368,7 @@ impl DocIdsWriter {
     /// The first `(count >> 2) * 3` doc ids are packed into ints (24 bits
     /// each, three per int plus the low 8 bits of a fourth), and the residual
     /// ids are written as a short plus a byte. Mirrors the vectorized branch
-    /// of `DocIdsWriter.writeDocIds` in Lucene Core 10.5.0.
+    /// of `DocIdsWriter.writeDocIds` in Lucene Core 10.6.1.
     fn write_ints24(out: &mut dyn IndexOutput, doc_ids: &[i32]) -> Result<()> {
         let count = doc_ids.len();
         let quarter = count >> 2;
@@ -1509,7 +1509,7 @@ impl DocIdsWriter {
     /// writer's `version` passed in as Rucene's [`DocIdsWriter`] is
     /// stateless.
     ///
-    /// **Divergence from Lucene 10.5.0.** A negative `count` reaches the
+    /// **Divergence from Lucene 10.6.1.** A negative `count` reaches the
     /// visitor as an empty [`IntsRef`]: Java's `IntsRef.length` is an `int`
     /// that carries it, which `IntsRef`'s `usize` length cannot; a visitor
     /// iterating `offset..offset + length` visits nothing either way.
@@ -1625,7 +1625,7 @@ impl DocIdsWriter {
         // the boundary of the *writer*: no segment Lucene has written is
         // refused by it, and beyond it no word count can name an allocation
         // here.
-        // **Divergence from Lucene 10.5.0.** This and the two checks below
+        // **Divergence from Lucene 10.6.1.** This and the two checks below
         // refuse a bit-set block no Lucene writer emits; Java reads it (an
         // `OutOfMemoryError` for a huge word count, stale scratch words or an
         // assertion in `FixedBitSet.nextSetBit` for a short one).
@@ -3383,7 +3383,7 @@ fn byte_array_store(array: &mut [u8], index: i32, value: u8) -> Result<()> {
 /// `scratchIntsRef.ints = scratchIterator.docIDs; scratchIntsRef.length =
 /// count; visitor.visit(scratchIntsRef)` (`BKDReader.java:781-784`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `IntsRef` takes any `int`
+/// **Divergence from Lucene 10.6.1.** Java's `IntsRef` takes any `int`
 /// length; this port's `usize` length cannot carry a negative one, which
 /// reaches the visitor as an empty reference, and a length past the array is
 /// handed over as the whole array followed by the
@@ -3706,7 +3706,7 @@ pub type BKDSplitOverride = Box<dyn FnMut(&[u8], &[u8], &[i32], &BKDConfig) -> u
 impl BKDWriter {
     /// Minimum supported BKD format version, written by Lucene 7.0.
     ///
-    /// Mirrors the `BKDWriter` version constants of Lucene Core 10.5.0. Every
+    /// Mirrors the `BKDWriter` version constants of Lucene Core 10.6.1. Every
     /// value is re-exported from the single module-level definition so the two
     /// views can never drift apart.
     pub const VERSION_START: i32 = self::VERSION_START;
@@ -4721,7 +4721,7 @@ impl BKDWriter {
             // offset 0 (always dimension 0) stored the wrong bytes whenever
             // `split_dim != 0`, so the reader decoded some other dimension's
             // value as this node's split value — which diverged the 2D tree
-            // from Lucene 10.5.0. The 1D tree was unaffected because its only
+            // from Lucene 10.6.1. The 1D tree was unaffected because its only
             // dimension is at offset 0. This mirrors Java's `BKDWriter.build`,
             // which copies from `splitDim * config.bytesPerDim()`.
             let bpd = self.config.bytes_per_dim as usize;
@@ -5890,7 +5890,7 @@ impl OneDimensionBKDWriter {
 /// runnable and running it, and writes nothing at all when it receives `null`
 /// (`Lucene90PointsWriter.java:160-166, 189-193, 286-290`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java's runnable captures the two outputs
+/// **Divergence from Lucene 10.6.1.** Java's runnable captures the two outputs
 /// it writes to. A Rust value holding them would keep both mutably borrowed
 /// until it ran, so the caller could not write the field number in between;
 /// [`run`](Self::run) receives them instead. Called with the outputs the tree
@@ -6619,7 +6619,7 @@ mod tests {
     }
 
     /// Pins the BKD format version constants to the values declared by
-    /// `BKDWriter` in Lucene Core 10.5.0 (`BKDWriter.java:86-92`).
+    /// `BKDWriter` in Lucene Core 10.6.1 (`BKDWriter.java:86-92`).
     ///
     /// These numbers are part of the on-disk contract: every version gate in
     /// the reader is a comparison against one of them, so a silent edit here
@@ -6770,7 +6770,7 @@ mod tests {
     }
 
     /// Regression: the BPV_24 encoding must be selected by the BKD format
-    /// version, exactly as `DocIdsWriter.writeDocIds` does in Lucene 10.5.0.
+    /// version, exactly as `DocIdsWriter.writeDocIds` does in Lucene 10.6.1.
     ///
     /// Before the fix, `VERSION_CURRENT` was set to 10 but the scalar BPV_24
     /// layout was always written, so a Java reader (which dispatches on the
@@ -6858,7 +6858,7 @@ mod tests {
 
     /// Regression: DELTA_BPV_16 packed adjacent pairs (2i, 2i+1) instead of
     /// halves (i, half+i). The byte stream below is the exact layout Lucene
-    /// 10.5.0 produces for this input, so it also locks in the big-endian byte
+    /// 10.6.1 produces for this input, so it also locks in the big-endian byte
     /// order of the packed ints and the odd-count residual short.
     #[test]
     fn doc_ids_delta16_halves_layout() {
@@ -6896,7 +6896,7 @@ mod tests {
     /// Regression: the BITSET_IDS reader tested the bit set with the absolute
     /// doc id instead of the block-relative index. With a smallest doc id of 64
     /// the block base is non-zero, so the bug would have produced wrong doc ids.
-    /// The byte stream below is the exact layout Lucene 10.5.0 produces.
+    /// The byte stream below is the exact layout Lucene 10.6.1 produces.
     #[test]
     fn doc_ids_bitset_relative_index() {
         // Strictly sorted, count (6) < min2max (11) <= count << 4 (96): BITSET_IDS.
@@ -7549,7 +7549,7 @@ mod tests {
     fn java_reference_fixture_not_generated() {
         // This test documents the current limitation: no Java-generated reference
         // file is available in the test suite, so byte-for-byte compatibility
-        // with Lucene 10.5.0 is not asserted here. Functional round-trips are
+        // with Lucene 10.6.1 is not asserted here. Functional round-trips are
         // covered by the other tests.
     }
 

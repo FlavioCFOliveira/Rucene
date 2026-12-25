@@ -20,7 +20,7 @@ use crate::error::{LuceneError, LuceneErrorKind, Result};
 ///
 /// Equivalent to `MMapDirectory.SHARED_ARENA_MAX_PERMITS_SYSPROP`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Java reads it as a JVM system property. Rust has no system properties, so
 /// this port reads an environment variable of the same name; an unparsable or

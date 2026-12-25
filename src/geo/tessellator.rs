@@ -2,7 +2,7 @@
 //!
 //! The tessellator turns a polygon into the triangle mesh that shape fields
 //! index, so its output is part of the index-compatibility contract: the
-//! triangles produced here must be the ones Apache Lucene Core 10.5.0 produces.
+//! triangles produced here must be the ones Apache Lucene Core 10.6.1 produces.
 //!
 //! # Representation
 //!

@@ -44,7 +44,7 @@ pub trait Collector {
     /// and casts Java code makes on a `Collector` (`TestCollectorManager`
     /// casts to `MultiCollector` and to its own collector class).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object exposes its concrete type only
     /// through `Any`, which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, answers `false` to every such test.
@@ -56,7 +56,7 @@ pub trait Collector {
     ///
     /// Equivalent to `Collector.getLeafCollector(LeafReaderContext)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's leaf collector is usually an
+    /// **Divergence from Lucene 10.6.1.** Java's leaf collector is usually an
     /// inner class holding a live reference to its parent collector, which
     /// outlives the call. Here it borrows the parent for as long as it lives,
     /// which is what Rust requires to express the same object graph and is
@@ -333,7 +333,7 @@ pub trait LeafCollector {
     /// are exactly Java's: one `collect(doc)` per accepted document, in
     /// order, with the scorer positioned on it.
     ///
-    /// **Internal deviation from Lucene 10.5.0 (user decision P1, sprint 21).**
+    /// **Internal deviation from Lucene 10.6.1 (user decision P1, sprint 21).**
     /// Java's loop sits in `BooleanScorer`; its call to `collect` is
     /// monomorphic and the JIT inlines it. In Rust that call is a dynamic
     /// call per document. This default method is compiled once per collector
@@ -397,7 +397,7 @@ pub trait LeafCollector {
     /// competitive iterator". Collectors should delegate this method to their
     /// comparators when those provide skipping over non-competitive docs.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java returns a live view onto the
+    /// **Divergence from Lucene 10.6.1.** Java returns a live view onto the
     /// collector's own state, which the caller then advances while also calling
     /// back into the collector. Rust cannot hand out that alias, so the
     /// iterator is returned by value; a collector whose competitive iterator

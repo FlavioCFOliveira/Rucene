@@ -31,14 +31,14 @@ type NodeSlot = OnceLock<Box<[LevelSlot]>>;
 /// a worker writes the arrays of the node it inserts and publishes the node's
 /// slot without any lock, locks a neighbour's array through the 512 striped
 /// [`HnswLock`]s while it adds the back-link, and copies a neighbour list under
-/// `HnswLock.read` while it searches (`HnswGraphBuilder.java:417-442`,
-/// `OnHeapHnswGraph.java:150-157`, `HnswConcurrentMergeBuilder.java:249-263`).
+/// `HnswLock.read` while it searches (`HnswGraphBuilder.java:442-480`,
+/// `OnHeapHnswGraph.java:150-157`, `HnswConcurrentMergeBuilder.java:343-357`).
 /// The builders of this port take the same locks at the same points, and the
 /// graph hands out its arrays as Java's does; a [`NeighborArray`] keeps its
 /// storage in atomics, so a write Java makes without a lock is not a data race
 /// (see that type).
 ///
-/// # Divergence from Lucene 10.5.0: set-once slots
+/// # Divergence from Lucene 10.6.1: set-once slots
 ///
 /// A node's slot, and each of its level slots, is a [`OnceLock`] set once, so
 /// publishing a node to the other workers is a release store that their
@@ -302,7 +302,7 @@ impl OnHeapHnswGraph {
     /// array, or the node's level array — and where the level was already
     /// added, which Java would overwrite under the other workers' feet.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `addNode` grows or overwrites
+    /// **Divergence from Lucene 10.6.1.** Java's `addNode` grows or overwrites
     /// in those cases; the slots here are published once to the concurrent
     /// workers, so they are refused instead.
     pub fn add_node_shared(&self, level: i32, node: i32) -> Result<()> {
@@ -428,7 +428,7 @@ impl OnHeapHnswGraph {
     /// Equivalent to the private
     /// `org.apache.lucene.util.hnsw.OnHeapHnswGraph#generateLevelToNodes`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java memoises the mapping in the
+    /// **Divergence from Lucene 10.6.1.** Java memoises the mapping in the
     /// `levelToNodes` field and skips the walk when `lastFreezeSize` still
     /// equals `size()` (`OnHeapHnswGraph.java:273-296`). `getNodesOnLevel` is
     /// `&self` here — the trait method it implements takes a shared borrow —

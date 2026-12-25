@@ -1,5 +1,5 @@
 //! An indexed 128-bit IP address field, ported from
-//! `org.apache.lucene.document.InetAddressPoint` (Lucene 10.5.0,
+//! `org.apache.lucene.document.InetAddressPoint` (Lucene 10.6.1,
 //! `lucene/core/src/java/org/apache/lucene/document/InetAddressPoint.java`).
 //!
 //! Finding all documents within a range at search time is efficient. Multiple
@@ -42,7 +42,7 @@ use crate::util::{BytesRef, NumericUtils};
 /// as in Java, for the prefix-length check of
 /// [`new_prefix_query`](Self::new_prefix_query) and for every rendering.
 ///
-/// **Divergence from Lucene 10.5.0 (declared).** `Inet6Address` can carry a
+/// **Divergence from Lucene 10.6.1 (declared).** `Inet6Address` can carry a
 /// scope id (`fe80::1%eth0`), which `getHostAddress()` appends after a `%`;
 /// [`Ipv6Addr`] has no scope id, so no address here renders one. Every
 /// address this class builds itself goes through `InetAddress.getByAddress`,

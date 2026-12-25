@@ -21,7 +21,7 @@ use crate::util::java_collections::{
 /// (`Multiset.java:33-62`); this port backs it with a
 /// [`JavaObjectHashMap`], so it iterates in exactly Java's order.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's element type is unconstrained
+/// **Divergence from Lucene 10.6.1.** Java's element type is unconstrained
 /// because every object has `hashCode`/`equals`; Rust requires the bounds to be
 /// declared, so the element type is `T: JavaHashCode + Eq`. Wrap trait objects
 /// that carry their own equality — [`Query`](crate::search::Query), above all —

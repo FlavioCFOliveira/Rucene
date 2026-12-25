@@ -550,7 +550,7 @@ impl IntersectTermsEnumFrame {
 /// Equivalent to
 /// `org.apache.lucene.codecs.lucene103.blocktree.IntersectTermsEnum`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java signals the end of the walk by
+/// **Divergence from Lucene 10.6.1.** Java signals the end of the walk by
 /// throwing a stack-trace-free `NoMoreTermsException` out of `popPushNext`, so
 /// the deeply nested loop can unwind in one step. Rust returns `Ok(None)`
 /// through the same path instead, which the labelled loops below make explicit.
@@ -955,7 +955,7 @@ impl IntersectTermsEnum {
 }
 
 impl std::fmt::Display for IntersectTermsEnum {
-    /// `org.apache.lucene.codecs.lucene103.blocktree.IntersectTermsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `org.apache.lucene.codecs.lucene103.blocktree.IntersectTermsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)

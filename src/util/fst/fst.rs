@@ -1,6 +1,6 @@
 //! Port of `org.apache.lucene.util.fst.FST`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`FST`] | `FST<T>` |
 //! | [`Arc`] | `FST.Arc<T>` |
@@ -9,7 +9,7 @@
 //! | [`FSTMetadata`] | `FST.FSTMetadata<T>` |
 //! | [`InputType`] | `FST.INPUT_TYPE` |
 //!
-//! The serialized layout is the one documented by Lucene 10.5.0 and is
+//! The serialized layout is the one documented by Lucene 10.6.1 and is
 //! reproduced byte for byte: a node is either a list of variable-length arcs,
 //! or a fixed-length arc array preceded by a node header whose first byte is
 //! [`ARCS_FOR_BINARY_SEARCH`], [`ARCS_FOR_DIRECT_ADDRESSING`] or

@@ -247,7 +247,7 @@ impl Query for RescoreTopNQuery {
 /// Equivalent to what `DoubleValuesSource.fromScorer(Scorer)` returns for the
 /// inner scorer of `RescoreTopNQuery.rewrite`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java hands the same `Scorer` to the value
+/// **Divergence from Lucene 10.6.1.** Java hands the same `Scorer` to the value
 /// source and to the iteration loop. Rust forbids that alias, so the scorer
 /// lives behind an `Rc<RefCell<_>>` that both halves share — the same shape
 /// [`SharedVectorScorer`](crate::search::SharedVectorScorer) uses.

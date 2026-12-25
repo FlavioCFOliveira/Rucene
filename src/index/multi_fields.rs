@@ -69,7 +69,7 @@ use crate::util::{MergedIterator, PriorityQueue, PriorityQueueComparator};
 /// Lucene has no counterpart to this type: there, the `Fields` instances that
 /// `MultiFields` aggregates come straight from the codec's `FieldsProducer`
 /// (`CodecReader.getPostingsReader()`), and `LeafReader.fields()` was removed
-/// long before 10.5.0. Rucene's `LeafReader` trait exposes `terms(field)` and
+/// long before 10.6.1. Rucene's `LeafReader` trait exposes `terms(field)` and
 /// `get_field_infos()` instead of a `Fields`, so this adapter reconstructs the
 /// same view: the per-leaf input that [`MultiFields`] merges across a composite
 /// reader's leaves.
@@ -85,7 +85,7 @@ use crate::util::{MergedIterator, PriorityQueue, PriorityQueueComparator};
 /// `PerFieldPostingsFormat.format` / `.suffix` attributes onto each
 /// `FieldInfo` it sees, so a doc-values-only field would end up declaring a
 /// postings format in the `.fnm` file and the segment would no longer be
-/// byte-compatible with Lucene 10.5.0. [`Self::iterator`] therefore filters on
+/// byte-compatible with Lucene 10.6.1. [`Self::iterator`] therefore filters on
 /// `index_options != IndexOptions::NONE`, and [`Self::size`] counts the same
 /// set.
 struct LeafFields {
@@ -187,7 +187,7 @@ impl MultiFields {
 
     /// Builds a `MultiFields` over all the leaves of `reader`.
     ///
-    /// This helper has **no counterpart in Lucene 10.5.0**: neither
+    /// This helper has **no counterpart in Lucene 10.6.1**: neither
     /// `MultiFields.getFields(IndexReader)` nor `LeafReader.fields()` exists
     /// there any more. Java code that needs a merged view of one field calls
     /// `MultiTerms.getTerms(IndexReader, String)`, and the only remaining
@@ -897,7 +897,7 @@ pub struct MultiTermsEnum {
     last_seek_exact: bool,
     /// Java's `current`, as the sub whose term it is, or `None` for `null`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `current` is the `BytesRef`
+    /// **Divergence from Lucene 10.6.1.** Java's `current` is the `BytesRef`
     /// object the supplying sub returned (`MultiTermsEnum.java:156`, `:208`,
     /// `:249`). A codec's terms enum returns its own term buffer, so Java's
     /// `current` keeps following that enum as it moves: after a missed
@@ -1655,7 +1655,7 @@ fn null_current_postings_message(method: &str) -> String {
 /// its slot in `subs`, and returns to `sub_postings_enums` when this enum is
 /// reused or reset; `sub_postings_enums` owns the rest.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `subs` is pre-allocated with one
+/// **Divergence from Lucene 10.6.1.** Java's `subs` is pre-allocated with one
 /// `EnumWithSlice` per sub-reader, and `getSubs()` and `toString()` expose the
 /// whole array: past `numSubs` it holds the entries of earlier terms, whose
 /// enums `subPostingsEnums` or a codec may have replaced since, and entries
@@ -2058,7 +2058,7 @@ impl<P: ?Sized + PostingsEnum> DocIdSetIterator for SlowImpactsEnum<P> {
 }
 
 impl<P: ?Sized + PostingsEnum> std::fmt::Display for SlowImpactsEnum<P> {
-    /// `org.apache.lucene.index.SlowImpactsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `org.apache.lucene.index.SlowImpactsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)

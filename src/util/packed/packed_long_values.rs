@@ -3,7 +3,7 @@
 //! Ported from `org.apache.lucene.util.packed.PackedLongValues`,
 //! `org.apache.lucene.util.packed.DeltaPackedLongValues` and
 //! `org.apache.lucene.util.packed.MonotonicLongValues` of Apache Lucene Core
-//! 10.5.0, together with their nested builders and iterator.
+//! 10.6.1, together with their nested builders and iterator.
 //!
 //! Java models the three as an inheritance chain — `MonotonicLongValues`
 //! extends `DeltaPackedLongValues` extends `PackedLongValues` — and dispatches

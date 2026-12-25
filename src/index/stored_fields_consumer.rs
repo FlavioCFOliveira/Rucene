@@ -1,6 +1,6 @@
 //! The stored-fields half of the per-segment indexing pipeline.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`StoredFieldsConsumer`] | `org.apache.lucene.index.StoredFieldsConsumer` |
 //!
@@ -851,7 +851,7 @@ mod tests {
         }
     }
 
-    /// Writes `documents` through a real Lucene 10.5.0 codec consumer and reads
+    /// Writes `documents` through a real Lucene 10.6.1 codec consumer and reads
     /// every document back with `visitor_for`.
     fn round_trip(
         documents: &[Vec<(FieldInfo, StoredValue)>],
@@ -1248,7 +1248,7 @@ mod tests {
         );
     }
 
-    // -- round trips through the real Lucene 10.5.0 codec -------------------
+    // -- round trips through the real Lucene 10.6.1 codec -------------------
 
     #[test]
     fn every_stored_value_variant_round_trips_through_the_codec() {

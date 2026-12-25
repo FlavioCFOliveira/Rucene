@@ -35,7 +35,7 @@ use crate::util::{
 /// — `IntPoint.newSetQuery` and its siblings — implements with an anonymous
 /// subclass.
 ///
-/// **Divergence from Lucene 10.5.0.** As for
+/// **Divergence from Lucene 10.6.1.** As for
 /// [`DimensionFormatter`](crate::search::DimensionFormatter), the anonymous
 /// subclass also gives each family its own class, which `Query.sameClassAs`
 /// distinguishes. This port compares formatter types through
@@ -57,7 +57,7 @@ pub trait PointFormatter: Debug + Send + Sync {
     /// `IntPoint.newSetQuery`, for one — which is the set query's
     /// [`Query::java_class_name`] and so the source of its `classHash()`.
     ///
-    /// **Divergence from Lucene 10.5.0.** The default answers the Rust type
+    /// **Divergence from Lucene 10.6.1.** The default answers the Rust type
     /// path of a formatter that has no Lucene class (a test's own subclass).
     fn java_class_name(&self) -> &'static str {
         std::any::type_name::<Self>()
@@ -253,7 +253,7 @@ impl Accountable for PointInSetQuery {
 /// Equivalent to the private inner class `PointInSetQuery.MergePointVisitor`,
 /// used for the one-dimensional case.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps the `BulkAdder` returned by
+/// **Divergence from Lucene 10.6.1.** Java keeps the `BulkAdder` returned by
 /// `grow(int)` in a field; this crate's [`DocIdSetBuilder::grow`] returns an
 /// adder that borrows the builder, so each `visit` re-derives it with
 /// `grow(0)`, which reserves nothing and appends exactly as Java's adder does.
@@ -261,7 +261,7 @@ struct MergePointVisitor<'a> {
     result: &'a mut DocIdSetBuilder,
     /// The position in the sorted query points.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java advances `nextQueryPoint` from
+    /// **Divergence from Lucene 10.6.1.** Java advances `nextQueryPoint` from
     /// `compare`, which this crate's [`IntersectVisitor::compare`] declares on
     /// `&self`; the cursor therefore lives behind a [`RefCell`], which is the
     /// Rust expression of the same mutation. Nothing re-enters the visitor, so

@@ -16,7 +16,7 @@ use crate::search::scorable::Scorable;
 /// leaf comparators of a multi-field sort. It is public here because Rust has
 /// no package visibility.
 ///
-/// **Divergence from Lucene 10.5.0.** Java hoists the first comparator and its
+/// **Divergence from Lucene 10.6.1.** Java hoists the first comparator and its
 /// multiplier into dedicated fields so that the common case — the first
 /// comparator already deciding — avoids an array access. That is a
 /// micro-optimisation of the JIT-compiled loop, not a difference in behaviour:

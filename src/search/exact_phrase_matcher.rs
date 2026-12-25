@@ -441,7 +441,7 @@ impl<'b> SubIterator<'b> {
 /// Equivalent to the anonymous `PriorityQueue<SubIterator>` of
 /// `ExactPhraseMatcher.mergeImpacts`.
 ///
-/// **Divergence from Lucene 10.5.0.** This is a local heap rather than
+/// **Divergence from Lucene 10.6.1.** This is a local heap rather than
 /// [`crate::util::PriorityQueue`], because the algorithm mutates the top
 /// element in place — `top.next()` followed by `pq.updateTop()` — which the
 /// shared queue cannot express: its `top()` hands out a shared reference.

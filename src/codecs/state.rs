@@ -293,7 +293,7 @@ impl<'a> SegmentWriteState<'a> {
 ///
 /// # Why this type exists
 ///
-/// Apache Lucene Core 10.5.0 has exactly one `SegmentWriteState`
+/// Apache Lucene Core 10.6.1 has exactly one `SegmentWriteState`
 /// (`org.apache.lucene.index.SegmentWriteState`), whose fields are ordinary
 /// Java references: an object that stores one keeps the directory, the segment
 /// info and the I/O context alive for as long as it needs them. Almost every
@@ -305,7 +305,7 @@ impl<'a> SegmentWriteState<'a> {
 /// document** (`VectorValuesConsumer.java:52-71`) and keeps it until the
 /// segment flushes, and `PerFieldKnnVectorsFormat.FieldsWriter` stores the
 /// state itself so it can build a suffixed sub-state for every field it later
-/// meets (`PerFieldKnnVectorsFormat.java:96-136`). A Rust writer that retained
+/// meets (`PerFieldKnnVectorsFormat.java:97-137`). A Rust writer that retained
 /// a `SegmentWriteState<'a>` would be bound to `'a` and could not be stored
 /// beside the data it borrows.
 ///

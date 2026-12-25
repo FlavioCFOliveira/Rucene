@@ -1286,7 +1286,7 @@ mod tests {
         assert!(values.iter().all(|value| value.slice() == b"same"));
     }
 
-    /// The arrangements Lucene 10.5.0's own `IntroSorter`, `IntroSelector` and
+    /// The arrangements Lucene 10.6.1's own `IntroSorter`, `IntroSelector` and
     /// `RadixSelector` leave, captured by running them (`probe.SorterProbe`,
     /// an anonymous subclass of each over a fixed array).
     ///

@@ -1,6 +1,6 @@
 //! Low-level access to the stored field values of a document.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`StoredFieldVisitor`] | `org.apache.lucene.index.StoredFieldVisitor` |
 //! | [`StoredFieldVisitorStatus`] | `org.apache.lucene.index.StoredFieldVisitor.Status` |

@@ -18,6 +18,7 @@ use std::{
 use crate::error::{LuceneError, LuceneErrorKind, Result};
 use crate::index::reader_context::{CompositeReaderContext, IndexReaderContext, LeafReaderContext};
 use crate::index::TermVectors;
+use crate::util::IOUtils;
 
 // ---------------------------------------------------------------------------
 // Cache helpers
@@ -504,43 +505,6 @@ impl IndexReaderCore {
         Ok(())
     }
 
-    /// Decrements the reference count, invoking `on_zero` exactly once when the
-    /// count reaches zero (before reporting close to parent readers).
-    ///
-    /// This is the core of `IndexReader::dec_ref`, factored out so that readers
-    /// held as `dyn LeafReader` (which cannot be upcast to `dyn IndexReader`) can
-    /// still be reference-counted through their `IndexReaderCore`. `on_zero` is
-    /// expected to perform the reader-specific `do_close` work and return its
-    /// result, which is propagated after parent readers are notified.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LuceneErrorKind::AlreadyClosed`] if the count is already zero, and
-    /// [`LuceneErrorKind::IllegalState`] if it would drop below zero.
-    pub fn dec_ref_with_close<F>(&self, on_zero: F) -> Result<()>
-    where
-        F: FnOnce() -> Result<()>,
-    {
-        if self.link.ref_count.load(Ordering::SeqCst) <= 0 {
-            return Err(LuceneError::already_closed(
-                "this IndexReader is closed".to_string(),
-            ));
-        }
-        let rc = self.link.ref_count.fetch_sub(1, Ordering::SeqCst) - 1;
-        if rc == 0 {
-            self.set_closed();
-            let close_result = on_zero();
-            self.report_close_to_parent_readers();
-            close_result
-        } else if rc < 0 {
-            Err(LuceneError::illegal_state(format!(
-                "too many decRef calls: refCount is {rc} after decrement"
-            )))
-        } else {
-            Ok(())
-        }
-    }
-
     /// Throws an error if this reader or any of its child readers is closed.
     pub fn ensure_open(&self) -> Result<()> {
         self.link.ensure_open()
@@ -731,8 +695,17 @@ pub trait IndexReader: Send + Sync + Debug + Display + 'static {
     /// body is `doClose()` inside a try-with-resources declaring
     /// `reportCloseToParentReaders` and then `notifyReaderClosedListeners` —
     /// and resources close in *reverse* declaration order, so the listeners run
-    /// before the parents are told. An exception from `doClose()` wins; if it
-    /// succeeded, the first finalizer's exception propagates.
+    /// before the parents are told. Both run whatever `doClose()` throws, a
+    /// panic included.
+    ///
+    /// # Errors
+    ///
+    /// [`LuceneErrorKind::AlreadyClosed`] when the count is already zero, and
+    /// [`LuceneErrorKind::IllegalState`] when it would drop below zero.
+    /// Otherwise the error of [`do_close`](Self::do_close), with a failure of
+    /// [`notify_reader_closed_listeners`](Self::notify_reader_closed_listeners)
+    /// among its [suppressed](LuceneError::get_suppressed) ones; or, when
+    /// `do_close` succeeds, that failure alone.
     fn dec_ref(&self) -> Result<()> {
         if self.core().ref_count() <= 0 {
             return Err(LuceneError::already_closed(
@@ -742,10 +715,23 @@ pub trait IndexReader: Send + Sync + Debug + Display + 'static {
         let rc = self.core().link.ref_count.fetch_sub(1, Ordering::SeqCst) - 1;
         if rc == 0 {
             self.core().set_closed();
-            let close_result = self.do_close();
-            let notify_result = self.notify_reader_closed_listeners();
-            self.core().report_close_to_parent_readers();
-            close_result.and(notify_result)
+            // `try (finalizer = reportCloseToParentReaders; finalizer1 =
+            // notifyReaderClosedListeners) { doClose(); }`: the second resource
+            // is the inner one.
+            IOUtils::try_with_resource(
+                &mut (),
+                |()| {
+                    IOUtils::try_with_resource(
+                        &mut (),
+                        |()| self.do_close(),
+                        |()| self.notify_reader_closed_listeners(),
+                    )
+                },
+                |()| {
+                    self.core().report_close_to_parent_readers();
+                    Ok(())
+                },
+            )
         } else if rc < 0 {
             Err(LuceneError::illegal_state(format!(
                 "too many decRef calls: refCount is {rc} after decrement"
@@ -821,7 +807,7 @@ pub trait IndexReader: Send + Sync + Debug + Display + 'static {
     /// leaf contexts an [`IndexSearcher`](crate::search::IndexSearcher) over
     /// the same reader holds.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's reader holds its context
+    /// **Divergence from Lucene 10.6.1.** Java's reader holds its context
     /// strongly, and the context holds the reader: a cycle Java's garbage
     /// collector reclaims. Reference counting cannot, so the reader caches its
     /// context weakly ([`IndexReaderCore`]'s `reader_context`). While anything
@@ -970,7 +956,7 @@ pub fn composite_reader_to_string(simple_name: &str, subs: &[Arc<dyn IndexReader
 /// **binary** Java name (`org.apache.lucene.index.FilterCodecReader`, with a
 /// `$` before a nested class), and `identity` stands in for the identity hash.
 ///
-/// **Divergence from Lucene 10.5.0.** The hexadecimal suffix cannot match:
+/// **Divergence from Lucene 10.6.1.** The hexadecimal suffix cannot match:
 /// Java's identity hash is drawn from a per-thread PRNG inside the JVM and has
 /// no counterpart in Rust. The port substitutes the object's own address, which
 /// is the same kind of value — a per-instance identity, stable for the object's
@@ -994,7 +980,7 @@ pub fn java_object_to_string<T: ?Sized>(class_name: &str, identity: &T) -> Strin
 /// anonymous class). The suffix is
 /// `Integer.toHexString(`[`java_identity_hash_code_stand_in`](crate::util::java_collections::java_identity_hash_code_stand_in)`(class_name))`.
 ///
-/// **Divergence from Lucene 10.5.0.** The JVM draws an identity hash at random,
+/// **Divergence from Lucene 10.6.1.** The JVM draws an identity hash at random,
 /// so the digits differ from one JVM run to the next and no port can reproduce
 /// them; the stand-in keeps the class name and the `name@hex` shape exactly and
 /// is the same in every run. No Lucene format depends on the digits.
@@ -1008,6 +994,12 @@ pub fn java_object_to_string_stand_in(class_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::index::multi_reader::MultiReader;
+
+    /// An open reader of no documents.
+    fn empty_reader() -> MultiReader {
+        MultiReader::new_closing(Vec::new()).unwrap()
+    }
 
     /// `registerParentReader` calls `ensureOpen()` on the child first
     /// (`IndexReader.java:162-165`): a closed child refuses a parent, and an
@@ -1015,16 +1007,16 @@ mod tests {
     /// closes, transitively (`IndexReader.java:176-187`).
     #[test]
     fn a_closed_child_refuses_a_parent_and_a_closing_child_poisons_its_parents() {
-        let child = IndexReaderCore::new();
+        let child = empty_reader();
         let parent = IndexReaderCore::new();
         let grand_parent = IndexReaderCore::new();
-        child.register_parent_core(&parent).unwrap();
+        child.core().register_parent_core(&parent).unwrap();
         parent.register_parent_core(&grand_parent).unwrap();
         // The handle sees the state of the reader it was taken from.
         let handle = parent.ensure_open_handle();
         assert!(handle.ensure_open().is_ok());
 
-        child.dec_ref_with_close(|| Ok(())).unwrap();
+        child.dec_ref().unwrap();
         let closed_by_child =
             "this IndexReader cannot be used anymore as one of its child readers was closed";
         for core in [&parent, &grand_parent] {
@@ -1039,7 +1031,7 @@ mod tests {
         }
         assert!(handle.ensure_open().is_err());
 
-        match child.register_parent_core(&IndexReaderCore::new()) {
+        match child.core().register_parent_core(&IndexReaderCore::new()) {
             Err(ref __lerr)
                 if let LuceneErrorKind::AlreadyClosed { message, .. } = &__lerr.kind =>
             {
@@ -1053,10 +1045,13 @@ mod tests {
     /// `AlreadyClosedException` as a panic carrying its `toString()`.
     #[test]
     fn ensure_open_unchecked_throws_the_java_exception() {
-        let core = IndexReaderCore::new();
-        core.ensure_open_unchecked();
-        core.dec_ref_with_close(|| Ok(())).unwrap();
-        let payload = std::panic::catch_unwind(|| core.ensure_open_unchecked()).unwrap_err();
+        let reader = empty_reader();
+        reader.core().ensure_open_unchecked();
+        reader.dec_ref().unwrap();
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            reader.core().ensure_open_unchecked()
+        }))
+        .unwrap_err();
         let text = payload
             .downcast_ref::<String>()
             .cloned()

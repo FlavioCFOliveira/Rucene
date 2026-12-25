@@ -816,7 +816,7 @@ pub const SNAPSHOTS_PREFIX: &str = "snapshots_";
 
 /// Codec name written into the `snapshots_N` header.
 const CODEC_NAME: &str = "snapshots";
-/// First — and, in Lucene 10.5.0, only — version of the `snapshots_N` format.
+/// First — and, in Lucene 10.6.1, only — version of the `snapshots_N` format.
 const VERSION_START: i32 = 0;
 /// Version written by this implementation.
 const VERSION_CURRENT: i32 = VERSION_START;
@@ -845,7 +845,7 @@ const VERSION_CURRENT: i32 = VERSION_START;
 /// 3. for each of them, a `VLong` commit generation followed by a `VInt`
 ///    reference count.
 ///
-/// There is no footer and no checksum, matching Lucene 10.5.0 exactly.
+/// There is no footer and no checksum, matching Lucene 10.6.1 exactly.
 ///
 /// # Interoperability
 ///
@@ -2024,7 +2024,7 @@ mod tests {
         .unwrap()
     }
 
-    /// Builds the exact bytes Lucene 10.5.0 writes for the given entries.
+    /// Builds the exact bytes Lucene 10.6.1 writes for the given entries.
     fn expected_snapshots_file(entries: &[(i64, i32)]) -> Vec<u8> {
         let mut bytes = Vec::new();
         // CodecUtil.writeHeader: CODEC_MAGIC as big-endian int.
@@ -2320,7 +2320,7 @@ mod tests {
     fn persistent_snapshot_tolerates_a_corrupt_save_file() {
         // Lucene keeps `genLoaded` even when the file fails to parse, so the
         // reference counts end up empty and the error is swallowed. Locking in
-        // that behaviour keeps Rucene bug-compatible with 10.5.0.
+        // that behaviour keeps Rucene bug-compatible with 10.6.1.
         let dir = ram_directory();
         let mut out = dir
             .create_output("snapshots_0", &*DEFAULT_IO_CONTEXT)
@@ -2809,7 +2809,7 @@ mod tests {
         assert_eq!(policy.get_snapshot_count(), 0);
         assert_eq!(policy.get_last_save_file(), None);
 
-        // ... and, as in Lucene 10.5.0, whose `success` flag is already set
+        // ... and, as in Lucene 10.6.1, whose `success` flag is already set
         // when the try-with-resources closes the output
         // (PersistentSnapshotDeletionPolicy.java:171-186), the file is kept.
         assert_eq!(snapshot_files(backing.as_ref()), vec!["snapshots_0"]);

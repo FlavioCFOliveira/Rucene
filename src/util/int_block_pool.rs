@@ -1,6 +1,6 @@
 //! Block pools and recycling allocators ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`IntBlockPool`] | `IntBlockPool` |
 //! | [`IntBlockAllocator`] | `IntBlockPool.Allocator` |
@@ -9,7 +9,7 @@
 //! | [`ByteBlockAllocator`] | `ByteBlockPool.Allocator` |
 //! | [`RecyclingByteBlockAllocator`] | `RecyclingByteBlockAllocator` |
 //!
-//! **Divergence from Lucene 10.5.0.** [`crate::util::byte_block_pool`] folded
+//! **Divergence from Lucene 10.6.1.** [`crate::util::byte_block_pool`] folded
 //! `ByteBlockPool.Allocator` into the pool itself, charging every block to a
 //! shared `AtomicI64` and dropping released blocks rather than recycling them.
 //! `RecyclingByteBlockAllocator` is a public Lucene class in its own right, so
@@ -95,7 +95,7 @@ impl IntBlockAllocator for DirectIntAllocator {
 ///
 /// Port of `org.apache.lucene.util.IntBlockPool`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java exposes `public int[] buffer`, a
+/// **Divergence from Lucene 10.6.1.** Java exposes `public int[] buffer`, a
 /// direct handle on the head block. Rust cannot hand out a long-lived
 /// `&mut [i32]` into a `Vec<Vec<i32>>` and keep the pool usable, so blocks are
 /// addressed by index through [`IntBlockPool::buffer`] and

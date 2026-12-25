@@ -53,7 +53,7 @@ pub trait PointsReader: Send + Sync + fmt::Debug {
     /// recognise a concrete reader type: `Lucene90PointsWriter.merge`, which
     /// can only bulk-merge from readers of its own format.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java writes `reader instanceof
+    /// **Divergence from Lucene 10.6.1.** Java writes `reader instanceof
     /// Lucene90PointsReader` (`Lucene90PointsWriter.java:204-210`). Rust has
     /// no `instanceof` over a trait object, so the concrete type is reached
     /// through `Any`, as `StoredFieldsReader::as_any` does. The default answers

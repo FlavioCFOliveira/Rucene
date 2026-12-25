@@ -4,7 +4,7 @@
 //! [`KnnSearchStrategy`], [`KnnCollectorManager`], [`TopKnnCollectorManager`]
 //! and [`MultiLeafKnnCollector`].
 //!
-//! **Divergence from Lucene 10.5.0.** It also holds [`KnnCollector`] and
+//! **Divergence from Lucene 10.6.1.** It also holds [`KnnCollector`] and
 //! [`TopKnnCollector`], which Java declares in `org.apache.lucene.search`
 //! itself. They were ported here before the search package existed, and moving
 //! them now would break every codec and HNSW caller for no functional gain, so
@@ -50,7 +50,7 @@ pub const DEFAULT_FILTERED_SEARCH_THRESHOLD: i32 = 0;
 /// `org.apache.lucene.search.knn.KnnSearchStrategy` and its three nested
 /// subclasses.
 ///
-/// **Divergence from Lucene 10.5.0.** Java models the family with inheritance —
+/// **Divergence from Lucene 10.6.1.** Java models the family with inheritance —
 /// `Hnsw`, `Seeded` and `Patience extends Hnsw`. Rust has no implementation
 /// inheritance, so the family is a closed enum; because it is closed and every
 /// variant is reproduced faithfully, nothing observable changes. The
@@ -90,7 +90,7 @@ impl KnnSearchStrategy {
     /// [`Hnsw`], delegation to the wrapped strategy for [`Seeded`], and one
     /// candidate step of the patience counter for [`Patience`].
     ///
-    /// **Divergence from Lucene 10.5.0.** Java declares the method on a
+    /// **Divergence from Lucene 10.6.1.** Java declares the method on a
     /// mutable object reached from the collector; this port takes `&self`
     /// because [`KnnCollector::get_search_strategy`] hands out a shared
     /// borrow, and the patience counter lives behind the shared lock the
@@ -255,7 +255,7 @@ impl Hnsw {
 ///
 /// Equivalent to `org.apache.lucene.search.knn.KnnSearchStrategy.Seeded`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java holds the entry points in a bare
+/// **Divergence from Lucene 10.6.1.** Java holds the entry points in a bare
 /// `DocIdSetIterator` field, aliased by whoever consumes them. A
 /// [`Query`](crate::search::Query) must be `Send + Sync` in this port, and the
 /// iterator is advanced while it is read, so the entry points live behind an
@@ -425,7 +425,7 @@ impl Hash for Seeded {
 /// Equivalent to `org.apache.lucene.search.knn.KnnSearchStrategy.Patience`,
 /// which extends `Hnsw`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `Patience` holds the whole
+/// **Divergence from Lucene 10.6.1.** Java's `Patience` holds the whole
 /// [`HnswQueueSaturationCollector`](crate::search::HnswQueueSaturationCollector)
 /// and calls `nextCandidate()` on it, which mutates the collector while the
 /// search also drives it. Rust forbids that alias, so the strategy and the
@@ -632,7 +632,7 @@ impl TopKnnCollector {
     /// Returns the collected document ids and scores, best first, without
     /// draining the queue.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java has no such method; it exists so
+    /// **Divergence from Lucene 10.6.1.** Java has no such method; it exists so
     /// that HNSW callers that only need the raw pairs do not have to build a
     /// [`TopDocs`].
     pub fn top_docs_with_scores(&self) -> Vec<(i32, f32)> {

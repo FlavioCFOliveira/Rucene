@@ -1142,7 +1142,7 @@ pub trait FileSystemProvider: Send + Sync + Any {
 /// path object; this port keeps one path string and the filesystem it is bound
 /// to, and unwrapping a filter path rebinds the same string to the delegate
 /// filesystem ([`FileSystem::unwrap_path`]). Every `FilterPath` operation of
-/// Lucene 10.5.0 delegates to the wrapped path and wraps the result, so the
+/// Lucene 10.6.1 delegates to the wrapped path and wraps the result, so the
 /// strings, comparisons and hashes are the same; `resolve`, the one operation
 /// a filter path overrides (`WindowsPath`), dispatches through
 /// [`FileSystemProvider::resolve`].

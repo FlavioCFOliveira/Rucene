@@ -47,7 +47,7 @@ const POSTINGS_PRE_PROCESS_THRESHOLD: i32 = 512;
 /// of the most costly terms while rewriting the remaining terms into a filter
 /// bit set.
 ///
-/// **Divergence from Lucene 10.5.0.** As with
+/// **Divergence from Lucene 10.6.1.** As with
 /// [`MultiTermQueryConstantScoreWrapper`](crate::search::MultiTermQueryConstantScoreWrapper),
 /// Java's type parameter over the wrapped query's class is erased at run time
 /// and is replaced here by the erased `Arc<dyn MultiTermQuery>`.

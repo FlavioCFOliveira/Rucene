@@ -22,7 +22,7 @@ use crate::error::Result;
 /// can briefly exceed the limit after an idle period; Lucene accepts the same
 /// trade-off (LUCENE-10448).
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Java extends `FilterIndexOutput`; Rust has no inheritance, so this type
 /// contains one and delegates to it, overriding the same five write methods

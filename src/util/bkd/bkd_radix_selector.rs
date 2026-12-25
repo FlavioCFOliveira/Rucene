@@ -21,7 +21,7 @@ const HISTOGRAM_SIZE: usize = 256;
 ///
 /// Equivalent to `org.apache.lucene.util.bkd.BKDRadixSelector.PathSlice`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Java's record holds a plain reference to the writer, and the two slices returned
 /// by [`BKDRadixSelector::select`] for an on-heap input share one writer object.
@@ -58,7 +58,7 @@ impl PathSlice {
 ///
 /// Equivalent to `org.apache.lucene.util.bkd.BKDRadixSelector`.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * Java keeps a reusable `offlineBuffer` of 8 KB that it hands to every
 ///   `OfflinePointReader`; this port's [`PointWriter::get_reader`] owns its buffer,

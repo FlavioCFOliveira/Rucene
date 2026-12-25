@@ -1,7 +1,7 @@
 //! Lucene 9.0 points format implementation.
 //!
 //! Ports `Lucene90PointsFormat`, `Lucene90PointsReader` and `Lucene90PointsWriter`
-//! from Apache Lucene Core 10.5.0.
+//! from Apache Lucene Core 10.6.1.
 //!
 //! The format writes three files per segment:
 //!

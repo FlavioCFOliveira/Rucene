@@ -55,7 +55,7 @@ pub struct CacheAndCount {
     count: i32,
     /// Whether this value is the `CacheAndCount.EMPTY` singleton.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java compares against the singleton
+    /// **Divergence from Lucene 10.6.1.** Java compares against the singleton
     /// with `==`, reference identity, to recognise the "this query matches
     /// nothing on this leaf" marker. Rust values have no identity, so the
     /// marker is a flag that only [`CacheAndCount::empty`] sets; it recognises
@@ -332,7 +332,7 @@ fn top_level_max_doc(context: &LeafReaderContext) -> i32 {
 
 /// The state a [`LRUQueryCache`] shares with the weights it wraps.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `CachingWrapperWeight` is an inner
+/// **Divergence from Lucene 10.6.1.** Java's `CachingWrapperWeight` is an inner
 /// class and reaches the cache through the implicit outer reference. A Rust
 /// weight has to own a handle, and [`QueryCache::do_cache`] only has `&self`,
 /// so the cache's whole state lives behind an [`Arc`] that both halves share.
@@ -805,7 +805,7 @@ pub trait LRUQueryCacheOverrides: Send + Sync + Debug {
     /// cacheKey, Weight weight, ScorerSupplier scorerSupplier,
     /// LeafReaderContext context)`; `None` is Java's `null`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java passes the leaf context, of
+    /// **Divergence from Lucene 10.6.1.** Java passes the leaf context, of
     /// which the inherited implementation reads `context.reader().maxDoc()`.
     /// The port calls this hook from the scorer supplier, which outlives the
     /// borrowed context it was built from, so the hook receives that
@@ -1780,7 +1780,7 @@ struct RoaringCollector {
     builder: RoaringDocIdSetBuilder,
     /// The first error the builder raised.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `RoaringDocIdSet.Builder.add`
+    /// **Divergence from Lucene 10.6.1.** Java's `RoaringDocIdSet.Builder.add`
     /// returns the builder and throws nothing; this port's returns a
     /// [`Result`], and the collector contract has no channel for it, so the
     /// first failure is recorded and reported once collection ends.

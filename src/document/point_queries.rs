@@ -8,7 +8,7 @@
 //! [`LatLonDocValuesField`](crate::document::geo_fields::LatLonDocValuesField) or an
 //! [`XYDocValuesField`](crate::document::geo_fields::XYDocValuesField) writes instead.
 //!
-//! # Divergence from Lucene 10.5.0: the query hierarchy
+//! # Divergence from Lucene 10.6.1: the query hierarchy
 //!
 //! As in [`spatial_query`](crate::document::spatial_query), these types stop
 //! one step short of `Query`/`Weight`/`Scorer` and expose the
@@ -1133,7 +1133,7 @@ impl XYPointInGeometryQuery {
     }
 
     /// Returns the documents of `reader` this query matches: the iterator the
-    /// scorer of [`scorer_supplier`](Self::scorer_supplier)'s `get` wraps.
+    /// scorer of `scorer_supplier`'s `get` wraps.
     ///
     /// # Errors
     ///
@@ -1800,7 +1800,7 @@ impl LatLonPointDistanceQuery {
     }
 
     /// Returns the documents of `reader` this query matches: the iterator the
-    /// scorer of [`scorer_supplier`](Self::scorer_supplier)'s `get` wraps.
+    /// scorer of `scorer_supplier`'s `get` wraps.
     ///
     /// # Errors
     ///

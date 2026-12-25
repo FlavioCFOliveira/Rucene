@@ -98,7 +98,7 @@ impl SortingCodecReader {
     /// Equivalent to `SortingCodecReader.wrap(CodecReader, Sorter.DocMap, Sort)`
     /// (`SortingCodecReader.java:398-436`) for a non-null doc map.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java accepts a `null` doc map, meaning
+    /// **Divergence from Lucene 10.6.1.** Java accepts a `null` doc map, meaning
     /// the reader is already sorted, and then returns a plain
     /// `FilterCodecReader` that only replaces the metadata and drops the cache
     /// helpers (`SortingCodecReader.java:403-425`). `doc_map` is not optional
@@ -892,9 +892,9 @@ struct SortedViewCache {
 /// The state Java's `SortingCodecReader` holds on behalf of the producers it
 /// hands out: the index sort, and the cache of the last sorted view built.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's doc-values and norms producers
+/// **Divergence from Lucene 10.6.1.** Java's doc-values and norms producers
 /// are anonymous inner classes of `SortingCodecReader`
-/// (`SortingCodecReader.java:608-719`) and reach `getOrCreateDV`,
+/// (`SortingCodecReader.java:613-724`) and reach `getOrCreateDV`,
 /// `getOrCreateNorms` and `metaData` through their enclosing instance. Rust
 /// has neither inner classes nor a way to lend a producer a borrow of the
 /// reader that outlives the call which created it, so the shared half of the
@@ -951,7 +951,7 @@ impl SortingCodecReaderState {
     ///
     /// Equivalent to `org.apache.lucene.index.SortingCodecReader#getOrCreate`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java caches an `Object` and casts it
+    /// **Divergence from Lucene 10.6.1.** Java caches an `Object` and casts it
     /// back with an unchecked cast, which throws `ClassCastException` if the
     /// slot ever held another type for the same key. This port stores an
     /// `Arc<dyn Any + Send + Sync>` and downcasts it, turning that same
@@ -1005,8 +1005,8 @@ impl SortingCodecReaderState {
     ///
     /// Equivalent to `org.apache.lucene.index.SortingCodecReader#assertCreatedOnlyOnce`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java opens with
-    /// `assert Thread.holdsLock(this)` (`SortingCodecReader.java:819`). Rust
+    /// **Divergence from Lucene 10.6.1.** Java opens with
+    /// `assert Thread.holdsLock(this)` (`SortingCodecReader.java:824`). Rust
     /// cannot ask a `Mutex` whether the current thread holds it, so the locked
     /// cache is passed in instead: only a caller that has already taken the
     /// lock can produce the `&mut SortedViewCache` this needs, which is the
@@ -3192,7 +3192,7 @@ impl NumericDocValues for SortingNumericDocValues {
 /// supplier of `SortingCodecReader.getDocValuesReader()` builds and
 /// `getOrCreate` caches.
 ///
-/// **Divergence from Lucene 10.5.0.** Java stores the values in one
+/// **Divergence from Lucene 10.6.1.** Java stores the values in one
 /// `BytesRefArray` and an `int[]` of one-based offsets into it, using offset
 /// `0` to mean "no value". This port keeps one owned [`BytesRef`] per document
 /// beside the `docsWithField` bitset its sibling views already use. The
@@ -3292,7 +3292,7 @@ impl BinaryDocValues for SortingBinaryDocValues {
 /// Equivalent to the `int[] ords` that the `getSorted` supplier of
 /// `SortingCodecReader.getDocValuesReader()` fills and `getOrCreate` caches.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's array alone carries which
+/// **Divergence from Lucene 10.6.1.** Java's array alone carries which
 /// documents have a value, through a `-1` sentinel it scans for. This port
 /// fills the same `-1` sentinel but also keeps the `docsWithField` bitset its
 /// sibling views use, so that the iteration is a bitset walk rather than a
@@ -3415,7 +3415,7 @@ impl SortedDocValues for SortingSortedDocValues {
 /// `getSortedNumeric` supplier of `SortingCodecReader.getDocValuesReader()`
 /// builds and `getOrCreate` caches.
 ///
-/// **Divergence from Lucene 10.5.0.** Java packs every document's values into
+/// **Divergence from Lucene 10.6.1.** Java packs every document's values into
 /// one `PackedLongValues` addressed through a `long[]` of one-based offsets.
 /// This port keeps one `Vec<i64>` per document beside the `docsWithField`
 /// bitset its sibling views use, which is observably identical — only the
@@ -3538,7 +3538,7 @@ impl SortedNumericDocValues for SortingSortedNumericDocValues {
 /// `getSortedSet` supplier of `SortingCodecReader.getDocValuesReader()` builds
 /// and `getOrCreate` caches.
 ///
-/// **Divergence from Lucene 10.5.0.** Same as [`LongValues`]: one `Vec<i64>`
+/// **Divergence from Lucene 10.6.1.** Same as [`LongValues`]: one `Vec<i64>`
 /// per document beside a `docsWithField` bitset, instead of a packed structure
 /// addressed through offsets.
 #[derive(Debug)]

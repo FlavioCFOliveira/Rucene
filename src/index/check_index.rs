@@ -1067,7 +1067,7 @@ where
 /// `Error` unchanged and wraps every other `Throwable` in a
 /// `CompletionException`, so the future can carry it to whoever joins.
 ///
-/// **Divergence from Lucene 10.5.0.** Rust draws no checked/unchecked line: a
+/// **Divergence from Lucene 10.6.1.** Rust draws no checked/unchecked line: a
 /// failure is a [`Result`] on the ordinary return path, and the future
 /// [`run_async_segment_check`] returns already carries it, so there is nothing
 /// to convert and the task is passed through as it is. The one failure that
@@ -1482,7 +1482,7 @@ impl CheckIndex {
     /// Returns a [`Status`] describing the state of the named segments, or of
     /// every segment when `only_segments` is `None`.
     ///
-    /// Equivalent to `CheckIndex.checkIndex(List)` (`CheckIndex.java:545-573`),
+    /// Equivalent to `CheckIndex.checkIndex(List)` (`CheckIndex.java:552-580`),
     /// which, when the thread count is greater than one, creates the fixed
     /// thread pool of `NamedThreadFactory("async-check-index")` threads that
     /// checks the segments concurrently, and shuts it down in its `finally`:
@@ -1500,7 +1500,7 @@ impl CheckIndex {
     /// Panics with Java's `NullPointerException` message, `Cannot read field
     /// "error" because "segmentInfoStatus" is null`, when the thread is
     /// interrupted while it waits for a concurrent segment check, as Lucene
-    /// 10.5.0 throws that exception there (`CheckIndex.java:855-875`); a panic
+    /// 10.6.1 throws that exception there (`CheckIndex.java:873-893`); a panic
     /// is the port's form of an unchecked exception. The pool is shut down
     /// first.
     pub fn check_index_segments(&self, only_segments: Option<&[String]>) -> Result<Status> {
@@ -4794,7 +4794,7 @@ pub fn parse_options<S: AsRef<str>>(args: &[S]) -> Result<Options> {
 /// so that it can be tested. `0` means the index is clean, `1` that it could not
 /// be opened or that it is corrupt.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `doMain` is package-private and
+/// **Divergence from Lucene 10.6.1.** Java's `doMain` is package-private and
 /// reached only through `main`; this crate is a library and has no `main`, so
 /// this is the entry point a binary wraps, and it is public.
 ///
@@ -4900,7 +4900,7 @@ impl IndexUpgrader {
     /// Equivalent to the whole body of `IndexUpgrader.main(String[])`, which is
     /// `parseArgs(args).upgrade()`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's entry point is a
+    /// **Divergence from Lucene 10.6.1.** Java's entry point is a
     /// `public static void main`, which the JVM invokes for a process and which
     /// lets an `IOException` escape to terminate it. A library crate has no
     /// process entry point, so this is a plain function returning the failure
@@ -4919,7 +4919,7 @@ impl IndexUpgrader {
     ///
     /// Equivalent to `IndexUpgrader.printUsage()`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `printUsage` ends with
+    /// **Divergence from Lucene 10.6.1.** Java's `printUsage` ends with
     /// `System.exit(1)`, so it never returns. A library must not terminate its
     /// host process, so this port only writes the text; its sole caller,
     /// [`IndexUpgrader::parse_args`], then returns the failure that Java's exit
@@ -4948,7 +4948,7 @@ impl IndexUpgrader {
     ///
     /// Equivalent to `IndexUpgrader.parseArgs(String[])`.
     ///
-    /// **Divergences from Lucene 10.5.0.**
+    /// **Divergences from Lucene 10.6.1.**
     ///
     /// * Java's `parseArgs` is package-private and reached only through `main`;
     ///   this crate is a library and has no `main`, so this is the entry point a

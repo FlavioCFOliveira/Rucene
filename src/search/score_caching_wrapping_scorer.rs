@@ -89,7 +89,7 @@ impl Scorable for ScoreCachingWrappingScorer<'_> {
 /// `FilterLeafCollector` that creates the caching scorer in `setScorer` and
 /// invalidates the cache at the start of every `collect`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps one caching scorer for the
+/// **Divergence from Lucene 10.6.1.** Java keeps one caching scorer for the
 /// whole leaf and resets its `scoreIsCached` flag on each `collect`. This port
 /// builds a fresh caching scorer per call instead, because the scorable is
 /// passed to each call rather than stored — see the

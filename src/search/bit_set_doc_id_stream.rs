@@ -20,7 +20,7 @@ use crate::util::{FixedBitSet, MathUtil};
 /// hand to
 /// [`LeafCollector::collect_stream`](crate::search::LeafCollector::collect_stream).
 ///
-/// **Divergence from Lucene 10.5.0.** Java holds a reference to the bit set,
+/// **Divergence from Lucene 10.6.1.** Java holds a reference to the bit set,
 /// which the scorer that created the stream keeps mutating once the stream has
 /// been consumed. Rust makes that sharing explicit as a borrow, so the stream
 /// carries the lifetime of the bit set it reads. The bit set is never modified

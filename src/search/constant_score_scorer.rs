@@ -124,7 +124,7 @@ impl DocIdSetIterator for DocIdSetIteratorWrapper {
 /// score mode is [`ScoreMode::TOP_SCORES`]: it confirms matches through the
 /// wrapped iterator, but iterates through a wrapper that can be short-circuited.
 ///
-/// **Divergence from Lucene 10.5.0.** Java wraps `twoPhaseIterator.approximation()`
+/// **Divergence from Lucene 10.6.1.** Java wraps `twoPhaseIterator.approximation()`
 /// — an object it can reach and re-wrap — and keeps the original two-phase
 /// iterator alongside. Rust cannot move an approximation out of the iterator
 /// that owns it, so this type *is* the approximation: it implements

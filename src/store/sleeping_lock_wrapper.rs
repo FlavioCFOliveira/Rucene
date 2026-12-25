@@ -29,7 +29,7 @@ pub const DEFAULT_POLL_INTERVAL: i64 = 1000;
 /// filesystems and legacy setups need a grace period before a stale lock
 /// disappears.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Java extends `FilterDirectory`; Rust has no inheritance, so this type
 /// contains one and delegates. Java also converts an `InterruptedException`

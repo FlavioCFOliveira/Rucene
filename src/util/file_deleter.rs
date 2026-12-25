@@ -1,7 +1,7 @@
 //! Reference counting and deletion of index files.
 //!
 //! Port of `org.apache.lucene.util.FileDeleter` from Apache Lucene Core
-//! 10.5.0 (`lucene/core/src/java/org/apache/lucene/util/FileDeleter.java`).
+//! 10.6.1 (`lucene/core/src/java/org/apache/lucene/util/FileDeleter.java`).
 //!
 //! This type tracks how many live references each index file has and deletes a
 //! file as soon as its count drops to zero. It is the mechanical half of index

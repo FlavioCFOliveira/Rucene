@@ -30,7 +30,7 @@ pub fn empty_top_docs() -> TopDocs {
 /// Equivalent to the abstract class
 /// `org.apache.lucene.search.TopDocsCollector<T extends ScoreDoc>`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java holds the priority queue, the hit
+/// **Divergence from Lucene 10.6.1.** Java holds the priority queue, the hit
 /// counter and the hit-count relation in `protected` fields that subclasses
 /// read and write directly, and implements the paging logic on top of them. A
 /// Rust trait cannot carry fields, so the state is reached through the required
@@ -129,7 +129,7 @@ pub trait TopDocsCollector: Collector {
     /// there were no calls to collect or because the arguments to
     /// [`top_docs_range`](Self::top_docs_range) selected nothing.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java implements this concretely,
+    /// **Divergence from Lucene 10.6.1.** Java implements this concretely,
     /// returning the shared `EMPTY_TOPDOCS` or a new `TopDocs`. The result type
     /// is an associated type here, so the base implementation cannot construct
     /// it and every collector supplies its own; the two in this crate reproduce

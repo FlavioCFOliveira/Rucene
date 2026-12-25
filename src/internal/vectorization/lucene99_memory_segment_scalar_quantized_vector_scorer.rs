@@ -40,7 +40,7 @@ use crate::util::Bits;
 /// methods, which this type overrides; the second is
 /// [`IndexInput::as_memory_segment_access_input`](crate::store::IndexInput::as_memory_segment_access_input).
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * **Enum dispatch instead of method references.** Java picks a `Scorer`
 ///   functional-interface implementation and a `FloatToFloatFunction` scaler in
@@ -513,7 +513,7 @@ impl QuantizedScorerBase {
 /// Equivalent to the private
 /// `Lucene99MemorySegmentScalarQuantizedVectorScorer.UpdateableRandomVectorScorerImpl`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Java stores the query as the `MemorySegment` that `getNode` returned. When
 /// the query node straddles a segment boundary that segment *is* the scratch

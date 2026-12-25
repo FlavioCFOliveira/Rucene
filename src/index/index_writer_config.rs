@@ -269,11 +269,11 @@ pub struct LiveIndexWriterConfig {
     /// The writer this configuration is attached to.
     ///
     /// Equivalent to `IndexWriterConfig.writer`, a `SetOnce<IndexWriter>`
-    /// (`IndexWriterConfig.java:110-112`) that `IndexWriter`'s constructor
+    /// (`IndexWriterConfig.java:118-120`) that `IndexWriter`'s constructor
     /// sets through `setIndexWriter` (`IndexWriter.java:951`) and
-    /// `IndexWriterConfig.toString()` prints (`IndexWriterConfig.java:499-504`).
+    /// `IndexWriterConfig.toString()` prints (`IndexWriterConfig.java:530-535`).
     ///
-    /// **Divergence from Lucene 10.5.0.** Java keeps the field on
+    /// **Divergence from Lucene 10.6.1.** Java keeps the field on
     /// `IndexWriterConfig`, and `IndexWriter` keeps that `IndexWriterConfig`
     /// object itself in its `LiveIndexWriterConfig config` field, so
     /// `writer.getConfig().toString()` and `messageState` dispatch to
@@ -334,10 +334,10 @@ impl LiveIndexWriterConfig {
     /// Equivalent to `IndexWriterConfig.DEFAULT_MAX_DOC_VALUES_OVERLAYS`.
     pub const DEFAULT_MAX_DOC_VALUES_OVERLAYS: i32 = 0;
 
-    /// Creates a live config with the given analyzer and Lucene 10.5.0 defaults.
+    /// Creates a live config with the given analyzer and Lucene 10.6.1 defaults.
     ///
     /// `None` is Java's `null` analyzer, which `LiveIndexWriterConfig(Analyzer)`
-    /// accepts (`LiveIndexWriterConfig.java:120-121`): the indexing chain then
+    /// accepts (`LiveIndexWriterConfig.java:127-128`): the indexing chain then
     /// inverts only untokenized fields, and a tokenized field that needs the
     /// analyzer raises `NullPointerException` (`Field.java:496-498`).
     pub fn new(analyzer: Option<Arc<dyn Analyzer>>) -> Self {
@@ -753,7 +753,7 @@ impl fmt::Display for LiveIndexWriterConfig {
     /// Renders every live setting, one `name=value` line each.
     ///
     /// Equivalent to `LiveIndexWriterConfig.toString()`
-    /// (`LiveIndexWriterConfig.java:469-499`), measured against
+    /// (`LiveIndexWriterConfig.java:486-517`), measured against
     /// `lucene-core-10.5.0.jar` in `tests/portability/object_contract_core.rs`.
     ///
     /// Four of the clauses print `getClass().getName()` rather than the
@@ -761,7 +761,7 @@ impl fmt::Display for LiveIndexWriterConfig {
     /// [`IndexDeletionPolicy`], [`Similarity`] and [`InfoStream`] each carry a
     /// `java_class_name()`: Rust has no runtime class to ask.
     ///
-    /// **Divergence from Lucene 10.5.0.** The `eventListener=` clause renders
+    /// **Divergence from Lucene 10.6.1.** The `eventListener=` clause renders
     /// an object with no `toString()` of its own, so Java prints
     /// `name@<identity hash>`. The hash is a JVM-internal value with no Rust
     /// counterpart; this port substitutes the object's address, the same
@@ -834,11 +834,11 @@ impl fmt::Display for LiveIndexWriterConfig {
             self.parent_field().as_deref().unwrap_or("null")
         )?;
         // `IndexWriterConfig.toString()` appends one `writer=` line carrying
-        // `writer.get()` (`IndexWriterConfig.java:499-504`); see the note on
+        // `writer.get()` (`IndexWriterConfig.java:530-535`); see the note on
         // `index_writer`. `IndexWriter` declares no `toString()`, so an
         // attached writer renders as `Object.toString()` does.
         //
-        // **Divergence from Lucene 10.5.0.** Java's `SetOnce` holds the
+        // **Divergence from Lucene 10.6.1.** Java's `SetOnce` holds the
         // writer strongly, so a configuration whose writer's constructor
         // failed, or whose writer is gone, still prints that writer object;
         // this port holds a weak handle bound at the end of the constructor

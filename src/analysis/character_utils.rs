@@ -204,7 +204,7 @@ pub fn char_count(code_point: i32) -> usize {
 
 /// `new String(char[])` over UTF-16 units.
 ///
-/// **Divergence from Lucene 10.5.0.** A Java `String` holds any UTF-16
+/// **Divergence from Lucene 10.6.1.** A Java `String` holds any UTF-16
 /// sequence; a Rust `String` cannot hold a lone surrogate, which becomes
 /// U+FFFD here. Every well-formed sequence renders as Java's.
 pub fn utf16_to_string(units: &[u16]) -> String {

@@ -39,7 +39,7 @@ pub const DENSITY_THRESHOLD_INVERSE: i32 = (i64::BITS / 2) as i32;
 /// sensible it intersects clauses by loading their matches into a bit set and
 /// and-ing those bit sets together.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's private `DisiWrapper` record holds
+/// **Divergence from Lucene 10.6.1.** Java's private `DisiWrapper` record holds
 /// an approximation and the optional two-phase iterator it came from — two
 /// aliases of the same object. Rust cannot own an approximation apart from the
 /// iterator that produces it, so the clauses are

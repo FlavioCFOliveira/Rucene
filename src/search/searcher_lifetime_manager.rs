@@ -133,7 +133,7 @@ impl Pruner for PruneByAge {
 /// than a single searcher, but as long as the readers are reopened with
 /// `DirectoryReader.openIfChanged` they usually share almost every segment.
 ///
-/// **Divergence from Lucene 10.5.0.** Java reads the clock as
+/// **Divergence from Lucene 10.6.1.** Java reads the clock as
 /// `System.nanoTime() / NANOS_PER_SEC` and uses `0.0` as the "no previous
 /// tracker" sentinel inside `prune`. This port measures from an [`Instant`]
 /// captured when the manager is created and carries the sentinel as an

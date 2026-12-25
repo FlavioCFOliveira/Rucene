@@ -3137,7 +3137,7 @@ where
 /// (`SortedDocValuesTermsEnum.java:114-117`), after its
 /// `assert state instanceof OrdTermState`.
 ///
-/// **Divergence from Lucene 10.5.0.** The JVM's message names the runtime
+/// **Divergence from Lucene 10.6.1.** The JVM's message names the runtime
 /// class of `state`, which a `dyn TermState` cannot report; the message names
 /// the target class only.
 fn ord_term_state_cast_error() -> LuceneError {

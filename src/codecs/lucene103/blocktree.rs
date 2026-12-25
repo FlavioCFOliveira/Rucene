@@ -1,4 +1,4 @@
-//! BlockTree terms dictionary ported from Lucene 10.5.0.
+//! BlockTree terms dictionary ported from Lucene 10.6.1.
 //!
 //! This module provides the terms dictionary used by `Lucene104PostingsFormat`,
 //! reading and writing the `.tim` (terms), `.tmd` (metadata) and `.tip` (term

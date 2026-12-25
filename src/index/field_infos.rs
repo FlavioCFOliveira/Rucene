@@ -1713,7 +1713,7 @@ impl FieldInfos {
     /// `FilterFieldInfos.hasPointValues()`; the clone that keeps every
     /// field for numbering is `FilterFieldInfos.toArray(FieldInfos)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** `FilterFieldInfos`'s `fieldInfo(String)` and
+    /// **Divergence from Lucene 10.6.1.** `FilterFieldInfos`'s `fieldInfo(String)` and
     /// `fieldInfo(int)` throw `IllegalArgumentException` for a field outside
     /// the view (`PerFieldMergeState.java:200-227`); this port's
     /// [`field_info`](Self::field_info) and

@@ -1042,7 +1042,7 @@ impl ConstantScoreWeightImpl for BinaryRangeWeight {
 impl Query for BinaryRangeFieldRangeQuery {
     /// Renders the query.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's class is abstract and leaves
+    /// **Divergence from Lucene 10.6.1.** Java's class is abstract and leaves
     /// `toString(String)` to the four typed subclasses, which print their own
     /// decoded bounds; this port's class is concrete and reachable on its own,
     /// so it prints the field and the encoded range it actually holds. The

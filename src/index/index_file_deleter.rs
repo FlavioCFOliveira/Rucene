@@ -1,7 +1,7 @@
 //! Tracking and deletion of the index files a directory still needs.
 //!
 //! Port of `org.apache.lucene.index.IndexFileDeleter` from Apache Lucene Core
-//! 10.5.0 (`lucene/core/src/java/org/apache/lucene/index/IndexFileDeleter.java`).
+//! 10.6.1 (`lucene/core/src/java/org/apache/lucene/index/IndexFileDeleter.java`).
 //!
 //! This type keeps track of every `SegmentInfos` that is still *live* — either
 //! because a `segments_N` file in the directory names it (a commit), or because
@@ -19,15 +19,15 @@
 //!
 //! A delete that fails — the case Windows forced on Lucene, where a file still
 //! open cannot be unlinked — must be retried later rather than be fatal. In
-//! Lucene 10.5.0 that retry is **not** in this class. Verified against the
-//! 10.5.0 sources: `IndexFileDeleter.java` contains no `deletable` list and no
+//! Lucene 10.6.1 that retry is **not** in this class. Verified against the
+//! 10.6.1 sources: `IndexFileDeleter.java` contains no `deletable` list and no
 //! `deletePendingFiles`; the pending set and its retry live in the directory,
-//! at `FSDirectory.java:282,315,335,407` (`deletePendingFiles()` and
+//! at `FSDirectory.java:282,315,335,410` (`deletePendingFiles()` and
 //! `getPendingDeletions()`). `IndexFileDeleter` merely *consults*
 //! `Directory::get_pending_deletions` once during construction, to fold those
 //! names into the set fed to [`inflate_gens`] (`IndexFileDeleter.java:211-217`).
 //!
-//! Rucene follows 10.5.0: the retry lives in `FSDirectory::delete_pending_files`
+//! Rucene follows 10.6.1: the retry lives in `FSDirectory::delete_pending_files`
 //! (`src/store.rs`), which is already ported, and this module does not carry a
 //! `deletable` list. Adding one here would be a divergence from the reference
 //! version, not fidelity to it.
@@ -54,7 +54,7 @@
 //!   places a checkpoint is described, take the writer's rendering of the
 //!   segments ([`WriterSegString`]) as an argument.
 //!
-//! **Divergence from Lucene 10.5.0.** Java's deleter holds a back-reference to
+//! **Divergence from Lucene 10.6.1.** Java's deleter holds a back-reference to
 //! the `IndexWriter` that constructed it. Here the writer owns its deleter *by
 //! value*, inside the state its own mutex guards, so a field pointing back at
 //! the writer would be a reference cycle; the writer is handed in per call
@@ -821,8 +821,8 @@ impl IndexFileDeleter {
     ///
     /// This is how a merge or an NRT reader pins the files it is using: the
     /// writer increments the reader's segment files and decrements them when the
-    /// reader is dropped (see `IndexWriter.java:4070,5202,5274` in Lucene
-    /// 10.5.0).
+    /// reader is dropped (see `IndexWriter.java:4133,5544,5616` in Lucene
+    /// 10.6.1).
     ///
     /// Equivalent to `IndexFileDeleter.incRef(Collection<String>)`.
     pub fn inc_ref_files<I, S>(&mut self, files: I)

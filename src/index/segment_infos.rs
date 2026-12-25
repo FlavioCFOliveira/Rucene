@@ -1552,7 +1552,7 @@ impl SegmentInfos {
     /// Another handle on this `SegmentInfos` holding the very same segment
     /// commit infos, where Java passes the `SegmentInfos` object itself.
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java hands the one
+    /// **This has no counterpart in Lucene 10.6.1.** Java hands the one
     /// object around by reference; a Rust value cannot alias the writer's
     /// guarded field, so a caller that Java gives the object itself (a reader
     /// opened over the writer, `IndexWriter.java:593-609`) gets this copy of

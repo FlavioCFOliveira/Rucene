@@ -28,7 +28,7 @@ use crate::search::weight::Weight;
 /// instance — it should be faster to run the query twice, once per collector,
 /// than to use this wrapper on a single search.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `MultiCollector` always holds
+/// **Divergence from Lucene 10.6.1.** Java's `MultiCollector` always holds
 /// `Collector[]`, that is, erased collectors. This port makes the element type
 /// a parameter, defaulting to `Box<dyn Collector>` so that
 /// [`wrap`](MultiCollector::wrap) reads exactly like Java's;
@@ -112,7 +112,7 @@ impl<C: Collector> MultiCollector<C> {
 
     /// Unwraps this collector, returning the collectors it was built from.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `getCollectors()` hands out
+    /// **Divergence from Lucene 10.6.1.** Java's `getCollectors()` hands out
     /// live references that `MultiCollectorManager.reduce` then passes to the
     /// sub-managers. Rust's `reduce` consumes its collectors, so the wrapper
     /// has to give them up by value.
@@ -213,7 +213,7 @@ impl<C: Collector + 'static> Collector for MultiCollector<C> {
 ///
 /// Equivalent to the private `MultiCollector.MultiLeafCollector`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java wraps the scorable once, in
+/// **Divergence from Lucene 10.6.1.** Java wraps the scorable once, in
 /// `setScorer`, because every sub-collector stores it. This port passes the
 /// scorable to each collection call instead — see the
 /// [collector module documentation](crate::search::collector) — so the wrapper

@@ -40,7 +40,7 @@ const MAX_WINDOW_SIZE: i32 = 65536;
 /// anyway. This generally works well because computing a score is cheaper than
 /// decoding a block of postings.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps three parallel arrays over the
+/// **Divergence from Lucene 10.6.1.** Java keeps three parallel arrays over the
 /// same objects — the scorers, the scorables they are, and the iterators they
 /// expose. Rust cannot alias, so the clauses are owned once and the scorable
 /// and the iterator are re-borrowed from each in turn. The order of the clauses

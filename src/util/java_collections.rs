@@ -1,7 +1,7 @@
 //! Iteration-order-faithful ports of the `java.util` collections whose order
-//! Lucene 10.5.0 writes into an index file.
+//! Lucene 10.6.1 writes into an index file.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`JavaHashMap`] | the `java.util.HashMap` behind `FieldInfo.attributes`, `SegmentInfo.attributes`, `SegmentInfos.userData` and `ReadersAndUpdates.pendingDVUpdates` |
 //! | [`JavaHashSet`] | the `java.util.HashSet` behind `SegmentInfo.setFiles` |
@@ -2530,7 +2530,7 @@ impl JavaStringMap {
     /// `Map.copyOf(Map)`, as `SegmentInfo`'s constructor, `setDiagnostics` and
     /// `addDiagnostics` all use (`SegmentInfo.java:87`, `:137`, `:142`).
     ///
-    /// **Divergence from Lucene 10.5.0, and an unavoidable one.**
+    /// **Divergence from Lucene 10.6.1, and an unavoidable one.**
     /// `Map.copyOf` returns a `java.util.ImmutableCollections.MapN`, whose
     /// iteration order is decided by a `SALT32L` drawn once per JVM at class
     /// initialisation. Two runs of *Lucene itself* therefore write the `.si`
@@ -3226,7 +3226,7 @@ pub fn java_arrays_hash_code_longs(values: &[i64]) -> i32 {
 /// hash: `Object.hashCode()` of an enum constant, of a `Class`, of a
 /// singleton or of any object that does not override `hashCode()`.
 ///
-/// **Divergence from Lucene 10.5.0.** The JVM draws an identity hash at
+/// **Divergence from Lucene 10.6.1.** The JVM draws an identity hash at
 /// random the first time it is asked for one, so the value differs from one
 /// JVM run to the next and no port can reproduce it. Everything that depends
 /// on it — `Enum.hashCode()`, `getClass().hashCode()`, the hash code of a
@@ -3285,7 +3285,7 @@ struct ObjectEntry<K, V> {
 /// chain's order, and the extra resize `treeifyBin` performs while the table
 /// is shorter than [`MIN_TREEIFY_CAPACITY`].
 ///
-/// **Divergence from Lucene 10.5.0.** A bucket that reaches
+/// **Divergence from Lucene 10.6.1.** A bucket that reaches
 /// `TREEIFY_THRESHOLD + 1` keys once the table is [`MIN_TREEIFY_CAPACITY`]
 /// long becomes a red-black tree in Java, ordered by `compareTo` when the keys
 /// are `Comparable` and otherwise by `System.identityHashCode` — an identity

@@ -93,7 +93,7 @@ pub(crate) fn java_long_compare(a: i64, b: i64) -> i32 {
 
 /// A value a [`FieldComparator`] stores in one of its slots.
 ///
-/// **Divergence from Lucene 10.5.0.** Java parameterises the comparator as
+/// **Divergence from Lucene 10.6.1.** Java parameterises the comparator as
 /// `FieldComparator<T>` and stores the values it produces in the `Object[]` of
 /// [`FieldDoc::fields`](crate::search::FieldDoc). Rust has no common supertype
 /// for the boxed primitives Lucene uses there, so the union of the value types
@@ -101,7 +101,7 @@ pub(crate) fn java_long_compare(a: i64, b: i64) -> i32 {
 /// [`RelevanceComparator`] and
 /// [`FloatComparator`](crate::search::comparators::FloatComparator), `Int` for
 /// [`DocComparator`](crate::search::comparators::DocComparator) and
-/// [`IntComparator`](crate::search::comparators::IntComparator), `Long` and
+/// [`IntComparator`], `Long` and
 /// `Double` for their comparators, and `Bytes`/`Null` for the term
 /// comparators, whose `BytesRef` value is `null` when the document has none.
 #[derive(Debug, Clone)]
@@ -286,7 +286,7 @@ pub trait FieldComparator: Debug + Send {
     /// Returns this comparator as [`Any`], so that a caller can recover its
     /// concrete type.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java reaches the concrete type
+    /// **Divergence from Lucene 10.6.1.** Java reaches the concrete type
     /// through `getClass()`, which
     /// [`TopFieldCollector`](crate::search::TopFieldCollector) uses to detect a
     /// [`RelevanceComparator`]. Rust needs the escape hatch to be declared;
@@ -324,7 +324,7 @@ pub trait FieldComparator: Debug + Send {
     /// Runs `body` with this comparator's [`compare`](Self::compare), which
     /// it may call any number of times before returning.
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** It lets the hit queue
+    /// **This has no counterpart in Lucene 10.6.1.** It lets the hit queue
     /// sift with one acquisition of a comparator's slot state per heap
     /// operation instead of one per `compare` call: Java's
     /// `FieldValueHitQueue.lessThan` reads the slots in place

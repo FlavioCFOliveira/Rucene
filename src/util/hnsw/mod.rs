@@ -5,7 +5,7 @@
 //! These types provide the in-memory graph representation and construction
 //! primitives used by the KNN-vectors codecs (`Lucene99HnswVectorsFormat`).
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`AbstractHnswGraphSearcher`] | `AbstractHnswGraphSearcher` |
 //! | [`BlockingFloatHeap`] | `BlockingFloatHeap` |

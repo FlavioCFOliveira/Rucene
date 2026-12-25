@@ -12,7 +12,7 @@ use crate::index::{FieldInfo, FieldInfos, Impacts};
 ///
 /// Equivalent to `org.apache.lucene.internal.tests.IndexPackageAccess`.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * **`Result` instead of unchecked exceptions.** Java's
 ///   `setIndexWriterMaxDocs` and `newFieldInfosBuilder` throw
@@ -71,7 +71,7 @@ pub trait IndexPackageAccess: Send + Sync + Debug {
 /// crate's own concrete builder is [`crate::index::FieldInfosBuilder`], exactly
 /// as Lucene has both this interface and `FieldInfos.Builder`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Java's `add` returns `this` so calls can be chained. A Rust trait object
 /// cannot return `Self`, so [`add`](Self::add) takes `&mut self` and returns

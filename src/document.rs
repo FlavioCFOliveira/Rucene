@@ -636,9 +636,9 @@ pub struct FieldType {
     /// The identity of this type once it is frozen, shared by every clone of
     /// it; `0` while it is mutable.
     ///
-    /// **Divergence from Lucene 10.5.0.** `IndexingChain` tells two types
+    /// **Divergence from Lucene 10.6.1.** `IndexingChain` tells two types
     /// apart by reference (`fieldType == validatedFrozenFieldType`,
-    /// `IndexingChain.java:1806,1816`), and every Java `StoredField` shares
+    /// `IndexingChain.java:1815,1825`), and every Java `StoredField` shares
     /// the one frozen `StoredField.TYPE`. The predefined Rucene fields
     /// (`StringField`, `StoredField`, …) own a clone of their frozen static
     /// type, so no reference can identify it. The identity is drawn when the
@@ -1258,7 +1258,7 @@ fn string_token_stream(
 /// The name a field holds: Java's `Field.name`, the `String` reference its
 /// constructor was given.
 ///
-/// **This has no counterpart in Lucene 10.5.0**, where every field constructor
+/// **This has no counterpart in Lucene 10.6.1**, where every field constructor
 /// takes a `String` and keeps that reference, never a copy (`Field.java:81-90`).
 /// A Rust field cannot keep a borrow, so the constructors take
 /// `impl Into<FieldName>`:
@@ -1755,7 +1755,7 @@ impl Field {
 
     /// Changes the numeric value of this field.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, which has one setter per
+    /// **This has no counterpart in Lucene 10.6.1**, which has one setter per
     /// numeric class ([`set_int_value`](Self::set_int_value) and its
     /// siblings). The field must already hold a number.
     pub fn set_number_value(&self, value: NumericValue) -> Result<()> {
@@ -1776,7 +1776,7 @@ impl Field {
     ///
     /// # A value no field can hold
     ///
-    /// [`NumericValue`] has no byte variant, and needs none: in Lucene 10.5.0
+    /// [`NumericValue`] has no byte variant, and needs none: in Lucene 10.6.1
     /// `Field.setByteValue` is the only place in the whole of Lucene Core that
     /// ever assigns a `Byte` to `fieldsData` (`Field.java:354`), and it demands
     /// a `Byte` be there already. No constructor and no subclass puts one
@@ -1798,7 +1798,7 @@ impl Field {
     ///
     /// Equivalent to `Field.setShortValue(short)`, which refuses unless the
     /// field already holds a `Short`. As with
-    /// [`set_byte_value`](Self::set_byte_value), no Lucene 10.5.0 field ever
+    /// [`set_byte_value`](Self::set_byte_value), no Lucene 10.6.1 field ever
     /// holds one (`Field.java:363` is the only assignment), so the rejection is
     /// what Java produces too.
     ///
@@ -2290,7 +2290,7 @@ impl Document {
     /// place; a document may hold several fields of one name and different
     /// classes, so the type selects the one Java holds.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**: Java keeps the typed
+    /// **This has no counterpart in Lucene 10.6.1**: Java keeps the typed
     /// reference itself, Rust reaches the concrete type through
     /// [`IndexableField::as_any`].
     pub fn get_field_mut_as<T: IndexableField + 'static>(&mut self, name: &str) -> Option<&T> {
@@ -2307,7 +2307,7 @@ impl Document {
     /// keeps references to several fields of one name (two
     /// `FeatureField("features", ...)`s) and changes them in place.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, for the reason given on
+    /// **This has no counterpart in Lucene 10.6.1**, for the reason given on
     /// [`Document::get_field_mut_as`].
     pub fn get_fields_by_name_mut(&mut self, name: &str) -> Vec<&dyn IndexableField> {
         self.get_fields_by_name(name)
@@ -5508,7 +5508,7 @@ impl FloatDocValuesField {
 /// Equivalent to Java's `Float.floatToRawIntBits(value)` where the resulting
 /// `int` is then widened to the `long` that `Field.setLongValue` takes. That
 /// widening is a JLS 5.1.2 widening primitive conversion, which **sign-extends**
-/// (`FloatDocValuesField.java:44-45` of Lucene 10.5.0). The `as i32` step here
+/// (`FloatDocValuesField.java:44-45` of Lucene 10.6.1). The `as i32` step here
 /// is what reproduces it: [`f32::to_bits`] yields a `u32`, and casting that
 /// straight to `i64` would zero-extend instead, storing a value 2^32 too large
 /// for every negative float and breaking index compatibility.
@@ -7290,7 +7290,7 @@ impl DateTools {
     /// Equivalent to `DateTools.round(Date, Resolution)`:
     /// `new Date(round(date.getTime(), resolution))`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `Date` holds any `long`
+    /// **Divergence from Lucene 10.6.1.** Java's `Date` holds any `long`
     /// millisecond; [`Date`] is `chrono`'s, whose range ends at year
     /// ±262,143, so a rounded instant past it panics. The arithmetic itself
     /// ([`round`](Self::round)) has no such bound.
@@ -7369,7 +7369,7 @@ impl DateTools {
     ///
     /// Equivalent to `DateTools.stringToDate(String)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** As in
+    /// **Divergence from Lucene 10.6.1.** As in
     /// [`round_date`](Self::round_date), [`Date`] ends at year ±262,143: a
     /// string whose instant lies past it gives the `ParseException` of an
     /// invalid string, where Java returns the `Date`.
@@ -8361,7 +8361,7 @@ pub(crate) fn bytes_ref_to_string(bytes: &[u8]) -> String {
 /// Renders a [`FieldData`] the way Java's `StringBuilder.append(Object)` renders
 /// the `fieldsData` of a `Field`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java can also hold a `Reader` or a
+/// **Divergence from Lucene 10.6.1.** Java can also hold a `Reader` or a
 /// `TokenStream` in `fieldsData`, and appending either of those calls
 /// `Object.toString()`, which prints the class name and the identity hash code
 /// of that particular JVM object. Neither is reproducible — Rust has no
@@ -8528,7 +8528,7 @@ impl std::fmt::Display for DoubleField {
 // `Field.toString()`, inherited by every field class below
 // ---------------------------------------------------------------------------
 //
-// None of the classes in this block overrides `toString()` in Lucene 10.5.0;
+// None of the classes in this block overrides `toString()` in Lucene 10.6.1;
 // they all extend `Field` and so render through `Field.toString()`. Each impl
 // therefore differs only in how its own `fieldsData` is rendered, and every one
 // of the strings below was measured from `lucene-core-10.5.0.jar`.
@@ -8814,7 +8814,7 @@ impl std::hash::Hash for FieldType {
     /// properties `FieldType.equals` compares, in the order
     /// `FieldType.hashCode()` folds them.
     ///
-    /// **Divergence from Lucene 10.5.0.** The numeric value cannot be
+    /// **Divergence from Lucene 10.6.1.** The numeric value cannot be
     /// reproduced, and neither can Java reproduce it across runs: two of the
     /// terms Java folds in are `docValuesType.hashCode()` and
     /// `indexOptions.hashCode()`, and a Java enum inherits `Object.hashCode()`,
@@ -8931,7 +8931,7 @@ fn set_bytes_fields_data(fields_data: &AtomicRefCell<FieldData>, value: BytesRef
 /// `setBytesValue`, `setByteValue`, `setShortValue`, `setIntValue`,
 /// `setLongValue`, `setFloatValue`, `setDoubleValue`, `setTokenStream`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java's field classes extend `Field`
+/// **Divergence from Lucene 10.6.1.** Java's field classes extend `Field`
 /// and inherit these methods, each checking the class of `fieldsData`.
 /// Rust has no implementation inheritance and the port's field types are
 /// separate structs, so the inherited methods are this trait: each default

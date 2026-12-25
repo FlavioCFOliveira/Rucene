@@ -3,7 +3,7 @@
 //! This module buffers postings for one segment in RAM and, at flush time,
 //! streams them through the codec's postings format.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`ByteSlicePool`] | `ByteSlicePool` |
 //! | [`ByteSliceReader`] | `ByteSliceReader` |
@@ -543,7 +543,7 @@ const PARALLEL_BYTES_PER_POSTING: i64 = 3 * 4;
 /// returns [`PARALLEL_BYTES_PER_POSTING`] and which only the two subclasses'
 /// overrides (this one and [`TERM_VECTORS_BYTES_PER_POSTING`]) reach.
 ///
-/// **Divergence from Lucene 10.5.0.** The columns are fields of one
+/// **Divergence from Lucene 10.6.1.** The columns are fields of one
 /// [`FreqProxPosting`] struct per term (see the module notes), which holds
 /// every column whatever the index options are; the counter is charged the
 /// bytes Java's arrays occupy, so the RAM-driven flushes happen where Lucene's
@@ -718,7 +718,7 @@ impl TermsHash {
     /// Equivalent to `TermsHash.abort()`, which resets its own buffers and then
     /// aborts the next hash in the chain.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java chains two `TermsHash`
+    /// **Divergence from Lucene 10.6.1.** Java chains two `TermsHash`
     /// instances, the postings hash holding a reference to the term-vectors one,
     /// so aborting the first aborts the second. In this port each consumer owns
     /// its own [`TermsHash`] and there is no `nextTermsHash` link, so this
@@ -2089,7 +2089,7 @@ impl FreqProxTermsEnum {
 
     /// `sortedTermIDs[ord]`, which the JVM bounds-checks.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `sortedTermIDs` is the
+    /// **Divergence from Lucene 10.6.1.** Java's `sortedTermIDs` is the
     /// compacted hash table, as long as its capacity, whose slots past
     /// `numTerms` hold `-1` (then `textStarts[-1]` fails); the port keeps the
     /// `numTerms` sorted ids only, so an ord at or past `numTerms` fails here,
@@ -2124,7 +2124,7 @@ impl FreqProxTermsEnum {
 }
 
 impl std::fmt::Display for FreqProxTermsEnum {
-    /// `FreqProxTermsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `FreqProxTermsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)
@@ -2400,7 +2400,7 @@ impl DocIdSetIterator for FreqProxDocsEnum {
 }
 
 impl std::fmt::Display for FreqProxDocsEnum {
-    /// `FreqProxDocsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `FreqProxDocsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)
@@ -2578,7 +2578,7 @@ impl DocIdSetIterator for FreqProxPostingsEnum {
 }
 
 impl std::fmt::Display for FreqProxPostingsEnum {
-    /// `FreqProxPostingsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `FreqProxPostingsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)

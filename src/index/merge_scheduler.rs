@@ -215,7 +215,7 @@ pub trait MergeScheduler: Send + Sync + fmt::Display {
     /// and `TestUtil.reduceOpenFiles` narrow to `ConcurrentMergeScheduler`,
     /// `TestUtil.java:309-311`, `:1467-1470`).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object exposes its concrete type only
     /// through `Any`, which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, answers `false` to every such test.
@@ -488,7 +488,7 @@ pub type MergeThreadRun = Box<dyn FnOnce(&Arc<MergeThread>) + Send>;
 /// merge threads, which call back into the scheduler as Java's inner
 /// `MergeThread` class calls its enclosing instance.
 ///
-/// **Divergences from Lucene 10.5.0.**
+/// **Divergences from Lucene 10.6.1.**
 ///
 /// * Java's protected `doMerge`, `handleMergeException`, `getMergeThread`
 ///   and `doStall` are overridden by subclassing; here they are overridden
@@ -596,10 +596,10 @@ pub struct MergeThread {
     /// Equivalent to `MergeThread.mergeSource`; `None` once the thread has
     /// terminated.
     ///
-    /// **Divergence from Lucene 10.5.0, with no visible effect.** Java keeps
+    /// **Divergence from Lucene 10.6.1, with no visible effect.** Java keeps
     /// the reference for the life of the `MergeThread` object, and a thread
     /// whose merge failed stays in `mergeThreads` until `updateMergeThreads`
-    /// prunes it (`ConcurrentMergeScheduler.java:327-335`); the garbage
+    /// prunes it (`ConcurrentMergeScheduler.java:328-336`); the garbage
     /// collector reclaims the writer whatever cycle that closes. With
     /// reference counting, `IndexWriter` → config → scheduler →
     /// `mergeThreads` → this source → `IndexWriter` is a cycle that would
@@ -1761,7 +1761,7 @@ impl ConcurrentMergeScheduler {
     /// Called when an error escapes a merge thread.
     ///
     /// Equivalent to `ConcurrentMergeScheduler.handleMergeException(Throwable)`
-    /// (`ConcurrentMergeScheduler.java:772-774`), which throws
+    /// (`ConcurrentMergeScheduler.java:770-772`), which throws
     /// `MergePolicy.MergeException` out of the merge thread's `run()`, where
     /// the JVM reports it as an uncaught exception and the thread dies. The
     /// Rust counterpart of an uncaught exception ending a thread is a panic on
@@ -1771,7 +1771,7 @@ impl ConcurrentMergeScheduler {
     /// [`set_handle_merge_exception_override`](Self::set_handle_merge_exception_override)
     /// replaces this, as a subclass's override does.
     ///
-    /// **Divergence from Lucene 10.5.0 (user-approved).** An uncaught Java
+    /// **Divergence from Lucene 10.6.1 (user-approved).** An uncaught Java
     /// exception ends only the merge thread. A Rust panic ends only the thread
     /// as well when the crate is built with `panic = "unwind"` (the default),
     /// but under `panic = "abort"` it ends the whole process. An application
@@ -2630,12 +2630,12 @@ impl CachedThreadPool {
 /// intra-merge work.
 ///
 /// Equivalent to the private `ConcurrentMergeScheduler.CachedExecutor`
-/// (`ConcurrentMergeScheduler.java:954-1004`): a command runs on a pool thread
+/// (`ConcurrentMergeScheduler.java:955-1011`): a command runs on a pool thread
 /// while fewer pool threads are active than `maxThreadCount - mergeThreads - 1`,
 /// and on the calling thread otherwise. A pool command that fails is handed to
 /// `handleMergeException` unless exceptions are suppressed.
 ///
-/// **Divergence from Lucene 10.5.0.** A Java command fails by throwing a
+/// **Divergence from Lucene 10.6.1.** A Java command fails by throwing a
 /// `Throwable`, which `CachedExecutor` catches and hands to
 /// `handleMergeException`; a Rust command fails by panicking, so the panic is
 /// caught and handed on as a [`LuceneErrorKind::Merge`] carrying its message.
@@ -2685,7 +2685,7 @@ impl Executor for CachedExecutor {
         &self,
         command: crate::search::Command,
     ) -> std::result::Result<(), crate::search::RejectedExecutionException> {
-        // **Divergence from Lucene 10.5.0.** Java's inner class holds a strong
+        // **Divergence from Lucene 10.6.1.** Java's inner class holds a strong
         // reference to its `ConcurrentMergeScheduler`, which therefore cannot
         // be gone. The port's scheduler state owns this executor, so the
         // executor refers back through a `Weak` to avoid an `Arc` cycle; once

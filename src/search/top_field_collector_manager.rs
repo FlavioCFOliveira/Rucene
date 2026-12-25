@@ -32,7 +32,7 @@ pub(crate) type CollectorHandles<C> = Mutex<Vec<C>>;
 /// The deprecated `getCollectors()` is
 /// [`get_collectors`](Self::get_collectors).
 ///
-/// **Divergence from Lucene 10.5.0, and from this port at `6cb74bf`.** At
+/// **Divergence from Lucene 10.6.1, and from this port at `6cb74bf`.** At
 /// `6cb74bf` this manager was `Send` and `Sync`. Keeping a handle to every
 /// collector it creates — which `getCollectors()` needs — makes it `Send` and
 /// `Sync` only when [`TopFieldCollector`] is, and today that collector is
@@ -129,7 +129,7 @@ impl TopFieldCollectorManager {
     /// [`reduce`](CollectorManager::reduce) has drained its queue, as Java's
     /// does.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java returns its live list; this
+    /// **Divergence from Lucene 10.6.1.** Java returns its live list; this
     /// returns the handles held when it is called, so a collector created
     /// afterwards is not in a list obtained before.
     #[deprecated(note = "Lucene 10.5.0 deprecates getCollectors() for removal in Lucene 11")]

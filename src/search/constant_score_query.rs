@@ -149,7 +149,7 @@ impl LeafCollector for ConstantScoreLeafCollector<'_> {
 /// Equivalent to the `protected static
 /// ConstantScoreQuery.ConstantBulkScorer`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's class also stores the inner
+/// **Divergence from Lucene 10.6.1.** Java's class also stores the inner
 /// `Weight`; the field is never read, so this port does not carry it.
 pub struct ConstantBulkScorer {
     bulk_scorer: Box<dyn BulkScorer>,

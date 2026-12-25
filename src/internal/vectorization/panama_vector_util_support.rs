@@ -335,7 +335,7 @@ fn int4_lanes(limit: usize, lane: impl Fn(usize) -> (i16, i16)) -> i32 {
 /// (`FloatVector::reduce_add`), so float results are Java's bit for bit
 /// under the same gate values.
 ///
-/// # Divergence from Lucene 10.5.0: the overloads unify
+/// # Divergence from Lucene 10.6.1: the overloads unify
 ///
 /// Java declares each memory-segment kernel twice more, once taking
 /// `(byte[], MemorySegment)` and once `(MemorySegment, MemorySegment)`, because

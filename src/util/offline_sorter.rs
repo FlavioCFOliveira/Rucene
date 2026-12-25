@@ -1,6 +1,6 @@
 //! External merge sort ported from `org.apache.lucene.util.OfflineSorter`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`OfflineSorter`] | `OfflineSorter` |
 //! | [`BufferSize`] | `OfflineSorter.BufferSize` |
@@ -11,7 +11,7 @@
 //! On-disk sorter for byte sequences of at most 32767 bytes each, written as a
 //! big-endian `short` length followed by the bytes, with a codec footer.
 //!
-//! # Divergences from Lucene 10.5.0
+//! # Divergences from Lucene 10.6.1
 //!
 //! * **Overridable methods.** Java subclasses override the protected
 //!   `getWriter` and `getReader`; a sorter here holds an
@@ -521,7 +521,7 @@ enum TaskOutcome {
 
 /// The `Future<Partition>` `ExecutorService.submit(Callable)` returns.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's future rethrows the very same
+/// **Divergence from Lucene 10.6.1.** Java's future rethrows the very same
 /// cause on every `get()`. [`LuceneError`] cannot be copied, so the first
 /// `get()` of a failed task returns its error and any later one an error
 /// carrying its text; no code path of the sorter gets a failed future twice.
@@ -1183,7 +1183,7 @@ impl OfflineSorter {
     ) -> Result<PartitionFuture> {
         let future = PartitionFuture::new();
         let completer = future.clone();
-        // **Divergence from Lucene 10.5.0.** Java's `submit` throws the
+        // **Divergence from Lucene 10.6.1.** Java's `submit` throws the
         // unchecked `RejectedExecutionException`; the error surface has no
         // such variant, so the rejection is an `IllegalStateException`
         // carrying its message.

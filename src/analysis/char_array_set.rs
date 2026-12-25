@@ -171,7 +171,7 @@ impl CharArraySet {
     /// Equivalent to `CharArraySet.EMPTY_SET` (`CharArraySet.java:39`), a set
     /// over `CharArrayMap.emptyMap()`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java has one shared instance,
+    /// **Divergence from Lucene 10.6.1.** Java has one shared instance,
     /// compared by identity (`set == EMPTY_SET`). Rust values have no
     /// identity, so each call returns a new unmodifiable empty set; every
     /// operation on it behaves as on Java's `EMPTY_SET`.

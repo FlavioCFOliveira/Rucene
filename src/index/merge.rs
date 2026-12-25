@@ -425,7 +425,7 @@ impl MergeState {
 
     /// Builds a `MergeState` from the readers being merged.
     ///
-    /// Equivalent to Lucene 10.5.0's package-private
+    /// Equivalent to Lucene 10.6.1's package-private
     /// `MergeState(List<CodecReader> readers, SegmentInfo segmentInfo, InfoStream
     /// infoStream, Executor intraMergeTaskExecutor, OneMerge oneMerge)`
     /// (`MergeState.java:103-177`): it checks the readers' index sorts, keeps

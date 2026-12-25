@@ -1,7 +1,7 @@
 //! Standard analyzer and tokenizer ported from
 //! `org.apache.lucene.analysis.standard`.
 //!
-//! [`StandardTokenizer`] runs the JFlex scanner of Lucene 10.5.0,
+//! [`StandardTokenizer`] runs the JFlex scanner of Lucene 10.6.1,
 //! [`StandardTokenizerImpl`], whose DFA tables are generated from the Java
 //! source by `tools/gen/standard_tokenizer_tables.py`.
 

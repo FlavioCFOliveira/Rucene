@@ -2,7 +2,7 @@
 //!
 //! Ports `Lucene90TermVectorsFormat` and the underlying
 //! `Lucene90CompressingTermVectorsFormat` / `Lucene90CompressingTermVectorsReader` /
-//! `Lucene90CompressingTermVectorsWriter` classes from Apache Lucene Core 10.5.0.
+//! `Lucene90CompressingTermVectorsWriter` classes from Apache Lucene Core 10.6.1.
 //!
 //! The format writes three files per segment:
 //!
@@ -2215,7 +2215,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
         // offsets are read: the JVM's `NegativeArraySizeException` for a
         // negative count.
         let mut field_num_offs = new_int_array(i64::from(num_fields))?;
-        // **Divergence from Lucene 10.5.0.** Java reads every per-field value
+        // **Divergence from Lucene 10.6.1.** Java reads every per-field value
         // below through a `DirectReader` over the chunk, so a skip or a total
         // that disagrees with the document's own count makes a later read run
         // outside the decoded values, with whatever exception that read
@@ -2296,7 +2296,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
         let mut total_terms = 0i32;
         for i in 0..total_fields as i64 {
             let count = num_terms_reader.get_checked(i)?;
-            // **Divergence from Lucene 10.5.0.** Java keeps the counts in a
+            // **Divergence from Lucene 10.6.1.** Java keeps the counts in a
             // `DirectReader` and narrows each with `(int)` where it is used,
             // so a count outside `[0, Integer.MAX_VALUE]` fails later, at the
             // `new int[termCount]` or array access it reaches. This port
@@ -2362,7 +2362,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
         let mut term_freqs = new_int_array(i64::from(total_terms))?;
         {
             reader.reset(i64::from(total_terms));
-            // **Divergence from Lucene 10.5.0.** Java stores `1 + next()` and
+            // **Divergence from Lucene 10.6.1.** Java stores `1 + next()` and
             // lets a corrupt block produce a frequency of zero or less, which
             // then walks off the end of the position arrays with an
             // `ArrayIndexOutOfBoundsException` (or a `NegativeArraySizeException`)
@@ -2622,7 +2622,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
 
         // Decompress term and payload bytes.
         //
-        // **Divergence from Lucene 10.5.0.** Java hands the `int` sums to the
+        // **Divergence from Lucene 10.6.1.** Java hands the `int` sums to the
         // decompressor unchecked and asserts
         // `offset + length <= originalLength` inside it
         // (`CompressionMode.java`), which a production JVM skips; here the three
@@ -2653,7 +2653,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
                 ),
             )));
         }
-        // **Divergence from Lucene 10.5.0**, as above.
+        // **Divergence from Lucene 10.6.1**, as above.
         // `doc_len` is a wrapping sum of `field_lengths`, so checking it alone
         // is not enough: a negative entry hidden by a positive sibling keeps the
         // total non-negative and reaches `TVFields::terms`, which walks the
@@ -3251,7 +3251,7 @@ impl TVTermsEnum {
 }
 
 impl std::fmt::Display for TVTermsEnum {
-    /// `TVTermsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `TVTermsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)
@@ -3523,7 +3523,7 @@ impl DocIdSetIterator for TVPostingsEnum {
 }
 
 impl std::fmt::Display for TVPostingsEnum {
-    /// `TVPostingsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `TVPostingsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)
@@ -3608,7 +3608,7 @@ impl PostingsEnum for TVPostingsEnum {
             let slot = self.position_index.wrapping_add(self.i);
             let from = int_array_get(idx, slot)?;
             let to = int_array_get(idx, slot.wrapping_add(1))?;
-            // **Divergence from Lucene 10.5.0.** Java assigns
+            // **Divergence from Lucene 10.6.1.** Java assigns
             // `payload.offset`/`payload.length` straight from the index and
             // hands back a `BytesRef` a caller trips over only when it reads
             // it. This port's `BytesRef` cannot hold a negative or
@@ -5720,12 +5720,12 @@ mod tests {
 
     /// A `.tvm` whose fields index declares no chunks for a non-empty segment
     /// opens, `prefetch` answers from the cache, and reading the document's
-    /// vectors throws `ArrayIndexOutOfBoundsException`, as Lucene 10.5.0 does.
+    /// vectors throws `ArrayIndexOutOfBoundsException`, as Lucene 10.6.1 does.
     ///
-    /// Lucene 10.5.0 shares `FieldsIndexReader` between both formats:
+    /// Lucene 10.6.1 shares `FieldsIndexReader` between both formats:
     /// `getBlockID` answers `-1` (`FieldsIndexReader.java:119-127`), the
     /// `-1`-filled prefetch cache holds it
-    /// (`Lucene90CompressingTermVectorsReader.java:125, 347-361`), and `get(0)`
+    /// (`Lucene90CompressingTermVectorsReader.java:126, 350-364`), and `get(0)`
     /// throws from `getBlockStartPointer(-1)` (`FieldsIndexReader.java:130-132`).
     #[test]
     fn a_term_vectors_index_without_chunks_throws_as_lucene_does() {

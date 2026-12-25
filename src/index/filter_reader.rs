@@ -34,7 +34,7 @@ use crate::util::{BytesRef, IOBooleanSupplier};
 ///
 /// Equivalent to `org.apache.lucene.index.FilterLeafReader`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java makes this an abstract class that a
+/// **Divergence from Lucene 10.6.1.** Java makes this an abstract class that a
 /// caller extends, overriding only what it needs. Rust has no implementation
 /// inheritance, so the port is a concrete struct that forwards everything; a
 /// caller that wants to intercept one method wraps this type and forwards the
@@ -279,7 +279,7 @@ impl LeafReader for FilterLeafReader {
 /// extends, whose three methods — `iterator()`, `terms(String)` and `size()` —
 /// all forward to the protected `in` field and are all overridable.
 ///
-/// **Divergence from Lucene 10.5.0.** As [`FilterTerms`]: Java's abstract
+/// **Divergence from Lucene 10.6.1.** As [`FilterTerms`]: Java's abstract
 /// class becomes a concrete struct that a subclass holds and forwards to,
 /// overriding a method by implementing it itself instead of calling this
 /// type's. The struct is generic over the delegate's type, defaulting to
@@ -340,7 +340,7 @@ impl<F: Fields + ?Sized> Fields for FilterFields<F> {
 /// delegate's specialisations — and this port forwards the same nine methods
 /// and leaves the same defaults in place.
 ///
-/// **Divergence from Lucene 10.5.0.** As [`FilterTerms`]: Java's abstract
+/// **Divergence from Lucene 10.6.1.** As [`FilterTerms`]: Java's abstract
 /// class becomes a concrete struct that a subclass holds and forwards to.
 pub struct FilterPostingsEnum {
     inner: Box<dyn PostingsEnum>,
@@ -429,7 +429,7 @@ impl Unwrappable<dyn PostingsEnum> for FilterPostingsEnum {
 /// Equivalent to `org.apache.lucene.index.FilterLeafReader.FilterTerms`, whose
 /// `in` field this struct holds and whose every method is plain delegation.
 ///
-/// **Divergence from Lucene 10.5.0.** Java makes it an abstract class that a
+/// **Divergence from Lucene 10.6.1.** Java makes it an abstract class that a
 /// caller extends, overriding only what it needs; Rust has no implementation
 /// inheritance, so the port is a concrete struct that a caller wraps and
 /// forwards to — the same delegation with one more level of indirection. See
@@ -503,7 +503,7 @@ impl Terms for FilterTerms {
 ///
 /// Equivalent to `org.apache.lucene.index.FilterLeafReader.FilterTermsEnum`.
 ///
-/// **Divergence from Lucene 10.5.0.** As [`FilterTerms`]: Java's abstract class
+/// **Divergence from Lucene 10.6.1.** As [`FilterTerms`]: Java's abstract class
 /// becomes a concrete struct the caller wraps.
 pub struct FilterTermsEnum {
     inner: Box<dyn TermsEnum>,
@@ -607,7 +607,7 @@ impl TermsEnum for FilterTermsEnum {
 ///
 /// Equivalent to `org.apache.lucene.index.FilterCodecReader`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `FilterCodecReader` is
+/// **Divergence from Lucene 10.6.1.** Java's `FilterCodecReader` is
 /// abstract: a filter extends it and overrides the calls it changes,
 /// inheriting the forwarding of the rest. Rust has no implementation
 /// inheritance, so this is a concrete struct that forwards every call to

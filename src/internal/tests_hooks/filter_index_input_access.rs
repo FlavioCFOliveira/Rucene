@@ -14,7 +14,7 @@ use std::fmt::Debug;
 /// directly off its mapped bytes. The test framework registers those wrapper
 /// classes here.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * **`TypeId` instead of `Class<? extends FilterIndexInput>`.** Rust has no
 ///   class objects; [`TypeId`] is the run-time type identity it does have. The

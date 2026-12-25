@@ -32,7 +32,7 @@ pub trait Scorer: Scorable {
     /// test its concrete type, or `None` when the type does not take part in
     /// such a test.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java tests a scorer's class with
+    /// **Divergence from Lucene 10.6.1.** Java tests a scorer's class with
     /// `instanceof` (`TestBooleanQuery.testConjunctionPropagatesApproximations`
     /// and its siblings check `scorer instanceof ConjunctionScorer`). Rust
     /// cannot downcast a `dyn Scorer`, so the escape hatch is declared in the
@@ -102,7 +102,7 @@ pub trait Scorer: Scorable {
     /// Returns this scorer viewed as an [`IndriScorer`](crate::search::IndriScorer), or `None` when it is
     /// not one.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java writes
+    /// **Divergence from Lucene 10.6.1.** Java writes
     /// `scorer instanceof IndriScorer indriScorer` in
     /// `IndriAndScorer.scoreDoc`, which is how an Indri disjunction decides
     /// which of its sub-scorers carry a boost and a smoothing score. Rust
@@ -229,7 +229,7 @@ pub trait Scorer: Scorable {
 /// A [`Scorable`] view of a borrowed [`Scorer`] that keeps its `Scorer`
 /// identity: [`Scorable::as_scorer`] answers the scorer.
 ///
-/// **Divergence from Lucene 10.5.0.** Java hands the `Scorer` itself to
+/// **Divergence from Lucene 10.6.1.** Java hands the `Scorer` itself to
 /// `LeafCollector.setScorer`/`collect`, and a collector may test it with
 /// `instanceof Scorer`. Upcasting a `&mut dyn Scorer` to a `&mut dyn Scorable`
 /// keeps the concrete scorer's own [`Scorable::as_scorer`], which is `None`
@@ -631,7 +631,7 @@ pub fn into_scorer_iterator(mut scorer: Box<dyn Scorer>) -> ScorerIterator {
 /// is a `FilterScorer` built with [`with_overrides`](Self::with_overrides), so
 /// that it still answers `instanceof FilterScorer`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java leaves `getMaxScore(int)` abstract
+/// **Divergence from Lucene 10.6.1.** Java leaves `getMaxScore(int)` abstract
 /// on purpose, since the point of the class is to change how the score is
 /// computed. Rust has no abstract methods on a concrete struct, so a
 /// `FilterScorer` built with [`new`](Self::new) delegates `getMaxScore` too.

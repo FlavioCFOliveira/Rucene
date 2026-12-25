@@ -73,7 +73,7 @@ pub fn encode_feature_value(feature_value: f32) -> i32 {
 ///
 /// Equivalent to the `FeatureField.FeatureFunction` hierarchy.
 ///
-/// **Divergence from Lucene 10.5.0.** Java models the four functions as
+/// **Divergence from Lucene 10.6.1.** Java models the four functions as
 /// subclasses of the package-private `abstract static class FeatureFunction`
 /// (`FeatureField.java:252-262`), each supplying a `SimScorer` and an
 /// `Explanation`. Because the class is package-private, no code outside
@@ -1009,7 +1009,7 @@ impl SimpleFieldComparatorImpl for FeatureComparator {
     /// it fails, and the postings become `null`, which is what the absent
     /// branch does here.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java offers the previous segment's
+    /// **Divergence from Lucene 10.6.1.** Java offers the previous segment's
     /// postings for reuse; here they belonged to the previous segment's leaf
     /// comparator, which is gone, so nothing is offered. Reuse only saves an
     /// allocation: the postings returned read the same values.

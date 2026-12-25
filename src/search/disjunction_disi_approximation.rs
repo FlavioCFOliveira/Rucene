@@ -224,7 +224,7 @@ impl DisjunctionDISIApproximation {
     /// position it occupies in this approximation's own, cost-descending order
     /// — the positions [`top_list`](Self::top_list) returns.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, where the caller keeps
+    /// **This has no counterpart in Lucene 10.6.1**, where the caller keeps
     /// references to the `DisiWrapper`s it built and recognises them by
     /// identity. A caller that must pair a `top_list` position with the state
     /// it kept beside the wrapper needs the permutation.

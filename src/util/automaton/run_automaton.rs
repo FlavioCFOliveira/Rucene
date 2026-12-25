@@ -11,7 +11,7 @@ use std::sync::Arc;
 ///
 /// Equivalent to `org.apache.lucene.util.automaton.ByteRunnable`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Lucene names the two methods `getSize()` and `run(byte[], int, int)`. This port
 /// keeps the pre-existing Rucene names [`ByteRunnable::size`] and

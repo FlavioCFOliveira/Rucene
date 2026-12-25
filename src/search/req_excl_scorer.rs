@@ -28,7 +28,7 @@ const TWO_PHASE_INVARIANT: &str =
 /// `ReqExclScorer.twoPhaseIterator()` returns, whose approximation is the
 /// required clause's approximation.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's anonymous class holds the required
+/// **Divergence from Lucene 10.6.1.** Java's anonymous class holds the required
 /// clause's approximation, which the enclosing scorer also holds. Rust forbids
 /// that aliasing, so this type owns both scorers and *is* the approximation:
 /// its [`DocIdSetIterator`] implementation forwards to the required clause's

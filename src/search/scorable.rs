@@ -8,7 +8,7 @@ use crate::error::Result;
 ///
 /// Equivalent to the abstract class `org.apache.lucene.search.Scorable`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `score()` is declared on an
+/// **Divergence from Lucene 10.6.1.** Java's `score()` is declared on an
 /// immutable-looking receiver, but every non-trivial implementation mutates
 /// state while producing the score — [`ScoreCachingWrappingScorer`] caches it,
 /// and a [`Scorer`] reads from an iterator it owns. This port therefore takes
@@ -65,7 +65,7 @@ pub trait Scorable {
     /// Equivalent to `Scorable.getChildren()`, which returns an empty
     /// collection by default.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java hands out live references to the
+    /// **Divergence from Lucene 10.6.1.** Java hands out live references to the
     /// children, which stay usable for as long as the parent does. Rust cannot
     /// express that without giving up exclusive access to the parent, so the
     /// children are borrowed from `&mut self` and the borrow ends with the
@@ -81,7 +81,7 @@ pub trait Scorable {
     /// Returns this scorable viewed as a [`Scorer`], or `None` when it is not
     /// one.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java tests `scorable instanceof
+    /// **Divergence from Lucene 10.6.1.** Java tests `scorable instanceof
     /// Scorer` (for example `AssertingScorable.wrap` and
     /// `AssertingLeafCollector.setScorer` in the test framework). Rust cannot
     /// downcast a `dyn Scorable` to a second trait, so the test is declared as a
@@ -99,7 +99,7 @@ pub trait Scorable {
     /// Returns the [`TypeId`](std::any::TypeId) of this scorable's concrete
     /// class, or `None` when the class does not declare it.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java tests a scorable for a concrete
+    /// **Divergence from Lucene 10.6.1.** Java tests a scorable for a concrete
     /// class with `instanceof` (for example `in instanceof AssertingScorable ||
     /// in instanceof AssertingScorer` in `AssertingScorable.wrap`). A
     /// `dyn Scorable` that borrows its state is not `'static` and cannot be a

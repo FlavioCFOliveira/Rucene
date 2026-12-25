@@ -40,7 +40,7 @@ pub trait QueryTimeout: Send + Sync + std::fmt::Debug {
 ///
 /// Equivalent to `org.apache.lucene.index.QueryTimeoutImpl`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java stores an absolute `System.nanoTime()`
+/// **Divergence from Lucene 10.6.1.** Java stores an absolute `System.nanoTime()`
 /// deadline in a mutable `Long` field that `reset()` sets to `null`. Rust has no
 /// process-wide monotonic epoch to compare against, so this port stores an
 /// `Instant` deadline behind a lock. The observable behaviour is the same:
@@ -441,7 +441,7 @@ impl<T: PartialEq> ConcurrentApproximatePriorityQueue<T> {
 /// An entry that can be locked before being handed out by
 /// [`LockableConcurrentApproximatePriorityQueue`].
 ///
-/// **Divergence from Lucene 10.5.0.** Java bounds the queue's element type on
+/// **Divergence from Lucene 10.6.1.** Java bounds the queue's element type on
 /// `java.util.concurrent.locks.Lock` and calls `tryLock`/`unlock` on the entry
 /// itself. Rust's standard library has no object-safe lock trait to bound on, so
 /// the port declares the two operations it actually uses. The lock taken by
@@ -545,7 +545,7 @@ impl std::fmt::Display for QueryTimeoutImpl {
     /// Port of `QueryTimeoutImpl.toString()`, which is
     /// `"timeoutAt: " + timeoutAt + " (System.nanoTime(): " + nanoTime() + ")"`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `timeoutAt` is a `Long` — a
+    /// **Divergence from Lucene 10.6.1.** Java's `timeoutAt` is a `Long` — a
     /// `System.nanoTime()` reading, or `null` when no timeout was set — and the
     /// second figure is a fresh `nanoTime()`. Rust's [`Instant`] is opaque and
     /// has no such absolute reading, so both numbers are expressed as

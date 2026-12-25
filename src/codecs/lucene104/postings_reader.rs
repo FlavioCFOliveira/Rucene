@@ -765,7 +765,7 @@ fn input_of(util: &mut Option<PostingDecodingUtil>) -> Result<&mut (dyn IndexInp
 /// the input is memory-mapped in one segment
 /// ([`PostingDecodingUtil::mapped`]) and its arena is open; `None` otherwise.
 ///
-/// **Internal deviation from Lucene 10.5.0, no observable difference**
+/// **Internal deviation from Lucene 10.6.1, no observable difference**
 /// (rmp #691, F22-5-5): Java reads `posIn.readVInt()` and the group varints of
 /// `docIn` through calls the JIT inlines into plain loads; here each would be
 /// a dynamic call on the boxed input. The mapped input reads the same bytes at
@@ -2445,7 +2445,7 @@ impl BlockPostingsEnum {
 }
 
 impl std::fmt::Display for BlockPostingsEnum {
-    /// `BlockPostingsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `BlockPostingsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)
@@ -2606,7 +2606,7 @@ impl ImpactsSource for BlockPostingsEnum {
 
     /// Java returns its `impacts` field, a view of the enum's own fields
     /// (`Lucene104PostingsReader.java:1353-1408`). The view lends the enum's
-    /// [`BlockImpacts`]; the two last doc IDs it reads are the enum's, copied
+    /// `BlockImpacts`; the two last doc IDs it reads are the enum's, copied
     /// in because the enum's skip code owns them: the returned borrow freezes
     /// the enum, so they cannot change while the view is read.
     fn get_impacts(&mut self) -> Result<ImpactsRef<'_>> {

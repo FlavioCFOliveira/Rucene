@@ -36,7 +36,7 @@ impl SortRescorer {
 
     /// Rescores the first-pass hits, keeping the per-hit sort values.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `rescore` returns a `TopDocs`
+    /// **Divergence from Lucene 10.6.1.** Java's `rescore` returns a `TopDocs`
     /// whose `scoreDocs` are in fact `FieldDoc` instances, so a caller can cast
     /// them back and read the sort values — which `explain` does. This port
     /// types the hits, so the sort values cannot survive the
@@ -66,7 +66,7 @@ impl SortRescorer {
 
         // Now merge-sort the doc IDs from the hits with the reader's leaves.
         //
-        // **Divergence from Lucene 10.5.0.** Java walks the hits one at a time
+        // **Divergence from Lucene 10.6.1.** Java walks the hits one at a time
         // and keeps one `LeafCollector` alive across the hits of a segment. A
         // leaf collector borrows its parent collector in this port, so the
         // borrow cannot be re-taken inside the loop; the hits are sorted by

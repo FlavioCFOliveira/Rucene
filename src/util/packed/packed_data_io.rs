@@ -2,7 +2,7 @@
 //!
 //! Ported from `org.apache.lucene.util.packed.PackedDataInput` and
 //! `org.apache.lucene.util.packed.PackedDataOutput` of Apache Lucene Core
-//! 10.5.0.
+//! 10.6.1.
 
 #![warn(missing_docs)]
 

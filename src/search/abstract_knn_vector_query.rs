@@ -167,7 +167,7 @@ pub trait AbstractKnnVectorQueryImpl: Query {
 
     /// Returns this query as a shared handle on itself.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `rewrite` hands `this` to the
+    /// **Divergence from Lucene 10.6.1.** Java's `rewrite` hands `this` to the
     /// per-leaf tasks it submits to the `TaskExecutor`; the JVM keeps the query
     /// alive for as long as the tasks run. This port's
     /// [`TaskExecutor`](crate::search::TaskExecutor) requires `'static` tasks,

@@ -374,10 +374,10 @@ fn choose_graph_merger(
 ///
 /// Equivalent to `org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsWriter`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `mergeOneField` returns an
+/// **Divergence from Lucene 10.6.1.** Java's `mergeOneField` returns an
 /// `IORunnable` closure that captures the writer itself, and
 /// `KnnVectorsWriter.merge` runs it only after every field has been through
-/// its first phase (`Lucene99HnswVectorsWriter.java:423-461`). A Rust closure
+/// its first phase (`Lucene99HnswVectorsWriter.java:437-501`). A Rust closure
 /// cannot hold the writer while the merge still calls it, so the writer's state
 /// lives behind an `Arc<Mutex<_>>` that the writer and its deferred merge work
 /// share; every method locks it for its own duration. The work done, and its
@@ -2320,16 +2320,16 @@ impl Lucene99HnswVectorsReader {
     ///
     /// Equivalent to the private `Lucene99HnswVectorsReader.search(FieldEntry,
     /// KnnCollector, AcceptDocs, IOSupplier<RandomVectorScorer>)`
-    /// (`Lucene99HnswVectorsReader.java:331-384`): the graph search collects
+    /// (`Lucene99HnswVectorsReader.java:341-403`): the graph search collects
     /// through an `OrdinalTranslatedKnnCollector` wrapping the caller's
     /// collector, which translates each ordinal to its document as it is
     /// collected; the exhaustive scan collects into the caller's collector
     /// directly, translating with `scorer.ordToDoc`. As Java's
     /// `scorerSupplier.get()`, `scorer_supplier` builds the scorer only once
     /// an empty field or a `k` of zero has returned
-    /// (`Lucene99HnswVectorsReader.java:337-341`).
+    /// (`Lucene99HnswVectorsReader.java:347-351`).
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// Java's translation function is `scorer::ordToDoc`. A [`KnnCollector`]
     /// is `Send`, and a [`RandomVectorScorer`] is neither `Send` nor shareable
@@ -3512,7 +3512,7 @@ mod tests {
     /// writer and the graph `addValue` builds vector by vector once the tiny
     /// segment threshold is crossed (`Lucene99HnswVectorsWriter.java:256-263,
     /// 857-863`); the reader's is its shallow size, the field map and
-    /// the flat reader (`Lucene99HnswVectorsReader.java:264-268`). Compared
+    /// the flat reader (`Lucene99HnswVectorsReader.java:268-272`). Compared
     /// with `lucene-core-10.6.1.jar` (`CensusGapFixture hnswRam`): 10.5.0 left
     /// the flat writer's own memory out (rmp #728).
     #[test]
@@ -4217,7 +4217,7 @@ mod tests {
 
     /// `Lucene99HnswVectorsReader.search` returns on `knnCollector.k() == 0`
     /// before `scorerSupplier.get()` builds the scorer
-    /// (`Lucene99HnswVectorsReader.java:337-341`), so a target of the wrong
+    /// (`Lucene99HnswVectorsReader.java:347-351`), so a target of the wrong
     /// dimension is never checked. Java oracle
     /// (`oracle/passG2/LazyScorerOracle.java`): "k=0 returned visited=0",
     /// "k=1 threw java.lang.IllegalArgumentException: vector query dimension:

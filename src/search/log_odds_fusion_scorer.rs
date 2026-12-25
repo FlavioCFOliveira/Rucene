@@ -102,7 +102,7 @@ pub struct LogOddsFusionScorer {
     /// [`DisjunctionScorer::sub_matches`] — an index into the cost-sorted
     /// clause array — back to the clause's index in the supplied list.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java keeps an
+    /// **Divergence from Lucene 10.6.1.** Java keeps an
     /// `IdentityHashMap<Scorer, Integer>` because it can compare scorer object
     /// identities. Rust has positions instead of identities, so the mapping is
     /// an array; it answers exactly the same index.

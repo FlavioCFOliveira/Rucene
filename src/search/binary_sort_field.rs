@@ -22,7 +22,7 @@ type SortKeyFn =
 /// The body of a subclass's override of the protected
 /// `BinarySortField.getSortKeyDocValues(LeafReader)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java subclasses `BinarySortField` and
+/// **Divergence from Lucene 10.6.1.** Java subclasses `BinarySortField` and
 /// overrides the method; a Rucene sort field is one value type, so the
 /// override travels with it. Equality ignores it: Java's
 /// `BinarySortField.equals` compares the run-time class and the provider

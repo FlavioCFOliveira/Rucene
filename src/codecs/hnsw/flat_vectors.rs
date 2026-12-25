@@ -559,9 +559,9 @@ impl<T: Clone + Send + 'static> KnnFieldVectorsWriter<T> for SharedFlatFieldVect
 
 /// Default on-heap buffer for a single vector field.
 ///
-/// Equivalent to `Lucene99FlatVectorsWriter.FieldWriter`, the one concrete
-/// `FlatFieldVectorsWriter` Lucene 10.5.0 ships
-/// (`Lucene99FlatVectorsWriter.java:370-434`). It buffers every added vector
+/// Equivalent to `Lucene99FlatVectorsWriter.DefaultFieldWriter`, the default
+/// `FlatFieldVectorsWriter` of Lucene 10.6.1
+/// (`Lucene99FlatVectorsWriter.java:369-459`). It buffers every added vector
 /// together with the set of documents that have a value, and — like Java's —
 /// it carries the field's [`FieldInfo`], which it needs for the duplicate-value
 /// message and for its RAM footprint.
@@ -755,7 +755,7 @@ pub trait FlatVectorsScorer: Send + Sync + fmt::Debug + fmt::Display {
     /// `ScalarQuantizedVectorScorer.java:61-73`) and answer from the quantized
     /// bytes.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java has one method per query kind,
+    /// **Divergence from Lucene 10.6.1.** Java has one method per query kind,
     /// taking any `KnnVectorValues`, and the quantized scorers narrow it at run
     /// time. This port's methods take the typed [`FloatVectorValues`] and
     /// [`ByteVectorValues`], and [`LegacyQuantizedByteVectorValues`] is
@@ -792,7 +792,7 @@ pub trait FlatVectorsScorer: Send + Sync + fmt::Debug + fmt::Display {
     /// `ScalarQuantizedVectorScorer.java:75-102`): the target is quantized the
     /// way the stored vectors were, and scored against them.
     ///
-    /// **Divergence from Lucene 10.5.0.** As for
+    /// **Divergence from Lucene 10.6.1.** As for
     /// [`get_random_vector_scorer_supplier_legacy_quantized`](Self::get_random_vector_scorer_supplier_legacy_quantized).
     /// In Java a scorer with no quantized branch hands byte values with a
     /// float target to `DefaultFlatVectorScorer`, which rejects them
@@ -891,7 +891,7 @@ impl<T: FlatVectorsScorer + ?Sized> FlatVectorsScorer for Arc<T> {
 /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) when the two lengths differ, with
 /// the message Java's `IllegalArgumentException` carries.
 ///
-/// **Divergence from Lucene 10.5.0.** Java declares this as a `static` method
+/// **Divergence from Lucene 10.6.1.** Java declares this as a `static` method
 /// on the `FlatVectorsScorer` interface (`FlatVectorsScorer.java:69-74`). A
 /// Rust trait method that takes no receiver would make [`FlatVectorsScorer`]
 /// unusable as a trait object, which this port needs it to be, so the helper
@@ -1365,10 +1365,10 @@ pub trait FlatVectorsReader: KnnVectorsReader + crate::util::Accountable {
     /// Returns this reader as a [`QuantizedVectorsReader`] when it stores
     /// quantized vectors, and `None` when it does not.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java has no such method: the readers
+    /// **Divergence from Lucene 10.6.1.** Java has no such method: the readers
     /// that wrap a flat reader ask `flatVectorsReader instanceof
-    /// QuantizedVectorsReader` (`Lucene99HnswVectorsReader.java:427-448`,
-    /// `Lucene99HnswVectorsWriter.java:435`). Rust cannot narrow a
+    /// QuantizedVectorsReader` (`Lucene99HnswVectorsReader.java:442-463`,
+    /// `Lucene99HnswVectorsWriter.java:493`). Rust cannot narrow a
     /// `dyn FlatVectorsReader` to a `dyn QuantizedVectorsReader`, so the
     /// question is asked of the reader itself. The default answers `None`,
     /// which is what Java's `instanceof` answers for every flat reader that

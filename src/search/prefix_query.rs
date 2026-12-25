@@ -94,7 +94,7 @@ impl PrefixQuery {
 
     /// Returns the underlying automaton query.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `PrefixQuery` *is* an
+    /// **Divergence from Lucene 10.6.1.** Java's `PrefixQuery` *is* an
     /// `AutomatonQuery`; Rust has no inheritance, so it holds one and exposes
     /// it here for the accessors that `AutomatonQuery` declares.
     pub fn automaton_query(&self) -> &AutomatonQuery {

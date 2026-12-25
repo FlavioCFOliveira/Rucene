@@ -1,6 +1,6 @@
 //! Fast approximate math ported from `org.apache.lucene.util.SloppyMath`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`SloppyMath`] | `SloppyMath` |
 //!

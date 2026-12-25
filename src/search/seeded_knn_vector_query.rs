@@ -460,7 +460,7 @@ fn uncaught_collection_error(error: CollectionError) -> LuceneError {
 /// yields when it is drained, and returns `None` where Java's
 /// `vectorIterator instanceof KnnVectorValues.DocIndexIterator` test fails.
 ///
-/// **Divergence from Lucene 10.5.0.** Java hands the lazy `MappedDISI` to
+/// **Divergence from Lucene 10.6.1.** Java hands the lazy `MappedDISI` to
 /// `KnnSearchStrategy.Seeded`, which the consumer drains. A
 /// [`KnnSearchStrategy`] must be `Send + Sync` in this port, because a
 /// [`Query`] is, while a vector scorer is not; the mapping is therefore

@@ -107,7 +107,7 @@ pub trait DirectoryReaderWrapper: Send + Sync {
 
     /// Renders the `FilterDirectoryReader` subclass this wrapper stands for.
     ///
-    /// **Divergence from Lucene 10.5.0.** In Java each wrapping is its own
+    /// **Divergence from Lucene 10.6.1.** In Java each wrapping is its own
     /// subclass of `FilterDirectoryReader` — `ExitableDirectoryReader`,
     /// `SoftDeletesDirectoryReaderWrapper` — and `toString()` is resolved on
     /// that subclass. This port has a single [`FilterDirectoryReader`] struct
@@ -136,7 +136,7 @@ pub trait DirectoryReaderWrapper: Send + Sync {
     /// builds once, over the wrapped reader's own helper, rather than with the
     /// wrapped reader's helper itself.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java leaves `getReaderCacheHelper()`
+    /// **Divergence from Lucene 10.6.1.** Java leaves `getReaderCacheHelper()`
     /// abstract on `FilterDirectoryReader`, and each subclass implements it:
     /// `ExitableDirectoryReader` returns `in.getReaderCacheHelper()`, while
     /// `SoftDeletesDirectoryReaderWrapper` builds
@@ -1663,8 +1663,8 @@ impl PointValues for ExitablePointValues {
 /// visit methods, and routes `visitDocValues` through a single
 /// [`ExitableIntersectVisitor`] it keeps for its own lifetime.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `ExitablePointTree` holds the
-/// `PointValues` the tree came from (`ExitableDirectoryReader.java:695,703`),
+/// **Divergence from Lucene 10.6.1.** Java's `ExitablePointTree` holds the
+/// `PointValues` the tree came from (`ExitableDirectoryReader.java:706,714`),
 /// and uses it for one thing only: rendering it in the
 /// `ExitingReaderException` message (`", PointValues=" + pointValues`). This
 /// port holds that rendering instead of the object: holding the object would
@@ -1910,9 +1910,9 @@ impl IntersectVisitor for ExitableIntersectVisitor<'_> {
 ///
 /// Equivalent to `ExitableDirectoryReader.ExitableFilterAtomicReader.ExitableAcceptDocs`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java throws `ExitingReaderException`,
+/// **Divergence from Lucene 10.6.1.** Java throws `ExitingReaderException`,
 /// an unchecked exception, straight out of `Bits.get(int)` on a sampled call
-/// (`ExitableDirectoryReader.java:371-375, 439-445`). [`Bits::get`] returns a
+/// (`ExitableDirectoryReader.java:382-386, 450-456`). [`Bits::get`] returns a
 /// plain `bool`, so the wrapped bits make that check in [`Bits::try_get`]
 /// instead, which the nearest-vector searches call and every `Bits` that
 /// delegates `get` forwards; the error leaves the search at the call where
@@ -2981,7 +2981,7 @@ impl SlowCodecReader {
 impl std::fmt::Display for SlowCodecReader {
     /// Port of the `toString()` the anonymous `CodecReader` in
     /// `SlowCodecReaderWrapper.wrap` overrides
-    /// (`SlowCodecReaderWrapper.java:135-138`): `"SlowCodecReaderWrapper(" + reader + ")"`,
+    /// (`SlowCodecReaderWrapper.java:136-139`): `"SlowCodecReaderWrapper(" + reader + ")"`,
     /// where `reader` is rendered by its **own** `toString()`.
     ///
     /// Measured against `lucene-core-10.5.0.jar`: over a `ParallelLeafReader`

@@ -72,7 +72,7 @@ impl IndexOrder<DisiWrapper> for ByCost {
 /// builds it, lives in a sibling module. It scores documents in batches of
 /// 4,096.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's two priority queues hold
+/// **Divergence from Lucene 10.6.1.** Java's two priority queues hold
 /// references to the clauses whose `doc` field the scorer mutates while they sit
 /// in the heap. Rust forbids that aliasing, so the clauses live in an array
 /// owned by this scorer and the heaps hold *positions* into it — see

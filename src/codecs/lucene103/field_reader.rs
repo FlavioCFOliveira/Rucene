@@ -17,7 +17,7 @@ use crate::util::BytesRef;
 /// dictionary lives in, and the postings reader that decodes each term's
 /// metadata.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `FieldReader` holds a reference to
+/// **Divergence from Lucene 10.6.1.** Java's `FieldReader` holds a reference to
 /// its `Lucene103BlockTreeTermsReader` parent and reaches the shared inputs
 /// through it. Rust cannot hold that back-reference without a cycle, so the
 /// shared parts are extracted into this struct and shared by `Arc`.
@@ -61,7 +61,7 @@ impl std::fmt::Debug for BlockTreeShared {
 ///
 /// Equivalent to `org.apache.lucene.codecs.lucene103.blocktree.FieldReader`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `FieldReader` keeps a reference
+/// **Divergence from Lucene 10.6.1.** Java's `FieldReader` keeps a reference
 /// to its parent `Lucene103BlockTreeTermsReader` (`parent`) and the `.tip`
 /// input it is handed (`indexIn`), and its terms enums reach the `.tim` input,
 /// the postings reader and the segment name through `parent`

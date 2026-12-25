@@ -186,7 +186,7 @@ pub trait CloseableRandomVectorScorerSupplier: RandomVectorScorerSupplier {
     ///
     /// Propagates whatever closing the underlying resource raises.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java leaves `close()` abstract, since
+    /// **Divergence from Lucene 10.6.1.** Java leaves `close()` abstract, since
     /// every implementor is a `Closeable`. Here it defaults to doing nothing,
     /// so that a supplier holding no resource — which Java expresses by
     /// wrapping itself with `create(supplier, count, () -> {})` — does not have

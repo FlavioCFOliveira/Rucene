@@ -667,7 +667,7 @@ impl SortingTermVectorsConsumer {
     /// Equivalent to the private static
     /// `SortingTermVectorsConsumer.writeTermVectors(TermVectorsWriter, Fields, FieldInfos)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java asserts that the field names
+    /// **Divergence from Lucene 10.6.1.** Java asserts that the field names
     /// arrive in increasing order, that a field with payloads also has
     /// positions, that the postings enum is positioned on a document whose
     /// frequency matches, that a position is non-negative, and that the term and

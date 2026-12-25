@@ -1,6 +1,6 @@
 //! Unicode conversions ported from `org.apache.lucene.util.UnicodeUtil`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`UnicodeUtil`] | `UnicodeUtil` |
 //! | [`UTF8CodePoint`] | `UnicodeUtil.UTF8CodePoint` |
@@ -459,7 +459,7 @@ impl UnicodeUtil {
     /// [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument)
     /// for an unpaired surrogate.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java accepts an unpaired surrogate
+    /// **Divergence from Lucene 10.6.1.** Java accepts an unpaired surrogate
     /// because a Java `String` may hold lone surrogates; a Rust `String` may
     /// not, so this form fails there. [`new_string_utf16`](Self::new_string_utf16)
     /// is the faithful form.

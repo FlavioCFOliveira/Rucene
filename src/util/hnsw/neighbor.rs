@@ -54,13 +54,13 @@ fn max_sized_list_ram_bytes_used(length: usize) -> i64 {
 ///
 /// Equivalent to `org.apache.lucene.util.hnsw.NeighborArray`.
 ///
-/// # Divergence from Lucene 10.5.0: atomic storage
+/// # Divergence from Lucene 10.6.1: atomic storage
 ///
 /// Lucene's `HnswConcurrentMergeBuilder` workers share the arrays of one
 /// `OnHeapHnswGraph`: a worker writes the array of the node it inserts
 /// without a lock, writes a neighbour's array under `HnswLock.write`, and
-/// copies an array under `HnswLock.read` (`HnswGraphBuilder.java:417-442`,
-/// `HnswConcurrentMergeBuilder.java:249-263`). Every method here therefore
+/// copies an array under `HnswLock.read` (`HnswGraphBuilder.java:442-480`,
+/// `HnswConcurrentMergeBuilder.java:343-357`). Every method here therefore
 /// takes `&self`, and every field that changes is an atomic read and written
 /// with `Relaxed` ordering, the counterpart of Java's plain accesses: the
 /// [`HnswLock`](super::HnswLock) the builders take at Java's points orders
@@ -711,7 +711,7 @@ impl NeighborQueue {
     ///
     /// Equivalent to `NeighborQueue.pop()`.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// On an empty queue Java's `TernaryLongHeap.pop()` throws the unchecked
     /// `IllegalStateException("The heap is empty")`. Rust has no unchecked

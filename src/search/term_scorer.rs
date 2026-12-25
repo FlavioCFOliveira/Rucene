@@ -21,7 +21,7 @@ use crate::util::Bits;
 
 /// A [`Box<dyn ImpactsEnum>`] seen as an [`ImpactsEnum`].
 ///
-/// **Divergence from Lucene 10.5.0.** Java passes the `ImpactsEnum` straight to
+/// **Divergence from Lucene 10.6.1.** Java passes the `ImpactsEnum` straight to
 /// `ImpactsDISI`. This port's [`ImpactsDISI`] is generic over a sized source
 /// type, which it coerces to the `dyn ImpactsSource` its cache takes, and
 /// `Box<dyn ImpactsEnum>` does not implement [`ImpactsEnum`] on its own, so
@@ -129,7 +129,7 @@ impl ImpactsEnum for BoxedImpactsEnum {}
 
 /// How a [`TermScorer`] iterates its postings.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps three aliasing references to
+/// **Divergence from Lucene 10.6.1.** Java keeps three aliasing references to
 /// one object — `postingsEnum`, `iterator` and the `ImpactsSource` inside the
 /// `MaxScoreCache` — which Rust's ownership rules forbid. This enum owns the
 /// single underlying enum and hands out each view on demand; the three Java

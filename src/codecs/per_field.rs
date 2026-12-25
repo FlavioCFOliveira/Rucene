@@ -725,7 +725,7 @@ impl<'a> DvFieldsWriter<'a> {
     /// Records `key` on the `FieldInfo` the caller passed **and** on the one the
     /// segment's `FieldInfos` will serialise into the `.fnm`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java writes the attribute once, on
+    /// **Divergence from Lucene 10.6.1.** Java writes the attribute once, on
     /// the object the caller passed
     /// (`PerFieldDocValuesFormat.java:150,175`), because that object *is* the
     /// one `state.fieldInfos` holds: `IndexingChain` gives its `PerField` a
@@ -1775,7 +1775,7 @@ impl PerFieldMergeState {
 /// Equivalent to the private `PerFieldMergeState.FilterFieldsProducer`
 /// (`PerFieldMergeState.java:230-271`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `close()` closes the wrapped
+/// **Divergence from Lucene 10.6.1.** Java's `close()` closes the wrapped
 /// producer. The wrapped producer is shared — with the merge state this view
 /// was derived from, exactly as in Java — and this port can only close a
 /// producer it owns (`FieldsProducer::close` takes `&mut self`), so `close`

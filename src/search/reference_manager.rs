@@ -16,7 +16,12 @@
 //!   `close`) take a brief write lock.
 //! * `refresh_lock` serializes refresh attempts. `maybe_refresh` uses
 //!   `try_lock` so that at most one thread refreshes and others return
-//!   immediately; `maybe_refresh_blocking` uses a blocking `lock`.
+//!   immediately; `maybe_refresh_blocking` uses a blocking `lock`. The lock is
+//!   reentrant, as Java's `ReentrantLock` is: a listener or a refresh source
+//!   may refresh the same manager again on the refreshing thread. As in Java,
+//!   nothing bounds that recursion.
+//! * No other lock of the manager is held while a listener, the refresh source
+//!   or the release of a reference runs.
 //! * `acquire` loops: read `current`, `try_inc_ref`; on failure (the reference
 //!   was closed concurrently) re-read `current` and retry. It never returns a
 //!   closed reference.
@@ -26,9 +31,10 @@
 
 #![deny(unsafe_code)]
 
-use std::sync::{Arc, Mutex, RwLock, TryLockError};
+use std::sync::{Arc, RwLock};
 
 use crate::error::{LuceneError, Result};
+use crate::util::reentrant_lock::ReentrantLock;
 use crate::util::IOUtils;
 
 /// Message used when an operation is attempted on a closed manager.
@@ -153,8 +159,9 @@ pub struct ReferenceManager<G: ManagedReference + ?Sized + 'static> {
     ///
     /// Mirrors the `volatile G current` field in Java.
     current: RwLock<Option<Arc<G>>>,
-    /// Serializes refresh attempts. Mirrors `refreshLock` in Java.
-    refresh_lock: Mutex<()>,
+    /// Serializes refresh attempts. Mirrors `refreshLock` in Java, a
+    /// `ReentrantLock` (`ReferenceManager.java:43`).
+    refresh_lock: ReentrantLock,
     /// Listeners notified on refresh. Mirrors the `CopyOnWriteArrayList`.
     listeners: RwLock<Vec<Arc<dyn RefreshListener>>>,
     /// Refresh strategy and lifecycle hooks.
@@ -173,7 +180,7 @@ impl<G: ManagedReference + ?Sized + 'static> ReferenceManager<G> {
     pub fn new(current: Arc<G>, source: Arc<dyn RefreshSource<G>>) -> Self {
         Self {
             current: RwLock::new(Some(current)),
-            refresh_lock: Mutex::new(()),
+            refresh_lock: ReentrantLock::default(),
             listeners: RwLock::new(Vec::new()),
             source,
         }
@@ -289,7 +296,8 @@ impl<G: ManagedReference + ?Sized + 'static> ReferenceManager<G> {
     ///
     /// Returns `true` if the calling thread attempted the refresh (whether or
     /// not anything changed), and `false` if another thread is currently
-    /// refreshing.
+    /// refreshing. A call made by the thread that is refreshing, from a
+    /// [`RefreshListener`] for example, refreshes again.
     ///
     /// Equivalent to `ReferenceManager.maybeRefresh()`.
     ///
@@ -300,19 +308,17 @@ impl<G: ManagedReference + ?Sized + 'static> ReferenceManager<G> {
     /// if the manager is closed.
     pub fn maybe_refresh(&self) -> Result<bool> {
         self.ensure_open()?;
-        // A panic in an earlier refresh poisons the mutex; Java's `finally`
-        // unlocks the lock whatever the refresh threw, so the lock is free.
-        let _guard = match self.refresh_lock.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => return Ok(false),
+        // The guard unlocks after a panic too, as Java's `finally` does.
+        let Some(_guard) = self.refresh_lock.try_lock() else {
+            return Ok(false);
         };
         self.do_maybe_refresh()?;
         Ok(true)
     }
 
     /// Refreshes the managed reference, blocking if another thread is currently
-    /// refreshing.
+    /// refreshing. A call made by the thread that is refreshing, from a
+    /// [`RefreshListener`] for example, does not block: it refreshes again.
     ///
     /// Equivalent to `ReferenceManager.maybeRefreshBlocking()`.
     ///
@@ -323,10 +329,7 @@ impl<G: ManagedReference + ?Sized + 'static> ReferenceManager<G> {
     /// if the manager is closed.
     pub fn maybe_refresh_blocking(&self) -> Result<()> {
         self.ensure_open()?;
-        let _guard = self
-            .refresh_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = self.refresh_lock.lock();
         self.do_maybe_refresh()
     }
 
@@ -424,13 +427,16 @@ impl<G: ManagedReference + ?Sized + 'static> ReferenceManager<G> {
         }
     }
 
-    /// Core refresh logic, executed while holding `refresh_lock`.
+    /// Core refresh logic. It takes `refresh_lock` itself, which its callers
+    /// already hold: Java does so to protect the refresh from a call made
+    /// outside the scope of the lock (`ReferenceManager.java:155-161`).
     ///
     /// Equivalent to `ReferenceManager.doMaybeRefresh()`
     /// (`ReferenceManager.java:154-188`). Its `finally` blocks run after a
     /// panic too, and what one of them raises replaces what the block before
     /// it raised: a failing release of the reference also skips the listeners.
     fn do_maybe_refresh(&self) -> Result<()> {
+        let _guard = self.refresh_lock.lock();
         let reference = self.acquire()?;
         let mut refreshed = false;
         IOUtils::try_finally(
@@ -533,6 +539,7 @@ mod tests {
     use crate::error::LuceneErrorKind;
     use std::panic::{catch_unwind, AssertUnwindSafe};
     use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::Mutex;
 
     /// A reference whose release fails with `failure`, once it is counted.
     struct Reference {
@@ -565,6 +572,12 @@ mod tests {
             self.count.load(Ordering::SeqCst)
         }
     }
+
+    /// The manager is shared between threads, whatever its lock is made of.
+    const _: fn() = || {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<ReferenceManager<Reference>>();
+    };
 
     type Refresh = dyn Fn() -> Result<Option<Arc<Reference>>> + Send + Sync;
 
@@ -645,7 +658,8 @@ mod tests {
         assert_eq!(*listener.refreshed.lock().unwrap(), [false, true, false]);
     }
 
-    /// `maybeRefresh` returns `false` only while another thread refreshes.
+    /// `maybeRefresh` returns `false` only while another thread holds
+    /// `refreshLock`: the thread that holds it refreshes.
     #[test]
     fn maybe_refresh_returns_false_while_another_thread_refreshes() {
         let manager = manager(
@@ -653,10 +667,14 @@ mod tests {
             &Arc::new(Listener::default()),
             || Ok(None),
         );
-        let guard = manager.refresh_lock.lock().unwrap();
-        assert!(!manager.maybe_refresh().unwrap());
-        drop(guard);
+        let on_another_thread =
+            || std::thread::scope(|scope| scope.spawn(|| manager.maybe_refresh()).join().unwrap());
+        let guard = manager.refresh_lock.lock();
+        assert!(!on_another_thread().unwrap());
         assert!(manager.maybe_refresh().unwrap());
+        assert!(!on_another_thread().unwrap());
+        drop(guard);
+        assert!(on_another_thread().unwrap());
     }
 
     /// What `release(reference)` throws in the `finally` replaces what the

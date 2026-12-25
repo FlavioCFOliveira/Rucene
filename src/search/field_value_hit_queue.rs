@@ -72,7 +72,7 @@ impl fmt::Display for Entry {
 ///
 /// # Adaptation: the heap is implemented here
 ///
-/// **Divergence from Lucene 10.5.0.** The heap is implemented here rather than
+/// **Divergence from Lucene 10.6.1.** The heap is implemented here rather than
 /// by holding a [`PriorityQueue`](crate::util::PriorityQueue): that type takes
 /// its ordering from a separate comparator object, which cannot reach the
 /// comparators stored here, where Java's `lessThan` is a method of the queue

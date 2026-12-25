@@ -72,7 +72,7 @@ pub trait BulkScorer {
     /// test its concrete type, or `None` when the type does not take part in
     /// such a test.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java tests a bulk scorer's class
+    /// **Divergence from Lucene 10.6.1.** Java tests a bulk scorer's class
     /// with `instanceof` — `AssertingBulkScorer.wrap` returns its argument when
     /// it already is an `AssertingBulkScorer`. Rust cannot downcast a
     /// `dyn BulkScorer`, so the escape hatch is declared; its default answers
@@ -86,7 +86,7 @@ pub trait BulkScorer {
 ///
 /// Equivalent to `org.apache.lucene.search.Weight.DefaultBulkScorer`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java caches the driving iterator — the
+/// **Divergence from Lucene 10.6.1.** Java caches the driving iterator — the
 /// scorer's own iterator, or the approximation of its two-phase iterator — in a
 /// field alongside the scorer. Rust cannot hold that borrow while the scorer is
 /// also passed to the collector, so this port records *which* of the two to
@@ -138,7 +138,7 @@ impl DefaultBulkScorer {
 
     /// Unwraps this bulk scorer, returning the scorer it was built from.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java has no such accessor because a
+    /// **Divergence from Lucene 10.6.1.** Java has no such accessor because a
     /// caller that needs both shapes simply keeps its own reference to the
     /// scorer beside the `DefaultBulkScorer` it built —
     /// `BatchScoreBulkScorer.score` does exactly that. Rust cannot alias an

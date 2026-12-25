@@ -119,7 +119,7 @@ fn field_must_not_be_null() -> LuceneError {
 
 /// The `if (field == null) throw ...` of the point query constructors.
 ///
-/// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+/// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
 /// field is `Option<&str>` in the point query factories; `None` is Java's
 /// `null` and fails exactly where Java fails.
 fn require_field(field: Option<&str>) -> Result<&str> {
@@ -241,7 +241,7 @@ impl LatLonPoint {
     /// an open longitude bound, under a constant score — so a multi-valued
     /// document matching both is not boosted for it.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -323,7 +323,7 @@ impl LatLonPoint {
     ///
     /// Equivalent to `LatLonPoint.newDistanceQuery(String, double, double, double)`.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -347,7 +347,7 @@ impl LatLonPoint {
     ///
     /// Equivalent to `LatLonPoint.newPolygonQuery(String, Polygon...)`.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -365,7 +365,7 @@ impl LatLonPoint {
     /// A single rectangle or circle under `Intersects` is rewritten into the
     /// box or the distance query, which read the BKD tree more cheaply.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -531,7 +531,7 @@ impl LatLonPoint {
     /// `IllegalArgumentException`; neither can be null here, so those two
     /// checks have no Rust counterpart.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java passes `null` for the
+    /// **Divergence from Lucene 10.6.1.** Java passes `null` for the
     /// `TopFieldDocs` sort fields (`LatLonPoint.java:444`); this port passes an
     /// empty vector, because [`TopFieldDocs::fields`] is a `Vec<SortField>`
     /// that cannot be null. Both stand for "these hits were not sorted by a
@@ -543,7 +543,7 @@ impl LatLonPoint {
     /// or longitude and for `n < 1`, and propagates whatever reading the point
     /// trees raises.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -712,7 +712,7 @@ impl LatLonDocValuesField {
     ///
     /// Propagates whatever building the query raises.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -767,7 +767,7 @@ impl LatLonDocValuesField {
     ///
     /// Propagates whatever building the circle or the query raises.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -794,7 +794,7 @@ impl LatLonDocValuesField {
     ///
     /// Propagates whatever building the query raises.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -823,7 +823,7 @@ impl LatLonDocValuesField {
     ///
     /// Propagates whatever building the query raises.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -1067,7 +1067,7 @@ impl XYPointField {
     /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) when the box has invalid
     /// coordinates, as `new XYRectangle(minX, maxX, minY, maxY)` throws.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -1100,7 +1100,7 @@ impl XYPointField {
     /// coordinates or the radius is invalid, as `new XYCircle(x, y, radius)`
     /// throws.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -1128,7 +1128,7 @@ impl XYPointField {
     ///
     /// As [`new_geometry_query`](Self::new_geometry_query).
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -1153,7 +1153,7 @@ impl XYPointField {
     /// Returns what [`XYPointInGeometryQuery::new`] returns for an invalid
     /// geometry collection.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -1274,7 +1274,7 @@ impl XYDocValuesField {
     ///
     /// Propagates whatever building the rectangle or the query raises.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -1298,7 +1298,7 @@ impl XYDocValuesField {
     ///
     /// Propagates whatever building the circle or the query raises.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -1321,7 +1321,7 @@ impl XYDocValuesField {
     ///
     /// Propagates whatever building the query raises.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.
@@ -1344,7 +1344,7 @@ impl XYDocValuesField {
     ///
     /// Propagates whatever building the query raises.
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>`; `None` fails with Java's
     /// `IllegalArgumentException("field must not be null")` at the point
     /// Java throws it, so the behaviour is identical.

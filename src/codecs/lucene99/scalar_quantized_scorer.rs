@@ -553,7 +553,7 @@ impl Lucene99ScalarQuantizedVectorScorer {
 /// `Lucene99ScalarQuantizedVectorScorer.ScalarQuantizedRandomVectorScorerSupplier`
 /// (`Lucene99ScalarQuantizedVectorScorer.java:300-337`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java hands every scorer the one
+/// **Divergence from Lucene 10.6.1.** Java hands every scorer the one
 /// `targetVectors` instance the supplier copied at construction. A scorer here
 /// owns the values it reads through `&mut self`, so each scorer gets its own
 /// copy of `targetVectors`; the vectors it reads are the same.

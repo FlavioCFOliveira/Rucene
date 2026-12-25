@@ -2167,7 +2167,7 @@ impl SegmentReader {
     /// calls from inside an `assert`; this port calls it from inside a
     /// `debug_assert!` for the same reason.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's non-NRT branch asserts
+    /// **Divergence from Lucene 10.6.1.** Java's non-NRT branch asserts
     /// `hardLiveDocs == liveDocs`, a *reference* comparison — its constructors
     /// are handed the same `Bits` object twice. This port's [`SharedBits`]
     /// names that sharing with an `Arc`, so the identity test is

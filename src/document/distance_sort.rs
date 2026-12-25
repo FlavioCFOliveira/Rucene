@@ -6,7 +6,7 @@
 //! build; each hands out the matching comparator, which reads the packed
 //! locations out of the field's sorted-numeric doc values.
 //!
-//! # Divergence from Lucene 10.5.0: the sort fields
+//! # Divergence from Lucene 10.6.1: the sort fields
 //!
 //! Java's comparators extend `FieldComparator<Double>` and implement
 //! `LeafFieldComparator`, returning `this` from `getLeafComparator`; here each

@@ -62,7 +62,7 @@ pub trait AutomatonAttribute: Attribute {
 ///
 /// Equivalent to the private `FuzzyTermsEnum.AutomatonAttributeImpl`.
 ///
-/// **Divergence from Lucene 10.5.0.** The automata live behind an
+/// **Divergence from Lucene 10.6.1.** The automata live behind an
 /// `Arc<Mutex<..>>` rather than in a plain field, because this port's
 /// [`CompiledAutomaton`] may hold an
 /// [`NFARunAutomaton`](crate::util::automaton::NFARunAutomaton) whose
@@ -196,7 +196,7 @@ pub struct FuzzyTermsEnum {
     // sometimes has to change.
     actual_enum: Box<dyn TermsEnum>,
     atts: AttributeSource,
-    /// **Divergence from Lucene 10.5.0.** Java shares the `CompiledAutomaton[]`
+    /// **Divergence from Lucene 10.6.1.** Java shares the `CompiledAutomaton[]`
     /// with the attribute by reference; this port takes a copy, because the
     /// attribute has to keep them behind a lock — see
     /// [`AutomatonAttributeImpl`] — and locking per term would be paid on the
@@ -415,7 +415,7 @@ impl FuzzyTermsEnum {
 }
 
 impl std::fmt::Display for FuzzyTermsEnum {
-    /// `org.apache.lucene.search.FuzzyTermsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `org.apache.lucene.search.FuzzyTermsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)

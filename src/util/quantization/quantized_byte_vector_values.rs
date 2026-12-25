@@ -18,7 +18,7 @@ use crate::util::Bits;
 /// How many bits each quantized component occupies, and how they are packed.
 ///
 /// Equivalent to `QuantizedByteVectorValues.ScalarEncoding`
-/// (`QuantizedByteVectorValues.java:35-185` in Lucene 10.5.0), with all five
+/// (`QuantizedByteVectorValues.java:35-185` in Lucene 10.6.1), with all five
 /// constants and their wire numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScalarEncoding {
@@ -257,7 +257,7 @@ impl ScalarEncoding {
 ///
 /// This trait carried a `get_scalar_quantizer` returning a [`ScalarQuantizer`]
 /// until rmp task #173, documented as "equivalent to
-/// `QuantizedByteVectorValues.getScalarQuantizer()`". Lucene 10.5.0 declares no
+/// `QuantizedByteVectorValues.getScalarQuantizer()`". Lucene 10.6.1 declares no
 /// such method on this class: `getScalarQuantizer()` belongs to
 /// `LegacyQuantizedByteVectorValues`
 /// (`LegacyQuantizedByteVectorValues.java:29-31`), where the port already has
@@ -312,7 +312,7 @@ pub trait QuantizedByteVectorValues: Send + Sync {
     /// (`OffHeapScalarQuantizedVectorValues.java:308, 404, 481`). The view
     /// borrows only `accept_docs`, never `self`.
     ///
-    /// **Divergence from Lucene 10.5.0.** As for
+    /// **Divergence from Lucene 10.6.1.** As for
     /// [`KnnVectorValues::get_accept_ords`](crate::index::KnnVectorValues::get_accept_ords):
     /// the default returns `accept_docs` unchanged, Java's answer whenever
     /// `ord_to_doc` is the identity, and an implementation whose `ord_to_doc`
@@ -360,7 +360,7 @@ pub trait QuantizedByteVectorValues: Send + Sync {
     /// Equivalent to `KnnVectorValues.prefetch(int[], int)`
     /// (`KnnVectorValues.java:58`), which `QuantizedByteVectorValues` and
     /// `LegacyQuantizedByteVectorValues` inherit through `ByteVectorValues`. The
-    /// default is Java's empty body; no quantized class in Lucene 10.5.0
+    /// default is Java's empty body; no quantized class in Lucene 10.6.1
     /// overrides it.
     ///
     /// # Errors
@@ -555,7 +555,7 @@ pub trait LegacyQuantizedByteVectorValues: QuantizedByteVectorValues {
     /// Returns the corrective offset stored for `ord`.
     ///
     /// Equivalent to `LegacyQuantizedByteVectorValues.getScoreCorrectionConstant(int)`
-    /// (`LegacyQuantizedByteVectorValues.java:33`). Lucene 10.5.0 declares it on
+    /// (`LegacyQuantizedByteVectorValues.java:33`). Lucene 10.6.1 declares it on
     /// the legacy class only; `QuantizedByteVectorValues`
     /// (`QuantizedByteVectorValues.java:205-234`) has corrective terms
     /// instead (rmp #230).
@@ -569,7 +569,7 @@ pub trait LegacyQuantizedByteVectorValues: QuantizedByteVectorValues {
     /// [`FloatVectorValues::copy_float`](crate::index::FloatVectorValues::copy_float)
     /// exists beside `KnnVectorValues.copy()`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's body is `return this`
+    /// **Divergence from Lucene 10.6.1.** Java's body is `return this`
     /// (`LegacyQuantizedByteVectorValues.java:35-38`), so a subclass that needs
     /// no second reader inherits a working `copy()`. A Rust `&self` cannot hand
     /// out a second owning handle to itself, so this method has no default and
@@ -593,7 +593,7 @@ pub trait LegacyQuantizedByteVectorValues: QuantizedByteVectorValues {
 
     /// Returns the input the vectors are read from, so a caller can seek in it.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java has only `getSlice()`: seeking
+    /// **Divergence from Lucene 10.6.1.** Java has only `getSlice()`: seeking
     /// mutates the `IndexInput` through the reference it returns. Rust needs an
     /// explicit `&mut` to do the same, so the mutable accessor is separate.
     fn get_slice_mut(&mut self) -> Option<&mut dyn IndexInput> {

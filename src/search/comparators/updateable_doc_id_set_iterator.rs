@@ -36,7 +36,7 @@ struct State {
 /// [`LeafFieldComparator::competitive_iterator`](crate::search::LeafFieldComparator::competitive_iterator)
 /// hands to the collector.
 ///
-/// **Divergence from Lucene 10.5.0.** In Java the comparator keeps the very
+/// **Divergence from Lucene 10.6.1.** In Java the comparator keeps the very
 /// object it gave the collector and calls `update(DocIdSetIterator)` on it
 /// while the collector iterates. That is a shared mutable alias, which Rust
 /// forbids for plain references, so the iterator is a cheap handle onto shared

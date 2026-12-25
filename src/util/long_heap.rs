@@ -1,7 +1,7 @@
 //! Primitive priority queues over `i64` ported from
 //! `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`LongHeap`] | `LongHeap` (2-ary) |
 //! | [`TernaryLongHeap`] | `TernaryLongHeap` (3-ary) |

@@ -72,7 +72,7 @@ fn java_string_hash_code(s: &str) -> i32 {
 /// as Java keeps it, and `UnicodeUtil.UTF16toUTF8` turns it into U+FFFD
 /// when the term is encoded.
 ///
-/// **Divergence from Lucene 10.5.0, confined to the `String` results.** A
+/// **Divergence from Lucene 10.6.1, confined to the `String` results.** A
 /// Rust `String` cannot hold a lone surrogate, so the `String`s this trait
 /// returns ([`sub_sequence`](Self::sub_sequence), and the term text of
 /// `toString()`) replace one with U+FFFD, where a Java `String` keeps it.
@@ -1076,7 +1076,7 @@ pub trait TypeAttribute: Attribute {
 
     /// Sets the lexical type to a constant.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, where `setType(String)`
+    /// **This has no counterpart in Lucene 10.6.1**, where `setType(String)`
     /// stores the reference it is given, so a tokenizer setting one of its
     /// constant type names (`StandardTokenizer.java:168`) copies nothing. The
     /// implementations of this crate keep such a constant without copying it;
@@ -2148,7 +2148,7 @@ pub trait TermToBytesRefAttribute: Attribute {
     /// Writes what [`get_bytes_ref`](Self::get_bytes_ref) returns into
     /// `bytes`, reusing its buffer.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, whose `getBytesRef()`
+    /// **This has no counterpart in Lucene 10.6.1**, whose `getBytesRef()`
     /// returns the attribute's own `BytesRef` by reference, so reading the
     /// term of every token copies nothing (`CharTermAttributeImpl.java:92-95`).
     /// The port's `get_bytes_ref` returns an owned copy; the indexing chain

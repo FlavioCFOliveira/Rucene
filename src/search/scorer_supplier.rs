@@ -48,7 +48,7 @@ pub trait ScorerSupplier {
     /// caller can test its concrete type and reach that type's members, or
     /// `None` when the type does not take part in such a test.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java casts a supplier to its class
+    /// **Divergence from Lucene 10.6.1.** Java casts a supplier to its class
     /// (`TestBooleanScorer` writes `((BooleanScorerSupplier) ss).booleanScorer()`).
     /// Rust cannot downcast a `dyn ScorerSupplier`, so the escape hatch is
     /// declared in the shape of [`PostingsEnum::as_any_mut`](crate::index::PostingsEnum::as_any_mut);

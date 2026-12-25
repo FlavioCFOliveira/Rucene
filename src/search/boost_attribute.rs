@@ -127,7 +127,7 @@ impl AttributeImpl for BoostAttributeImpl {
 ///
 /// Equivalent to `attributes().addAttribute(BoostAttribute.class)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `DefaultAttributeFactory` resolves
+/// **Divergence from Lucene 10.6.1.** Java's `DefaultAttributeFactory` resolves
 /// the `*Impl` class reflectively from the interface name; this port's factory
 /// is an explicit registry, and an
 /// [`AttributeSource`] built with

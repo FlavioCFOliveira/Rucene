@@ -137,7 +137,7 @@ impl CharsRef {
     ///
     /// Equivalent to `CharsRef.subSequence(int, int)` (`CharsRef.java:146-150`).
     ///
-    /// **Divergence from Lucene 10.5.0.** Java returns
+    /// **Divergence from Lucene 10.6.1.** Java returns
     /// `new CharsRef(chars, offset + start, end - start)`, sharing this array;
     /// a `Vec<u16>` has one owner, so the characters are copied and the
     /// result's offset is zero. The characters it denotes are the same.

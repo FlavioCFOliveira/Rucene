@@ -47,6 +47,7 @@ pub mod paged_bytes;
 pub mod print_stream;
 pub mod quantization;
 pub mod query_builder;
+pub(crate) mod reentrant_lock;
 pub mod refs;
 pub mod resource_loader;
 pub mod ring_buffer;
@@ -429,7 +430,7 @@ impl BytesRef {
     /// the backing array fails, with the JVM's
     /// `ArrayIndexOutOfBoundsException`.
     ///
-    /// **Divergence from Lucene 10.5.0.** A lone surrogate the decoding
+    /// **Divergence from Lucene 10.6.1.** A lone surrogate the decoding
     /// produces becomes U+FFFD, since a Rust `String` cannot hold one (see
     /// [`utf16_to_string`](crate::analysis::character_utils::utf16_to_string)).
     ///
@@ -800,7 +801,7 @@ impl Display for BytesRefBuilder {
 // NumericUtils
 // ---------------------------------------------------------------------------
 
-/// Helpers to encode numeric values as sortable bytes, matching Lucene 10.5.0.
+/// Helpers to encode numeric values as sortable bytes, matching Lucene 10.6.1.
 pub struct NumericUtils;
 
 impl NumericUtils {
@@ -985,7 +986,7 @@ impl NumericUtils {
     /// Equivalent to `NumericUtils.bigIntToSortableBytes(BigInteger, int,
     /// byte[], int)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java takes a `java.math.BigInteger`.
+    /// **Divergence from Lucene 10.6.1.** Java takes a `java.math.BigInteger`.
     /// The crate has no arbitrary-precision integer type and adopting one is a
     /// dependency decision reserved to the user (`CLAUDE.md` §13.3), so the
     /// value is passed in the form `BigInteger.toByteArray()` returns and
@@ -1338,7 +1339,7 @@ pub trait IntReader {
     fn read(&self, v: i64) -> i32;
 }
 
-/// Utility methods for group-varint encoding, matching Lucene 10.5.0.
+/// Utility methods for group-varint encoding, matching Lucene 10.6.1.
 pub struct GroupVIntUtil;
 
 impl GroupVIntUtil {
@@ -3251,7 +3252,7 @@ pub trait Accountable {
     /// `Accountables.namedAccountable` read off every `Accountable`
     /// (`Accountables.java:51, 75`).
     ///
-    /// **Divergence from Lucene 10.5.0.** A Java class that does not override
+    /// **Divergence from Lucene 10.6.1.** A Java class that does not override
     /// `toString()` answers `getClass().getName() + "@" +
     /// Integer.toHexString(hashCode())`; the default here renders the Rust
     /// type name and the object's address in that `name@hex` shape, as
@@ -4611,7 +4612,7 @@ pub trait Bits: Send + Sync + Debug {
     /// [`BitSet`] implementation, `None` (the
     /// default) for every other `Bits`.
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the runtime
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the runtime
     /// class of any object; a Rust trait object cannot be narrowed to another
     /// trait, so each `BitSet` answers with itself. Needed by
     /// `HnswGraphSearcher.search(RandomVectorScorer, KnnCollector, HnswGraph,
@@ -4625,7 +4626,7 @@ pub trait Bits: Send + Sync + Debug {
     /// [`BitSet`] implementation, `None` (the
     /// default) for every other `Bits`.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, for the reason given on
+    /// **This has no counterpart in Lucene 10.6.1**, for the reason given on
     /// `as_bit_set`. Needed where Java keeps the narrowed `BitSet`, as
     /// `AcceptDocs.BitsAcceptDocs.iterator()` wraps it in a `BitSetIterator`
     /// (`AcceptDocs.java:143-146`).
@@ -4636,11 +4637,11 @@ pub trait Bits: Send + Sync + Debug {
     /// Returns the value of the bit at `index`, or the error a wrapper raises
     /// while answering.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `Bits.get(int)` declares no
+    /// **Divergence from Lucene 10.6.1.** Java's `Bits.get(int)` declares no
     /// exception, yet `ExitableDirectoryReader.ExitableAcceptDocs.bits()`
     /// returns a `Bits` whose `get` throws the unchecked
     /// `ExitingReaderException` on a sampled call
-    /// (`ExitableDirectoryReader.java:359-387, 439-445`), aborting the
+    /// (`ExitableDirectoryReader.java:361-392, 450-461`), aborting the
     /// nearest-vector search that consults it. Rust reports errors through
     /// `Result`, and making `get` fallible would reach every caller of `Bits`;
     /// this companion is the minimal surface that keeps Java's timing. The
@@ -4724,8 +4725,8 @@ pub trait Bits: Send + Sync + Debug {
     /// [`LiveDocs`] when they are one, or
     /// `None` when they are not.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java asks `bits instanceof LiveDocs`
-    /// and casts (`LeafReader.java:409-411`). Rust cannot narrow an owned
+    /// **Divergence from Lucene 10.6.1.** Java asks `bits instanceof LiveDocs`
+    /// and casts (`LeafReader.java:424-427`). Rust cannot narrow an owned
     /// `Box<dyn Bits>` to a `Box<dyn LiveDocs>`, so the narrowing is a method
     /// the implementations that *are* live docs override. The default answers
     /// `None`, which is what the `instanceof` answers for every other
@@ -5667,7 +5668,7 @@ impl FixedBitSet {
     ///
     /// Equivalent to `FixedBitSet.or(FixedBitSet)`.
     ///
-    /// **Divergence from Lucene 10.5.0, in the name only.** Java overloads `or`
+    /// **Divergence from Lucene 10.6.1, in the name only.** Java overloads `or`
     /// for both a `FixedBitSet` and a `DocIdSetIterator`. Rust has no
     /// overloading, and `or` is already taken on this type by
     /// [`BitSet::or`], which is the iterator
@@ -5992,7 +5993,7 @@ impl FixedBitSet {
     /// queries use when a bit set is an intermediate representation of their
     /// matches. The consumer becomes a closure returning `Result<(), E>`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java fixes the consumer's checked
+    /// **Divergence from Lucene 10.6.1.** Java fixes the consumer's checked
     /// exception to `IOException`; unchecked ones, such as the
     /// `CollectionTerminatedException` a collector throws to stop early, pass
     /// through it untyped. Rust has no unchecked exceptions, so the error type
@@ -6291,7 +6292,7 @@ pub type RefCountRelease<T> = Box<dyn Fn(&T) -> Result<(), LuceneError> + Send +
 ///
 /// Equivalent to `org.apache.lucene.util.RefCount`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java makes [`Self::release`] a
+/// **Divergence from Lucene 10.6.1.** Java makes [`Self::release`] a
 /// `protected` method that extensions override to free resources attached to
 /// the managed object (`RefCount.java:40`); Rust has no subclassing, so the
 /// override is a closure handed to [`Self::with_release`] and
@@ -7673,7 +7674,7 @@ impl Display for FixedBitSet {
     /// `BitDocIdSet.toString()`, which concatenates the set it wraps, so the
     /// shape has to exist here too.
     ///
-    /// **Divergence from Lucene 10.5.0.** Rust has no identity hash. Following
+    /// **Divergence from Lucene 10.6.1.** Rust has no identity hash. Following
     /// the convention this port already uses for `Object.hashCode()` (see
     /// `IndexCommit`), the address of the value stands in for it. The digits
     /// therefore differ from a JVM's, exactly as two JVM runs differ from each

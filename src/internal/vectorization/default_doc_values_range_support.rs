@@ -10,7 +10,7 @@ use crate::util::{FixedBitSet, LongValues};
 ///
 /// Equivalent to `org.apache.lucene.internal.vectorization.DefaultDocValuesRangeSupport`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Lucene declares this class package-private with a private constructor and a
 /// package-visible `INSTANCE`. Rust has no package visibility, so the type is

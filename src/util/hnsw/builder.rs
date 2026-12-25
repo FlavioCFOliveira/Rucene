@@ -377,7 +377,7 @@ impl HnswGraphBuilder {
     ///
     /// Equivalent to the private `HnswGraphBuilder.connectComponents()`.
     ///
-    /// Lucene 10.5.0 has the call to it commented out of `finish()`, because
+    /// Lucene 10.6.1 has the call to it commented out of `finish()`, because
     /// connecting components can be exceptionally expensive
     /// (<https://github.com/apache/lucene/issues/14214>); the method is kept
     /// here for the same reason it is kept there — so that the repair can be
@@ -1281,13 +1281,13 @@ impl KnnCollector for GraphBuilderKnnCollector {
 /// The `java.util.SplittableRandom` stream, which fixes every graph level.
 ///
 /// Equivalent to `java.util.SplittableRandom`, seeded exactly as
-/// `HnswGraphBuilder` seeds it (`HnswGraphBuilder.java:202-203`). This is not a
+/// `HnswGraphBuilder` seeds it (`HnswGraphBuilder.java:205-206`). This is not a
 /// stylistic choice of RNG: `HnswGraphBuilder.getRandomGraphLevel` turns each
 /// `nextDouble()` into the level a node is inserted at, so the draw sequence
 /// decides how many levels the graph has and which nodes live on each. Any
 /// other generator produces a different graph and therefore different `.vex`
 /// and `.vem` bytes, and an index that is no longer byte-compatible with
-/// Apache Lucene Core 10.5.0.
+/// Apache Lucene Core 10.6.1.
 ///
 /// The algorithm was **measured** against a JDK 21 `SplittableRandom` rather
 /// than transcribed: `HnswRandomFixture` in the Java harness prints the raw

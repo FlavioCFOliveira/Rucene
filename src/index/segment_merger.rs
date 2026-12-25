@@ -27,18 +27,18 @@ const SM: &str = "SM";
 ///
 /// Java shares one `SegmentInfo` object between the merger, its `MergeState`
 /// and the `SegmentWriteState` every codec writer receives, and the merge
-/// mutates it: `minVersion` here (`SegmentMerger.java:89`), the stored-fields
+/// mutates it: `minVersion` here (`SegmentMerger.java:91`), the stored-fields
 /// mode attribute in `Lucene90StoredFieldsFormat.fieldsWriter`
 /// (`Lucene90StoredFieldsFormat.java:142`). Here the merge state owns that one
 /// `SegmentInfo` and every write state borrows it, so every phase writes into,
 /// and reads from, the same object; [`into_segment_info`](Self::into_segment_info)
 /// hands it back to the caller.
 ///
-/// Like Java's constructor (`SegmentMerger.java:55-75`), this one takes the
+/// Like Java's constructor (`SegmentMerger.java:57-77`), this one takes the
 /// intra-merge `Executor` and the `OneMerge` and stores them on the
 /// [`MergeState`], so a codec can parallelise a merge and check for an abort.
 ///
-/// **Divergence from Lucene 10.5.0.** The vectors writer receives an
+/// **Divergence from Lucene 10.6.1.** The vectors writer receives an
 /// [`OwnedSegmentWriteState`], whose `SegmentInfo` is a copy taken when the
 /// vectors phase starts, because
 /// [`KnnVectorsFormat::fields_writer`](crate::codecs::KnnVectorsFormat::fields_writer)

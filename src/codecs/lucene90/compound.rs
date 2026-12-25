@@ -1,7 +1,7 @@
 //! Lucene 9.0 compound-file format.
 //!
 //! Ports `Lucene90CompoundFormat` and `Lucene90CompoundReader` from Apache
-//! Lucene Core 10.5.0.
+//! Lucene Core 10.6.1.
 
 #![deny(unsafe_code)]
 

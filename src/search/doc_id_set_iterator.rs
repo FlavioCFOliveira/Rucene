@@ -172,7 +172,7 @@ pub trait DocIdSetIterator {
 
     /// The owning form of [`disi_as_any_mut`](Self::disi_as_any_mut).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** It is a devirtualisation
+    /// **This has no counterpart in Lucene 10.6.1.** It is a devirtualisation
     /// hook (rmp #689), the norms counterpart of
     /// [`PostingsEnum::into_any`](crate::index::PostingsEnum::into_any):
     /// Java's JIT inlines the monomorphic `norms.advanceExact(doc)` and
@@ -895,7 +895,7 @@ impl FilteredDocIdSetIterator {
     /// Equivalent to the `protected abstract`
     /// `FilteredDocIdSetIterator.match(int)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java leaves the method abstract and
+    /// **Divergence from Lucene 10.6.1.** Java leaves the method abstract and
     /// expects a subclass to implement it. Rust has no inheritance, so this
     /// port takes the test as the `predicate` the iterator is built with and
     /// this method applies it, which is what every subclass body amounts to.

@@ -626,7 +626,7 @@ impl ScalarQuantizer {
 /// Equivalent to the private `ScalarQuantizer.FloatSelector`, an `IntroSelector`
 /// over a `float[]`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java holds the pivot as a `float` field
+/// **Divergence from Lucene 10.6.1.** Java holds the pivot as a `float` field
 /// beside the array; the selector here borrows the array mutably, so the pivot
 /// is a copy of the element rather than a reference to its slot. The values
 /// compared are identical.

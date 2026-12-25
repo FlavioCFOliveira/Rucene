@@ -16,7 +16,7 @@ use crate::util::BitUtil;
 /// [`crate::util::vector_util`] reaches them, as Java's `VectorUtil` does,
 /// through the `VectorUtilSupport` of the selected provider.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Lucene declares this class package-private. Rust has no package visibility,
 /// and the type must be nameable for

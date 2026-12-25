@@ -266,7 +266,7 @@ impl SharedVectorValues {
     /// Returns a handle for the prefetching wrapper and the values to hand
     /// the wrapped scorer, for legacy scalar-quantized vectors.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java hands the one
+    /// **Divergence from Lucene 10.6.1.** Java hands the one
     /// `LegacyQuantizedByteVectorValues` object to the delegate and to the
     /// wrapper (`PrefetchableFlatVectorScorer.java:53-59,61-67`), whose
     /// `values()` and `prefetch` then reach that object. The legacy trait
@@ -280,7 +280,7 @@ impl SharedVectorValues {
     /// [`copy_legacy`](LegacyQuantizedByteVectorValues::copy_legacy), the
     /// port's `copy()`, over the same stored vectors. `values()` and
     /// `prefetch` answer from that view: only the object identity differs, and
-    /// `prefetch` is a hint that no quantized class in Lucene 10.5.0 overrides
+    /// `prefetch` is a hint that no quantized class in Lucene 10.6.1 overrides
     /// (`KnnVectorValues.java:58`).
     ///
     /// # Errors
@@ -351,7 +351,7 @@ impl std::fmt::Debug for SharedVectorValues {
 /// which wraps another scorer and issues the prefetch before each batch so the
 /// data is warm by the time the comparison runs.
 ///
-/// **Divergence from Lucene 10.5.0.** Java reads the vector values back off the
+/// **Divergence from Lucene 10.6.1.** Java reads the vector values back off the
 /// scorer it wraps: `getRandomVectorScorer` casts the delegate to
 /// `RandomVectorScorer.AbstractRandomVectorScorer`
 /// (`PrefetchableFlatVectorScorer.java:63-79`) and the wrapper then calls

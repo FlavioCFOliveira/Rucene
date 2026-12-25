@@ -54,7 +54,7 @@ use crate::util::attribute::AttributeSource;
 /// [`TopTermsScoringBooleanQueryRewrite`], which uses a priority queue to
 /// collect only competitive terms and therefore does not hit that limitation.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's abstract class holds the `field`
+/// **Divergence from Lucene 10.6.1.** Java's abstract class holds the `field`
 /// and `rewriteMethod` fields and makes `rewrite`, `getTermsEnum(Terms)`,
 /// `hashCode` and `equals` concrete. A Rust trait cannot hold state, so the
 /// fields become the accessors [`get_field`](Self::get_field) and
@@ -90,7 +90,7 @@ pub trait MultiTermQuery: Query {
     /// # Errors
     ///
     /// Propagates any I/O error raised while building the enumeration.
-    /// **Divergence from Lucene 10.5.0.** Java takes a bare `Terms` reference,
+    /// **Divergence from Lucene 10.6.1.** Java takes a bare `Terms` reference,
     /// which the garbage collector keeps alive for as long as the enum it
     /// returns needs it — [`FuzzyTermsEnum`](crate::search::FuzzyTermsEnum)
     /// keeps it, and calls `intersect` on it again every time it lowers its
@@ -113,7 +113,7 @@ pub trait MultiTermQuery: Query {
 
     /// Returns this query's heap usage when it can report one.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's
+    /// **Divergence from Lucene 10.6.1.** Java's
     /// `AbstractMultiTermQueryConstantScoreWrapper.ramBytesUsed()` tests
     /// `query instanceof Accountable` and calls `ramBytesUsed()` when it holds.
     /// Rust cannot ask a `dyn MultiTermQuery` whether it also implements
@@ -127,7 +127,7 @@ pub trait MultiTermQuery: Query {
 
     /// Returns a shared handle to a copy of this query.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java hands `this` to
+    /// **Divergence from Lucene 10.6.1.** Java hands `this` to
     /// [`RewriteMethod::rewrite`], which stores it. Rust cannot produce an
     /// owning handle from `&self`, so every implementation writes
     /// `Arc::new(self.clone())`; a multi-term query is a small, immutable
@@ -277,7 +277,7 @@ pub trait RewriteMethod: Send + Sync + Debug {
     /// Returns this method viewed as a [`TopTermsRewrite`], or `None` when it
     /// is not one.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java writes
+    /// **Divergence from Lucene 10.6.1.** Java writes
     /// `method instanceof TopTermsRewrite` and casts to read `getSize()`
     /// (`SpanMultiTermQueryWrapper.java:71-72`). Rust cannot test a
     /// `dyn RewriteMethod` for a trait, so the test is declared as a method

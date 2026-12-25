@@ -203,7 +203,7 @@ pub trait TermVectorsWriter: Send + Sync + fmt::Debug + Accountable {
                             length >= 0,
                             "size must be positive (got {length}): likely integer overflow?"
                         );
-                        // **Divergence from Lucene 10.5.0.** Without assertions
+                        // **Divergence from Lucene 10.6.1.** Without assertions
                         // Java passes the negative length on to `readBytes`,
                         // whose failure depends on the input; this port sizes
                         // a buffer from it, so it is reported here.

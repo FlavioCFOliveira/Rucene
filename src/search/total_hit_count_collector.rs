@@ -27,7 +27,7 @@ use crate::search::weight::Weight;
 /// When the [`Weight`] implements [`Weight::count`], this collector skips
 /// collecting whole segments.
 ///
-/// **Divergence from Lucene 10.5.0.** Java expresses the intra-segment-partition
+/// **Divergence from Lucene 10.6.1.** Java expresses the intra-segment-partition
 /// variant as a private subclass,
 /// `TotalHitCountCollectorManager.LeafPartitionAwareTotalHitCountCollector`.
 /// Rust has no implementation inheritance, so the shared coordination map is an

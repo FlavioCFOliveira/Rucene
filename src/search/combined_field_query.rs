@@ -458,7 +458,7 @@ impl Query for CombinedFieldQuery {
 /// The state a [`CombinedFieldWeight`] and the scorer suppliers it produces
 /// share.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's anonymous `ScorerSupplier` reads
+/// **Divergence from Lucene 10.6.1.** Java's anonymous `ScorerSupplier` reads
 /// the enclosing weight through the outer instance, and the weight keeps the
 /// `IndexSearcher` it was built from. A `ScorerSupplier` is `'static` in this
 /// port and cannot borrow the weight, so the state lives behind an [`Arc`] that
@@ -816,7 +816,7 @@ pub struct CombinedFieldScorer {
     max_score: f32,
     /// The shared postings, in the order the query lists them.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java reads the frequency off the
+    /// **Divergence from Lucene 10.6.1.** Java reads the frequency off the
     /// `DisiWrapper`s that `iterator.topList()` chains, which hold the postings
     /// enum they were built from. The wrappers live inside the disjunction here
     /// and cannot lend out a `PostingsEnum`, so the frequency comes from the

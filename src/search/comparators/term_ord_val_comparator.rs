@@ -53,7 +53,7 @@ impl PriorityQueueComparator<Rc<RefCell<PostingsEnumAndOrd>>> for PostingsDocIdC
 /// The postings of the competitive ordinal range, in ordinal order and as a
 /// priority queue ordered by doc ID.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps the same
+/// **Divergence from Lucene 10.6.1.** Java keeps the same
 /// `PostingsEnumAndOrd` objects in an `ArrayDeque` (ordered by ordinal, so that
 /// ordinals falling out of the competitive range can be trimmed from either
 /// end) and in a `PriorityQueue` (ordered by doc ID, which is what iteration
@@ -155,7 +155,7 @@ const MAX_TERMS: i32 = 1024;
 /// iterator. If any boundary crossing produces an effective skip, the wrapper
 /// stops monitoring and uses the skip iterator permanently.
 ///
-/// **Divergence from Lucene 10.5.0.** Java reads the current block boundary
+/// **Divergence from Lucene 10.6.1.** Java reads the current block boundary
 /// back from the shared `DocValuesSkipper` with `skipper.maxDocID(0)`. This
 /// port reads it from the wrapped iterator's own
 /// [`SkipBlockRangeIterator::block_end`], which is `skipper.maxDocID(0) + 1` on
@@ -293,7 +293,7 @@ impl CompetitiveState {
 /// `SortedSetSortField` overrides to install a
 /// [`SortedSetSelector`](crate::search::SortedSetSelector) view.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's hook receives the whole
+/// **Divergence from Lucene 10.6.1.** Java's hook receives the whole
 /// [`LeafReaderContext`]; this port passes the leaf reader it would have read
 /// from it, because a context cannot be stored beyond the call that produced
 /// it, and the postings-based competitive iterator re-derives the doc values

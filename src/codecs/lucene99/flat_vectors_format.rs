@@ -7,7 +7,7 @@
 //! a `.vemf` file. It supports both dense and sparse document-to-vector
 //! mappings, byte-aligned for `BYTE` vectors and 64-byte-aligned for
 //! `FLOAT32` vectors, matching the byte layout produced by Apache Lucene Core
-//! 10.5.0.
+//! 10.6.1.
 
 #![deny(unsafe_code)]
 
@@ -1113,9 +1113,9 @@ impl Lucene99FlatVectorsReader {
     /// Reads the `.vemf` metadata file and returns its format version together
     /// with the field entries it declares.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's method returns only the
+    /// **Divergence from Lucene 10.6.1.** Java's method returns only the
     /// version and stores the entries straight into the reader's `fields` map
-    /// (`Lucene99FlatVectorsReader.java:110-134`), because it runs from a
+    /// (`Lucene99FlatVectorsReader.java:127-151`), because it runs from a
     /// constructor that already has `this`. A Rust constructor has no `self`
     /// before it returns, so the entries come back with the version.
     ///
@@ -1773,7 +1773,7 @@ impl KnnVectorValues for OffHeapFloatVectorValues {
 impl OffHeapFloatVectorValues {
     /// Locks the input slice the vectors are read from.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java reads through the `IndexInput`
+    /// **Divergence from Lucene 10.6.1.** Java reads through the `IndexInput`
     /// field itself (`OffHeapFloatVectorValues.java:73-86`), seeking it.
     /// Reading a vector mutates that input, and
     /// [`FloatVectorValues::vector_value`] takes `&self`, so this port keeps
@@ -2153,7 +2153,7 @@ impl HasIndexSlice for OffHeapByteVectorValues {
 impl OffHeapByteVectorValues {
     /// Locks the input slice the vectors are read from.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java reads through the `IndexInput`
+    /// **Divergence from Lucene 10.6.1.** Java reads through the `IndexInput`
     /// field itself (`OffHeapByteVectorValues.java:101-114`), seeking it.
     /// Reading a vector mutates that input, and
     /// [`ByteVectorValues::vector_value`] takes `&self`, so this port keeps
@@ -2689,7 +2689,7 @@ pub(crate) mod tests {
     /// silently writes an unreadable index.
     /// The flat writer's merge data writer fails, before writing a byte, on a
     /// merged view without subs: Java's `writeVectorData` sizes its buffer with
-    /// `dimension()`, which throws there (`Lucene99FlatVectorsWriter.java:339-341`).
+    /// `dimension()`, which throws there (`Lucene99FlatVectorsWriter.java:344-346`).
     /// Lucene 10.5.0 fails a merge of such an index at exactly this call
     /// (`SqMergeProbe`).
     #[test]

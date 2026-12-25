@@ -396,7 +396,7 @@ pub struct IndexedDISI {
     /// block slice a norms merge instance wraps
     /// ([`set_block_segment`](Self::set_block_segment)).
     ///
-    /// **Internal deviation from Lucene 10.5.0, no observable difference.**
+    /// **Internal deviation from Lucene 10.6.1, no observable difference.**
     /// Java's SPARSE scan reads each doc id with `slice.readShort()`
     /// (`IndexedDISI.java:597-623`, `:648-660`), which the JIT inlines into a
     /// plain load. A Rust `Box<dyn IndexInput>` pays a dynamic call per short
@@ -414,7 +414,7 @@ pub struct IndexedDISI {
     /// not yet written back to `slice`, or `None` when `slice`'s own file
     /// pointer is current.
     ///
-    /// **Internal deviation from Lucene 10.5.0, no observable difference.**
+    /// **Internal deviation from Lucene 10.6.1, no observable difference.**
     /// Java's scan moves `slice`'s position with every `readShort()`. Taking
     /// the file pointer and seeking `slice` on every `advanceExact` costs two
     /// dynamic calls per scored document here (rmp #676), so the position is

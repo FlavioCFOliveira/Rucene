@@ -1223,7 +1223,7 @@ pub fn add_two_phase_iterator(
 /// Equivalent to `ConjunctionDISI.createConjunction(List<DocIdSetIterator>,
 /// List<TwoPhaseIterator>)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `allIterators` also holds the
+/// **Divergence from Lucene 10.6.1.** Java's `allIterators` also holds the
 /// approximation of every entry of `twoPhaseIterators`; here each two-phase
 /// clause carries its own approximation, because Rust cannot own an
 /// approximation apart from the iterator that produces it. The result is

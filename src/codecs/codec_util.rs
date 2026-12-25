@@ -2,7 +2,7 @@
 //!
 //! Every Lucene index file begins with a versioned codec header and ends with a
 //! CRC-32 footer. This module writes and validates those envelopes so that
-//! Rucene produces byte-compatible index files with Apache Lucene Core 10.5.0.
+//! Rucene produces byte-compatible index files with Apache Lucene Core 10.6.1.
 //!
 //! # Layout
 //!
@@ -521,7 +521,7 @@ pub fn check_footer_with_prior(
 /// Validates the footer of a metadata input once its entries were read,
 /// whatever reading them returned.
 ///
-/// Equivalent to the idiom every Lucene 10.5.0 metadata reader writes around
+/// Equivalent to the idiom every Lucene 10.6.1 metadata reader writes around
 /// its entries (for example `Lucene94FieldInfosFormat.java:134-246`):
 ///
 /// ```java

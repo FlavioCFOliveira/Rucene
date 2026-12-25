@@ -572,7 +572,7 @@ impl Automaton {
 
     /// Finishes all open state construction.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// Lucene's `Automaton` has no `finish()`; this is a pre-existing Rucene alias
     /// for [`Automaton::finish_state`]. No production code calls it; the

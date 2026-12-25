@@ -1,6 +1,6 @@
 //! `DocIdSet` implementations ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`BitDocIdSet`] | `BitDocIdSet` |
 //! | [`IntArrayDocIdSet`] | `IntArrayDocIdSet` |
@@ -46,7 +46,7 @@ fn base_ram_bytes_used() -> i64 {
 ///
 /// Port of `org.apache.lucene.util.BitDocIdSet`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java holds a bare reference to the bit
+/// **Divergence from Lucene 10.6.1.** Java holds a bare reference to the bit
 /// set and documents that it must not be modified afterwards; this port holds
 /// an [`Arc`], which enforces that by construction and lets
 /// [`DocIdSet::iterator`] hand out iterators without copying.
@@ -479,7 +479,7 @@ impl Buffer {
 ///
 /// Port of `org.apache.lucene.util.DocIdSetBuilder`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `grow(int)` returns a `BulkAdder`
+/// **Divergence from Lucene 10.6.1.** Java's `grow(int)` returns a `BulkAdder`
 /// object, a sealed interface with one implementation per storage mode, so that
 /// the mode is resolved once per batch instead of once per document. Rust
 /// cannot hand out such an object without borrowing the builder for the whole

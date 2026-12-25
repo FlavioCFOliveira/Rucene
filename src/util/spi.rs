@@ -1,7 +1,7 @@
 //! Named service-provider loading ported from
 //! `org.apache.lucene.util.NamedSPILoader`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`NamedSPI`] | `NamedSPILoader.NamedSPI` |
 //! | [`NamedSPILoader`] | `NamedSPILoader<S>` |
@@ -18,7 +18,7 @@
 //! lines of those files), so the SPI loaders reload from a class loader and
 //! check `ClassLoaderUtils.isParentClassLoader` exactly as Lucene's do.
 //!
-//! **Divergence from Lucene 10.5.0.** Providers from named modules, which
+//! **Divergence from Lucene 10.6.1.** Providers from named modules, which
 //! `ServiceLoader` lists before the class path and skips on the class path,
 //! do not exist here: Rust has no module system, so every provider is a
 //! class-path provider.
@@ -49,7 +49,7 @@ pub trait NamedSPI {
 /// `clazz.getClassLoader()` (the loader the constructors scan when the given
 /// one does not descend from it).
 ///
-/// **Divergence from Lucene 10.5.0.** `Class.getClassLoader()` returns `null`
+/// **Divergence from Lucene 10.6.1.** `Class.getClassLoader()` returns `null`
 /// for a class the bootstrap loader defines, and both SPI loaders then guard
 /// the parent check with `clazzClassloader != null`
 /// (`NamedSPILoader.java:44-51`). Only JDK classes are bootstrap classes and
@@ -400,7 +400,7 @@ impl<'a, S: NamedSPI + ?Sized> IntoIterator for &'a NamedSPILoader<S> {
 }
 
 /// The class loader that defines `lucene-core`'s classes, with the
-/// `META-INF/services` files of `lucene-core` 10.5.0.
+/// `META-INF/services` files of `lucene-core` 10.6.1.
 ///
 /// Stands in for the loader Java's `Codec.class.getClassLoader()` (and the
 /// same call on every other Lucene SPI type) returns — the application class

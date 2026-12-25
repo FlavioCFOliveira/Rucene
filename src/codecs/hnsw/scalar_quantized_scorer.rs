@@ -157,7 +157,7 @@ impl RandomVectorScorer for ScalarQuantizedRandomVectorScorer {
 /// unquantized branch and forward to the delegate. The trait documents why
 /// the branch is a method of its own.
 ///
-/// Lucene 10.5.0 itself never constructs this class outside its tests: the
+/// Lucene 10.6.1 itself never constructs this class outside its tests: the
 /// 9.9 format's reader, in `backward-codecs`, uses
 /// `Lucene99ScalarQuantizedVectorScorer` instead. It is public API, so the
 /// port keeps it.

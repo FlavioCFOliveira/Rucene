@@ -1,7 +1,7 @@
 //! A packed array whose width grows on demand.
 //!
 //! Ported from `org.apache.lucene.util.packed.GrowableWriter` of Apache Lucene
-//! Core 10.5.0.
+//! Core 10.6.1.
 
 #![warn(missing_docs)]
 

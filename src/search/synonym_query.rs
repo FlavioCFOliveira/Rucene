@@ -330,7 +330,7 @@ impl Query for SynonymQuery {
 
 /// The state a [`SynonymWeight`] and the scorer suppliers it produces share.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's anonymous `ScorerSupplier` reads
+/// **Divergence from Lucene 10.6.1.** Java's anonymous `ScorerSupplier` reads
 /// the enclosing `SynonymWeight` through the outer instance. A `ScorerSupplier`
 /// is `'static` in this port and cannot borrow the weight, so the state lives
 /// behind an [`Arc`] that both hold.
@@ -460,7 +460,7 @@ impl SynonymWeightState {
 
         // Term scorers plus a disjunction are used as an implementation detail.
         //
-        // **Divergence from Lucene 10.5.0.** Java hands the very same
+        // **Divergence from Lucene 10.6.1.** Java hands the very same
         // `NumericDocValues` to every term scorer and to the synonym scorer;
         // this port opens one view per scorer, because a `Box<dyn
         // NumericDocValues>` cannot be shared. Only the synonym scorer ever
@@ -724,7 +724,7 @@ impl Weight for SynonymWeight {
         &self,
         context: &LeafReaderContext,
     ) -> Result<Option<Box<dyn ScorerSupplier>>> {
-        // **Divergence from Lucene 10.5.0.** Java schedules the
+        // **Divergence from Lucene 10.6.1.** Java schedules the
         // terms-dictionary lookups in the background and defers `init()` to the
         // first `get()` or `cost()` call. This port's `TermStates` resolves the
         // lookups eagerly and `ScorerSupplier::cost` is declared on `&self`, so
@@ -806,7 +806,7 @@ struct SynonymScorer {
     use_impacts: bool,
     /// The shared postings, in the order the query lists them.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java reads the frequency off the
+    /// **Divergence from Lucene 10.6.1.** Java reads the frequency off the
     /// `DisiWrapperFreq`s that `disjunctionDisi.topList()` chains, which hold
     /// the postings enum they were built from. The wrappers live inside the
     /// disjunction here and cannot lend out a `PostingsEnum`, so the frequency
@@ -1129,7 +1129,7 @@ struct SynonymImpacts<'a> {
     boosts: &'a [f32],
     /// The doc ID of each impacts enum, read when the impacts were taken.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java reads `impactsEnums[i].docID()`
+    /// **Divergence from Lucene 10.6.1.** Java reads `impactsEnums[i].docID()`
     /// inside `getImpacts(int)`, which this port cannot do because the enums
     /// are not reachable from the returned `Impacts`; the doc IDs are captured
     /// when `getImpacts()` builds it, and nothing advances the enums in

@@ -93,7 +93,7 @@ pub struct ReaderSlice {
 }
 
 impl Display for ReaderSlice {
-    /// `ReaderSlice` is a **record** in Lucene 10.5.0
+    /// `ReaderSlice` is a **record** in Lucene 10.6.1
     /// (`ReaderSlice.java:26`), so its `toString()` is the one the compiler
     /// generates: the simple name, then each component as `name=value`
     /// separated by `", "`, inside square brackets.
@@ -386,7 +386,7 @@ pub type SubReadersSorter<'a> =
 /// phase; the per-doc (`term_vectors`/`stored_fields`) and numeric
 /// (`doc_freq`/`total_term_freq`/`get_sum_doc_freq`/`get_doc_count`/
 /// `get_sum_total_term_freq`) accessors are aggregated across sub-readers,
-/// matching `BaseCompositeReader` in Lucene 10.5.0.
+/// matching `BaseCompositeReader` in Lucene 10.6.1.
 pub struct MultiReader {
     core: IndexReaderCore,
     sub_readers: Vec<Arc<dyn IndexReader>>,

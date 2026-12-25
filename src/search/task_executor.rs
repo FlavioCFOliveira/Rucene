@@ -473,7 +473,7 @@ fn rethrow_always(error: LuceneError) -> LuceneError {
 /// runs as many as it can on the calling thread, then waits for the ones
 /// running in parallel and returns the results.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `invokeAll` accepts
+/// **Divergence from Lucene 10.6.1.** Java's `invokeAll` accepts
 /// `Callable<T>`s that may capture arbitrary references, because the JVM's
 /// garbage collector keeps them alive. Rust has no such guarantee for a task
 /// handed to a `dyn Executor` that may outlive the call, so the tasks must be

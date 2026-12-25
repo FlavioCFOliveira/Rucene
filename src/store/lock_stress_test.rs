@@ -321,7 +321,7 @@ impl LockStressTest {
     ///
     /// Equivalent to `LockStressTest.getNewLockFactory(String)`.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// Java resolves the name reflectively: it looks for a static `INSTANCE`
     /// field, then for a no-argument constructor, on any class named on the

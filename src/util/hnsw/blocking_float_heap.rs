@@ -16,7 +16,7 @@ struct Inner {
 /// priority queue that maintains a partial ordering of its elements such that the
 /// least element can always be found in constant time.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Java guards the array and the size with a `ReentrantLock` held around each
 /// method body; this port puts both behind one [`Mutex`], which is the same critical

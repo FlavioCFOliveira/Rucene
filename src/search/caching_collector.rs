@@ -37,7 +37,7 @@ impl Scorable for CachedScorable {
 
 /// The scorable handed to the replay collector when scores were not cached.
 ///
-/// **Divergence from Lucene 10.5.0.** Java replays a no-score cache without
+/// **Divergence from Lucene 10.6.1.** Java replays a no-score cache without
 /// ever calling `setScorer`, so the replayed collector's scorer stays `null`
 /// and reading a score raises a `NullPointerException`. The port has no null
 /// scorable, so it hands over one whose `score()` returns that

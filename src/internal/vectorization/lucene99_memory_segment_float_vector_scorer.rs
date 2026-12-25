@@ -123,7 +123,7 @@ pub(crate) fn vector_op(
 /// [`bulk_score`](RandomVectorScorer::bulk_score) that pays off, scoring four
 /// neighbours per pass straight out of the mapped file.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * **One type instead of a sealed hierarchy.** Java's four subclasses differ
 ///   only in which bulk operation and which score normalisation they use, so

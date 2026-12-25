@@ -1179,7 +1179,7 @@ impl Lucene104ScalarQuantizedVectorScorer {
     ///
     /// Returns whatever copying the values raises.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java declares
+    /// **Divergence from Lucene 10.6.1.** Java declares
     /// `getRandomVectorScorerSupplier(VectorSimilarityFunction, KnnVectorValues)`
     /// and narrows to `QuantizedByteVectorValues` with `instanceof`, falling
     /// back to the unquantized delegate otherwise. Rust has no `instanceof`, so
@@ -1290,7 +1290,7 @@ impl Lucene104ScalarQuantizedVectorScorer {
 /// Equivalent to `Lucene104ScalarQuantizedVectorScorer implements
 /// FlatVectorsScorer`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java dispatches on `vectorValues
+/// **Divergence from Lucene 10.6.1.** Java dispatches on `vectorValues
 /// instanceof QuantizedByteVectorValues` and otherwise forwards to the
 /// non-quantized delegate. The trait here is typed on `FloatVectorValues` and
 /// `ByteVectorValues`, which cannot be narrowed to the quantized form, so these
@@ -1499,7 +1499,7 @@ fn java_math_max(a: f32, b: f32) -> f32 {
 /// Equivalent to the private
 /// `Lucene104ScalarQuantizedVectorScorer.ScalarQuantizedVectorScorerSupplier`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's supplier is not closeable and is
+/// **Divergence from Lucene 10.6.1.** Java's supplier is not closeable and is
 /// wrapped by `CloseableRandomVectorScorerSupplier.create(supplier, size,
 /// () -> {})` when a merge asks for one; that wrapper adds nothing but the
 /// vector count and an empty clean-up, so this port implements

@@ -15,7 +15,7 @@ use super::BKDConfig;
 ///
 /// Equivalent to `org.apache.lucene.util.bkd.MutablePointTreeReaderUtils`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Lucene builds an anonymous `StableMSBRadixSorter`, `IntroSorter` and
 /// `RadixSelector` per call, each closing over the reader and the config. Rust has

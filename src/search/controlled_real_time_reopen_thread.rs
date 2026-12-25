@@ -14,7 +14,7 @@ use crate::util::concurrent::{wait_interruptibly, InterruptedException};
 /// The one thing [`ControlledRealTimeReopenThread`] needs from an
 /// `IndexWriter`: the sequence number of the last completed operation.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's constructor takes an
+/// **Divergence from Lucene 10.6.1.** Java's constructor takes an
 /// `IndexWriter` and calls `writer.getMaxCompletedSequenceNumber()` from its
 /// refresh listener. The thread takes this one-method trait instead, which
 /// [`IndexWriter`](crate::index::index_writer::IndexWriter) implements; an
@@ -44,7 +44,7 @@ impl MaxCompletedSequenceNumberSource for crate::index::index_writer::IndexWrite
 /// The mutable state a [`ControlledRealTimeReopenThread`] shares with its
 /// thread and its refresh listener.
 ///
-/// **Divergence from Lucene 10.5.0.** Java splits this state across two
+/// **Divergence from Lucene 10.6.1.** Java splits this state across two
 /// monitors — `reopenLock`/`reopenCond` for the reopen schedule and the
 /// instance monitor for `waitForGeneration` — with every field also declared
 /// `volatile` so that either side can read it outside its lock. This port uses
@@ -120,7 +120,7 @@ impl RefreshListener for HandleRefresh {
 /// [`wait_for_generation`](Self::wait_for_generation). This only scales well if
 /// most searches do not need to wait for a specific generation.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's class *is* a `Thread`, started
+/// **Divergence from Lucene 10.6.1.** Java's class *is* a `Thread`, started
 /// with `start()`. Rust cannot subclass a thread, so the thread is spawned by
 /// [`start`](Self::start) and owned by this value; [`close`](Self::close) joins
 /// it, and [`Drop`] closes an instance that was never closed explicitly, so

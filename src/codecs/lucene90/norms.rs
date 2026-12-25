@@ -32,7 +32,7 @@
 //! For each field whose documents are neither all present nor all absent it
 //! stores the docs-with-field set in the `IndexedDISI` encoding, followed by the
 //! packed norm values for only the documents that have a value. The layout is
-//! byte-for-byte that of Apache Lucene Core 10.5.0; see
+//! byte-for-byte that of Apache Lucene Core 10.6.1; see
 //! `codecs/lucene90/Lucene90NormsConsumer.java:88-127`.
 //!
 //! # Norms are signed
@@ -1024,7 +1024,7 @@ impl RandomAccessInput for SharedRandomAccessSlice {
 /// shared docs-with-field input, seeking it before each read, and supports
 /// only what `IndexedDISI` uses.
 ///
-/// **Internal deviation from Lucene 10.5.0, no observable difference.** Java
+/// **Internal deviation from Lucene 10.6.1, no observable difference.** Java
 /// reads `inF.seek(offset); inF.readShort()` (and `readLong`, `readBytes`),
 /// which the JIT inlines. Here every such read would borrow the shared cell
 /// (an atomic read-modify-write) and make two dynamic calls (rmp #675), so a
@@ -1392,7 +1392,7 @@ pub(crate) struct DenseNormsIterator {
     slice: RefCell<NormsSlice>,
     /// The bytes of `slice` in memory ([`values_segment_of`]).
     ///
-    /// **Internal deviation from Lucene 10.5.0, no observable difference**
+    /// **Internal deviation from Lucene 10.6.1, no observable difference**
     /// (rmp #691, F22-5-3), as [`SparseNormsIterator`]'s `values`: Java's
     /// `longValue()` reads `slice.readByte(doc)` (or the `readShort`/
     /// `readInt`/`readLong` of its `bytesPerNorm`;
@@ -1643,7 +1643,7 @@ pub(crate) struct SparseNormsIterator {
     slice: RefCell<NormsSlice>,
     /// The bytes of `slice` in memory ([`values_segment_of`]).
     ///
-    /// **Internal deviation from Lucene 10.5.0, no observable difference.**
+    /// **Internal deviation from Lucene 10.6.1, no observable difference.**
     /// Java's `longValue()` reads `slice.readByte(disi.index())` (or the
     /// `readShort`/`readInt`/`readLong` of its `bytesPerNorm`;
     /// `Lucene90NormsProducer.java:458-494`), which the JIT inlines into a
@@ -1818,7 +1818,7 @@ impl NumericDocValues for SparseNormsIterator {
 /// A norms iterator held by its concrete type when it is one of the core's
 /// on-demand iterators, so that a scorer reads each norm with static calls.
 ///
-/// **Internal deviation from Lucene 10.5.0, no observable difference**
+/// **Internal deviation from Lucene 10.6.1, no observable difference**
 /// (rmp #689): Java's `TermScorer` holds `NumericDocValues norms` and the
 /// JIT inlines the monomorphic `advanceExact` and `longValue` calls
 /// (`TermScorer.java:119-127`); the values and errors are the iterator's

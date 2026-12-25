@@ -19,7 +19,7 @@ const BYTES_PER_56_BIT_VALUE: usize = 56 / 8;
 ///
 /// Equivalent to `org.apache.lucene.internal.vectorization.DefaultDocValuesBulkDecodeSupport`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Lucene declares this class package-private with a private constructor and a
 /// package-visible `INSTANCE`. Rust has no package visibility, so the type is

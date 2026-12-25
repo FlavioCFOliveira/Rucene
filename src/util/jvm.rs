@@ -1,6 +1,6 @@
 //! JVM introspection ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`HotspotVMOptions`] | `HotspotVMOptions` |
 //! | [`MethodClass`] / [`VirtualMethod`] | `VirtualMethod<C>` |
@@ -61,7 +61,7 @@ use crate::error::{LuceneError, Result};
 /// logged warning. The options are computed once, on first use, as a JVM fixes
 /// them at start-up.
 ///
-/// **Divergences from Lucene 10.5.0, declared.**
+/// **Divergences from Lucene 10.6.1, declared.**
 ///
 /// * [`is_hotspot_vm`](Self::is_hotspot_vm) stays `false`, and the
 ///   non-HotSpot warning is still logged: a Rust binary is not a HotSpot VM,

@@ -104,7 +104,7 @@ impl<I: ConstantScoreIteratorSupplier> ConstantScoreScorerSupplier<I> {
 /// `ConstantScoreScorerSupplier.fromIterator(DocIdSetIterator, float,
 /// ScoreMode, int)` returns.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's lambda captures the iterator and
+/// **Divergence from Lucene 10.6.1.** Java's lambda captures the iterator and
 /// returns the same reference on every call. Rust cannot hand out an owned
 /// iterator twice, so a second call fails with
 /// [`LuceneErrorKind::IllegalState`](crate::error::LuceneErrorKind::IllegalState) — turning `ScorerSupplier`'s documented

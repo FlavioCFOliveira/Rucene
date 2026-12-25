@@ -3,7 +3,7 @@
 //! Ported from `org.apache.lucene.util.packed.BulkOperation`,
 //! `BulkOperationPacked`, the twenty-four code-generated
 //! `BulkOperationPacked1` … `BulkOperationPacked24` classes and
-//! `BulkOperationPackedSingleBlock` of Apache Lucene Core 10.5.0.
+//! `BulkOperationPackedSingleBlock` of Apache Lucene Core 10.6.1.
 //!
 //! # Relationship to Lucene's generated sources
 //!
@@ -76,7 +76,7 @@ const fn mask_of(bits_per_value: usize) -> u64 {
 /// when they step past the end of a `blocks` or `values` array of `available`
 /// entries, starting at `offset` and touching `needed` entries.
 ///
-/// **Divergence from Lucene 10.5.0.** Java fails inside the loop, after the
+/// **Divergence from Lucene 10.6.1.** Java fails inside the loop, after the
 /// entries before the bad index were read or written, at the first array
 /// whose end the interleaved loop reaches; this port checks both arrays up
 /// front, in a fixed order, and raises the same exception class with the

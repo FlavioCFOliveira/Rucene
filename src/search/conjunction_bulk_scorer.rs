@@ -23,7 +23,7 @@ use crate::util::Bits;
 /// that produce regular [`DocIdSetIterator`]s and not
 /// [`TwoPhaseIterator`](crate::search::TwoPhaseIterator)s.
 ///
-/// **Divergence from Lucene 10.5.0.** Java holds each clause three times — in
+/// **Divergence from Lucene 10.6.1.** Java holds each clause three times — in
 /// `allScorers`, in the `scoringScorers` subset, and as the iterator it pulled
 /// out of it — and hands the collector an anonymous `Scorable` that reads the
 /// first two. Rust cannot alias, so the clauses are owned once and the two

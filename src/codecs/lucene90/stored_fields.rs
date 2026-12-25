@@ -2,7 +2,7 @@
 //!
 //! Ports `Lucene90StoredFieldsFormat` and the underlying
 //! `Lucene90CompressingStoredFieldsReader` / `Lucene90CompressingStoredFieldsWriter`
-//! classes from Apache Lucene Core 10.5.0.
+//! classes from Apache Lucene Core 10.6.1.
 //!
 //! The format writes three files per segment:
 //!
@@ -16,7 +16,7 @@
 //! * `Mode::BestSpeed` – LZ4 over a preset dictionary
 //!   ([`BEST_SPEED_MODE`]), 80 KiB target chunks, 1024
 //!   documents per chunk. This is what `Lucene104Codec` selects, and its bytes
-//!   are verified against Lucene 10.5.0 in
+//!   are verified against Lucene 10.6.1 in
 //!   `tests/portability/stored_fields.rs`.
 //! * `Mode::BestCompression` – raw deflate over a preset dictionary
 //!   ([`BEST_COMPRESSION_MODE`]), 480 KiB target chunks,
@@ -37,7 +37,7 @@
 //!
 //! On the default `zlib-rs` backend this port therefore does not claim it. What
 //! *is* guaranteed, and what the portability tests prove in both directions, is
-//! that Lucene 10.5.0 reads every byte this port writes and this port reads
+//! that Lucene 10.6.1 reads every byte this port writes and this port reads
 //! every byte Lucene writes; a ratio guard keeps the compression itself within
 //! 10% of Lucene's. Building with `--features zlib-c` links the same C zlib
 //! family the JVM uses and *does* give byte identity, which the same tests then
@@ -938,7 +938,7 @@ impl FieldsIndexWriter {
         Ok(())
     }
 
-    /// **Divergence from Lucene 10.5.0.** Java keeps writing to (or closing
+    /// **Divergence from Lucene 10.6.1.** Java keeps writing to (or closing
     /// again) its temporary outputs after `finish` closed them, with whatever
     /// that output then does; this port hands each output's ownership to the
     /// close, so a later use finds none and raises `AlreadyClosed`.
@@ -2078,7 +2078,7 @@ impl StoredFieldsWriter for Lucene90CompressingStoredFieldsWriter {
 /// The `decompressor` of a [`Lucene90CompressingStoredFieldsReader`], which
 /// reads each chunk from the reader's `fieldsStream`.
 ///
-/// **Internal deviation from Lucene 10.5.0, no observable difference.** Java
+/// **Internal deviation from Lucene 10.6.1, no observable difference.** Java
 /// holds `compressionMode.newDecompressor()` and calls it virtually. For
 /// [`BEST_SPEED_MODE`] (the same singleton test `compressing::same_mode`
 /// applies), this port holds the concrete LZ4-with-preset-dictionary
@@ -6220,7 +6220,7 @@ mod tests {
 
     /// A `.fdm` whose fields index declares no chunks for a non-empty segment
     /// opens, `prefetch` answers from the cache, and reading the document
-    /// throws `ArrayIndexOutOfBoundsException`, as Lucene 10.5.0 does.
+    /// throws `ArrayIndexOutOfBoundsException`, as Lucene 10.6.1 does.
     ///
     /// `getBlockID` answers `-1` (`FieldsIndexReader.java:119-127`), which the
     /// `-1`-filled prefetch cache already holds

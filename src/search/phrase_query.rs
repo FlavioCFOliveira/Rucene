@@ -65,7 +65,7 @@ pub fn term_positions_cost(terms_enum: &mut dyn TermsEnum) -> Result<f32> {
 ///
 /// Equivalent to the internal `PhraseQuery.PostingsAndFreq`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps two fields, `postings` and
+/// **Divergence from Lucene 10.6.1.** Java keeps two fields, `postings` and
 /// `impacts`, which hold the *same* enum under
 /// [`ScoreMode::TOP_SCORES`] and a postings enum plus a `SlowImpactsEnum`
 /// wrapping it otherwise. Rust cannot alias one object through two fields, so
@@ -744,7 +744,7 @@ struct PhraseQueryWeightImpl {
     /// The per-term states, built by `get_stats` and read by
     /// `get_phrase_matcher`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java stores them in a `transient`
+    /// **Divergence from Lucene 10.6.1.** Java stores them in a `transient`
     /// field it assigns from `getStats`, which the constructor calls before any
     /// leaf is visited. A `Weight` is `Sync` here and `get_phrase_matcher`
     /// takes `&self`, so the field is a write-once cell.

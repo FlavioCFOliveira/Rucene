@@ -1,6 +1,6 @@
 //! Per-segment indexing pipeline ported from `org.apache.lucene.index`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`FieldInvertState`] | `FieldInvertState` |
 //! | [`DefaultIndexingChain`] | `IndexingChain` |
@@ -795,7 +795,7 @@ struct PerField {
 impl PerField {
     /// Equivalent to `PerField.compareTo(PerField)`:
     /// `this.fieldName.compareTo(other.fieldName)`, Java's UTF-16 order.
-    #[allow(dead_code)] // `PerField implements Comparable`; Lucene 10.5.0 never sorts them.
+    #[allow(dead_code)] // `PerField implements Comparable`; Lucene 10.6.1 never sorts them.
     fn compare_to(&self, other: &PerField) -> std::cmp::Ordering {
         crate::util::java_collections::java_compare_to(&self.field_name, &other.field_name)
     }
@@ -2312,7 +2312,7 @@ impl DefaultIndexingChain {
     /// initialized later, like any other field's, the first time a document
     /// carries it.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java creates the `PerField` in the
+    /// **Divergence from Lucene 10.6.1.** Java creates the `PerField` in the
     /// constructor, so it is the first entry of the per-field hash even in a
     /// segment that never sees a document block; this port creates it with
     /// the first document that needs it. [`field_hash_flush_order`] replays
@@ -2734,11 +2734,11 @@ impl DefaultIndexingChain {
         // `invertState.setAttributeSource(null)` (`IndexingChain.java:2073`).
         per_field.invert_state.set_attribute_source(None)?;
         per_field.invert_state.position += 1;
-        // Lucene 10.5.0 increments `length` twice here — once before and once
+        // Lucene 10.6.1 increments `length` twice here — once before and once
         // after `TermsHashPerField.start` — so a single-valued binary field
         // reports a length of two. Verified against
         // `lucene/core/src/java/org/apache/lucene/index/IndexingChain.java`
-        // lines 2074-2078 at tag `releases/lucene/10.5.0`. Functional parity
+        // lines 2083-2087 at tag `releases/lucene/10.6.1`. Functional parity
         // requires reproducing it: the value reaches user code through
         // `Similarity.computeNorm(FieldInvertState)`.
         per_field.invert_state.length += 2;
@@ -4520,7 +4520,7 @@ fn is_index_sorted(index_sort: Option<&crate::search::Sort>) -> bool {
 /// or its `SortingStoredFieldsConsumer` subclass when the segment has an index
 /// sort (`IndexingChain.java:136-156`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java holds the subclass through a
+/// **Divergence from Lucene 10.6.1.** Java holds the subclass through a
 /// `StoredFieldsConsumer` reference and dispatches the three methods it
 /// overrides virtually. This enum dereferences to the plain consumer for every
 /// method the subclass inherits, and dispatches the overridden ones —
@@ -5717,7 +5717,7 @@ impl std::fmt::Display for BufferedDocValuesReader {
     /// anonymous subclass `IndexingChain.getDocValuesLeafReader()` returns, so
     /// `java.lang.Object`'s applies.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java renders the anonymous class's
+    /// **Divergence from Lucene 10.6.1.** Java renders the anonymous class's
     /// own binary name, `org.apache.lucene.index.IndexingChain$N`, where `N` is
     /// the ordinal javac assigns. That ordinal is a compiler artifact, it is
     /// not reachable from outside the package to be measured, and no Lucene
@@ -6362,7 +6362,7 @@ mod tests {
             .expect("process document");
 
         let state = chain.field_invert_state("id").expect("invert state");
-        // Lucene 10.5.0 increments `length` twice in `IndexingChain.invertTerm`;
+        // Lucene 10.6.1 increments `length` twice in `IndexingChain.invertTerm`;
         // see the comment in `DefaultIndexingChain::invert_term`. This test
         // pins the upstream behaviour so a future "cleanup" cannot silently
         // change what `Similarity.computeNorm` observes.

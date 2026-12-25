@@ -4,7 +4,7 @@
 //!
 //! This module provides [`MMapDirectory`], gated by the crate feature `mmap`. It uses the `memmap2` crate to memory-map index files
 //! into the process address space, which is the read path used by
-//! `org.apache.lucene.store.MMapDirectory` in Lucene 10.5.0 on 64-bit
+//! `org.apache.lucene.store.MMapDirectory` in Lucene 10.6.1 on 64-bit
 //! platforms.
 //!
 //! # Safety note
@@ -172,7 +172,7 @@ impl MMapDirectory {
     /// Opens a new `MMapDirectory` at `path` using the default lock factory and
     /// chunk size.
     ///
-    /// Equivalent to `MMapDirectory(Path)` in Lucene 10.5.0.
+    /// Equivalent to `MMapDirectory(Path)` in Lucene 10.6.1.
     pub fn open(path: impl crate::store::java_nio_file::IntoNioPath) -> Result<Self> {
         // `this(path, FSLockFactory.getDefault())`
         Self::with_lock_factory(path, Box::new(NativeFSLockFactory))
@@ -216,7 +216,7 @@ impl MMapDirectory {
                 "Maximum chunk size for mmap must be >0".to_string(),
             ));
         }
-        // **Divergence from Lucene 10.5.0.** Java's `long maxChunkSize` cannot
+        // **Divergence from Lucene 10.6.1.** Java's `long maxChunkSize` cannot
         // exceed `Long.MAX_VALUE`; a `usize` can, and its power would not be
         // one Java can hold, so such a value is refused here.
         if i64::try_from(max_chunk_size).is_err() {
@@ -405,7 +405,7 @@ impl MMapDirectory {
 
     /// Returns the provider that opens memory-mapped inputs.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// Java resolves `MemorySegmentIndexInputProvider` reflectively, with
     /// `MethodHandles.lookup().findClass(...)` and `findConstructor(...)`, so

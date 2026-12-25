@@ -17,7 +17,7 @@ use crate::search::two_phase_iterator::TwoPhaseIterator;
 ///
 /// Equivalent to `org.apache.lucene.search.ConjunctionScorer`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's constructor takes two overlapping
+/// **Divergence from Lucene 10.6.1.** Java's constructor takes two overlapping
 /// collections, `required` and the `scorers` subset of it that participates in
 /// scoring, and holds a reference to every scorer twice — once in those
 /// collections and once inside the `ConjunctionDISI` built from them. Rust

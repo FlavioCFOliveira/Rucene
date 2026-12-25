@@ -41,7 +41,7 @@ pub(crate) fn java_grow_buffer(buf: &mut Vec<u8>, is_null: &mut bool, n: i32) ->
 /// `Range [0, 0 + <len>) out of bounds for length <array_len>`, which is what
 /// `MemorySegmentIndexInput.readBytes` throws.
 ///
-/// **Divergence from Lucene 10.5.0.** For the suffix bytes of a block
+/// **Divergence from Lucene 10.6.1.** For the suffix bytes of a block
 /// compressed with `LOWERCASE_ASCII` or `LZ4`, Java hands the negative length
 /// to the decompressor, which fails (or not) later and differently; the port
 /// raises the uncompressed read's exception for every algorithm, because its
@@ -104,7 +104,7 @@ fn short_v_int(bytes: &[u8]) -> Option<(i32, usize)> {
 /// Equivalent to
 /// `org.apache.lucene.codecs.lucene103.blocktree.SegmentTermsEnumFrame`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's frame holds a back-reference to its
+/// **Divergence from Lucene 10.6.1.** Java's frame holds a back-reference to its
 /// `SegmentTermsEnum` and reads and writes the cursor's shared `term` buffer
 /// directly. Rust cannot express that cycle, so the frame is plain data and the
 /// cursor passes the shared state in as a parameter. The decoded fields and the
@@ -873,7 +873,7 @@ impl SegmentTermsEnumFrame {
     /// the cursor must then descend into that sub-block, and keep descending,
     /// until it stands on the first term after the target.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's frame holds a back-reference to
+    /// **Divergence from Lucene 10.6.1.** Java's frame holds a back-reference to
     /// its `SegmentTermsEnum` and performs that descent itself
     /// (`SegmentTermsEnumFrame.java:832-843`). Rust cannot express that cycle —
     /// this file's frames are plain data — so the frame reports that the descent
@@ -1022,7 +1022,7 @@ enum PrepareSeek {
 /// Equivalent to
 /// `org.apache.lucene.codecs.lucene103.blocktree.SegmentTermsEnum`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's cursor keeps its own `IndexInput`
+/// **Divergence from Lucene 10.6.1.** Java's cursor keeps its own `IndexInput`
 /// over the `.tim` file and its frames read through a back-reference to it. This
 /// port holds that input in the cursor and passes it to each frame, which is
 /// the same single reader with the ownership made explicit. As in Java, the
@@ -1407,7 +1407,7 @@ impl SegmentTermsEnum {
 
     /// Walks the term index towards `target` without reading any block.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `prepareSeekExact` both walks
+    /// **Divergence from Lucene 10.6.1.** Java's `prepareSeekExact` both walks
     /// the index and builds the `IOBooleanSupplier` it returns
     /// (`SegmentTermsEnum.java:229-473`). Rust cannot return a value borrowing
     /// `self` from a point the function then keeps running past, so the walk is
@@ -1901,7 +1901,7 @@ impl SegmentTermsEnum {
 }
 
 impl std::fmt::Display for SegmentTermsEnum {
-    /// `org.apache.lucene.codecs.lucene103.blocktree.SegmentTermsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `org.apache.lucene.codecs.lucene103.blocktree.SegmentTermsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)

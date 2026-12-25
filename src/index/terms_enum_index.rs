@@ -171,7 +171,7 @@ impl<'a> SubTermsEnum<'a> {
 
 /// Java's `currentTerm` and `currentTermPrefix8` (`TermsEnumIndex.java:71-72`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `currentTerm` is the `BytesRef`
+/// **Divergence from Lucene 10.6.1.** Java's `currentTerm` is the `BytesRef`
 /// the enum returned — the enum's own buffer, not a copy. [`TermsEnum`] lends
 /// that buffer, but the borrow cannot be kept while the wrapper moves the
 /// enum again, and re-reading it on demand would make

@@ -1,6 +1,6 @@
 //! Small utilities ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`MapOfSets`] | `MapOfSets<K, V>` |
 //! | [`ToStringUtils`] | `ToStringUtils` |
@@ -377,7 +377,7 @@ impl SentinelIntSetHash for SentinelIntSet {}
 /// A word2vec unit: a term together with its vector.
 ///
 /// Port of the record `org.apache.lucene.util.TermAndVector`, which Lucene
-/// 10.5.0 marks `@lucene.experimental`.
+/// 10.6.1 marks `@lucene.experimental`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TermAndVector {
     term: BytesRef,

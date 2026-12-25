@@ -44,7 +44,7 @@ const STRING_SHALLOW_SIZE: i64 = 24;
 /// A run of updates to one kind of doc-values field.
 ///
 /// Equivalent to `org.apache.lucene.index.FieldUpdatesBuffer`
-/// (`index/FieldUpdatesBuffer.java:43-410`): the update terms are kept in a
+/// (`index/FieldUpdatesBuffer.java:43-396`): the update terms are kept in a
 /// `BytesRefArray`, the binary values in another, and the term fields, the
 /// `docUpTo` limits and the numeric values in parallel arrays that stay a
 /// single slot long for as long as every update agrees with the first one, so
@@ -56,7 +56,7 @@ const STRING_SHALLOW_SIZE: i64 = 24;
 /// `BufferedUpdates.fieldUpdatesBytesUsed` — which the term and value arrays
 /// share, exactly as in Java.
 ///
-/// **Divergence from Lucene 10.5.0.** Java charges the term field of an update
+/// **Divergence from Lucene 10.6.1.** Java charges the term field of an update
 /// only when the `String` is not the very object the first update used
 /// (`field != fields[0]`, a reference comparison). Rust has no object identity
 /// for strings, so the port compares the names: an equal name held by a

@@ -1070,7 +1070,7 @@ impl LuceneErrorKind {
     }
 }
 
-/// Renders `IndexFormatTooOld` exactly as Lucene 10.5.0 does, across both of its
+/// Renders `IndexFormatTooOld` exactly as Lucene 10.6.1 does, across both of its
 /// constructor shapes.
 fn format_too_old(
     resource_description: &str,

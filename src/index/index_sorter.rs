@@ -107,7 +107,7 @@ pub trait IndexSorter: Send + Sync {
     ///
     /// The default returns [`LuceneErrorKind::UnsupportedOperation`](crate::error::LuceneErrorKind::UnsupportedOperation) with Java's
     /// message, `"<class> does not implement getComparableProviders"`.
-    /// **Divergence from Lucene 10.5.0.** Java names the class with
+    /// **Divergence from Lucene 10.6.1.** Java names the class with
     /// `getClass().getName()`; Rust has no runtime class name, so the default
     /// names the implementing type with [`std::any::type_name`]. The one
     /// Lucene class that inherits the default, `BinarySorter`, renders the
@@ -279,7 +279,7 @@ impl NumericSortKind {
 /// Equivalent to `IndexSorter.IntSorter`, `LongSorter`, `FloatSorter` and
 /// `DoubleSorter`, which differ only in the numeric type they compare.
 ///
-/// **Divergence from Lucene 10.5.0.** Java writes four near-identical final
+/// **Divergence from Lucene 10.6.1.** Java writes four near-identical final
 /// classes because each holds a typed `int[]`/`long[]`/`float[]`/`double[]`
 /// array and a typed boxed `missingValue`. This port keeps the values in the
 /// raw `long` form doc values store them in and selects the comparison with
@@ -1201,7 +1201,7 @@ impl MultiSorter {
     /// The remapped document numbers of each reader are kept in a monotonic
     /// `PackedLongValues`, filled in the merged order (`MultiSorter.java:107-152`).
     ///
-    /// **Divergence from Lucene 10.5.0.** Java queues every reader, including
+    /// **Divergence from Lucene 10.6.1.** Java queues every reader, including
     /// one with `maxDoc == 0`, positioned on document 0
     /// (`MultiSorter.java:107-115`). When that reader reaches the top of the
     /// queue it adds one entry to its builder and, having no live docs,
@@ -1209,7 +1209,7 @@ impl MultiSorter {
     /// that surfaces after it is mapped one past its slot and the last one to
     /// the merged segment's `maxDoc`. The case is reachable: `addIndexes(
     /// CodecReader...)` does not filter empty readers
-    /// (`IndexWriter.java:3264-3296`), and `MergeState.buildDocMaps` hands
+    /// (`IndexWriter.java:3316-3348`), and `MergeState.buildDocMaps` hands
     /// them to `MultiSorter.sort` (`MergeState.java:214-224`). Observed against
     /// `lucene-core-10.5.0.jar` with readers `[{1, 3}, empty, {2}]` sorted by a
     /// long field: Java maps the three documents to `1, 3` and `2`, leaving

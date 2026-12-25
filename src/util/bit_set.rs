@@ -1,6 +1,6 @@
 //! Bit-set abstractions ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`BitSet`] | `BitSet` |
 //! | [`bit_set_of`] | `BitSet.of(DocIdSetIterator, int)` |
@@ -110,7 +110,7 @@ pub trait BitSet: Bits + Accountable + std::fmt::Display {
 
     /// Returns this set as a [`FixedBitSet`] when it is one.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java performs this test with
+    /// **Divergence from Lucene 10.6.1.** Java performs this test with
     /// `Class.isInstance`; Rust has no such reflection, so the downcast is an
     /// explicit hook that [`FixedBitSet`] overrides. It backs
     /// [`BitSetIterator::get_fixed_bit_set_or_null`].
@@ -393,7 +393,7 @@ fn next_clear_bit_in_range_words(
 // BitSet for SparseFixedBitSet
 // ---------------------------------------------------------------------------
 
-/// **Divergence from Lucene 10.5.0.** `SparseFixedBitSet` keeps its `indices`,
+/// **Divergence from Lucene 10.6.1.** `SparseFixedBitSet` keeps its `indices`,
 /// `bits` and `nonZeroLongCount` fields private, and this port may not widen
 /// them, so `get_and_set`, `clear_range`, `prev_set_bit` and the two
 /// clear-bit scans are expressed through the public `get`/`set`/`clear`/
@@ -541,7 +541,7 @@ pub struct BitSetIterator {
 /// `BaseKnnVectorQueryTestCase.java:1084-1090`) overrides the public
 /// `getBitSet()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java subclasses the class; Rust has no
+/// **Divergence from Lucene 10.6.1.** Java subclasses the class; Rust has no
 /// implementation inheritance, so the override is installed on the iterator
 /// with [`BitSetIterator::set_overrides`]. Without one, the iterator behaves
 /// exactly as Java's base class.
@@ -901,7 +901,7 @@ impl Accountable for FixedBits {
 
 /// Extension of [`Bits`] providing efficient iteration over deleted documents.
 ///
-/// Port of `org.apache.lucene.util.LiveDocs`, which Lucene 10.5.0 marks
+/// Port of `org.apache.lucene.util.LiveDocs`, which Lucene 10.6.1 marks
 /// `@lucene.experimental`.
 pub trait LiveDocs: Bits {
     /// Returns an iterator over live document ids, in ascending order.

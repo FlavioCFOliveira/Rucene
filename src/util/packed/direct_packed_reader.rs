@@ -2,17 +2,17 @@
 //!
 //! Ported from `org.apache.lucene.util.packed.DirectPackedReader` and
 //! `org.apache.lucene.util.packed.DirectPacked64SingleBlockReader` of Apache
-//! Lucene Core 10.5.0.
+//! Lucene Core 10.6.1.
 //!
-//! # Status in Lucene 10.5.0
+//! # Status in Lucene 10.6.1
 //!
 //! Both classes are package-private and carry the comment "just for back
 //! compat, use DirectReader/DirectWriter for more efficient impl". Nothing in
-//! Lucene Core 10.5.0 constructs either of them, and their byte composition
+//! Lucene Core 10.6.1 constructs either of them, and their byte composition
 //! predates the change that made `DataInput.readShort`, `readInt` and
 //! `readLong` little-endian: they combine those results as if the reads were
 //! big-endian. This port reproduces the arithmetic exactly rather than
-//! inventing a corrected form, because no writer in Lucene 10.5.0 produces a
+//! inventing a corrected form, because no writer in Lucene 10.6.1 produces a
 //! stream against which a correction could be defined. Use
 //! [`DirectReader`](super::DirectReader) for reading what
 //! [`DirectWriter`](super::DirectWriter) writes.
@@ -31,7 +31,7 @@ use crate::util::Accountable;
 /// access.
 ///
 /// Equivalent to `org.apache.lucene.util.packed.DirectPackedReader`. See the
-/// [module documentation](self) for its status in Lucene 10.5.0.
+/// [module documentation](self) for its status in Lucene 10.6.1.
 ///
 /// The input is shared through an [`Rc<RefCell<_>>`] because reading seeks it,
 /// while [`PackedIntsReader::get`] takes `&self`; this is the same shape
@@ -177,7 +177,7 @@ impl Accountable for DirectPackedReader {
 ///
 /// Equivalent to
 /// `org.apache.lucene.util.packed.DirectPacked64SingleBlockReader`. See the
-/// [module documentation](self) for its status in Lucene 10.5.0.
+/// [module documentation](self) for its status in Lucene 10.6.1.
 pub struct DirectPacked64SingleBlockReader {
     input: Rc<RefCell<Box<dyn IndexInput>>>,
     bits_per_value: i32,

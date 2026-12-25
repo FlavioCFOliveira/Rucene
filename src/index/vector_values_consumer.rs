@@ -1,6 +1,6 @@
 //! The KNN-vectors half of the per-segment indexing pipeline.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`VectorValuesConsumer`] | `org.apache.lucene.index.VectorValuesConsumer` |
 //!
@@ -247,7 +247,7 @@ impl VectorValuesConsumer {
     /// `init_knn_vectors_writer` sets it to the
     /// writer.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `KnnVectorsWriter` implements
+    /// **Divergence from Lucene 10.6.1.** Java's `KnnVectorsWriter` implements
     /// `Accountable`, so the writer *is* the value returned. In this crate
     /// [`KnnVectorsWriter`] declares `ram_bytes_used` itself rather than
     /// inheriting it, and Rust cannot view a `dyn KnnVectorsWriter` as a

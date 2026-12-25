@@ -19,7 +19,7 @@ use crate::internal::tests_hooks::{
 /// each setter is called exactly once, from the static initializer of the class
 /// whose internals it exposes.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * **The caller is identified by source file, not by class.** Java's
 ///   `ensureCallerForGetter` and `ensureCallerForSetter` run a `StackWalker`

@@ -12,7 +12,7 @@ use crate::index::merge_scheduler::ConcurrentMergeScheduler;
 /// Equivalent to
 /// `org.apache.lucene.internal.tests.ConcurrentMergeSchedulerAccess`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Java mutates a field of the scheduler through an implicit `this`; Rust must
 /// say so, hence the `&mut ConcurrentMergeScheduler` parameter.

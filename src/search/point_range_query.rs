@@ -39,7 +39,7 @@ use crate::util::{
 /// concrete range query — `IntPoint.newRangeQuery` and its siblings —
 /// implements with an anonymous subclass.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's anonymous subclasses also give
+/// **Divergence from Lucene 10.6.1.** Java's anonymous subclasses also give
 /// each family of range queries its own class, which `Query.sameClassAs` uses
 /// to keep an `IntPoint` range query distinct from a `LongPoint` one with the
 /// same packed bytes. Rust has one concrete
@@ -63,7 +63,7 @@ pub trait DimensionFormatter: Debug + Send + Sync {
     /// `IntPoint.newRangeQuery`, for one — which is the range query's
     /// [`Query::java_class_name`] and so the source of its `classHash()`.
     ///
-    /// **Divergence from Lucene 10.5.0.** The default answers the Rust type
+    /// **Divergence from Lucene 10.6.1.** The default answers the Rust type
     /// path of a formatter that has no Lucene class (a test's own subclass).
     fn java_class_name(&self) -> &'static str {
         std::any::type_name::<Self>()
@@ -427,7 +427,7 @@ impl IntersectVisitor for CountingVisitor<'_> {
 /// Equivalent to the anonymous `IntersectVisitor` that the weight's
 /// `getIntersectVisitor(DocIdSetBuilder)` returns.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps the `BulkAdder` returned by
+/// **Divergence from Lucene 10.6.1.** Java keeps the `BulkAdder` returned by
 /// `grow(int)` in a field; this crate's [`DocIdSetBuilder::grow`] returns an
 /// adder that borrows the builder, so each `visit` re-derives it with
 /// `grow(0)`, which reserves nothing and appends exactly as Java's adder does.

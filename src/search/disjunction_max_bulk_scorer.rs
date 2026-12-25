@@ -93,7 +93,7 @@ impl LeafCollector for WindowCollector<'_> {
 /// package-private in Java; it is public here because Rust has no package
 /// visibility and the query that builds it lives in a sibling module.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's priority queue holds references to
+/// **Divergence from Lucene 10.6.1.** Java's priority queue holds references to
 /// the sub scorers whose `next` field it orders by, and the code mutates that
 /// field while the entry sits in the heap. Rust forbids that aliasing, so the
 /// entries live in an array owned by this scorer and the heap holds positions

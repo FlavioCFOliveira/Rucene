@@ -118,7 +118,7 @@ impl DocIdSetIterator for DenseDocIndexIterator {
     // `doc_id_run_end` is deliberately not overridden. Java does not override
     // it either, so both fall back to `docID() + 1`. Returning `size` would
     // also satisfy the contract for a dense iterator, but it is not what
-    // Lucene 10.5.0 returns.
+    // Lucene 10.6.1 returns.
 }
 
 impl DocIndexIterator for DenseDocIndexIterator {
@@ -137,7 +137,7 @@ impl DocIndexIterator for DenseDocIndexIterator {
 /// The ordinal is advanced **only** by [`next_doc`](DocIdSetIterator::next_doc).
 /// [`advance`](DocIdSetIterator::advance) forwards to the delegate and leaves
 /// the ordinal untouched, so after a jump [`index`](DocIndexIterator::index)
-/// reports a stale value. That is exactly what Lucene 10.5.0 does
+/// reports a stale value. That is exactly what Lucene 10.6.1 does
 /// (`KnnVectorValues.java`, the `advance` override of the `fromDISI`
 /// iterator): its only caller, `BufferingKnnVectorsWriter`, consumes the
 /// iterator sequentially. Only sequential access is valid; the behaviour is
@@ -337,7 +337,7 @@ pub trait KnnVectorValues: Send + Sync {
     /// sparse implementation hands the view a shared handle on its
     /// ordinal-to-document mapping.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's default captures `this` and
+    /// **Divergence from Lucene 10.6.1.** Java's default captures `this` and
     /// so is right for any `ordToDoc`. A Rust default cannot capture `&self`
     /// in a view that outlives the call, so the default returns `accept_docs`
     /// unchanged, which is Java's answer whenever `ord_to_doc` is the identity
@@ -375,7 +375,7 @@ pub trait KnnVectorValues: Send + Sync {
     /// `KnnVectorValues` (`(Lucene104ScalarQuantizedVectorsReader.ScalarQuantizedVectorValues)
     /// vectorValues` in `TestLucene104ScalarQuantizedVectorsFormat`).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java casts any object to
+    /// **This has no counterpart in Lucene 10.6.1.** Java casts any object to
     /// its run-time class; a Rust trait object exposes its concrete type only
     /// through `Any`, which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, makes every such cast fail.
@@ -443,7 +443,7 @@ pub trait KnnVectorValues: Send + Sync {
 /// Equivalent to the anonymous iterator of
 /// `KnnVectorValues.createSparseIterator()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's iterator calls `ordToDoc(ord)` on
+/// **Divergence from Lucene 10.6.1.** Java's iterator calls `ordToDoc(ord)` on
 /// the enclosing values object each time it is asked for a document. Rust
 /// cannot hand the iterator a borrow of the values that outlives the call that
 /// created it, so the mapping is materialised once when the iterator is built.
@@ -1262,7 +1262,7 @@ mod tests {
 
     /// Java does not override `docIDRunEnd()` on the dense iterator, so it
     /// inherits `docID() + 1`. Rucene previously returned `size`, which is
-    /// legal under the contract but is not the value Lucene 10.5.0 produces.
+    /// legal under the contract but is not the value Lucene 10.6.1 produces.
     #[test]
     fn dense_doc_index_iterator_run_end_is_doc_plus_one() {
         let mut it = DenseDocIndexIterator::new(4);

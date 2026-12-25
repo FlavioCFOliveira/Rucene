@@ -12,7 +12,7 @@ use crate::util::Bits;
 ///
 /// Equivalent to `org.apache.lucene.search.DocIdSetBulkIterator`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `iterate` reaches the scorable
+/// **Divergence from Lucene 10.6.1.** Java's `iterate` reaches the scorable
 /// through the collector, which stored it in `setScorer`. This port passes it
 /// explicitly, for the reason given in the
 /// [collector module documentation](crate::search::collector).

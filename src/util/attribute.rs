@@ -457,7 +457,7 @@ pub fn find_attribute_impl_ctor<I: AttributeImpl + Default>() -> AttributeCtor {
 
 /// The hasher of the maps keyed by [`TypeId`] in this module.
 ///
-/// **This has no counterpart in Lucene 10.5.0**, whose `AttributeSource` keys
+/// **This has no counterpart in Lucene 10.6.1**, whose `AttributeSource` keys
 /// its maps by `Class` and hashes them with the identity hash. A `TypeId` is
 /// itself a hash of its type, so the DoS-resistant SipHash of `HashMap`'s
 /// default `RandomState` only adds cost to the lookups a token stream makes
@@ -573,7 +573,7 @@ impl AttributeFactory for DefaultAttributeFactory {
     /// find implementing class for: " + attClass.getName(), cnfe)`
     /// (`AttributeFactory.java:79-87`).
     ///
-    /// **Divergence from Lucene 10.5.0.** The message names the attribute by
+    /// **Divergence from Lucene 10.6.1.** The message names the attribute by
     /// its [`TypeId`] (its `Debug` form) instead of the Java class name: the
     /// factory receives only a `TypeId`, and Rust has no reflection that maps
     /// a `TypeId` back to a type name. The message prefix is Java's.
@@ -916,7 +916,7 @@ impl SharedAttributes {
 /// [`get_attribute_by_id`](Self::get_attribute_by_id), and is the instance
 /// [`add_attribute`](Self::add_attribute) returns to the other.
 ///
-/// **Divergence from Lucene 10.5.0.** [`get_attribute`](Self::get_attribute)
+/// **Divergence from Lucene 10.6.1.** [`get_attribute`](Self::get_attribute)
 /// and [`get_attribute_mut`](Self::get_attribute_mut) return a guard borrowed
 /// from the source itself, which a map shared behind an `AtomicRefCell` cannot lend
 /// without `unsafe`; they read the source's own view of the shared map, which
@@ -2353,7 +2353,7 @@ impl std::fmt::Display for AttributeSource {
     /// `getClass().getSimpleName() + '@' + Integer.toHexString(System.identityHashCode(this))
     /// + " " + reflectAsString(false)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Rust has no identity hash; the
+    /// **Divergence from Lucene 10.6.1.** Rust has no identity hash; the
     /// address of the value stands in for it, the convention this port already
     /// uses for `Object.hashCode()` (see `IndexCommit`). The digits differ from
     /// a JVM's, exactly as two JVM runs differ from each other. Everything after

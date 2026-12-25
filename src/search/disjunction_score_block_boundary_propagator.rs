@@ -9,7 +9,7 @@ use crate::search::scorer::Scorer;
 
 /// The sub-scorers a [`DisjunctionScoreBlockBoundaryPropagator`] propagates to.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's propagator keeps its own
+/// **Divergence from Lucene 10.6.1.** Java's propagator keeps its own
 /// `Scorer[]`, holding a second reference to the very scorers its owner also
 /// drives through their `DisiWrapper`s. Rust forbids that aliasing, so the
 /// propagator stores only the *order* it sorted them into and asks its owner

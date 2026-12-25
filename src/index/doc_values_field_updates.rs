@@ -150,14 +150,14 @@ pub struct DocValuesFieldUpdates {
 ///
 /// Equivalent to
 /// `org.apache.lucene.index.NumericDocValuesFieldUpdates.SingleValueNumericDocValuesFieldUpdates`
-/// (`NumericDocValuesFieldUpdates.java:136-235`), which
+/// (`NumericDocValuesFieldUpdates.java:145-250`), which
 /// `FrozenBufferedUpdates.applyDocValuesUpdates` builds instead of the general
 /// packed form when the buffered updates of a field carry a single value
-/// (`FrozenBufferedUpdates.java:284-298`): the value is kept once, and the
+/// (`FrozenBufferedUpdates.java:284-304`): the value is kept once, and the
 /// documents in a sparse bitset, with a second bitset marking the documents
 /// whose last update was a reset.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's class extends
+/// **Divergence from Lucene 10.6.1.** Java's class extends
 /// `DocValuesFieldUpdates`; this port's [`DocValuesFieldUpdates`] is one
 /// concrete type — it already stands for both `NumericDocValuesFieldUpdates`
 /// and `BinaryDocValuesFieldUpdates` — so the subclass's own state is this

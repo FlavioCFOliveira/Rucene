@@ -816,7 +816,7 @@ pub trait TokenizerFactory: Send + Sync + std::fmt::Debug {
     /// factory does not describe one. An implementation that answers must
     /// reproduce exactly the tokenizer `create()` builds, with its settings.
     ///
-    /// **No counterpart in Lucene 10.5.0** (rmp #679/#682 owned stream).
+    /// **No counterpart in Lucene 10.6.1** (rmp #679/#682 owned stream).
     #[doc(hidden)]
     fn owned_tokenizer(&self) -> Option<Result<Box<dyn crate::analysis::owned::OwnedTokenizer>>> {
         None
@@ -871,7 +871,7 @@ pub trait TokenFilterFactory: Send + Sync + std::fmt::Debug {
     /// settings, and add no attribute implementation other than the default
     /// factory's packed one and a `KeywordAttributeImpl`.
     ///
-    /// **No counterpart in Lucene 10.5.0** (rmp #679/#682 owned stream).
+    /// **No counterpart in Lucene 10.6.1** (rmp #679/#682 owned stream).
     #[doc(hidden)]
     fn owned_filter(&self) -> Option<Result<Box<dyn crate::analysis::owned::OwnedTokenFilter>>> {
         None

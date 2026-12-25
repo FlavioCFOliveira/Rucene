@@ -117,7 +117,7 @@ impl LockVerifyServer {
     /// when a client acquires a lock another client already holds, or releases
     /// one it does not hold.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// Java lets a violation escape as an uncaught exception on the client
     /// thread — `run` itself completes normally and prints `Server terminated.`

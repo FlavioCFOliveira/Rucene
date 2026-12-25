@@ -1,7 +1,7 @@
 //! Packed-integer encodings ported from `org.apache.lucene.util.packed`.
 //!
 //! Provides direct, monotonic and block-packed read/write utilities that match
-//! the byte-level encodings used by Apache Lucene Core 10.5.0.
+//! the byte-level encodings used by Apache Lucene Core 10.6.1.
 
 #![deny(unsafe_code)]
 #![allow(missing_docs)]
@@ -2260,7 +2260,7 @@ impl<'a, I: DataInput + ?Sized> BlockPackedReaderIterator<'a, I> {
     /// Equivalent to `BlockPackedReaderIterator.reset(DataInput, long)`
     /// (`BlockPackedReaderIterator.java:84-91`).
     ///
-    /// **Divergence from Lucene 10.5.0.** Java hands `reset` the stream to
+    /// **Divergence from Lucene 10.6.1.** Java hands `reset` the stream to
     /// read next; its only caller, `Lucene90CompressingTermVectorsReader`,
     /// always hands it the `vectorsStream` the iterator was built over, and
     /// reads that stream itself between two resets. A Rust iterator holds the

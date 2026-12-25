@@ -18,7 +18,8 @@ Rucene does not port, such as `join`, `grouping`, `monitor`, `expressions` and
 each task names the tests that prove its entry.
 
 Sprint 24 (tasks #787–#802) adds the port of the `lucene/replicator` module, as
-the crate `rucene-replicator`.
+the crate `rucene-replicator`. Sprint 25 (from task #803) corrects what that port
+exposed in the `rucene` crate.
 
 **Breaking changes.** The index format and the public API change incompatibly:
 see [Changed — index format](#changed--index-format),
@@ -237,6 +238,9 @@ The codec name stays `Lucene104`.
   `get_all_files` yields `String`; `get_unrefed_files` returns a `Result`, which
   is Java's `ConcurrentModificationException` when the messenger changes the
   tracked files during the call (`01ef65b2`).
+* **`IndexReaderCore::dec_ref_with_close`** is removed: Lucene has no such
+  method, nothing called it, and it did not notify the closed listeners.
+  **Migration:** call `IndexReader::dec_ref`, which runs `do_close`. #804.
 
 Methods with default bodies were added to `KnnVectorsReader`, `LeafReader`,
 `DocIdSetIterator`, `TwoPhaseIterator`, `Scorer`, `SlotComparator`, `Bits`,
@@ -377,6 +381,16 @@ Defects of the port itself, which Lucene does not have:
   entries in the order of a new Java `HashMap`, as Lucene's do. With more than
   one entry the order in `segments_N` could differ from Lucene's; the values
   were right. #800 (`e91525a3`).
+* **A refresh inside a refresh:** a `RefreshListener` that called
+  `maybe_refresh_blocking` on the refreshing thread waited for itself forever,
+  and `maybe_refresh` returned `false` there. The refresh lock of
+  `ReferenceManager`, so of `SearcherManager` and `ReaderManager` too, is
+  reentrant now, as Lucene's is
+  (`tests/reader_close_and_nested_refresh.rs`). #803.
+* **`IndexReader::dec_ref`** dropped the failure of the closed listeners when
+  `do_close` failed too; it is now a suppressed exception of the first. A panic in
+  `do_close` skipped the listeners and left the parent readers open; both are told
+  now (`tests/reader_close_and_nested_refresh.rs`). #804.
 
 ### Declared divergences
 

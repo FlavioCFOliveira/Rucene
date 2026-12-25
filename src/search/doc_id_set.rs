@@ -1,6 +1,6 @@
 //! Doc-id sets ported from `org.apache.lucene.search.DocIdSet`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`DocIdSet`] | `org.apache.lucene.search.DocIdSet` |
 //! | [`EmptyDocIdSet`] | `DocIdSet.EMPTY` |
@@ -8,7 +8,7 @@
 //!
 //! A `DocIdSet` holds a set of document identifiers. Implementations only have
 //! to provide [`DocIdSet::iterator`]; [`DocIdSet::bits`] is an optional
-//! random-access view that Lucene 10.5.0 already marks deprecated but still
+//! random-access view that Lucene 10.6.1 already marks deprecated but still
 //! exposes, so it is reproduced here.
 
 #![deny(unsafe_code)]
@@ -38,7 +38,7 @@ pub trait DocIdSet: Accountable {
     /// Returns `None` when this set does not support random access. As in
     /// Lucene, `None` does **not** mean that no document matches.
     ///
-    /// Lucene 10.5.0 marks this method deprecated ("this method is redundant
+    /// Lucene 10.6.1 marks this method deprecated ("this method is redundant
     /// and will be removed"); it is kept here for parity.
     ///
     /// # Errors
@@ -51,7 +51,7 @@ pub trait DocIdSet: Accountable {
     /// This set as [`Any`](std::any::Any) when its type is one a Java
     /// `instanceof` test asks about, and `None` otherwise.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java narrows any `DocIdSet` with
+    /// **Divergence from Lucene 10.6.1.** Java narrows any `DocIdSet` with
     /// `instanceof` (for example `TestDocIdSetBuilder`'s `result instanceof
     /// IntArrayDocIdSet`). Rust cannot narrow a `dyn DocIdSet`, so the
     /// question is asked of the set itself, in the shape of
@@ -92,7 +92,7 @@ impl DocIdSet for EmptyDocIdSet {
 /// A [`DocIdSet`] matching every doc id below `max_doc`.
 ///
 /// Port of the anonymous class returned by `DocIdSet.all(int)`, which Lucene
-/// 10.5.0 marks deprecated ("no longer needed since Query and Filter were
+/// 10.6.1 marks deprecated ("no longer needed since Query and Filter were
 /// merged").
 #[derive(Debug, Clone, Copy)]
 pub struct AllDocIdSet {

@@ -172,7 +172,7 @@ mod tests {
 
     #[test]
     fn float_to_byte315_round_trip() {
-        // Values from the Lucene 10.5.0 SmallFloat javadoc for floatToByte315.
+        // Values from the Lucene 10.6.1 SmallFloat javadoc for floatToByte315.
         assert_eq!(SmallFloat::float_to_byte315(0.0f32), 0);
         assert_eq!(SmallFloat::byte315_to_float(0), 0.0f32);
 

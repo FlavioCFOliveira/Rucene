@@ -16,7 +16,7 @@ const VALID_THRESHOLD: &str =
 /// [`HnswQueueSaturationCollector`], shared with the
 /// [`Patience`] strategy that steps them.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps these as private fields of the
+/// **Divergence from Lucene 10.6.1.** Java keeps these as private fields of the
 /// collector, and `KnnSearchStrategy.Patience` holds a reference to the
 /// collector so that `nextVectorsBlock()` can mutate them while the search also
 /// drives the collector. Rust forbids that alias, so the counters are extracted
@@ -115,7 +115,7 @@ impl HnswQueueSaturationCollector {
     /// Equivalent to
     /// `new HnswQueueSaturationCollector(KnnCollector, double, int)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `getSearchStrategy()` builds a
+    /// **Divergence from Lucene 10.6.1.** Java's `getSearchStrategy()` builds a
     /// fresh `KnnSearchStrategy.Patience` on every call; this port builds it
     /// once, here, because the trait hands out a borrow rather than a value.
     /// The delegate's own strategy never changes, so every call would have

@@ -13,7 +13,7 @@
 //! [`ParallelLeafReader`] must report the same `maxDoc`; a given doc ID addresses
 //! the *same logical document* in every sub, but each field lives in only one
 //! sub. The first sub-reader that declares a field "owns" it; later occurrences
-//! of the same field name are ignored (matching Lucene 10.5.0, which does **not**
+//! of the same field name are ignored (matching Lucene 10.6.1, which does **not**
 //! raise on field overlap — see the note on [`ParallelLeafReader::new`]).
 //!
 //! [`ParallelCompositeReader`] composes several sub-[`CompositeReader`]s that
@@ -89,11 +89,11 @@ fn leaf_close(r: &Arc<dyn LeafReader>) -> Result<()> {
 ///
 /// # Field ownership (first-wins)
 ///
-/// Lucene 10.5.0 does **not** reject a field name that appears in more than one
+/// Lucene 10.6.1 does **not** reject a field name that appears in more than one
 /// sub-reader: the first sub-reader that contains the field owns it, and later
 /// sub-readers' definitions of the same field are silently ignored. This port
 /// matches that behaviour exactly (verified against
-/// `ParallelLeafReader.java` at the `releases/lucene/10.5.0` tag).
+/// `ParallelLeafReader.java` at the `releases/lucene/10.6.1` tag).
 ///
 /// # Compatibility checks
 ///
@@ -170,7 +170,7 @@ impl Display for ParallelLeafReader {
     /// (`ParallelLeafReader.java:204-212`): the name, then every reader in
     /// `completeReaderSet` separated by `", "`, inside one pair of parentheses.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java iterates `completeReaderSet`,
+    /// **Divergence from Lucene 10.6.1.** Java iterates `completeReaderSet`,
     /// which is `Collections.newSetFromMap(new IdentityHashMap<>())`
     /// (`ParallelLeafReader.java:55-56`), so the order of the readers is the
     /// identity-hash order of that map — unspecified by `IdentityHashMap`, and

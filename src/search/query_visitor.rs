@@ -70,7 +70,7 @@ pub trait QueryVisitor {
     /// whose default returns `this` unless `occur` is
     /// [`Occur::MUST_NOT`], in which case it returns the empty visitor.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java returns a bare reference, which
+    /// **Divergence from Lucene 10.6.1.** Java returns a bare reference, which
     /// is either the same object or a shared immutable singleton. Rust cannot
     /// return "either a borrow of self or a static", so the result is boxed;
     /// the identity of the visitor — and therefore the state it accumulates —

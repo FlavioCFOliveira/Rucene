@@ -1,6 +1,6 @@
 //! Token-graph utilities, ported from `org.apache.lucene.util.graph`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`GraphTokenStreamFiniteStrings`] | `GraphTokenStreamFiniteStrings` |
 
@@ -132,7 +132,7 @@ impl FiniteStringsTokenStreams<'_> {
 /// Equivalent to `org.apache.lucene.util.graph.GraphTokenStreamFiniteStrings`. This
 /// class also provides helpers to explore the different paths of the automaton.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Java stores the cloned token attributes in an array that may hold trailing
 ///   `null`s; this port stores exactly one entry per token, which is the filled

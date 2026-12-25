@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 /// [`TopScoreDocCollector`](crate::search::TopScoreDocCollector) uses, so that
 /// the accumulation is a plain maximum.
 ///
-/// **Divergence from Lucene 10.5.0.** Java uses a
+/// **Divergence from Lucene 10.6.1.** Java uses a
 /// `java.util.concurrent.atomic.LongAccumulator` seeded with `Long.MIN_VALUE`
 /// and `Math::max`. Rust's standard library has no accumulator type, so this
 /// port uses an [`AtomicI64`] updated with a compare-and-exchange maximum,

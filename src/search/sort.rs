@@ -302,7 +302,7 @@ impl Eq for MissingValue {}
 
 /// Which `SortField` class a sort field stands for.
 ///
-/// **Divergence from Lucene 10.5.0.** Java models the variants of a sort field
+/// **Divergence from Lucene 10.6.1.** Java models the variants of a sort field
 /// as subclasses of `SortField` — `SortedNumericSortField`,
 /// `SortedSetSortField` and `BinarySortField` — which override
 /// `getComparator`, `toString`, `equals` and `hashCode`. Rust has no
@@ -718,7 +718,7 @@ impl SortField {
 
     /// Sets the value to use for documents that do not have one.
     ///
-    /// Equivalent to `SortField.setMissingValue(Object)`, which Lucene 10.5.0
+    /// Equivalent to `SortField.setMissingValue(Object)`, which Lucene 10.6.1
     /// deprecates, and to the overrides `SortedSetSortField.setMissingValue`
     /// (which only accepts the two string sentinels) and
     /// `SortedNumericSortField.setMissingValue` (which accepts anything).
@@ -865,7 +865,7 @@ impl SortField {
     /// Enables or disables the sort optimization that uses the indexed data.
     ///
     /// Equivalent to `SortField.setOptimizeSortWithIndexedData(boolean)`, which
-    /// Lucene 10.5.0 deprecates. It is enabled by default: sorting on a numeric
+    /// Lucene 10.6.1 deprecates. It is enabled by default: sorting on a numeric
     /// field activates a point-based optimization that efficiently skips
     /// non-competitive hits, and sorting on a `SORTED`/`SORTED_SET` field
     /// activates a term-index-based one. Both require that the same data is
@@ -887,7 +887,7 @@ impl SortField {
     /// Enables or disables the sort optimization that uses the points index.
     ///
     /// Equivalent to `SortField.setOptimizeSortWithPoints(boolean)`, which
-    /// Lucene 10.5.0 deprecates as a duplicate of
+    /// Lucene 10.6.1 deprecates as a duplicate of
     /// [`set_optimize_sort_with_indexed_data`](Self::set_optimize_sort_with_indexed_data)
     /// and implements by delegating to it.
     pub fn set_optimize_sort_with_points(&mut self, optimize: bool) {
@@ -898,7 +898,7 @@ impl SortField {
     /// enabled.
     ///
     /// Equivalent to `SortField.getOptimizeSortWithPoints()`, which Lucene
-    /// 10.5.0 deprecates as a duplicate of
+    /// 10.6.1 deprecates as a duplicate of
     /// [`get_optimize_sort_with_indexed_data`](Self::get_optimize_sort_with_indexed_data).
     pub fn get_optimize_sort_with_points(&self) -> bool {
         self.get_optimize_sort_with_indexed_data()

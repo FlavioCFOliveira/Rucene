@@ -11,7 +11,7 @@
 //!
 //! [`RefCountedSharedArena`] is a port of the Lucene class of the same name.
 //!
-//! # Divergences from Lucene 10.5.0
+//! # Divergences from Lucene 10.6.1
 //!
 //! * **Closing does not invalidate memory in use.** Java's `Arena.ofShared()`
 //!   unmaps its segments the moment `close()` is called; other threads still
@@ -510,7 +510,7 @@ impl MemorySegment {
     /// loaded when every page is resident. `None` only on targets without
     /// `mincore` (non-Unix), where this port cannot answer.
     ///
-    /// **Divergence from Lucene 10.5.0.** If `mincore` fails, the JDK throws
+    /// **Divergence from Lucene 10.6.1.** If `mincore` fails, the JDK throws
     /// (`MappedMemoryUtils.isLoaded`); this port answers `Some(false)`,
     /// because the `IndexInput::is_loaded` contract returns `Option<bool>`
     /// and cannot carry an error. A live mapping excludes every documented

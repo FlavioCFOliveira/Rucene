@@ -2,7 +2,7 @@
 //!
 //! This module provides LZ4 block compression/decompression and a specialized
 //! packer for lowercase ASCII strings, matching the behavior of Apache Lucene
-//! Core 10.5.0.
+//! Core 10.6.1.
 
 #![deny(unsafe_code)]
 

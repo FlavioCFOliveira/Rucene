@@ -56,7 +56,7 @@ pub trait VectorScorer {
     ///
     /// Equivalent to `VectorScorer.bulk(DocIdSetIterator)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java gives this method a body on the
+    /// **Divergence from Lucene 10.6.1.** Java gives this method a body on the
     /// interface. A default body here would have to coerce `Box<Self>` into
     /// `Box<dyn VectorScorer>`, which Rust only allows for a sized `Self`, so
     /// the method is left abstract and the shared body lives in
@@ -75,7 +75,7 @@ pub trait VectorScorer {
     /// Returns this scorer's iterator as a [`DocIndexIterator`] when the vectors
     /// it scores are indexed, and `None` otherwise.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java has no such method: callers that
+    /// **Divergence from Lucene 10.6.1.** Java has no such method: callers that
     /// need the vector ordinal behind a document — `SeededKnnVectorQuery` and
     /// `AbstractKnnVectorQuery.ReentrantKnnCollectorManager` — write
     /// `scorer.iterator() instanceof KnnVectorValues.DocIndexIterator`. Rust

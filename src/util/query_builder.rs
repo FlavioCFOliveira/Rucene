@@ -13,7 +13,7 @@
 //! A Java `String field` that may be `null` is an `Option<&str>`: the analyzer
 //! receives it as is, and the terms built carry it ([`Term::with_nullable_field`]).
 //!
-//! # Divergences from Lucene 10.5.0
+//! # Divergences from Lucene 10.6.1
 //!
 //! * **The subclassing surface is a trait.** Java documents this class as "also
 //!   a subclass for query parsers", with `protected` factory methods

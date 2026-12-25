@@ -1,12 +1,12 @@
 //! Java annotations from `org.apache.lucene.util` that have no Rust
 //! counterpart.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`SuppressForbidden`] | `@SuppressForbidden` |
 //! | [`IgnoreRandomChains`] | `@IgnoreRandomChains` |
 //!
-//! **Divergence from Lucene 10.5.0.** Both are Java annotations read by build
+//! **Divergence from Lucene 10.6.1.** Both are Java annotations read by build
 //! tooling — `forbidden-apis` for the first, the `TestRandomChains` integration
 //! test for the second. Rust has no user-defined attributes without a
 //! procedural-macro crate, and neither tool exists in this project, so a

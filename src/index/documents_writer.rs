@@ -3,7 +3,7 @@
 //! This module ports the machinery that buffers documents in RAM, applies
 //! deletes and flushes them into segments:
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`DocumentsWriter`] | `DocumentsWriter` |
 //! | [`DocumentsWriterPerThread`] | `DocumentsWriterPerThread` |
@@ -470,7 +470,7 @@ struct BytesRefIntMap {
     counter: Arc<AtomicI64>,
     /// Equivalent to `BytesRefIntMap.bytesRefHash`.
     ///
-    /// **Divergence from Lucene 10.5.0.** `DeletedTerms.forEachOrdered`
+    /// **Divergence from Lucene 10.6.1.** `DeletedTerms.forEachOrdered`
     /// sorts this hash with the destructive `BytesRefHash.sort()`, and Java
     /// reaches it through references that do not grant exclusive access —
     /// `FreqProxTermsWriter.applyDeletes` through `SegmentWriteState.segUpdates`
@@ -1719,7 +1719,7 @@ pub struct TermDocsIterator<'a> {
     /// enum's `next()` or `term()` returned (lines 580, 607), meaningful only
     /// when [`has_reader_term`](Self::has_reader_term).
     ///
-    /// **Divergence from Lucene 10.5.0.** Java keeps the enum's own `BytesRef`;
+    /// **Divergence from Lucene 10.6.1.** Java keeps the enum's own `BytesRef`;
     /// the term [`TermsEnum`] lends cannot be kept while the enum moves, so it
     /// is copied here, into one buffer reused for every term (no allocation
     /// once it is large enough). Re-reading the enum at each comparison
@@ -4103,7 +4103,7 @@ impl DocumentsWriterPerThread {
     /// Equivalent to `DocumentsWriterPerThread.lock()`. Written as an
     /// associated function because the returned guard owns the `Arc`.
     ///
-    /// **Divergence from Lucene 10.5.0.** `DocumentsWriterPerThread` implements
+    /// **Divergence from Lucene 10.6.1.** `DocumentsWriterPerThread` implements
     /// `java.util.concurrent.locks.Lock`, whose remaining members have no
     /// counterpart here. `lockInterruptibly()` and `tryLock(long, TimeUnit)`
     /// delegate to `ReentrantLock`, and both rest on JVM thread interruption,

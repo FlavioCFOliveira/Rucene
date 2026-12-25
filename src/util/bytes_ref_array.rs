@@ -1,6 +1,6 @@
 //! Append-only `BytesRef` collections ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`BytesRefIterator`] | `BytesRefIterator` |
 //! | [`EmptyBytesRefIterator`] | `BytesRefIterator.EMPTY` |
@@ -31,7 +31,7 @@ use crate::util::{Accountable, ArrayUtil, BytesRef, BytesRefBuilder, RamUsageEst
 ///
 /// Port of `org.apache.lucene.util.BytesRefIterator`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java returns `null` at the end and may
+/// **Divergence from Lucene 10.6.1.** Java returns `null` at the end and may
 /// reuse the returned `BytesRef` across calls; Rucene's [`BytesRef`] owns its
 /// buffer, so each call yields an independent value and the end of iteration is
 /// `Ok(None)`.

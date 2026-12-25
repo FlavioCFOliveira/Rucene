@@ -58,7 +58,7 @@ const DEFAULT_MAX_CACHED_QUERIES: i32 = 1000;
 /// Equivalent to the `maxRamBytesUsed` local of `IndexSearcher`'s static
 /// initialiser (`IndexSearcher.java:97-98`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java takes
+/// **Divergence from Lucene 10.6.1.** Java takes
 /// `Math.min(1L << 25, Runtime.getRuntime().maxMemory() / 20)`: 32 MB, or 5% of
 /// the JVM heap when that is smaller (a heap under 640 MB). A Rust process has
 /// no managed heap to interrogate, so this port keeps the 32 MB cap alone —
@@ -116,7 +116,7 @@ const MAX_SEGMENTS_PER_SLICE: usize = 5;
 /// `RuntimeException`. This typically happens when a prefix, fuzzy, wildcard or
 /// term-range query is expanded to many terms during search.
 ///
-/// **Divergence from Lucene 10.5.0.** Rust has no exceptions, so this is a
+/// **Divergence from Lucene 10.6.1.** Rust has no exceptions, so this is a
 /// value. Where Java throws it, this port returns
 /// [`LuceneErrorKind::TooManyClauses`] carrying it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -399,7 +399,7 @@ impl LeafSlice {
 /// Equivalent to the anonymous visitor returned by the private
 /// `IndexSearcher.getNumClausesCheckVisitor()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java aborts the traversal by throwing
+/// **Divergence from Lucene 10.6.1.** Java aborts the traversal by throwing
 /// `TooManyNestedClauses` from the visiting methods. A Rust visitor method
 /// cannot fail, so the violation is recorded and checked once the traversal
 /// finishes; the outcome is the same error, only reached after visiting the
@@ -710,7 +710,7 @@ pub trait IndexSearcherOverrides: Send + Sync + fmt::Debug {
 /// count should build a collector manager and call
 /// [`search_with_manager`](Self::search_with_manager).
 ///
-/// **Divergence from Lucene 10.5.0.** Java's class is designed for subclassing.
+/// **Divergence from Lucene 10.6.1.** Java's class is designed for subclassing.
 /// Rust has no implementation inheritance, so the overridable methods that
 /// `lucene/test-framework`'s subclasses override — `createWeight`, `rewrite`,
 /// `search(LeafReaderContextPartition[], Weight, Collector)`, `searchLeaf`,
@@ -723,7 +723,7 @@ pub trait IndexSearcherOverrides: Send + Sync + fmt::Debug {
 /// [`set_overrides`](Self::set_overrides); every call site that Java makes
 /// virtual goes through that dispatch, so an override observes exactly the
 /// calls a Java subclass does. `explain(Weight, int)` remains an inherent
-/// method: no subclass in Lucene 10.5.0's core or test framework overrides
+/// method: no subclass in Lucene 10.6.1's core or test framework overrides
 /// it. The setters, which Java
 /// documents as "call before starting to use this searcher", take `&mut self`
 /// for the same reason no lock is needed around them.
@@ -750,7 +750,7 @@ pub struct IndexSearcher {
 impl Clone for IndexSearcher {
     /// Copies the searcher's configuration and shared state.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, where a `Weight` simply
+    /// **This has no counterpart in Lucene 10.6.1**, where a `Weight` simply
     /// holds a reference to the `IndexSearcher` that created it —
     /// `AbstractMultiTermQueryConstantScoreWrapper.RewritingWeight` does, so
     /// that it can rewrite a sub-query per leaf. This port's

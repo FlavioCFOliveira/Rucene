@@ -1,6 +1,6 @@
 //! Mutable value holders, ported from `org.apache.lucene.util.mutable`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`MutableValue`] | `MutableValue` |
 //! | [`MutableValueBool`] | `MutableValueBool` |
@@ -125,7 +125,7 @@ pub trait MutableValue: Any {
 
     /// Orders this value against any other mutable value.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// Java first compares `getClass().hashCode()`, which is the JVM's identity hash
     /// of the `Class` object and therefore varies from run to run, and only falls
@@ -919,7 +919,7 @@ impl MutableValue for MutableValueStr {
 
     /// Returns the hash code of the held bytes.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// Lucene returns `BytesRef.hashCode()`, which hashes with
     /// `StringHelper.GOOD_FAST_HASH_SEED` — a per-JVM random seed — so the value is

@@ -61,7 +61,7 @@ impl Token {
 ///
 /// Equivalent to `org.apache.lucene.analysis.GraphTokenFilter`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java holds the cached tokens as a linked
+/// **Divergence from Lucene 10.6.1.** Java holds the cached tokens as a linked
 /// structure of `Token` objects recycled through an `ArrayDeque` pool, each
 /// carrying its own cloned `AttributeSource`. Rust cannot hold that graph of
 /// mutable back-references, so this port keeps the tokens in an arena `Vec` and

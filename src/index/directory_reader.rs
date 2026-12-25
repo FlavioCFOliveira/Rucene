@@ -2449,7 +2449,7 @@ mod tests {
     }
 
     /// `getContext()` calls `ensureOpen()` first, in `CompositeReader`
-    /// (`CompositeReader.java:93-94`) and in `LeafReader` (`LeafReader.java:59-60`),
+    /// (`CompositeReader.java:93-94`) and in `LeafReader` (`LeafReader.java:60-61`),
     /// and `leaves()` is `getContext().leaves()`: on a closed reader each
     /// throws `AlreadyClosedException("this IndexReader is closed")`, and so
     /// does `new IndexSearcher(reader)`, which reads `r.getContext()`

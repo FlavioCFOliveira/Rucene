@@ -176,7 +176,7 @@ pub trait Similarity: Send + Sync + Debug {
     /// Returns this similarity as a [`TFIDFSimilarity`] when its Java class
     /// extends `TFIDFSimilarity`, and `None` otherwise.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java tests the class with
+    /// **Divergence from Lucene 10.6.1.** Java tests the class with
     /// `sim instanceof TFIDFSimilarity` and casts — `IDFValueSource.asTFIDF`
     /// of `lucene/queries` does (`IDFValueSource.java:71-80`). Rust cannot
     /// narrow a `dyn Similarity` to another trait, so the test is declared,
@@ -191,7 +191,7 @@ pub trait Similarity: Send + Sync + Debug {
     /// Returns this similarity as a [`PerFieldSimilarityWrapper`] when its Java
     /// class extends `PerFieldSimilarityWrapper`, and `None` otherwise.
     ///
-    /// **Divergence from Lucene 10.5.0.** As
+    /// **Divergence from Lucene 10.6.1.** As
     /// [`as_tfidf_similarity`](Self::as_tfidf_similarity), for the
     /// `sim instanceof PerFieldSimilarityWrapper` test of
     /// `IDFValueSource.asTFIDF` (`IDFValueSource.java:72-74`).
@@ -536,7 +536,7 @@ const DEFAULT_B: f32 = 0.75;
 /// Equivalent to `org.apache.lucene.search.similarities.BM25Similarity`.
 ///
 /// BM25 does **not** override `computeNorm` (verified against
-/// `BM25Similarity.java` at tag `releases/lucene/10.5.0`, which contains no
+/// `BM25Similarity.java` at tag `releases/lucene/10.6.1`, which contains no
 /// `computeNorm` at all), so the norms it produces are exactly
 /// [`compute_default_norm`] and an index can be re-scored with a different
 /// similarity without being rebuilt. `k1` and `b` take part only in scoring;

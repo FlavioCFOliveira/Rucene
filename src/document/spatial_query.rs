@@ -51,7 +51,7 @@ use crate::util::{ArrayUtil, BitSet, BitSetIterator, FixedBitSet, IntsRef, Numer
 /// Equivalent to `org.apache.lucene.geo.LatLonGeometry`, of which Lucene core
 /// declares exactly five implementations.
 ///
-/// **Divergence from Lucene 10.5.0.** Java stores `Geometry[]` in
+/// **Divergence from Lucene 10.6.1.** Java stores `Geometry[]` in
 /// `SpatialQuery` and relies on `equals`, `hashCode` and `toString` of the
 /// concrete geometry, plus an `instanceof Rectangle` test in the query
 /// factories. A `Vec<Arc<dyn LatLonGeometry>>` could carry none of those, so
@@ -219,7 +219,7 @@ pub fn transpose_relation(r: Relation) -> Relation {
 /// Equivalent to the abstract static nested class
 /// `SpatialQuery.SpatialVisitor`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `intersects()`, `within()` and
+/// **Divergence from Lucene 10.6.1.** Java's `intersects()`, `within()` and
 /// `contains()` each *return a closure* that captures a reusable
 /// `DecodedTriangle` scratch instance. Decoding returns a value type here, so
 /// no scratch is needed and the three become plain methods taking the packed
@@ -806,7 +806,7 @@ impl SpatialQuery {
     /// Equivalent to `SpatialQuery.visit(QueryVisitor)`, which every concrete
     /// spatial query inherits.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's method passes `this`, the
+    /// **Divergence from Lucene 10.6.1.** Java's method passes `this`, the
     /// concrete subclass instance. Rust has no implementation inheritance, so a
     /// concrete query *holds* this state instead of extending it and must pass
     /// itself in as `leaf_query`; the field test and the leaf visit are
@@ -1261,7 +1261,7 @@ impl crate::index::point_values::IntersectVisitor for EstimateVisitor<'_> {
 ///
 /// Equivalent to the visitor `SpatialQuery.getSparseVisitor` returns.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps the `DocIdSetBuilder.BulkAdder`
+/// **Divergence from Lucene 10.6.1.** Java keeps the `DocIdSetBuilder.BulkAdder`
 /// obtained in `grow(int)` in a field and reuses it across `visit` calls. A
 /// Rust adder borrows the builder, so it cannot outlive the call; `grow(0)`
 /// re-obtains one without reserving anything or touching the cost counter, so
@@ -1697,7 +1697,7 @@ impl crate::index::point_values::IntersectVisitor for ShallowInverseDenseVisitor
 ///
 /// Equivalent to the private static `SpatialQuery.hasAnyHits(...)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java terminates the walk by throwing
+/// **Divergence from Lucene 10.6.1.** Java terminates the walk by throwing
 /// `CollectionTerminatedException` from inside the visitor. The point-tree walk
 /// here reports failure through `Result`, and an early *success* is not a
 /// failure, so the visitor instead records the hit and then answers
@@ -2963,7 +2963,7 @@ impl std::fmt::Debug for ShapeDocValuesScorerSupplier {
 
 impl crate::search::ScorerSupplier for ShapeDocValuesScorerSupplier {
     fn get(&mut self, _lead_cost: i64) -> Result<Box<dyn crate::search::Scorer>> {
-        // **Divergence from Lucene 10.5.0.** Java hands every scorer the one
+        // **Divergence from Lucene 10.6.1.** Java hands every scorer the one
         // iterator it built; the iterator moves into the first scorer here,
         // so a second `get` is refused.
         let iterator = self.iterator.take().ok_or_else(|| {
@@ -3330,7 +3330,7 @@ impl<M: SpatialMatcher> std::fmt::Debug for SpatialIteratorSupplier<M> {
 
 impl<M: SpatialMatcher> crate::search::ScorerSupplier for SpatialIteratorSupplier<M> {
     fn get(&mut self, _lead_cost: i64) -> Result<Box<dyn crate::search::Scorer>> {
-        // **Divergence from Lucene 10.5.0.** Java hands every `get` a scorer
+        // **Divergence from Lucene 10.6.1.** Java hands every `get` a scorer
         // over the one iterator it built; the iterator moves into the first
         // scorer here, so a second `get` is refused.
         let iterator = self.iterator.take().ok_or_else(|| {

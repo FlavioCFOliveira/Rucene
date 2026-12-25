@@ -220,7 +220,7 @@ impl<V> CharArrayMap<V> {
     /// value, and whose other operations (`size`, `contains`, iteration,
     /// `clear`, `toString`) read or write the map.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java caches the view in a field and
+    /// **Divergence from Lucene 10.6.1.** Java caches the view in a field and
     /// its callers keep the reference alive beside the map. A Rust view that
     /// can clear the map must borrow it mutably, so each call returns a new
     /// [`KeySet`] borrowing the map, and a caller re-acquires the view where

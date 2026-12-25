@@ -622,8 +622,8 @@ impl CompiledAutomaton {
 impl std::hash::Hash for CompiledAutomaton {
     /// Hashes exactly the fields [`PartialEq`] compares, so the two agree.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `CompiledAutomaton.hashCode()`
-    /// (`CompiledAutomaton.java:508`) is a 31-chain over
+    /// **Divergence from Lucene 10.6.1.** Java's `CompiledAutomaton.hashCode()`
+    /// (`CompiledAutomaton.java:524`) is a 31-chain over
     /// `runAutomaton.hashCode()`, `nfaRunAutomaton.hashCode()`,
     /// `term.hashCode()` and `type.hashCode()`. Three of those four are not
     /// reproducible: `NFARunAutomaton` does not override `hashCode()`, and

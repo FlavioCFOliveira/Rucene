@@ -75,14 +75,14 @@ fn can_early_terminate_on_prefix(search_sort: &Sort, index_sort: Option<&Sort>) 
 /// how to instantiate one with support for concurrency in
 /// [`IndexSearcher`].
 ///
-/// **Divergence from Lucene 10.5.0.** Java splits the collector into
+/// **Divergence from Lucene 10.6.1.** Java splits the collector into
 /// `SimpleFieldCollector` and `PagingFieldCollector`, which differ only in
 /// whether an `after` hit is set and in the extra top-value check that entails.
 /// This port carries `after` as an [`Option`] and branches on it, exactly as
 /// [`TopScoreDocCollector`](crate::search::TopScoreDocCollector) already does
 /// for the same split; the collected hits are identical.
 ///
-/// **Divergence from Lucene 10.5.0.** A Java collector is an object any number
+/// **Divergence from Lucene 10.6.1.** A Java collector is an object any number
 /// of references can reach: `TopFieldCollectorManager.getCollectors()` hands
 /// back the very collectors the search is filling. Rust forbids that alias
 /// for an owned value, so this type is a handle over shared state. Each

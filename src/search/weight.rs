@@ -59,7 +59,7 @@ pub trait Weight: SegmentCacheable + Send + Sync + Debug {
     /// Returns the weight this one caches, when it is the wrapper
     /// [`LRUQueryCache`](crate::search::LRUQueryCache) puts around a weight.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `LRUQueryCache.doCache` writes
+    /// **Divergence from Lucene 10.6.1.** Java's `LRUQueryCache.doCache` writes
     /// `while (weight instanceof CachingWrapperWeight) weight = ((CachingWrapperWeight) weight).in;`
     /// so that a weight is never wrapped twice. Rust cannot downcast a
     /// `dyn Weight`, so the test is declared as a method whose default answers
@@ -72,7 +72,7 @@ pub trait Weight: SegmentCacheable + Send + Sync + Debug {
     /// its concrete type, or `None` when the type does not take part in such a
     /// test.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java tests a weight's class with
+    /// **Divergence from Lucene 10.6.1.** Java tests a weight's class with
     /// `instanceof` — `AssertingIndexSearcher.search` asserts
     /// `weight instanceof AssertingWeight`. Rust cannot downcast a
     /// `dyn Weight`, so the escape hatch is declared; its default answers
@@ -204,7 +204,7 @@ pub trait Weight: SegmentCacheable + Send + Sync + Debug {
 ///
 /// Equivalent to `org.apache.lucene.search.Weight.DefaultScorerSupplier`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps the scorer in a field and
+/// **Divergence from Lucene 10.6.1.** Java keeps the scorer in a field and
 /// hands out the same reference on every `get(long)` call, relying on the
 /// documented "must be called at most once" contract to keep that safe. Rust
 /// cannot hand out an owned scorer twice, so the second call fails with

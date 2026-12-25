@@ -103,7 +103,7 @@ impl std::fmt::Display for Kind {
 ///                | '\' <Unicode character>
 /// ```
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// The parser tracks its position in UTF-16 code units, exactly like Java's
 /// `String.codePointAt` / `Character.charCount`, so the positions reported in error
