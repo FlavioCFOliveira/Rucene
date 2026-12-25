@@ -981,7 +981,7 @@ fn assert_write_lock_held(path: &Path) -> Result<()> {
 ///
 /// Port of `sendReplicasToPrimary(NodeProcess primary, NodeProcess...
 /// replicas)` (`TestNRTReplication.java:938`).
-fn send_replicas_to_primary(primary: &NodeProcess, replicas: &[&NodeProcess]) -> Result<()> {
+pub fn send_replicas_to_primary(primary: &NodeProcess, replicas: &[&NodeProcess]) -> Result<()> {
     Connection::with(primary.tcp_port, |c| {
         c.out.write_byte(simple_primary_node::CMD_SET_REPLICAS)?;
         c.out.write_v_int(replicas.len() as i32)?;

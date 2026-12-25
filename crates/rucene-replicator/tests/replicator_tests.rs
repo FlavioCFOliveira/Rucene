@@ -25,13 +25,19 @@
 #[path = "../../rucene-test-framework/tests/core_support/mod.rs"]
 mod core_support;
 
+#[path = "../../../tests/sprint17_oracle/mod.rs"]
+mod sprint17_oracle;
+
 mod nrt {
+    pub mod cluster;
     pub mod connection;
+    pub mod cross_engine;
     pub mod java_lang;
     pub mod java_net;
     pub mod java_process;
     pub mod java_util;
     pub mod jobs;
+    pub mod multi_host;
     pub mod node_process;
     pub mod simple_copy_job;
     pub mod simple_primary_node;
@@ -62,4 +68,7 @@ suites! {
     test_simple_server => nrt::test_simple_server::class_def,
     test_nrt_replication => nrt::test_nrt_replication::class_def,
     test_stress_nrt_replication => nrt::test_stress_nrt_replication::class_def,
+    // Not in Lucene: rmp #799 and #802.
+    cross_engine_replication => nrt::cross_engine::class_def,
+    multi_host_replication => nrt::multi_host::class_def,
 }

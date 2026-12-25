@@ -1647,7 +1647,7 @@ impl TestStressNRTReplication {
 }
 
 /// `((Field) doc.getField("docid")).setStringValue(docid)`.
-fn set_docid(doc: &mut Document, docid: &str) -> Result<()> {
+pub fn set_docid(doc: &mut Document, docid: &str) -> Result<()> {
     doc.get_field_mut_as::<StringField>("docid")
         .ok_or_else(LuceneError::null_pointer)?
         .set_string_value(docid.to_string())
