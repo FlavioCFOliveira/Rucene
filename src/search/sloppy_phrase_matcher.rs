@@ -108,9 +108,8 @@ struct Repeats {
     ///
     /// PERF: Java allocates the set on every collision check; it is reused
     /// here, cleared on entry, because a fresh atomic word array per call was
-    /// 84 % of a sloppy-phrase search's allocations. `None` until the group's
-    /// first call, or after a call that grew the set past `rg.length`.
-    bits: Vec<Option<FixedBitSet>>,
+    /// 84 % of a sloppy-phrase search's allocations.
+    bits: Vec<FixedBitSet>,
     /// A temporary stack for switching colliding repeating positions.
     stack: Vec<usize>,
 }
@@ -392,7 +391,7 @@ impl SloppyPhraseMatcher {
     /// initialised faster.
     fn sort_rpt_groups(&mut self, rgs: Vec<Vec<usize>>) {
         self.rpts.groups = Vec::with_capacity(rgs.len());
-        self.rpts.bits = (0..rgs.len()).map(|_| None).collect();
+        self.rpts.bits = rgs.iter().map(|rg| FixedBitSet::new(rg.len())).collect();
         for mut rg in rgs {
             // Java sorts with `Comparator.comparingInt(pp -> pp.offset)` and a
             // stable merge sort; `sort_by_key` is stable too.
@@ -617,88 +616,99 @@ fn collide(pps: &[PhrasePositions], rg: &[usize], pp: usize) -> i32 {
 /// `SloppyPhraseMatcher.advanceRpts(PhrasePositions)`. There can only be one
 /// collision, since by the initialisation there were none before `pp` was
 /// advanced.
+///
+/// PERF: most steps move a position that repeats no other or collides with
+/// none; Java's fresh bit set then stays empty and the queue is left alone.
+/// Those steps are compiled into the loop of `next_match`, as Java's JIT does,
+/// and the resolution of a collision stays out of line.
+#[inline(always)]
 fn advance_rpts(
     pps: &mut [PhrasePositions],
     arena: &mut [PhrasePostings],
     pq: &mut PhraseQueue,
     rpts: &mut Repeats,
     end: &mut i32,
-    mut pp: usize,
+    pp: usize,
 ) -> Result<bool> {
     if pps[pp].rpt_group < 0 {
         // Not a repeater.
         return Ok(true);
     }
-    let group = pps[pp].rpt_group as usize;
-    let rg = &rpts.groups[group][..];
-    // PERF: most steps collide with nothing, and then Java's fresh bit set
-    // stays empty and the queue is left alone.
-    let mut k = collide(pps, rg, pp);
+    let k = collide(pps, &rpts.groups[pps[pp].rpt_group as usize], pp);
     if k < 0 {
         return Ok(true);
     }
+    resolve_collision(pps, arena, pq, rpts, end, pp, k as usize)
+}
+
+/// The rest of `advanceRpts`, for a `pp` that collides with the position at `k`
+/// of its repetition group.
+#[inline(never)]
+fn resolve_collision(
+    pps: &mut [PhrasePositions],
+    arena: &mut [PhrasePostings],
+    pq: &mut PhraseQueue,
+    rpts: &mut Repeats,
+    end: &mut i32,
+    mut pp: usize,
+    mut k: usize,
+) -> Result<bool> {
+    let group = pps[pp].rpt_group as usize;
+    let rg = &rpts.groups[group][..];
     // For re-queuing after the collisions are resolved: an empty set of
-    // `rg.length` bits, as Java's fresh `new FixedBitSet(rg.length)`.
-    let mut bits = match rpts.bits[group].take() {
-        Some(mut bits) => {
-            bits.clear_all();
-            bits
-        }
-        None => FixedBitSet::new(rg.len()),
-    };
-    let k0 = pps[pp].rpt_ind;
-    let mut exhausted = false;
-    while k >= 0 {
+    // `rg.length` bits, as Java's fresh `new FixedBitSet(rg.length)`. Every `k`
+    // is an index of the group, so that `FixedBitSet.ensureCapacity(bits, k)`
+    // never grows the set (`SloppyPhraseMatcher.java:236`).
+    let bits = &mut rpts.bits[group];
+    bits.clear_all();
+    // `bits.cardinality()`.
+    let mut marked = 0usize;
+    let k0 = pps[pp].rpt_ind as usize;
+    loop {
         // Always advance the lesser of the (only) two colliding positions.
-        pp = lesser(pps, pp, rg[k as usize]);
+        pp = lesser(pps, pp, rg[k]);
         if !advance_pp(&mut pps[pp], arena, end)? {
-            exhausted = true;
+            return Ok(false);
+        }
+        // Careful: mark only those currently in the queue.
+        if k != k0 && !bits.get(k) {
+            // Mark that the other position needs to be re-queued.
+            bits.set(k);
+            marked += 1;
+        }
+        let next = collide(pps, rg, pp);
+        if next < 0 {
             break;
         }
-        if k != k0 {
-            // Careful: mark only those currently in the queue.
-            bits = FixedBitSet::ensure_capacity(bits, k as usize);
-            // Mark that the other position needs to be re-queued.
-            bits.set(k as usize);
-        }
-        k = collide(pps, rg, pp);
+        k = next as usize;
     }
-    if !exhausted {
-        // The queue compares the positions the loop above has just moved.
-        pq.refresh(pps);
-        // Collisions resolved, now re-queue: empty (partially) the queue until
-        // every position advanced for resolving collisions has been seen.
-        let mut n = 0usize;
-        let num_bits = bits.length();
-        while bits.cardinality() > 0 {
-            let Some(pp2) = pq.pop() else {
-                break;
-            };
-            if rpts.stack.len() <= n {
-                rpts.stack.resize(n + 1, 0);
-            }
-            rpts.stack[n] = pp2;
-            n += 1;
-            let (rpt_group, rpt_ind) = (pps[pp2].rpt_group, pps[pp2].rpt_ind);
-            if rpt_group >= 0
-                // This bit may not have been set.
-                && (rpt_ind as usize) < num_bits
-                && bits.get(rpt_ind as usize)
-            {
-                bits.clear(rpt_ind as usize);
-            }
-        }
-        // Add back to the queue.
-        for i in (0..n).rev() {
-            pq.add(pps, rpts.stack[i]);
+    // The queue compares the positions the loop above has just moved.
+    pq.refresh(pps);
+    // Collisions resolved, now re-queue: empty (partially) the queue until
+    // every position advanced for resolving collisions has been seen.
+    let mut n = 0usize;
+    while marked > 0 {
+        let Some(pp2) = pq.pop() else {
+            break;
+        };
+        // `rptStack` has one slot per phrase position, as the queue has.
+        rpts.stack[n] = pp2;
+        n += 1;
+        let (rpt_group, rpt_ind) = (pps[pp2].rpt_group, pps[pp2].rpt_ind as usize);
+        if rpt_group >= 0
+            // This bit may not have been set.
+            && rpt_ind < rg.len()
+            && bits.get(rpt_ind)
+        {
+            bits.clear(rpt_ind);
+            marked -= 1;
         }
     }
-    // Kept for the group's next call, unless it grew: that call must start
-    // from exactly `rg.length` bits.
-    if bits.length() == rg.len() {
-        rpts.bits[group] = Some(bits);
+    // Add back to the queue.
+    for i in (0..n).rev() {
+        pq.add(pps, rpts.stack[i]);
     }
-    Ok(!exhausted)
+    Ok(true)
 }
 
 /// The repeating terms of a phrase, in the order in which each of them reached

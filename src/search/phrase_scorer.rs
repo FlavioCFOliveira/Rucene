@@ -12,7 +12,7 @@ use crate::search::exact_phrase_matcher::ExactPhraseMatcher;
 use crate::search::phrase_matcher::{PhraseMatcher, PhraseScoring};
 use crate::search::scorable::Scorable;
 use crate::search::score_mode::ScoreMode;
-use crate::search::scorer::{Scorer, ScorerAsScorable};
+use crate::search::scorer::Scorer;
 use crate::search::sim_scorer_source::SharedSimScorer;
 use crate::search::sloppy_phrase_matcher::SloppyPhraseMatcher;
 use crate::search::two_phase_iterator::TwoPhaseIterator;
@@ -110,11 +110,7 @@ impl PhraseScorer {
         Self {
             matcher: Matcher::new(matcher),
             score_mode,
-            scoring: PhraseScoring {
-                sim_scorer,
-                norms,
-                min_competitive_score: 0.0,
-            },
+            scoring: PhraseScoring::new(sim_scorer, norms),
             match_cost,
             freq: 0.0,
         }
@@ -129,14 +125,28 @@ impl PhraseScorer {
     ) -> CollectionResult<()> {
         let mut doc = DocIdSetIterator::doc_id(self);
         while doc < max {
-            if accept_docs.is_none_or(|bits| bits.get(doc as usize))
-                && TwoPhaseIterator::matches(self)?
-            {
-                collector.collect(doc, &mut ScorerAsScorable::new(self))?;
+            if accept_docs.is_none_or(|bits| bits.get(doc as usize)) && self.matches_inlined()? {
+                collector.collect(doc, self)?;
             }
-            doc = self.next_approximation_doc()?;
+            doc = self.next_candidate()?;
         }
         Ok(())
+    }
+
+    /// The next document of the approximation, compiled into the loops over it.
+    #[inline(always)]
+    fn next_candidate(&mut self) -> Result<i32> {
+        with_matcher!(&mut self.matcher, m => m.next_approximation_doc())
+    }
+
+    /// The body of [`TwoPhaseIterator::matches`].
+    #[inline(always)]
+    fn matches_inlined(&mut self) -> Result<bool> {
+        let competitive =
+            self.score_mode == ScoreMode::TOP_SCORES && self.scoring.min_competitive_score > 0.0;
+        // `score` reads it only on a document that matches.
+        self.freq = 0.0;
+        with_matcher!(&mut self.matcher, m => m.matches(competitive.then_some(&mut self.scoring)))
     }
 
     /// Confirms the candidates of the approximation, which is what
@@ -190,22 +200,16 @@ impl TwoPhaseIterator for PhraseScorer {
         with_matcher!(&self.matcher, m => m.approximation_ref())
     }
 
-    #[inline]
     fn next_approximation_doc(&mut self) -> Result<i32> {
-        with_matcher!(&mut self.matcher, m => m.next_approximation_doc())
+        self.next_candidate()
     }
 
     fn advance_approximation(&mut self, target: i32) -> Result<i32> {
         with_matcher!(&mut self.matcher, m => m.advance_approximation(target))
     }
 
-    #[inline]
     fn matches(&mut self) -> Result<bool> {
-        let competitive =
-            self.score_mode == ScoreMode::TOP_SCORES && self.scoring.min_competitive_score > 0.0;
-        // `score` reads it only on a document that matches.
-        self.freq = 0.0;
-        with_matcher!(&mut self.matcher, m => m.matches(competitive.then_some(&mut self.scoring)))
+        self.matches_inlined()
     }
 
     fn match_cost(&self) -> f32 {

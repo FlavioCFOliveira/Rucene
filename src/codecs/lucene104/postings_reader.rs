@@ -124,11 +124,13 @@ const GEQ_LANES: usize = 8;
 
 /// `vector.compare(LT, target).trueCount()`, over the first
 /// [`GEQ_LANES`] values of `stride`.
+///
+/// PERF: written lane by lane, which is one vector comparison and one mask; a
+/// fold over the range of lanes was left as a call.
 #[inline(always)]
 fn count_below(stride: &[i32; GEQ_LANES + 1], target: i32) -> usize {
-    let mask = (0..GEQ_LANES).fold(0u8, |mask, lane| {
-        mask | (u8::from(stride[lane] < target) << lane)
-    });
+    let bit = |lane: usize| u8::from(stride[lane] < target) << lane;
+    let mask = bit(0) | bit(1) | bit(2) | bit(3) | bit(4) | bit(5) | bit(6) | bit(7);
     mask.count_ones() as usize
 }
 
@@ -190,36 +192,6 @@ pub fn read_impacts(
     Ok(())
 }
 
-/// `FixedBitSet.nextSetBit(int)` (`FixedBitSet.java:354-358, 413-434`): the
-/// first word is tested before any loop, as Java's `nextSetBitInRange`
-/// does; `None` stands for `NO_MORE_DOCS`.
-///
-/// Java asserts `0 <= from_index < numBits`; out of that range this answers
-/// `None` instead of indexing past the words. Ghost bits are clear in every
-/// set built here, so a set bit of a word is a real bit, as Java relies on;
-/// the loop past the first word keeps the length check.
-#[inline]
-fn next_set_bit(bits: &FixedBitSet, from_index: i32) -> Option<i32> {
-    let words = bits.get_bits();
-    let start = from_index.max(0) as usize;
-    let mut i = start >> 6;
-    // PERF: `long word = bits[i] >> start; if (word != 0) return start +
-    // numberOfTrailingZeros(word);` is the hot path of every UNARY `nextDoc`.
-    let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed) >> (start & 0x3f);
-    if word != 0 {
-        let candidate = start + word.trailing_zeros() as usize;
-        return (candidate < bits.length()).then_some(candidate as i32);
-    }
-    loop {
-        i += 1;
-        let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed);
-        if word != 0 {
-            let candidate = (i << 6) + word.trailing_zeros() as usize;
-            return (candidate < bits.length()).then_some(candidate as i32);
-        }
-    }
-}
-
 /// `FixedBitSet.nextSetBit(int)` as `nextDoc` calls it
 /// (`FixedBitSet.java:354-358, 413-434`): `nextSetBitInRange(index,
 /// numBits)`, which skips the bound check on the result since the ghost bits
@@ -231,19 +203,30 @@ fn next_set_bit(bits: &FixedBitSet, from_index: i32) -> Option<i32> {
 /// make either.
 #[inline(always)]
 fn next_set_bit_unbounded(bits: &FixedBitSet, from_index: i32) -> Option<i32> {
+    next_set_bit_and_word(bits, from_index).map(|(next, _)| next)
+}
+
+/// [`next_set_bit_unbounded`], with the bits of its word from the one found on.
+///
+/// `advance` counts those bits to find where the document stands in its block
+/// (`Lucene104PostingsReader.java:950-957`): Java loads the word again and
+/// shifts it by the index found, which leaves the same bits set as the shift by
+/// `from_index` made here, since the bits between the two are clear.
+#[inline(always)]
+fn next_set_bit_and_word(bits: &FixedBitSet, from_index: i32) -> Option<(i32, u64)> {
     let words = bits.get_bits();
     let start = from_index as u32 as usize;
     let mut i = start >> 6;
     // `long word = bits[i] >> start; if (word != 0) return start + numberOfTrailingZeros(word);`
     let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed) >> (start & 0x3f);
     if word != 0 {
-        return Some((start + word.trailing_zeros() as usize) as i32);
+        return Some(((start + word.trailing_zeros() as usize) as i32, word));
     }
     loop {
         i += 1;
         let word = words.get(i)?.load(std::sync::atomic::Ordering::Relaxed);
         if word != 0 {
-            return Some(((i << 6) + word.trailing_zeros() as usize) as i32);
+            return Some((((i << 6) + word.trailing_zeros() as usize) as i32, word));
         }
     }
 }
@@ -1245,28 +1228,31 @@ impl BlockPostingsEnum {
                 // `docBitSet.getBits()` (`Lucene104PostingsReader.java:611`).
                 // The set's words are atomics (see `FixedBitSet`), which
                 // `read_longs` cannot fill, so the longs pass through a stack
-                // array as long as the word array (`BS * 32` bits), then one
-                // store per word writes words `[0, numLongs)`.
-                let mut words = [0i64; BS * 32 / 64];
-                doc_in_util
-                    .r#in
-                    .read_longs(Some(&mut words), 0, num_longs)?;
-                let longs = &words[..num_longs];
-                for (i, &l) in longs.iter().enumerate() {
-                    self.doc_bit_set.set_word(i, l as u64);
+                // array, then one store per word writes words `[0, numLongs)`.
+                // PERF: 32 longs hold the set of every block whose deltas take
+                // up to 7 bits (`Lucene104PostingsWriter.java:440-444`); an
+                // array as long as the word array was a kilobyte cleared per
+                // block (rmp #786). A longer set takes several reads.
+                let mut words = [0i64; BS * 8 / 64];
+                let mut ones = 0;
+                let mut start = 0;
+                while start < num_longs {
+                    let count = words.len().min(num_longs - start);
+                    doc_in_util.r#in.read_longs(Some(&mut words), 0, count)?;
+                    for (i, &l) in (start..).zip(&words[..count]) {
+                        self.doc_bit_set.set_word(i, l as u64);
+                        if self.needs_freq {
+                            // The cumulative pop counts, over `docBuffer` as in
+                            // Java.
+                            ones += (l as u64).count_ones() as i32;
+                            self.doc_buffer[i] = ones;
+                        }
+                    }
+                    start += count;
                 }
                 if self.needs_freq {
-                    // The cumulative pop counts, over `docBuffer` as in Java.
-                    for (i, &l) in longs.iter().take(num_longs - 1).enumerate() {
-                        self.doc_buffer[i] = (l as u64).count_ones() as i32;
-                    }
-                    prefix_sum(&mut self.doc_buffer, num_longs - 1, 0);
+                    debug_assert_eq!(self.doc_buffer[num_longs - 1], BS_I32);
                     self.doc_buffer[num_longs - 1] = BS_I32;
-                    debug_assert!(
-                        self.doc_buffer[num_longs - 2]
-                            + (longs[num_longs - 1] as u64).count_ones() as i32
-                            == BS_I32
-                    );
                 }
             }
             self.encoding = DeltaEncoding::Unary;
@@ -1889,18 +1875,23 @@ impl BlockPostingsEnum {
     #[inline(always)]
     fn accumulate_pending_positions(&mut self) -> Result<()> {
         // Trigger the lazy decoding of the frequencies.
-        let freq = self.freq()?;
-        self.pos_pending_count += sum_over_range(
-            self.freq_buffer.get_mut(),
-            self.pos_doc_buffer_upto as usize,
-            self.doc_buffer_upto as usize,
-        );
+        let freq = self.freq_exclusive()?;
+        // Java adds the frequencies up to the current document's to the pending
+        // count, and skips the count's excess over that last one. PERF: the
+        // excess is added up alone, which is nothing for a document that
+        // follows the previous one read.
+        let freqs = &self.freq_buffer.get_mut()
+            [self.pos_doc_buffer_upto as usize..self.doc_buffer_upto as usize - 1];
+        let mut to_skip = self.pos_pending_count;
+        for &skipped in freqs {
+            to_skip += skipped;
+        }
+        self.pos_pending_count = to_skip + freq;
         self.pos_doc_buffer_upto = self.doc_buffer_upto;
 
         debug_assert!(self.pos_pending_count > 0);
 
-        if self.pos_pending_count > freq {
-            let to_skip = self.pos_pending_count - freq;
+        if to_skip > 0 {
             if to_skip < BS_I32 - self.pos_buffer_upto && !self.needs_payloads {
                 // The first branch of `skipPositions`.
                 self.pos_buffer_upto += to_skip;
@@ -1910,6 +1901,25 @@ impl BlockPostingsEnum {
             self.pos_pending_count = freq;
         }
         Ok(())
+    }
+
+    /// [`freq`](PostingsEnum::freq) for a caller that has the enum to itself,
+    /// so the frequencies need no borrow check.
+    #[inline(always)]
+    pub(crate) fn freq_exclusive(&mut self) -> Result<i32> {
+        let freq_fp = self.freq_fp.get();
+        if freq_fp != -1 {
+            self.decode_pending_freqs(freq_fp)?;
+        }
+        let upto = self.doc_buffer_upto;
+        match self
+            .freq_buffer
+            .get_mut()
+            .get(upto.wrapping_sub(1) as usize)
+        {
+            Some(&freq) => Ok(freq),
+            None => Err(Self::freq_out_of_bounds(upto)),
+        }
     }
 
     /// `docIn.seek(freqFP); pforUtil.decode(docInUtil, freqBuffer); freqFP =
@@ -2139,38 +2149,65 @@ impl BlockPostingsEnum {
         }
 
         match self.encoding {
-            DeltaEncoding::Packed => {
-                let next = find_next_geq(
-                    &self.doc_buffer,
-                    target,
-                    self.doc_buffer_upto as usize,
-                    self.doc_buffer_size as usize,
-                );
-                self.doc = self.doc_buffer[next];
-                self.doc_buffer_upto = next as i32 + 1;
-            }
-            DeltaEncoding::Unary => {
-                // Java only asserts this (`Lucene104PostingsReader.java:946`).
-                let next = next_set_bit(&self.doc_bit_set, target - self.doc_bit_set_base);
-                debug_assert!(next.is_some());
-                let next = next.unwrap_or(NO_MORE_DOCS);
-                self.doc = self.doc_bit_set_base.wrapping_add(next);
-                if self.needs_freq {
-                    let word_index = next >> 6;
-                    let word = self.doc_bit_set.get_bits()[word_index as usize]
-                        .load(std::sync::atomic::Ordering::Relaxed);
-                    let bits_on_left = (word >> (next & 0x3f)).count_ones() as i32;
-                    // Take the cumulative pop count for the given word, held in
-                    // `docBuffer`, and subtract the bits on the left of the
-                    // current doc.
-                    self.doc_buffer_upto = 1 + self.doc_buffer[word_index as usize] - bits_on_left;
-                } else {
-                    self.doc_buffer_upto = 1;
-                }
-            }
+            DeltaEncoding::Packed => self.advance_packed(target),
+            DeltaEncoding::Unary => self.advance_unary(target),
         }
 
         Ok(self.doc)
+    }
+
+    /// [`advance_inlined`](Self::advance_inlined) for a loop that advances
+    /// several enums to one target.
+    ///
+    /// PERF: the search of a packed block stays out of line. Compiled into such
+    /// a loop, the vector of eight copies of the target is built before the
+    /// loop, and stored and loaded around the calls in it, whether an enum
+    /// needs it or not.
+    #[inline(always)]
+    pub(crate) fn advance_among(&mut self, target: i32) -> Result<i32> {
+        #[inline(never)]
+        fn advance_packed(postings: &mut BlockPostingsEnum, target: i32) {
+            postings.advance_packed(target);
+        }
+
+        if target > self.level0_last_doc_id || self.needs_refilling {
+            self.advance_refill(target)?;
+        }
+        match self.encoding {
+            DeltaEncoding::Packed => advance_packed(self, target),
+            DeltaEncoding::Unary => self.advance_unary(target),
+        }
+        Ok(self.doc)
+    }
+
+    #[inline(always)]
+    fn advance_packed(&mut self, target: i32) {
+        let next = find_next_geq(
+            &self.doc_buffer,
+            target,
+            self.doc_buffer_upto as usize,
+            self.doc_buffer_size as usize,
+        );
+        self.doc = self.doc_buffer[next];
+        self.doc_buffer_upto = next as i32 + 1;
+    }
+
+    #[inline(always)]
+    fn advance_unary(&mut self, target: i32) {
+        // Java only asserts this (`Lucene104PostingsReader.java:946`).
+        let next = next_set_bit_and_word(&self.doc_bit_set, target - self.doc_bit_set_base);
+        debug_assert!(next.is_some());
+        let (next, word) = next.unwrap_or((NO_MORE_DOCS, 0));
+        self.doc = self.doc_bit_set_base.wrapping_add(next);
+        if self.needs_freq {
+            // Take the cumulative pop count for the given word, held in
+            // `docBuffer`, and subtract the bits on the left of the
+            // current doc.
+            self.doc_buffer_upto =
+                1 + self.doc_buffer[(next >> 6) as usize] - word.count_ones() as i32;
+        } else {
+            self.doc_buffer_upto = 1;
+        }
     }
 }
 
@@ -3505,6 +3542,52 @@ mod tests {
             }
             assert_eq!(all, docs, "step {step}");
             assert_eq!(encodings, [true; 2], "both encodings were read");
+        }
+        reader.close().expect("close succeeds");
+    }
+
+    /// rmp #786: a bit-set block longer than one read of its longs keeps every
+    /// document and cumulative count: `nextDoc` and `advance` stop on the same
+    /// documents, with their frequencies.
+    #[test]
+    fn long_bit_set_blocks_keep_every_document() {
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
+        let field_infos = field_infos_with_freqs();
+        let field_info = field_infos.field_info("body").unwrap();
+        // Two blocks of 256 documents over some 2300 and 2900: one delta of 11
+        // bits, so that packed deltas would take more bits than the set.
+        let mut docs: Vec<i32> = (0..100).map(|i| i * 3).collect();
+        docs.extend((0..156).map(|i| 2_000 + i * 2));
+        docs.extend((0..250).map(|i| 3_000 + i * 5));
+        docs.extend((0..6).map(|i| 5_300 + i));
+        docs.extend([9_000, 9_001]);
+        let freqs: Vec<i32> = (0..docs.len() as i32).map(|i| 1 + i % 13).collect();
+        let count = docs.len();
+        let postings = TestPostingsEnum::new(docs.clone(), freqs.clone(), vec![vec![]; count]);
+        let (reader, state) = write_term_and_open_reader(&dir, &field_infos, field_info, &postings)
+            .expect("reader builds");
+        for stride in [1, 2, 7, 60, 255] {
+            let mut it = reader
+                .postings(field_info, &state, None, crate::index::POSTINGS_ENUM_FREQS)
+                .expect("postings exist");
+            for i in (0..count).step_by(stride) {
+                let previous = it.doc_id();
+                let doc = if stride == 1 {
+                    it.next_doc().unwrap()
+                } else {
+                    it.advance(docs[i].max(previous + 1)).unwrap()
+                };
+                assert_eq!(doc, docs[i], "stride {stride}");
+                assert_eq!(it.freq().unwrap(), freqs[i], "stride {stride}, doc {doc}");
+                if i < 512 {
+                    let block = it
+                        .as_any_mut()
+                        .and_then(|any| any.downcast_mut::<BlockPostingsEnum>())
+                        .expect("a BlockPostingsEnum");
+                    assert!(matches!(block.encoding, DeltaEncoding::Unary));
+                    assert!((block.level0_last_doc_id - block.doc_bit_set_base) / 64 >= 32);
+                }
+            }
         }
         reader.close().expect("close succeeds");
     }

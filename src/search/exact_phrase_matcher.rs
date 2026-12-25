@@ -208,10 +208,10 @@ impl PhraseMatcher for ExactPhraseMatcher {
         // `reset_positions` in TOP_SCORES mode. `PhraseScorer` uses this to
         // short-circuit non-competitive documents before paying the cost of
         // `reset_positions` and `next_match`.
-        let arena = self.impacts_approximation.inner_ref().postings();
+        let arena = self.impacts_approximation.inner().postings_mut();
         let mut min_freq = i32::MAX;
         for (posting, postings) in self.postings.iter_mut().zip(arena) {
-            posting.freq = postings.freq()?;
+            posting.freq = postings.freq_exclusive()?;
             min_freq = min_freq.min(posting.freq);
         }
         self.freqs_loaded = true;
@@ -230,9 +230,9 @@ impl PhraseMatcher for ExactPhraseMatcher {
             }
         } else {
             // Freqs not yet loaded; the original single-loop path.
-            let arena = self.impacts_approximation.inner_ref().postings();
+            let arena = self.impacts_approximation.inner().postings_mut();
             for (posting, postings) in self.postings.iter_mut().zip(arena) {
-                posting.freq = postings.freq()?;
+                posting.freq = postings.freq_exclusive()?;
                 posting.pos = -1;
                 posting.up_to = 0;
             }

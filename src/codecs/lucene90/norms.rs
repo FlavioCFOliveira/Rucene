@@ -1279,6 +1279,34 @@ fn read_norms(docs: &[i32], values: &mut [i64], norm: impl Fn(i32) -> Option<i64
     docs.len()
 }
 
+/// [`read_norms`] of one byte per norm, which `bytes` holds by document.
+///
+/// PERF: eight documents per range check and per turn of the loop. With one of
+/// each per document, the same instructions took 40 % more cycles in one build
+/// than in another, by where the loop's jumps fell in the code (rmp #786).
+fn read_byte_norms(docs: &[i32], values: &mut [i64], bytes: &[u8]) -> usize {
+    const LANES: usize = 8;
+    let mut read = 0;
+    if let Some(last) = bytes.len().checked_sub(1) {
+        let docs = docs.as_chunks::<LANES>().0;
+        let values = values.as_chunks_mut::<LANES>().0;
+        for (docs, values) in docs.iter().zip(values) {
+            // A negative document is above every index too.
+            let highest = docs.iter().fold(0, |highest, &doc| highest.max(doc as u32));
+            if highest as usize > last {
+                break;
+            }
+            for (value, &doc) in values.iter_mut().zip(docs) {
+                *value = i64::from(bytes[(doc as u32 as usize).min(last)] as i8);
+            }
+            read += LANES;
+        }
+    }
+    read + read_norms(&docs[read..], &mut values[read..], |doc| {
+        norm_in_bytes(bytes, doc, 1)
+    })
+}
+
 /// Dense iterator over norms where every document has the same singleton value.
 ///
 /// Equivalent to the `DenseNormsIterator` with `bytesPerNorm == 0` of
@@ -1483,7 +1511,7 @@ impl NumericDocValues for DenseNormsIterator {
                 let values = &mut values[values_range];
                 let bytes = segment.bytes();
                 let served = match self.bytes_per_norm {
-                    1 => read_norms(docs, values, |doc| norm_in_bytes(bytes, doc, 1)),
+                    1 => read_byte_norms(docs, values, bytes),
                     n => read_norms(docs, values, |doc| norm_in_bytes(bytes, doc, n)),
                 };
                 if let Some(&last) = docs[..served].last() {
@@ -3103,6 +3131,9 @@ mod tests {
 
         let docs: Vec<i32> = (0..max_doc).filter(|d| d % 3 == 1).collect();
         let past_the_end = [5, 900, max_doc + 10_000_000];
+        let past_the_end_late: Vec<i32> = (0..20)
+            .map(|d| if d < 13 { d } else { max_doc + 9_999_987 + d })
+            .collect();
         for n in 0..4 {
             let field = fis.field_info_by_number(n).unwrap();
             // (size, docs, docs_offset, values length, values_offset)
@@ -3112,6 +3143,7 @@ mod tests {
                 (0, &docs[..], 0, 0, 0),
                 (-4, &docs[..], 0, 0, 0),
                 (3, &past_the_end[..], 0, 3, 0),
+                (20, &past_the_end_late[..], 0, 20, 0),
                 (10, &docs[..], docs.len() as i32 - 4, 10, 0),
                 (10, &docs[..], 0, 6, 0),
                 (2, &docs[..], -1, 6, 0),

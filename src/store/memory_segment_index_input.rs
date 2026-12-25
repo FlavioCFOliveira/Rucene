@@ -973,13 +973,15 @@ impl DataInput for MemorySegmentIndexInput {
         let pos = self.cur_position;
         let byte_len = length as i64 * 4;
         if pos >= 0 && self.cur_segment().byte_size() - pos >= byte_len {
-            {
-                let segment = self.cur_segment();
-                for (index, slot) in dst[offset..offset + length].iter_mut().enumerate() {
-                    *slot = segment
-                        .get_i32_le(pos + 4 * index as i64)
-                        .ok_or_else(|| self.read_past_eof())?;
-                }
+            // PERF: one range check, then a plain copy, as Java's
+            // `MemorySegment.copy`.
+            let bytes = self.cur_segment().bytes();
+            let bytes = bytes
+                .get(pos as usize..(pos + byte_len) as usize)
+                .ok_or_else(|| self.read_past_eof())?;
+            let values = bytes.as_chunks::<4>().0;
+            for (slot, &value) in dst[offset..offset + length].iter_mut().zip(values) {
+                *slot = i32::from_le_bytes(value);
             }
             self.cur_position += byte_len;
             return Ok(());
@@ -999,13 +1001,15 @@ impl DataInput for MemorySegmentIndexInput {
         let pos = self.cur_position;
         let byte_len = length as i64 * 8;
         if pos >= 0 && self.cur_segment().byte_size() - pos >= byte_len {
-            {
-                let segment = self.cur_segment();
-                for (index, slot) in dst[offset..offset + length].iter_mut().enumerate() {
-                    *slot = segment
-                        .get_i64_le(pos + 8 * index as i64)
-                        .ok_or_else(|| self.read_past_eof())?;
-                }
+            // PERF: one range check, then a plain copy, as Java's
+            // `MemorySegment.copy`.
+            let bytes = self.cur_segment().bytes();
+            let bytes = bytes
+                .get(pos as usize..(pos + byte_len) as usize)
+                .ok_or_else(|| self.read_past_eof())?;
+            let values = bytes.as_chunks::<8>().0;
+            for (slot, &value) in dst[offset..offset + length].iter_mut().zip(values) {
+                *slot = i64::from_le_bytes(value);
             }
             self.cur_position += byte_len;
             return Ok(());

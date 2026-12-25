@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::codecs::lucene104::postings_reader::BlockPostingsEnum;
+use crate::codecs::lucene90::norms::TypedNorms;
 use crate::error::Result;
 use crate::index::{
     DocAndFloatFeatureBuffer, FreqAndNormBuffer, Impacts, ImpactsEnum, ImpactsRef, ImpactsSource,
@@ -395,6 +396,15 @@ impl PhrasePostings {
         }
     }
 
+    /// [`freq`](Self::freq) for a caller that has the enum to itself.
+    #[inline(always)]
+    pub(crate) fn freq_exclusive(&mut self) -> Result<i32> {
+        match self.block_mut() {
+            Some(e) => e.freq_exclusive(),
+            None => self.freq_of_other(),
+        }
+    }
+
     #[inline(never)]
     fn freq_of_other(&self) -> Result<i32> {
         with_enum!(&self.inner, e => e.freq())
@@ -468,8 +478,11 @@ impl PhrasePostings {
         with_enum!(&self.inner, e => e.end_offset())
     }
 
-    #[inline]
+    #[inline(always)]
     fn doc_id(&self) -> i32 {
+        if let Some(e) = self.block() {
+            return e.doc_id();
+        }
         with_enum!(&self.inner, e => e.doc_id())
     }
 
@@ -876,22 +889,43 @@ pub type PhraseImpactsDISI = ImpactsDISI<PhraseConjunction>;
 /// frequency: Java's `simScorer`, `norms` and `minCompetitiveScore` fields.
 #[doc(hidden)]
 pub struct PhraseScoring {
-    pub(crate) sim_scorer: SharedSimScorer,
-    pub(crate) norms: Option<Box<dyn NumericDocValues>>,
+    sim_scorer: SharedSimScorer,
+    /// The norms, by concrete type when they are a core norms iterator.
+    norms: Option<TypedNorms>,
+    /// The document of [`norm`](Self::norm), or a value no document has.
+    norm_doc: i32,
+    norm: i64,
     pub(crate) min_competitive_score: f32,
 }
 
 impl PhraseScoring {
-    /// The score of `freq` on `doc`, whose norm is `1` when the field has none.
-    #[inline]
-    pub(crate) fn score(&mut self, freq: f32, doc: i32) -> Result<f32> {
-        let mut norm = 1;
-        if let Some(norms) = self.norms.as_mut() {
-            if norms.advance_exact(doc)? {
-                norm = norms.long_value()?;
-            }
+    pub(crate) fn new(
+        sim_scorer: SharedSimScorer,
+        norms: Option<Box<dyn NumericDocValues>>,
+    ) -> Self {
+        Self {
+            sim_scorer,
+            norms: norms.map(TypedNorms::new),
+            norm_doc: i32::MIN,
+            norm: 1,
+            min_competitive_score: 0.0,
         }
-        Ok(self.sim_scorer.score(freq, norm))
+    }
+
+    /// The score of `freq` on `doc`, whose norm is `1` when the field has none.
+    ///
+    /// PERF: a document whose highest score is competitive is scored twice, by
+    /// `matches()` and by `score()` (`PhraseScorer.java:64-81, 87-98`); the
+    /// norm the first read is kept for the second.
+    #[inline(always)]
+    pub(crate) fn score(&mut self, freq: f32, doc: i32) -> Result<f32> {
+        if doc != self.norm_doc {
+            if let Some(norms) = self.norms.as_mut() {
+                self.norm = norms.value_or(doc, 1)?;
+            }
+            self.norm_doc = doc;
+        }
+        Ok(self.sim_scorer.score(freq, self.norm))
     }
 }
 

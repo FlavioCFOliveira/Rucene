@@ -16,7 +16,7 @@ use crate::search::max_score_cache::MaxScoreCache;
 use crate::search::scorable::Scorable;
 use crate::search::scorer::Scorer;
 use crate::search::sim_scorer_source::{SharedSimScorer, SharedSimScorerRef};
-use crate::search::similarities::BulkSimScorer;
+use crate::search::similarities::{BulkSimScorer, SimScorer};
 use crate::util::Bits;
 
 /// A [`Box<dyn ImpactsEnum>`] seen as an [`ImpactsEnum`].
@@ -436,6 +436,15 @@ impl TermScorer {
         Ok(self.scorer.score(freq as f32, norm))
     }
 
+    /// This scorer over the core's own postings, when it iterates them directly.
+    pub(crate) fn block_term(&mut self) -> Option<BlockTerm<'_>> {
+        Some(BlockTerm {
+            postings: self.iteration.block_mut()?,
+            scorer: &*self.scorer,
+            norms: self.norms.as_mut(),
+        })
+    }
+
     /// Returns the term frequency in the current document.
     ///
     /// Equivalent to the `final TermScorer.freq()`.
@@ -457,6 +466,34 @@ impl TermScorer {
             Some(norms) => norms.value_or(doc, 1),
             None => Ok(1),
         }
+    }
+}
+
+/// What a loop over [`TermScorer`]s reads of one whose postings are the core's:
+/// Java's `postingsEnum`, `scorer` and `norms` fields.
+///
+/// PERF: the kind of postings and the presence of the scorer's fields are
+/// resolved once, before the loop, as Java's JIT hoists them.
+pub(crate) struct BlockTerm<'a> {
+    pub(crate) postings: &'a mut BlockPostingsEnum,
+    scorer: &'a (dyn SimScorer + Send + Sync),
+    norms: Option<&'a mut TypedNorms>,
+}
+
+impl BlockTerm<'_> {
+    /// `TermScorer.score()`, as [`TermScorer::score_static`].
+    ///
+    /// # Errors
+    ///
+    /// Propagates any I/O error raised while reading the frequency or norm.
+    #[inline(always)]
+    pub(crate) fn score(&mut self) -> Result<f32> {
+        let freq = self.postings.freq()?;
+        let norm = match &mut self.norms {
+            Some(norms) => norms.value_or(self.postings.doc_id(), 1)?,
+            None => 1,
+        };
+        Ok(self.scorer.score(freq as f32, norm))
     }
 }
 
@@ -613,7 +650,6 @@ impl Scorer for TermScorer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::search::similarities::SimScorer;
     use crate::search::NO_MORE_DOCS;
     use crate::util::FixedBitSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
