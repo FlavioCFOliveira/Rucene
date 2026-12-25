@@ -17,16 +17,38 @@ Rucene does not port, such as `join`, `grouping`, `monitor`, `expressions` and
 `sandbox` outside `FuzzyLikeThisQuery`, have no counterpart here. The log of
 each task names the tests that prove its entry.
 
+Sprint 24 (tasks #787–#802) adds the port of the `lucene/replicator` module, as
+the crate `rucene-replicator`.
+
 **Breaking changes.** The index format and the public API change incompatibly:
 see [Changed — index format](#changed--index-format),
 [Changed — breaking API changes](#changed--breaking-api-changes)
 and [Migration from Lucene 10.5 to Lucene 10.6](#migration-from-lucene-105-to-lucene-106).
 The API changes were found by comparing the rustdoc output of `cb0bea7d` and
 `554223c2` for every workspace crate, and from the later commits up to
-`e7abe366`.
+`e7abe366`. Those of sprint 24 come from the commits `bc59f6fe` and `01ef65b2`.
 
 ### Added — new API
 
+* **`rucene-replicator`**, a new crate: the port of `lucene/replicator`, which
+  keeps replicas of an index up to date by copying the files of each
+  near-real-time point from a primary node. It holds every type of
+  `org.apache.lucene.replicator.nrt` and, as Lucene, no transport: the
+  application implements `PrimaryNode::pre_copy_merged_segment_files`, and
+  `ReplicaNode::new_copy_job`, `launch` and `send_new_replica`. A Rucene replica
+  follows a Lucene 10.6.1 primary, and the reverse. See
+  [`specs/modules/replicator.md`](specs/modules/replicator.md). #787–#801
+  (`d9b62287`, `0e27a7d0`).
+* **`SharedSegmentInfos`** (`rucene::index`): a handle on one `SegmentInfos` that
+  a reader and its caller share, as they share the object in Java. Its `commit`
+  holds no lock while it writes and syncs the file. #788 (`bc59f6fe`,
+  `01ef65b2`).
+* **`util::nano_time`**, the port of `System.nanoTime()`: on Unix, processes of
+  one host can compare its values. #789 (`bc59f6fe`).
+* **`util::print_stream::print_stack_trace`**, the port of
+  `Throwable.printStackTrace(PrintStream)`. #789 (`bc59f6fe`).
+* **`LeafReader::into_segment_reader`** gives a shared leaf reader as a shared
+  `SegmentReader` when it is one; the default returns `None`. #789 (`bc59f6fe`).
 * **Incremental doc-values updates**, off by default.
   `IndexWriterConfig::set_max_doc_values_overlays(n)` with `n` above 0 writes an
   update that only sets values as a sparse overlay, instead of rewriting the
@@ -201,6 +223,20 @@ The codec name stays `Lucene104`.
   `make_document_of_size` return `Arc<Document>`, the document the maker reuses,
   as in Java; `PerfRunData::get_doc_maker` returns a reference. #786
   (`ee68d901`).
+* **`StandardDirectoryReader::segment_infos`** returns `&SharedSegmentInfos`
+  instead of `&SegmentInfos`: the object the reader holds. **Migration:** call
+  `lock()` to read it, or `snapshot()` for a copy. #788 (`bc59f6fe`).
+* **`StandardDirectoryReader::open_with_segment_infos`** takes the old readers as
+  `Option<&[Arc<dyn LeafReader>]>` instead of `Option<&[Arc<SegmentReader>]>`,
+  and raises Java's `ClassCastException` for one that is not a `SegmentReader`.
+  It takes the infos as `impl Into<SharedSegmentInfos>`, so a `SegmentInfos`
+  still compiles; a `SharedSegmentInfos` stays shared with the reader.
+  **Migration:** pass the leaf readers of the old reader as they are. #788, #789
+  (`bc59f6fe`).
+* **`util::file_deleter::FileDeleter`**: its methods take `&self`;
+  `get_all_files` yields `String`; `get_unrefed_files` returns a `Result`, which
+  is Java's `ConcurrentModificationException` when the messenger changes the
+  tracked files during the call (`01ef65b2`).
 
 Methods with default bodies were added to `KnnVectorsReader`, `LeafReader`,
 `DocIdSetIterator`, `TwoPhaseIterator`, `Scorer`, `SlotComparator`, `Bits`,
@@ -322,12 +358,31 @@ Defects of the port itself, which Lucene does not have:
   visitor stops. #741 (`48a40b3b`).
 * **`CheckIndex`** printed each I/O error twice. #707 (`6c301c98`).
 * **Floating-point text** of subnormal values follows Java. #779 (`68c00c85`).
+* **`SearcherManager` and `ReferenceManager`** stopped refreshing after a panic
+  in a refresh: every later `maybe_refresh` returned `false`, as if another
+  thread were refreshing. They refresh again. A failure to release the old
+  reference, and a failure of a listener after a failed refresh, were dropped;
+  the caller now receives them (`01ef65b2`).
+* **Several damaged segments:** a reader opens its segments from the last to the
+  first, as Lucene does, so it reports the damage of the last one, not of the
+  first (`01ef65b2`).
+* **Closing a reader** dropped every failure after the first; the later ones are
+  now suppressed exceptions of the first (`01ef65b2`).
+* **I/O errors that are reported twice** keep their Java class, file names,
+  suppressed exceptions and cause, instead of the message only (`01ef65b2`).
+* **`FileDeleter`** holds no lock while it calls the directory or the messenger,
+  so both can call it back (`01ef65b2`).
+* **Order of the commit user data:** a copy of a `SegmentInfos`, and
+  `IndexWriter::get_live_commit_data` of a writer opened on a commit, list the
+  entries in the order of a new Java `HashMap`, as Lucene's do. With more than
+  one entry the order in `segments_N` could differ from Lucene's; the values
+  were right. #800 (`e91525a3`).
 
 ### Declared divergences
 
 Divergences between the port and Lucene are declared in the documentation of the
-item concerned. The number of declarations in `src` and `crates/*/src` goes from
-1,096 to 1,024. Two are new:
+item concerned. In sprint 23 the number of declarations in `src` and
+`crates/*/src` went from 1,096 to 1,024, with two new ones:
 
 * A corrupt `segments_N` with an absurd overlay count fails with an end-of-file
   error; Java fails with `OutOfMemoryError`, because it allocates the array
@@ -335,6 +390,18 @@ item concerned. The number of declarations in `src` and `crates/*/src` goes from
 * The merge copies of the stored-fields reader share a small object with what
   they need from the original reader; Java's copies hold the reader itself
   (`src/codecs/lucene90/stored_fields.rs`).
+
+Sprint 24 declares two in `rucene`, and those of `rucene-replicator`, which
+[its specification](specs/modules/replicator.md#5-declared-divergences) lists:
+
+* The `ClassCastException` of `StandardDirectoryReader::open_with_segment_infos`
+  takes the class name from the reader's `toString()`
+  (`src/index/directory_reader.rs`).
+* Outside Unix, `util::nano_time` counts from the first call in the process, so
+  the values of two processes cannot be compared (`src/util.rs`).
+
+It removes the one of `StandardDirectoryReader`, whose close dropped the
+suppressed failures.
 
 ### Migration from Lucene 10.5 to Lucene 10.6
 
@@ -458,6 +525,14 @@ do not change.
 
 ### Changed — tests and tools
 
+* **Replication tests** (`crates/rucene-replicator/tests`): the 3 test classes of
+  `lucene/replicator` (15 methods); an oracle that compares values, messages and
+  exceptions with Lucene 10.6.1; replication between Lucene and Rucene in both
+  directions, with a byte-by-byte comparison of the index files; and replication
+  between separate machines. #794–#799, #802 (`3fe51983`, `5a072611`,
+  `c0255f01`, `6213b59a`). The nightly suites pass with three seeds each.
+* **`tools/census/sprint17_tests.py`** also counts the `replicator` module; run it
+  with `--lucene /tmp/lucene1061/lucene`. #801.
 * **The Java oracles run on Lucene 10.6.1** and randomizedtesting 2.9.2.
   `tests/jvm_fixture/mod.rs` defines both versions, so a test can also ask for
   Lucene 10.5.0. The recorded fixtures were made again with 10.6.1. #693, #782
