@@ -512,11 +512,7 @@ impl IndexFileDeleter {
         // compares generations (`IndexCommit.java:101-110`).
         this.commits.sort_by_key(|c| c.generation);
 
-        let mut relevant_files: HashSet<String> = this
-            .file_deleter
-            .get_all_files()
-            .map(str::to_string)
-            .collect();
+        let mut relevant_files: HashSet<String> = this.file_deleter.get_all_files().collect();
         relevant_files.extend(this.directory_orig.get_pending_deletions()?);
 
         // Note the reference counts hold only "normal" file names — never
@@ -527,7 +523,7 @@ impl IndexFileDeleter {
         // of an IndexWriter that crashed. `getUnrefedFiles` returns a
         // `java.util.HashSet` filled in `refCounts` order, and it is walked and
         // handed on in that set's order (`IndexFileDeleter.java:222-233`).
-        let to_delete = this.file_deleter.get_unrefed_files();
+        let to_delete = this.file_deleter.get_unrefed_files()?;
         for file_name in to_delete.iter() {
             if file_name.starts_with(SEGMENTS) {
                 return Err(LuceneError::illegal_state(format!(

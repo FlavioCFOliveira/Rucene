@@ -1288,12 +1288,24 @@ impl SegmentInfos {
     }
 
     fn write(&mut self, directory: &dyn Directory) -> Result<()> {
-        let next_generation = self.next_pending_generation();
-        let segment_file_name = file_name_from_generation(PENDING_SEGMENTS, "", next_generation)
-            .expect("INVARIANT: a generation past -1 names a file");
+        self.advance_generation();
+        self.write_pending_file(directory)?;
+        self.pending_commit = true;
+        Ok(())
+    }
 
-        // Always advance the generation on write.
-        self.generation = next_generation;
+    /// `generation = nextGeneration`: always advance the generation on write
+    /// (`SegmentInfos.java:607-612`).
+    fn advance_generation(&mut self) {
+        self.generation = self.next_pending_generation();
+    }
+
+    /// The I/O of `SegmentInfos.write(Directory)`
+    /// (`SegmentInfos.java:614-634`): writes and syncs the `pending_segments_N`
+    /// of the current generation, and changes no state.
+    fn write_pending_file(&self, directory: &dyn Directory) -> Result<()> {
+        let segment_file_name = file_name_from_generation(PENDING_SEGMENTS, "", self.generation)
+            .expect("INVARIANT: a generation past -1 names a file");
 
         // `SegmentInfos.write(Directory)` (`SegmentInfos.java:578-603`): every
         // step from creating the output to syncing it is inside the `try`, so
@@ -1310,10 +1322,7 @@ impl SegmentInfos {
             Ok(())
         })();
         match outcome {
-            Ok(()) => {
-                self.pending_commit = true;
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(err) => {
                 // We hit an exception above; try to close the file but
                 // suppress any exception.
@@ -1457,46 +1466,60 @@ impl SegmentInfos {
     ///
     /// Equivalent to `SegmentInfos.finishCommit(Directory)`.
     pub fn finish_commit(&mut self, directory: &dyn Directory) -> Result<String> {
-        if !self.pending_commit {
-            return Err(LuceneError::illegal_state(
-                "prepareCommit was not called".to_string(),
-            ));
-        }
-
-        let src = file_name_from_generation(PENDING_SEGMENTS, "", self.generation)
-            .expect("INVARIANT: a generation past -1 names a file");
-        let dest = file_name_from_generation(SEGMENTS, "", self.generation)
-            .expect("INVARIANT: a generation past -1 names a file");
-
-        let mut success_rename_and_sync = false;
-        let result: Result<()> = (|| {
-            directory.rename(&src, &dest)?;
-            // Only now does `dest` name a file this commit created. Java's
-            // inner `finally` — the one that deletes `dest` — is entered only
-            // after `rename` returns, so a failing `rename` must leave `dest`
-            // alone: it is still the previous, valid commit point.
-            match directory.sync_metadata() {
-                Ok(()) => {
-                    success_rename_and_sync = true;
-                    Ok(())
-                }
-                Err(err) => {
-                    // The file was created but the directory was never synced,
-                    // so remove the renamed file as Java does.
-                    let _ = directory.delete_file(&dest);
-                    Err(err)
-                }
+        self.ensure_prepared()?;
+        match Self::rename_pending_file(directory, self.generation) {
+            Ok(dest) => {
+                self.commit_finished();
+                Ok(dest)
             }
-        })();
-
-        if !success_rename_and_sync {
-            // Deletes pending_segments_N.
-            self.rollback_commit(directory);
+            Err(err) => {
+                // Deletes pending_segments_N.
+                self.rollback_commit(directory);
+                Err(err)
+            }
         }
+    }
 
-        result?;
+    /// The first check of `SegmentInfos.finishCommit(Directory)`
+    /// (`SegmentInfos.java:1002-1004`).
+    fn ensure_prepared(&self) -> Result<()> {
+        if self.pending_commit {
+            Ok(())
+        } else {
+            Err(LuceneError::illegal_state(
+                "prepareCommit was not called".to_string(),
+            ))
+        }
+    }
+
+    /// `pendingCommit = false; lastGeneration = generation;`
+    /// (`SegmentInfos.java:1030-1031`).
+    fn commit_finished(&mut self) {
         self.pending_commit = false;
         self.last_generation = self.generation;
+    }
+
+    /// The I/O of `SegmentInfos.finishCommit(Directory)`
+    /// (`SegmentInfos.java:1005-1028`): renames `pending_segments_N` of
+    /// `generation` to `segments_N` and syncs the directory. Returns the new
+    /// name.
+    fn rename_pending_file(directory: &dyn Directory, generation: i64) -> Result<String> {
+        let src = file_name_from_generation(PENDING_SEGMENTS, "", generation)
+            .expect("INVARIANT: a generation past -1 names a file");
+        let dest = file_name_from_generation(SEGMENTS, "", generation)
+            .expect("INVARIANT: a generation past -1 names a file");
+
+        directory.rename(&src, &dest)?;
+        // Only now does `dest` name a file this commit created. Java's inner
+        // `finally` — the one that deletes `dest` — is entered only after
+        // `rename` returns, so a failing `rename` must leave `dest` alone: it
+        // is still the previous, valid commit point.
+        if let Err(err) = directory.sync_metadata() {
+            // The file was created but the directory was never synced, so
+            // remove the renamed file as Java does.
+            let _ = directory.delete_file(&dest);
+            return Err(err);
+        }
         Ok(dest)
     }
 
@@ -1504,12 +1527,23 @@ impl SegmentInfos {
     ///
     /// Equivalent to `SegmentInfos.rollbackCommit(Directory)`.
     pub fn rollback_commit(&mut self, directory: &dyn Directory) {
-        if self.pending_commit {
-            self.pending_commit = false;
-            let pending = file_name_from_generation(PENDING_SEGMENTS, "", self.generation);
-            if let Some(pending) = pending {
-                let _ = directory.delete_file(&pending);
-            }
+        if let Some(generation) = self.take_pending() {
+            Self::delete_pending_file(directory, generation);
+        }
+    }
+
+    /// `if (pendingCommit) { pendingCommit = false; … }`
+    /// (`SegmentInfos.java:948-949`): the generation of the pending commit this
+    /// call ends, or `None` when there is none.
+    fn take_pending(&mut self) -> Option<i64> {
+        std::mem::take(&mut self.pending_commit).then_some(self.generation)
+    }
+
+    /// The I/O of `SegmentInfos.rollbackCommit(Directory)`: deletes the
+    /// `pending_segments_N` of `generation`, ignoring a failure.
+    fn delete_pending_file(directory: &dyn Directory, generation: i64) {
+        if let Some(pending) = file_name_from_generation(PENDING_SEGMENTS, "", generation) {
+            let _ = directory.delete_file(&pending);
         }
     }
 }
@@ -1626,15 +1660,53 @@ impl SharedSegmentInfos {
 
     /// [`SegmentInfos::commit`]: `commit(Directory)`.
     ///
-    /// The infos change while `segments_N` is written and synced, so the lock
-    /// is held for the whole call, which reaches only `directory`; a
-    /// concurrent reader of the infos waits for it.
+    /// Java holds no lock on the infos here, so this method holds none while
+    /// it reaches `directory`: it locks the infos only to change them, at the
+    /// points where Java assigns the fields, and writes `segments_N` from a
+    /// [`snapshot`](Self::snapshot) taken once the generation is advanced. A
+    /// concurrent reader therefore never waits for the I/O, and after a
+    /// failure the generation stays advanced and no commit is pending, as in
+    /// Java.
     ///
     /// # Errors
     ///
     /// Propagates what [`SegmentInfos::commit`] raises.
     pub fn commit(&self, directory: &dyn Directory) -> Result<String> {
-        self.lock().commit(directory)
+        // `prepareCommit(dir)` (`SegmentInfos.java:971-977`).
+        if self.lock().pending_commit {
+            return Err(LuceneError::illegal_state(
+                "prepareCommit was already called".to_string(),
+            ));
+        }
+        directory.sync_metadata()?;
+        let written = {
+            let mut infos = self.lock();
+            infos.advance_generation();
+            infos.shallow_copy()
+        };
+        written.write_pending_file(directory)?;
+        self.lock().pending_commit = true;
+
+        // `finishCommit(dir)` (`SegmentInfos.java:1001-1033`).
+        let generation = {
+            let infos = self.lock();
+            infos.ensure_prepared()?;
+            infos.generation
+        };
+        match SegmentInfos::rename_pending_file(directory, generation) {
+            Ok(dest) => {
+                self.lock().commit_finished();
+                Ok(dest)
+            }
+            Err(err) => {
+                // Deletes pending_segments_N.
+                let pending = self.lock().take_pending();
+                if let Some(generation) = pending {
+                    SegmentInfos::delete_pending_file(directory, generation);
+                }
+                Err(err)
+            }
+        }
     }
 }
 
@@ -2571,5 +2643,138 @@ mod info_stream_tests {
             })
             .collect();
         assert_eq!(actual, expected);
+    }
+}
+
+#[cfg(test)]
+mod shared_commit_tests {
+    use super::*;
+    use crate::store::{ByteBuffersDirectory, IOContext, IndexInput, Lock};
+
+    /// Checks, in each call that writes, that no lock on `infos` is held, and
+    /// fails the call named `failing`.
+    struct CheckingDirectory {
+        inner: ByteBuffersDirectory,
+        infos: SharedSegmentInfos,
+        calls: Mutex<Vec<&'static str>>,
+        failing: Mutex<Option<&'static str>>,
+    }
+
+    impl CheckingDirectory {
+        fn call(&self, name: &'static str) -> Result<()> {
+            assert!(self.infos.infos.try_lock().is_ok(), "{name} holds the lock");
+            self.calls.lock().unwrap().push(name);
+            if *self.failing.lock().unwrap() == Some(name) {
+                return Err(io::Error::other(name).into());
+            }
+            Ok(())
+        }
+    }
+
+    impl Directory for CheckingDirectory {
+        fn create_output(
+            &self,
+            name: &str,
+            context: &dyn IOContext,
+        ) -> Result<Box<dyn IndexOutput>> {
+            self.call("createOutput")?;
+            self.inner.create_output(name, context)
+        }
+        fn sync(&self, names: &[&str]) -> Result<()> {
+            self.call("sync")?;
+            self.inner.sync(names)
+        }
+        fn sync_metadata(&self) -> Result<()> {
+            self.call("syncMetaData")?;
+            self.inner.sync_metadata()
+        }
+        fn rename(&self, source: &str, dest: &str) -> Result<()> {
+            self.call("rename")?;
+            self.inner.rename(source, dest)
+        }
+        fn list_all(&self) -> Result<Vec<String>> {
+            self.inner.list_all()
+        }
+        fn delete_file(&self, name: &str) -> Result<()> {
+            self.inner.delete_file(name)
+        }
+        fn file_length(&self, name: &str) -> Result<i64> {
+            self.inner.file_length(name)
+        }
+        fn create_temp_output(
+            &self,
+            prefix: &str,
+            suffix: &str,
+            context: &dyn IOContext,
+        ) -> Result<Box<dyn IndexOutput>> {
+            self.inner.create_temp_output(prefix, suffix, context)
+        }
+        fn open_input(&self, name: &str, context: &dyn IOContext) -> Result<Box<dyn IndexInput>> {
+            self.inner.open_input(name, context)
+        }
+        fn obtain_lock(&self, name: &str) -> Result<Box<dyn Lock>> {
+            self.inner.obtain_lock(name)
+        }
+        fn close(&self) -> Result<()> {
+            self.inner.close()
+        }
+        fn get_pending_deletions(&self) -> Result<HashSet<String>> {
+            self.inner.get_pending_deletions()
+        }
+    }
+
+    fn directory() -> CheckingDirectory {
+        CheckingDirectory {
+            inner: ByteBuffersDirectory::new(),
+            infos: SharedSegmentInfos::new(SegmentInfos::new(10).unwrap()),
+            calls: Mutex::default(),
+            failing: Mutex::default(),
+        }
+    }
+
+    /// `SegmentInfos.commit(Directory)` is not `synchronized`: another thread
+    /// reads the infos during the I/O.
+    #[test]
+    fn commit_holds_no_lock_while_it_writes() {
+        let dir = directory();
+        assert_eq!(dir.infos.commit(&dir).unwrap(), "segments_1");
+        assert_eq!(
+            *dir.calls.lock().unwrap(),
+            [
+                "syncMetaData",
+                "createOutput",
+                "sync",
+                "rename",
+                "syncMetaData"
+            ]
+        );
+        let infos = dir.infos.snapshot();
+        assert_eq!((infos.generation(), infos.last_generation()), (1, 1));
+        assert_eq!(dir.list_all().unwrap(), ["segments_1"]);
+    }
+
+    /// After a failed write or rename the generation stays advanced, no commit
+    /// is pending, `pending_segments_N` is gone, and the next commit takes the
+    /// next generation (`SegmentInfos.java:605-635`, `:947-1033`).
+    #[test]
+    fn a_failed_commit_leaves_the_state_java_leaves() {
+        for failing in ["sync", "rename"] {
+            let dir = directory();
+            *dir.failing.lock().unwrap() = Some(failing);
+            assert!(dir.infos.commit(&dir).is_err());
+            {
+                let infos = dir.infos.infos.lock().unwrap();
+                assert_eq!(
+                    (infos.generation, infos.last_generation),
+                    (1, 0),
+                    "{failing}"
+                );
+                assert!(!infos.pending_commit, "{failing}");
+            }
+            assert!(dir.list_all().unwrap().is_empty(), "{failing}");
+
+            *dir.failing.lock().unwrap() = None;
+            assert_eq!(dir.infos.commit(&dir).unwrap(), "segments_2");
+        }
     }
 }

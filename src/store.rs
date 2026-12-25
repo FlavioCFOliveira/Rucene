@@ -399,7 +399,9 @@ pub trait DataInput {
     /// Returns Java's `NegativeArraySizeException` (message: the length) when
     /// the length is negative, and its `OutOfMemoryError` (`Java heap space`)
     /// when the heap cannot reserve the length: Java reaches
-    /// `new byte[length]` with it (`DataInput.java:230-234`).
+    /// `new byte[length]` with it (`DataInput.java:230-234`). The last two
+    /// `int` lengths are past the JVM's own limit and always fail, with the
+    /// text `Requested array size exceeds VM limit`.
     ///
     /// Otherwise propagates the end of file the underlying input raises when
     /// the length is longer than what is left to read. The whole length is
@@ -408,11 +410,19 @@ pub trait DataInput {
     fn read_string(&mut self) -> Result<String> {
         /// How much is filled per read.
         const CHUNK: usize = 16 * 1024;
+        /// The longest array HotSpot allocates, whatever the heap.
+        const MAX_ARRAY_LENGTH: i32 = i32::MAX - 2;
         let length = self.read_v_int()?;
         if length < 0 {
             return Err(LuceneError::unchecked(
                 "java.lang.NegativeArraySizeException",
                 length.to_string(),
+            ));
+        }
+        if length > MAX_ARRAY_LENGTH {
+            return Err(LuceneError::unchecked(
+                "java.lang.OutOfMemoryError",
+                "Requested array size exceeds VM limit",
             ));
         }
         let mut remaining = length as usize;
@@ -17772,5 +17782,21 @@ mod tests {
             matches!(fsd.secondary_dir().ensure_open(), Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::AlreadyClosed { .. })),
             "the secondary directory is closed"
         );
+    }
+
+    /// `new byte[length]` for the two lengths past the JVM's limit fails with
+    /// this text whatever the heap (measured on OpenJDK 25).
+    #[test]
+    fn read_string_refuses_the_lengths_the_jvm_refuses() {
+        for low in [0xFE, 0xFF] {
+            let bytes = [low, 0xFF, 0xFF, 0xFF, 0x07];
+            let error = ByteArrayDataInput::new(&bytes).read_string().unwrap_err();
+            assert!(
+                matches!(error.kind(), LuceneErrorKind::Unchecked { class, message, .. }
+                    if *class == "java.lang.OutOfMemoryError"
+                        && message.as_deref() == Some("Requested array size exceeds VM limit")),
+                "{error:?}"
+            );
+        }
     }
 }

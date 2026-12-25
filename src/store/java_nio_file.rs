@@ -378,6 +378,38 @@ impl std::error::Error for IoExceptionWithCause {
     }
 }
 
+/// Another [`io::Error`] for the `IOException` `error` stands for: the same
+/// class, message, file fields, suppressed exceptions and cause.
+///
+/// Used where Java keeps a second reference to an exception; an [`io::Error`]
+/// has a single owner. An error of the standard library, or one with a payload
+/// of a foreign type, keeps its kind and text, which are its class and
+/// message.
+pub fn duplicate(error: &io::Error) -> io::Error {
+    if let Some(code) = error.raw_os_error() {
+        return io::Error::from_raw_os_error(code);
+    }
+    let kind = error.kind();
+    if let Some(payload) = error.get_ref() {
+        if let Some(exception) = payload.downcast_ref::<JavaIoException>() {
+            return io::Error::new(kind, exception.clone());
+        }
+        if let Some(exception) = payload.downcast_ref::<IoExceptionWithCause>() {
+            return io::Error::new(
+                kind,
+                IoExceptionWithCause {
+                    message: exception.message.clone(),
+                    cause: exception.cause.clone(),
+                },
+            );
+        }
+        if let Some(exception) = payload.downcast_ref::<crate::error::LuceneError>() {
+            return io::Error::new(kind, exception.duplicate());
+        }
+    }
+    io::Error::new(kind, error.to_string())
+}
+
 /// `new FileSystemException(file, other, reason)`.
 pub fn file_system_exception(
     file: Option<String>,

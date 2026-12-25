@@ -11,11 +11,12 @@
 //!
 //! # Thread safety
 //!
-//! Like the Java original, `FileDeleter` is **not** thread-safe; the caller is
-//! responsible for serialising access. Rucene expresses that contract through
-//! `&mut self` on every mutating method, so the borrow checker enforces what
-//! Lucene enforces by convention (Java holds `synchronized (writer)`, see
-//! `IndexFileDeleter.locked()` at `IndexFileDeleter.java:94-96`).
+//! As with the Java original, the caller is responsible for serialising access
+//! (Java holds `synchronized (writer)`, see `IndexFileDeleter.locked()` at
+//! `IndexFileDeleter.java:94-96`): one call is several reads and changes of the
+//! counts. The counts have a lock of their own, held for one read or change and
+//! never while the messenger or the directory runs, so that either may call the
+//! deleter back, as in Java.
 //!
 //! # Naming
 //!
@@ -25,7 +26,7 @@
 
 use std::borrow::Borrow;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::error::{LuceneError, LuceneErrorKind, Result};
 use crate::index::index_file_names::SEGMENTS;
@@ -77,6 +78,83 @@ struct RefCount {
     init_done: bool,
     /// Current number of live references.
     count: i32,
+    /// Set while a message about this count is out: the handle its sender finds
+    /// the object by again. It holds `(init_done, count)` once the entry has
+    /// left the map, because Java's `incRef` and `decRef` go on with the
+    /// `RefCount` they looked up before the message.
+    handle: Option<RefCountHandle>,
+}
+
+/// See [`RefCount::handle`].
+type RefCountHandle = Arc<Mutex<(bool, i32)>>;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Nothing is left half-changed by a panic: the only one raised under a
+    // lock is the assertion of `RefCount::inc_ref`, before it changes the
+    // count.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `refCounts`, and what `java.util.HashMap` counts beside its entries.
+#[derive(Default)]
+struct RefCounts {
+    /// Its iteration order is Java's, because
+    /// [`FileDeleter::get_unrefed_files`] walks it to fill the set
+    /// `IndexFileDeleter`'s constructor deletes in iteration order.
+    map: JavaHashMap<RefCount>,
+    /// `HashMap.modCount`: how many entries were added and removed.
+    mod_count: u64,
+}
+
+impl RefCounts {
+    /// Returns `file_name`'s count, tracking it at zero first if it is not
+    /// tracked yet.
+    ///
+    /// Equivalent to the private `FileDeleter.getRefCountInternal(String)`,
+    /// `refCounts.computeIfAbsent(fileName, RefCount::new)`
+    /// (`FileDeleter.java:132-134`), which copies the name only for a new
+    /// file.
+    fn get_or_add(&mut self, file_name: &str) -> &mut RefCount {
+        let mod_count = &mut self.mod_count;
+        self.map.compute_if_absent(file_name, || {
+            *mod_count += 1;
+            RefCount::new()
+        })
+    }
+
+    /// `refCounts.remove(fileName)`.
+    fn remove(&mut self, file_name: &str) {
+        if let Some(rc) = self.map.remove(file_name) {
+            self.mod_count += 1;
+            if let Some(handle) = &rc.handle {
+                *lock(handle) = (rc.init_done, rc.count);
+            }
+        }
+    }
+
+    /// Runs `change` on the `RefCount` that `handle` was taken from, whether it
+    /// is still in the map or not.
+    fn with_handle<R>(
+        &mut self,
+        file_name: &str,
+        handle: &RefCountHandle,
+        change: impl FnOnce(&mut RefCount) -> R,
+    ) -> R {
+        if let Some(rc) = self.map.get_mut(file_name) {
+            if rc.handle.as_ref().is_some_and(|h| Arc::ptr_eq(h, handle)) {
+                return change(rc);
+            }
+        }
+        let mut state = lock(handle);
+        let mut rc = RefCount {
+            init_done: state.0,
+            count: state.1,
+            handle: None,
+        };
+        let result = change(&mut rc);
+        *state = (rc.init_done, rc.count);
+        result
+    }
 }
 
 /// `Thread.currentThread().getName()`, which the count assertions print first
@@ -92,6 +170,7 @@ impl RefCount {
         Self {
             init_done: false,
             count: 0,
+            handle: None,
         }
     }
 
@@ -145,11 +224,10 @@ impl RefCount {
 ///
 /// Port of `org.apache.lucene.util.FileDeleter`.
 pub struct FileDeleter {
-    /// `refCounts`, a `java.util.HashMap` (`FileDeleter.java:41`). Its
-    /// iteration order is Java's, because [`FileDeleter::get_unrefed_files`]
-    /// walks it to fill the set `IndexFileDeleter`'s constructor deletes in
-    /// iteration order.
-    ref_counts: JavaHashMap<RefCount>,
+    /// `refCounts`, a `java.util.HashMap` (`FileDeleter.java:41`). The lock is
+    /// held for one read or change, never over a call to `messenger` or
+    /// `directory`.
+    ref_counts: Mutex<RefCounts>,
     directory: Arc<dyn Directory>,
     messenger: Option<Messenger>,
     /// Whether the messenger reads `MsgType.REF` messages. A messenger that
@@ -162,7 +240,7 @@ pub struct FileDeleter {
 impl std::fmt::Debug for FileDeleter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FileDeleter")
-            .field("tracked_files", &self.ref_counts.len())
+            .field("tracked_files", &lock(&self.ref_counts).map.len())
             .finish()
     }
 }
@@ -174,7 +252,7 @@ impl FileDeleter {
     /// Pass `None` for `messenger` to discard progress messages.
     pub fn new(directory: Arc<dyn Directory>, messenger: Option<Messenger>) -> Self {
         Self {
-            ref_counts: JavaHashMap::new(),
+            ref_counts: Mutex::default(),
             directory,
             messenger,
             ref_messages: true,
@@ -197,7 +275,7 @@ impl FileDeleter {
     /// Increments the reference count of every file in `file_names`.
     ///
     /// Equivalent to `FileDeleter.incRef(Collection<String>)`.
-    pub fn inc_ref_files<I, S>(&mut self, file_names: I)
+    pub fn inc_ref_files<I, S>(&self, file_names: I)
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
@@ -207,36 +285,45 @@ impl FileDeleter {
         }
     }
 
-    /// Returns `file_name`'s count, tracking it at zero first if it is not
-    /// tracked yet.
-    ///
-    /// Equivalent to the private `FileDeleter.getRefCountInternal(String)`,
-    /// `refCounts.computeIfAbsent(fileName, RefCount::new)`
-    /// (`FileDeleter.java:132-134`), which copies the name only for a new
-    /// file. The map is passed in, rather than borrowed through `self`, so
-    /// that the caller can still reach the messenger while it holds the count.
-    fn ref_count_internal<'a>(
-        ref_counts: &'a mut JavaHashMap<RefCount>,
+    /// Looks up the count of `file_name`, sends the message
+    /// `<verb> "<file_name>": pre-<what> count is <count>`, and then runs
+    /// `change` on the count it looked up: what `FileDeleter.incRef(String)` and
+    /// `decRef(String)` have in common. Returns the counts still locked.
+    fn change_ref_count<R>(
+        &self,
         file_name: &str,
-    ) -> &'a mut RefCount {
-        ref_counts.compute_if_absent(file_name, RefCount::new)
+        verb: &str,
+        what: &str,
+        change: impl FnOnce(&mut RefCount) -> R,
+    ) -> (MutexGuard<'_, RefCounts>, R) {
+        let mut ref_counts = lock(&self.ref_counts);
+        let result = match self.messenger.as_ref().filter(|_| self.ref_messages) {
+            // PERF: no message, so one lookup, as Java's one
+            // `getRefCountInternal(fileName)`, and no handle.
+            None => change(ref_counts.get_or_add(file_name)),
+            Some(messenger) => {
+                let rc = ref_counts.get_or_add(file_name);
+                let count = rc.count;
+                let handle = Arc::clone(rc.handle.get_or_insert_with(Arc::default));
+                drop(ref_counts);
+                messenger(
+                    MsgType::Ref,
+                    &format!("{verb} \"{file_name}\": pre-{what} count is {count}"),
+                );
+                ref_counts = lock(&self.ref_counts);
+                ref_counts.with_handle(file_name, &handle, change)
+            }
+        };
+        (ref_counts, result)
     }
 
     /// Increments the reference count of `file_name`.
     ///
     /// Equivalent to `FileDeleter.incRef(String)`.
-    pub fn inc_ref(&mut self, file_name: &str) {
+    pub fn inc_ref(&self, file_name: &str) {
         // `FileDeleter.java:83-89`: the message goes out before `rc.incRef()`,
         // so a failed count assertion follows it.
-        // PERF: one lookup, as Java's one `getRefCountInternal(fileName)`.
-        let rc = Self::ref_count_internal(&mut self.ref_counts, file_name);
-        if let Some(messenger) = self.messenger.as_ref().filter(|_| self.ref_messages) {
-            messenger(
-                MsgType::Ref,
-                &format!("IncRef \"{file_name}\": pre-incr count is {}", rc.count),
-            );
-        }
-        rc.inc_ref(file_name);
+        drop(self.change_ref_count(file_name, "IncRef", "incr", |rc| rc.inc_ref(file_name)));
     }
 
     /// Decrements the reference count of every file in `file_names`, deleting
@@ -258,7 +345,7 @@ impl FileDeleter {
     /// so it adds at most one error.
     ///
     /// Equivalent to `FileDeleter.decRef(Collection<String>)`.
-    pub fn dec_ref_files<I, S>(&mut self, file_names: I) -> Result<()>
+    pub fn dec_ref_files<I, S>(&self, file_names: I) -> Result<()>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
@@ -300,16 +387,11 @@ impl FileDeleter {
     ///
     /// The `RefCount` assertion of `RefCount::dec_ref`; the file then stays
     /// tracked, at the count it had.
-    fn dec_ref_one(&mut self, file_name: &str) -> Result<bool> {
-        let rc = Self::ref_count_internal(&mut self.ref_counts, file_name);
-        if let Some(messenger) = self.messenger.as_ref().filter(|_| self.ref_messages) {
-            messenger(
-                MsgType::Ref,
-                &format!("DecRef \"{file_name}\": pre-decr count is {}", rc.count),
-            );
-        }
-        if rc.dec_ref(file_name)? == 0 {
-            self.ref_counts.remove(file_name);
+    fn dec_ref_one(&self, file_name: &str) -> Result<bool> {
+        let (mut ref_counts, count) =
+            self.change_ref_count(file_name, "DecRef", "decr", |rc| rc.dec_ref(file_name));
+        if count? == 0 {
+            ref_counts.remove(file_name);
             Ok(true)
         } else {
             Ok(false)
@@ -321,23 +403,28 @@ impl FileDeleter {
     /// Equivalent to `FileDeleter.initRefCount`,
     /// `refCounts.computeIfAbsent(fileName, RefCount::new)`
     /// (`FileDeleter.java:137-139`).
-    pub fn init_ref_count(&mut self, file_name: &str) {
-        Self::ref_count_internal(&mut self.ref_counts, file_name);
+    pub fn init_ref_count(&self, file_name: &str) {
+        lock(&self.ref_counts).get_or_add(file_name);
     }
 
     /// Returns the reference count of `file_name`, or `0` if untracked.
     ///
     /// Equivalent to `FileDeleter.getRefCount`.
     pub fn get_ref_count(&self, file_name: &str) -> i32 {
-        self.ref_counts.get(file_name).map_or(0, |rc| rc.count)
+        lock(&self.ref_counts)
+            .map
+            .get(file_name)
+            .map_or(0, |rc| rc.count)
     }
 
     /// Returns every tracked file name, in `refCounts.keySet()` order; some
-    /// may have a count of zero.
+    /// may have a count of zero. The names are those of the moment of the
+    /// call, where Java returns a live view.
     ///
     /// Equivalent to `FileDeleter.getAllFiles`.
-    pub fn get_all_files(&self) -> impl Iterator<Item = &str> + '_ {
-        self.ref_counts.keys().map(String::as_str)
+    pub fn get_all_files(&self) -> impl Iterator<Item = String> {
+        let names: Vec<String> = lock(&self.ref_counts).map.keys().cloned().collect();
+        names.into_iter()
     }
 
     /// Returns `true` only if `file_name` is tracked *and* has a count above
@@ -345,7 +432,8 @@ impl FileDeleter {
     ///
     /// Equivalent to `FileDeleter.exists`.
     pub fn exists(&self, file_name: &str) -> bool {
-        self.ref_counts
+        lock(&self.ref_counts)
+            .map
             .get(file_name)
             .is_some_and(|rc| rc.count > 0)
     }
@@ -356,18 +444,40 @@ impl FileDeleter {
     /// order (`FileDeleter.java:159-170`), so the set iterates as Java's does.
     ///
     /// Equivalent to `FileDeleter.getUnrefedFiles`.
-    pub fn get_unrefed_files(&self) -> JavaHashSet {
+    ///
+    /// # Errors
+    ///
+    /// Java's `ConcurrentModificationException`, on the step to the next file,
+    /// when the messenger called back and a file was tracked or forgotten.
+    pub fn get_unrefed_files(&self) -> Result<JavaHashSet> {
         // `Set<String> unrefed = new HashSet<>()`.
         let mut unrefed = JavaHashSet::new();
-        for (file_name, rc) in self.ref_counts.iter() {
-            if rc.count == 0 {
+        // The iterator over `refCounts.entrySet()`: the names in its order,
+        // and its `expectedModCount`.
+        let (names, expected_mod_count) = {
+            let ref_counts = lock(&self.ref_counts);
+            let names: Vec<String> = ref_counts.map.keys().cloned().collect();
+            (names, ref_counts.mod_count)
+        };
+        for file_name in names {
+            let count = {
+                let ref_counts = lock(&self.ref_counts);
+                if ref_counts.mod_count != expected_mod_count {
+                    return Err(LuceneError::unchecked_with_message(
+                        "java.util.ConcurrentModificationException",
+                        None,
+                    ));
+                }
+                ref_counts.map.get(&file_name).map_or(0, |rc| rc.count)
+            };
+            if count == 0 {
                 self.message(MsgType::File, || {
                     format!("removing unreferenced file \"{file_name}\"")
                 });
-                unrefed.insert(file_name.clone());
+                unrefed.insert(file_name);
             }
         }
-        unrefed
+        Ok(unrefed)
     }
 
     /// Deletes those of `files` that hold no reference.
@@ -381,7 +491,7 @@ impl FileDeleter {
     /// (`FileDeleter.java:173-191`), `segments_N` files first.
     ///
     /// Equivalent to `FileDeleter.deleteFilesIfNoRef`.
-    pub fn delete_files_if_no_ref<I, S>(&mut self, files: I) -> Result<()>
+    pub fn delete_files_if_no_ref<I, S>(&self, files: I) -> Result<()>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
@@ -403,15 +513,15 @@ impl FileDeleter {
     /// Forgets `file_name`'s reference count and deletes it unconditionally.
     ///
     /// Equivalent to `FileDeleter.forceDelete`.
-    pub fn force_delete(&mut self, file_name: &str) -> Result<()> {
-        self.ref_counts.remove(file_name);
+    pub fn force_delete(&self, file_name: &str) -> Result<()> {
+        lock(&self.ref_counts).remove(file_name);
         self.delete_one(file_name)
     }
 
     /// Deletes `file_name` if it holds no reference.
     ///
     /// Equivalent to `FileDeleter.deleteFileIfNoRef`.
-    pub fn delete_file_if_no_ref(&mut self, file_name: &str) -> Result<()> {
+    pub fn delete_file_if_no_ref(&self, file_name: &str) -> Result<()> {
         if !self.exists(file_name) {
             self.message(MsgType::File, || {
                 format!("will delete new file \"{file_name}\"")
@@ -430,7 +540,7 @@ impl FileDeleter {
     ///
     /// Equivalent to the private `FileDeleter.delete(Collection<String>)`:
     /// each pass walks `to_delete` in its iteration order.
-    fn delete_all<K: Borrow<str>>(&mut self, to_delete: &JavaHashSet<K>) -> Result<()> {
+    fn delete_all<K: Borrow<str>>(&self, to_delete: &JavaHashSet<K>) -> Result<()> {
         self.message(MsgType::File, || {
             // `"now delete " + toDelete.size() + " files: " + toDelete`
             // (`FileDeleter.java:209`): the set as
@@ -445,7 +555,7 @@ impl FileDeleter {
 
         for file_name in to_delete.iter() {
             let file_name: &str = file_name.borrow();
-            debug_assert!(!self.exists(file_name));
+            self.assert_not_exists(file_name)?;
             if file_name.starts_with(SEGMENTS) {
                 self.delete_one(file_name)?;
             }
@@ -455,12 +565,23 @@ impl FileDeleter {
         // referenced, so a crash never leaves a corrupt commit behind.
         for file_name in to_delete.iter() {
             let file_name: &str = file_name.borrow();
-            debug_assert!(!self.exists(file_name));
+            self.assert_not_exists(file_name)?;
             if !file_name.starts_with(SEGMENTS) {
                 self.delete_one(file_name)?;
             }
         }
 
+        Ok(())
+    }
+
+    /// `assert exists(fileName) == false`, evaluated in builds with
+    /// `debug_assertions` only. A messenger or a directory that calls back can
+    /// make it fail, and it is an error rather than a panic for the reason
+    /// given at [`RefCount::dec_ref`].
+    fn assert_not_exists(&self, file_name: &str) -> Result<()> {
+        if cfg!(debug_assertions) && self.exists(file_name) {
+            return Err(LuceneErrorKind::AssertionError(String::new()).into());
+        }
         Ok(())
     }
 
@@ -516,7 +637,7 @@ mod tests {
     fn inc_ref_then_dec_ref_deletes_at_zero() {
         let directory = dir();
         write_file(directory.as_ref(), "_0.si");
-        let mut deleter = FileDeleter::new(Arc::clone(&directory), None);
+        let deleter = FileDeleter::new(Arc::clone(&directory), None);
 
         deleter.inc_ref("_0.si");
         assert_eq!(deleter.get_ref_count("_0.si"), 1);
@@ -532,7 +653,7 @@ mod tests {
     fn file_survives_while_a_second_reference_is_held() {
         let directory = dir();
         write_file(directory.as_ref(), "_0.si");
-        let mut deleter = FileDeleter::new(Arc::clone(&directory), None);
+        let deleter = FileDeleter::new(Arc::clone(&directory), None);
 
         deleter.inc_ref("_0.si");
         deleter.inc_ref("_0.si");
@@ -552,7 +673,7 @@ mod tests {
     fn init_ref_count_seeds_a_zero_count_without_deleting() {
         let directory = dir();
         write_file(directory.as_ref(), "_0.si");
-        let mut deleter = FileDeleter::new(Arc::clone(&directory), None);
+        let deleter = FileDeleter::new(Arc::clone(&directory), None);
 
         deleter.init_ref_count("_0.si");
         assert_eq!(deleter.get_ref_count("_0.si"), 0);
@@ -562,7 +683,7 @@ mod tests {
         assert!(directory.list_all().unwrap().contains(&"_0.si".to_string()));
 
         assert_eq!(
-            deleter.get_unrefed_files().to_std(),
+            deleter.get_unrefed_files().unwrap().to_std(),
             HashSet::from(["_0.si".to_string()])
         );
     }
@@ -575,7 +696,7 @@ mod tests {
     fn calls_on_a_tracked_file_update_its_single_entry() {
         let directory = dir();
         write_file(directory.as_ref(), "_0.si");
-        let mut deleter = FileDeleter::new(Arc::clone(&directory), None);
+        let deleter = FileDeleter::new(Arc::clone(&directory), None);
 
         deleter.init_ref_count("_0.si");
         deleter.inc_ref("_0.si");
@@ -717,7 +838,7 @@ mod tests {
             deleted: std::sync::Mutex::new(Vec::new()),
             failing: Vec::new(),
         });
-        let mut deleter = FileDeleter::new(Arc::clone(&recording) as Arc<dyn Directory>, None);
+        let deleter = FileDeleter::new(Arc::clone(&recording) as Arc<dyn Directory>, None);
         deleter.inc_ref_files(dec_ref_order);
 
         deleter.dec_ref_files(dec_ref_order).unwrap();
@@ -805,7 +926,7 @@ mod tests {
             deleted: std::sync::Mutex::new(Vec::new()),
             failing: Vec::new(),
         });
-        let mut deleter = FileDeleter::new(Arc::clone(&recording) as Arc<dyn Directory>, None);
+        let deleter = FileDeleter::new(Arc::clone(&recording) as Arc<dyn Directory>, None);
         deleter.inc_ref_files(referenced);
 
         deleter.delete_files_if_no_ref(call_order).unwrap();
@@ -875,7 +996,7 @@ mod tests {
         let messenger: Messenger = Arc::new(move |t, m| {
             sink.lock().unwrap().push((t, m.to_string()));
         });
-        let mut deleter = FileDeleter::new(
+        let deleter = FileDeleter::new(
             Arc::clone(&recording) as Arc<dyn Directory>,
             Some(messenger),
         );
@@ -924,7 +1045,7 @@ mod tests {
             ]
         );
         // The two unknown names stay tracked (`computeIfAbsent` added them).
-        let mut all: Vec<&str> = deleter.get_all_files().collect();
+        let mut all: Vec<String> = deleter.get_all_files().collect();
         all.sort_unstable();
         assert_eq!(all, ["_x.si", "_y.si"]);
         assert_eq!(deleter.get_ref_count("_x.si"), untracked_count);
@@ -936,7 +1057,7 @@ mod tests {
         let directory = dir();
         write_file(directory.as_ref(), "_0.si");
         write_file(directory.as_ref(), "_1.si");
-        let mut deleter = FileDeleter::new(Arc::clone(&directory), None);
+        let deleter = FileDeleter::new(Arc::clone(&directory), None);
 
         deleter.inc_ref("_0.si");
         deleter
@@ -954,7 +1075,7 @@ mod tests {
     #[test]
     fn delete_is_idempotent_for_an_already_missing_file() {
         let directory = dir();
-        let mut deleter = FileDeleter::new(Arc::clone(&directory), None);
+        let deleter = FileDeleter::new(Arc::clone(&directory), None);
 
         // Never written: deleting it must not corrupt the deleter's state.
         let result = deleter.delete_files_if_no_ref(["_0.si"]);
@@ -977,7 +1098,7 @@ mod tests {
             sink.lock().unwrap().push((t, m.to_string()));
         });
 
-        let mut deleter = FileDeleter::new(Arc::clone(&directory), Some(messenger));
+        let deleter = FileDeleter::new(Arc::clone(&directory), Some(messenger));
         deleter.inc_ref("_0.si");
         deleter.dec_ref_files(["_0.si"]).unwrap();
 
@@ -999,7 +1120,7 @@ mod tests {
         let directory = dir();
         write_file(directory.as_ref(), "segments_1");
         write_file(directory.as_ref(), "_0.si");
-        let mut deleter = FileDeleter::new(Arc::clone(&directory), None);
+        let deleter = FileDeleter::new(Arc::clone(&directory), None);
 
         deleter
             .delete_files_if_no_ref(["segments_1".to_string(), "_0.si".to_string()])
@@ -1012,7 +1133,7 @@ mod tests {
     fn force_delete_removes_a_referenced_file_and_its_count() {
         let directory = dir();
         write_file(directory.as_ref(), "_0.si");
-        let mut deleter = FileDeleter::new(Arc::clone(&directory), None);
+        let deleter = FileDeleter::new(Arc::clone(&directory), None);
 
         deleter.inc_ref("_0.si");
         deleter.force_delete("_0.si").unwrap();
@@ -1040,7 +1161,7 @@ mod tests {
             return; // Java's `assert` runs under `-ea` only.
         }
         on_thread_named("Lucene Merge Thread #3", || {
-            let mut deleter = FileDeleter::new(dir(), None);
+            let deleter = FileDeleter::new(dir(), None);
             let error = deleter.dec_ref_files(["_x.si"]).unwrap_err();
             assert_eq!(
                 messages(&error),
@@ -1050,7 +1171,7 @@ mod tests {
             // `incRef`'s assertion: a count of 0 after the first increment,
             // forged because the public calls remove a file at 0.
             deleter.inc_ref("_0.si");
-            deleter.ref_counts.get_mut("_0.si").unwrap().count = 0;
+            forge_zero(&deleter, "_0.si");
             let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 deleter.inc_ref("_0.si");
             }))
@@ -1069,9 +1190,9 @@ mod tests {
     #[test]
     fn inc_ref_message_goes_out_before_the_increment() {
         let (messenger, log) = recording_messenger();
-        let mut deleter = FileDeleter::new(dir(), Some(messenger));
+        let deleter = FileDeleter::new(dir(), Some(messenger));
         deleter.inc_ref("_0.si");
-        deleter.ref_counts.get_mut("_0.si").unwrap().count = 0;
+        forge_zero(&deleter, "_0.si");
         log.lock().unwrap().clear();
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             deleter.inc_ref("_0.si");
@@ -1096,7 +1217,7 @@ mod tests {
         write_file(directory.as_ref(), "_0.cfs");
         write_file(directory.as_ref(), "_0.si");
         let (messenger, log) = recording_messenger();
-        let mut deleter = FileDeleter::new(directory, Some(messenger));
+        let deleter = FileDeleter::new(directory, Some(messenger));
         deleter.inc_ref_files(["_0.cfs", "_0.si"]);
         log.lock().unwrap().clear();
         deleter.dec_ref_files(["_0.cfs", "_0.si"]).unwrap();
@@ -1108,5 +1229,115 @@ mod tests {
             .map(|(_, m)| m.clone())
             .collect();
         assert_eq!(file_messages[0], "now delete 2 files: [_0.si, _0.cfs]");
+    }
+
+    /// Sets the count of a tracked file to zero, which no public call does.
+    fn forge_zero(deleter: &FileDeleter, file_name: &str) {
+        let mut ref_counts = lock(&deleter.ref_counts);
+        ref_counts.map.get_mut(file_name).unwrap().count = 0;
+    }
+
+    /// A deleter whose messenger runs `on_message` with the deleter itself.
+    fn calling_back(
+        directory: Arc<dyn Directory>,
+        on_message: impl Fn(&FileDeleter, &str) + Send + Sync + 'static,
+    ) -> Arc<FileDeleter> {
+        Arc::new_cyclic(|deleter: &std::sync::Weak<FileDeleter>| {
+            let deleter = deleter.clone();
+            FileDeleter::new(
+                directory,
+                Some(Arc::new(move |_, message: &str| {
+                    on_message(&deleter.upgrade().unwrap(), message);
+                })),
+            )
+        })
+    }
+
+    /// `deleteFilesIfNoRef` reads `exists` for one file, sends its message,
+    /// and only then reads it for the next (`FileDeleter.java:173-191`): a
+    /// call back from the first message changes the answer for the second.
+    #[test]
+    fn a_call_back_changes_the_counts_between_two_files() {
+        let directory = dir();
+        for name in ["a", "b"] {
+            write_file(directory.as_ref(), name);
+        }
+        let deleter = calling_back(Arc::clone(&directory), |deleter, message| {
+            if message == "will delete new file \"a\"" {
+                deleter.inc_ref("b");
+            }
+        });
+        deleter.delete_files_if_no_ref(["a", "b"]).unwrap();
+        assert_eq!(deleter.get_ref_count("b"), 1);
+        assert_eq!(directory.list_all().unwrap(), ["b"]);
+    }
+
+    /// The file already collected fails `assert exists(fileName) == false`
+    /// when a call back references it (`FileDeleter.java:215`).
+    #[test]
+    fn a_call_back_that_references_a_collected_file_fails_the_assertion() {
+        if !cfg!(debug_assertions) {
+            return; // Java's `assert` runs under `-ea` only.
+        }
+        let directory = dir();
+        write_file(directory.as_ref(), "a");
+        let deleter = calling_back(Arc::clone(&directory), |deleter, message| {
+            if message == "will delete new file \"a\"" {
+                deleter.inc_ref("a");
+            }
+        });
+        let error = deleter.delete_files_if_no_ref(["a"]).unwrap_err();
+        assert!(matches!(error.kind(), LuceneErrorKind::AssertionError(_)));
+        assert_eq!(directory.list_all().unwrap(), ["a"]);
+    }
+
+    /// `getUnrefedFiles` walks the live map: tracking another file from its
+    /// message fails the step to the next entry, and there is none after the
+    /// last entry.
+    #[test]
+    fn a_call_back_that_tracks_a_file_fails_the_iteration() {
+        for (tracked, fails) in [(&["a", "b"][..], true), (&["a"][..], false)] {
+            let deleter = calling_back(dir(), |deleter, message| {
+                if message.starts_with("removing unreferenced file") {
+                    deleter.init_ref_count("c");
+                }
+            });
+            for name in tracked {
+                deleter.init_ref_count(name);
+            }
+            match deleter.get_unrefed_files() {
+                Ok(unrefed) => {
+                    assert!(!fails);
+                    assert_eq!(unrefed.to_std(), HashSet::from(["a".to_string()]));
+                }
+                Err(error) => {
+                    assert!(fails);
+                    assert!(
+                        matches!(error.kind(), LuceneErrorKind::Unchecked { class, message: None, .. }
+                            if *class == "java.util.ConcurrentModificationException"),
+                        "{error:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `incRef` changes the `RefCount` it looked up before its message
+    /// (`FileDeleter.java:83-89`): when a call back forgets the file, the
+    /// increment is lost with that object.
+    #[test]
+    fn an_increment_goes_to_the_count_looked_up_before_the_message() {
+        let directory = dir();
+        write_file(directory.as_ref(), "a");
+        let deleter = calling_back(Arc::clone(&directory), |deleter, message| {
+            if message == "IncRef \"a\": pre-incr count is 1" {
+                deleter.force_delete("a").unwrap();
+            }
+        });
+        deleter.inc_ref("a");
+        deleter.inc_ref("a");
+        assert_eq!(deleter.get_ref_count("a"), 0);
+        assert_eq!(deleter.get_all_files().count(), 0);
+        assert!(directory.list_all().unwrap().is_empty());
     }
 }
