@@ -6,5 +6,16 @@
 # bit-identical. User decisions: x86-64-v2, 2026-11-26 (rmp #680/#681,
 # proposal P3); x86-64-v3, 2026-11-27 (rmp #680/#681).
 # The crate therefore requires an x86-64 CPU with AVX2, FMA and BMI2.
+#
+# Keep jumps within 32-byte boundaries. On Intel CPUs of the Skylake family,
+# jumps that cross one or end at one are not served by the decoded-instruction
+# cache (the JCC erratum). HotSpot avoids it by default on those CPUs
+# (`IntelJccErratumMitigation`), and so do these builds. It changes the layout of
+# the code only: +1 % of binary size, and 6 % less total time over the 28
+# algorithms of `lucene/benchmark/conf` on two such hosts. User decision,
+# 2026-12-25 (rmp #786).
 [target.x86_64-unknown-linux-gnu]
-rustflags = ["-C", "target-cpu=x86-64-v3"]
+rustflags = [
+    "-C", "target-cpu=x86-64-v3",
+    "-C", "llvm-args=-x86-branches-within-32B-boundaries",
+]
