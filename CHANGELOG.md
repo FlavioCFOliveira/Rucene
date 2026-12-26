@@ -10,24 +10,37 @@ an `rmp` task or sprint of the `rucene` roadmap.
 
 ## [Unreleased]
 
-The reference version moves from Lucene 10.5.0 to **Lucene 10.6.1** (sprint 23
-of the `rucene` roadmap, tasks #692–#786). Task #692 compared the two releases
-and gave every change of a ported module a task. Lucene changes to modules
-Rucene does not port, such as `join`, `grouping`, `monitor`, `expressions` and
-`sandbox` outside `FuzzyLikeThisQuery`, have no counterpart here. The log of
-each task names the tests that prove its entry.
+## [0.4.0] - 2026-12-26
 
-Sprint 24 (tasks #787–#802) adds the port of the `lucene/replicator` module, as
-the crate `rucene-replicator`. Sprint 25 (from task #803) corrects what that port
-exposed in the `rucene` crate.
+Fourth release. It covers the 77 commits of `develop` from `v0.3.0` to
+`6a735038`, and the release commit. The reference version moves from Lucene
+10.5.0 to **Lucene 10.6.1**.
+
+* **Sprint 23** (tasks #692–#786) ports the changes of Lucene 10.6.1. Task #692
+  compared the two releases and gave every change of a ported module a task.
+  Lucene changes to modules Rucene does not port, such as `join`, `grouping`,
+  `monitor`, `expressions` and `sandbox` outside `FuzzyLikeThisQuery`, have no
+  counterpart here.
+* **Sprint 24** (tasks #787–#802) ports the `lucene/replicator` module, as the
+  crate `rucene-replicator`.
+* **Sprint 25** (tasks #803–#892) corrects the known differences from Lucene in
+  the crates already ported.
+
+The log of each task names the tests that prove its entry.
+
+Release notes: [`docs/releases/0.4.0.md`](docs/releases/0.4.0.md).
 
 **Breaking changes.** The index format and the public API change incompatibly:
 see [Changed — index format](#changed--index-format),
 [Changed — breaking API changes](#changed--breaking-api-changes)
 and [Migration from Lucene 10.5 to Lucene 10.6](#migration-from-lucene-105-to-lucene-106).
-The API changes were found by comparing the rustdoc output of `cb0bea7d` and
-`554223c2` for every workspace crate, and from the later commits up to
-`e7abe366`. Those of sprint 24 come from the commits `bc59f6fe` and `01ef65b2`.
+The crate is pre-1.0, so the minor version is bumped. The API changes were found
+by comparing the rustdoc JSON (nightly `--output-format json`) of `v0.3.0` and
+`6a735038` for every workspace crate; items marked `#[doc(hidden)]` and automatic
+traits such as `Send` are not part of that comparison.
+
+**Coverage figures.** The KG coverage figures were not re-measured for this
+release.
 
 ### Added — new API
 
@@ -106,7 +119,8 @@ The API changes were found by comparing the rustdoc output of `cb0bea7d` and
   `FlyweightEntry`, `SuggestibleEntryCache` and `WordCase` become public. #750
   (`8f241508`, `be3d31d7`).
 * **`FrequentTermsSpanBooleanQueryRewrite`** (`rucene-queries`) expands a
-  `SpanMultiTermQueryWrapper` to its most frequent terms only. #719 (`81b5236e`).
+  `SpanMultiTermQueryWrapper` to its most frequent terms only, in the order of a
+  `ScoreTermOrder`. #719 (`81b5236e`).
 * **`NoReuseHint`**, a file-open hint for files that are not worth keeping in
   memory, and `IndexInput::is_efficient_for`. #736, #737 (`20a8cc18`,
   `c7262a09`).
@@ -121,8 +135,20 @@ The API changes were found by comparing the rustdoc output of `cb0bea7d` and
 * **Others:** `Status::broken_segment_name` and
   `LuceneError::corrupt_segment_info` (#707); `LeafFieldComparator::disable_skipping`
   (#713); `DocIdSetBuilder::expect_more` (#774);
+  `Sort::get_primary_sort_field` (`ea142de8`); `vector_value_ref` of
+  `FloatVectorValues` and `ByteVectorValues` (`48a40b3b`); the `with_abort_check`
+  constructors of the HNSW mergers and builders (#722); `with_context` of
+  `SegmentReadState` and `SegmentWriteState` (`c7262a09`);
   `SysGlobals::sysprop_use_square_brackets_for_args` of `randomizedtesting`
   (#695).
+* **`util::jvm::available_processors`** returns the number of processors, and keeps
+  the answer for 20 ms, as HotSpot does. `CheckIndex`,
+  `ConcurrentApproximatePriorityQueue`, `ConcurrentMergeScheduler` and
+  `MatchRegionRetriever` use it. #825 (`5a07b701`).
+* **`java_math`** has `min_f32`, `max_f32`, `min_f64` and `max_f64`, Java's
+  `Math.min` and `Math.max` (#885), and `log1p` and `hypot` (#890).
+* **`HasKnnVectorValues`** is implemented by the scorers over quantized vectors:
+  `values()` returns the vectors that are scored, as in Lucene. #837.
 * **`rucene::document` exports every type of `org.apache.lucene.document`**: the
   types of `geo_fields` (`LatLonPoint`, `LatLonDocValuesField`, `XYPointField`,
   `XYDocValuesField`, `InetAddressRange`), `feature_field`, `range_fields`,
@@ -162,7 +188,8 @@ The codec name stays `Lucene104`.
 * **`FloatVectorSimilarityQuery` and `ByteVectorSimilarityQuery`** can no longer
   be constructed; see [the migration](#vector-similarity-queries-name-their-kind).
   #731.
-* **`NumericFieldStats` and `Stats` are removed**, without a replacement: Lucene
+* **`NumericFieldStats` and its `Stats`** (`search::NumericFieldStatsValues`)
+  **are removed**, without a replacement: Lucene
   withdrew them, because points and doc values encoded differently gave wrong
   range results. #712 (`ea142de8`).
 * **`reader_util::partition_by_leaf`** takes the global document ids
@@ -186,7 +213,22 @@ The codec name stays `Lucene104`.
   instead of `&dyn Directory`. #735, #739 (`c7262a09`).
 * **`FlatFieldVectorsWriter`** shares its data: `vectors` returns `Arc<dyn
   VectorList<T>>` and `docs_with_field_set` returns `Arc<DocsWithFieldSet>`;
-  `vector_count` and `vector_at` are removed. #724, #727 (`48a40b3b`).
+  `vector_count` and `vector_at` are removed, and the trait requires
+  `T: Clone`. #724, #727 (`48a40b3b`).
+* **New required trait methods:** `FileOpenHint::hint_equals`, which compares two
+  hints (#736, `c7262a09`); `HnswBuilder::set_abort_check` (#722) and
+  `VectorUtilSupport::int4_unpack` (#734) (`b70fdf76`). **Migration:** an
+  implementation of one of these traits adds the method.
+* **New fields:** `segment_name` in `LuceneErrorKind::CorruptIndex`,
+  `broken_segment_name` and `dir` in `check_index::Status` (#707, `4f9cb8d9`), and
+  `live_vector_count` in `hnsw::GraphReader` (`b70fdf76`). **Migration:** add `..`
+  to a pattern that names every field, and the field to a literal.
+* **`MemorySegmentIndexInput::new_instance`** takes the `ReadAdvice` of the
+  mapping, and `RefCountedSharedArena::new` and `with_max_permits` take an
+  `OnClose` callback that receives the arena. #737, #742 (`20a8cc18`).
+* **`Lucene104ScalarQuantizedVectorsWriter::new`** takes the `IOContext`, and its
+  `write_vectors`, `write_sorted_vectors` and `write_sorting_field` are no longer
+  public; `OffHeapScalarQuantizedVectorValues::load` takes a shared input.
 * **Deprecated:** `VectorValueSource` and `MultiValueSource` of `rucene-queries`.
   #753 (`81b5236e`).
 
@@ -210,7 +252,8 @@ The codec name stays `Lucene104`.
   `CharacterRunAutomaton` and `NFARunAutomaton` take `impl Into<Arc<Automaton>>`,
   so a plain `Automaton` still compiles; their getters return
   `&Arc<Automaton>`, and `AutomatonQuery::get_compiled` returns
-  `&CompiledAutomaton` without a lock. `QueryVisitor::consume_terms_matching`
+  `&CompiledAutomaton` without a lock. The fields `automaton` and `run_automaton`
+  of `CompiledAutomaton` hold an `Arc`. `QueryVisitor::consume_terms_matching`
   receives `Option<Arc<ByteRunAutomaton>>`. #779 (`f0b52e51`).
 * **KNN fields** accept a `VectorValue`: `KnnFloatVectorField` and
   `KnnByteVectorField` take `impl Into<VectorValue>`, which can share the
@@ -230,18 +273,24 @@ The codec name stays `Lucene104`.
 * **`DocValues::empty_sorted_numeric` and `empty_sorted_set`** return singletons;
   `EmptySortedNumericDocValues` and `EmptySortedSetDocValues` are removed. #711
   (`bab1b27c`).
-* **Index internals that are public:** `SegmentInfos::set_info_stream` takes a
-  `PrintStream`; `OneMerge::total_num_docs` returns `i32`;
-  `FrozenBufferedUpdates::new` and `apply`, `ReadersAndUpdates::new`,
-  `ReaderPool::new`, `FlushByRamOrCountsPolicy` and the crate's
-  `directory_reader::IndexWriter::nrt_is_current` changed their signatures
-  (`0661df25`, `4f9cb8d9`, `bf697a38`, `23893746`).
+* **Index internals that are public:** `SegmentInfos::set_info_stream` and
+  `get_info_stream` use a `PrintStream`; `OneMerge::total_num_docs` returns `i32`;
+  `directory_reader::IndexWriter::nrt_is_current` returns a `Result<bool>`;
+  `flush_on_doc_count` and `flush_on_ram` of `FlushByRamOrCountsPolicy` take no
+  configuration; `ReadersAndUpdates::new` and `ReaderPool::new` take the
+  `LiveIndexWriterConfig`, and `ReadersAndUpdates::get_merging_dv_updates` returns
+  shared updates (`DvUpdatesByField`); `FrozenBufferedUpdates::apply` takes the
+  info stream. `DocValuesFieldUpdates::clone_for_merge` and
+  `SegmentMerger::merge_field_infos` are no longer public (`0661df25`,
+  `4f9cb8d9`, `bab1b27c`, `bf697a38`, `23893746`).
 * **`rucene-queryparser`**: the overridable methods of `MultiFieldQueryParser` are
-  in the new trait `MultiFieldQueryParserOps`, and
-  `QueryParserBaseOps::add_multi_term_clauses` is removed. #716 (`32070d8d`,
+  in the new trait `MultiFieldQueryParserOps`, which now has
+  `get_multi_field_query`, and `add_multi_term_clauses` of `QueryParserBaseOps` and
+  of the module `query_parser_base` is removed. #716 (`32070d8d`,
   `81b5236e`).
 * **`rucene-analysis-common`**: `SegmentingTokenizerBaseLogic::set_next_sentence`
-  receives `&Arc<[u16]>`; `Suggester::with_suggestible_entry_cache` returns the
+  receives `&Arc<[u16]>`, which `CharArrayIterator::get_text` returns;
+  `Suggester::with_suggestible_entry_cache` returns the
   suggester instead of a `Result` (`8f241508`, `be3d31d7`).
 * **`rucene-highlighter`**: `wrap_byte_run_automaton` takes
   `Option<Arc<ByteRunAutomaton>>` (`f0b52e51`).
@@ -249,8 +298,17 @@ The codec name stays `Lucene104`.
   as Java's class is package-private. #786 (`a1df5a40`).
 * **`rucene-benchmark`**: `DocMakerClass::make_document` and
   `make_document_of_size` return `Arc<Document>`, the document the maker reuses,
-  as in Java; `PerfRunData::get_doc_maker` returns a reference. #786
-  (`ee68d901`).
+  as in Java; `PerfRunData::get_doc_maker` returns a reference, and
+  `jdk::ThreadIdHasher` is removed. #786 (`ee68d901`).
+* **`rucene-codecs`**: `SimpleTextStoredFieldsReader::new` takes
+  `&Arc<dyn Directory>` (`c7262a09`). **`rucene-spatial-extras`**:
+  `SmallDocSet::java_iterator` is removed; `iterator` returns an `Option` now
+  (`cdd6cb7c`).
+* **`rucene-test-framework`**: `AssertingScorer::get_in` returns a `Ref`,
+  `LuceneTestCase::get_default_time_zone` returns the zone without an `Option`, and
+  `base_assert_equals_sets` lost its last argument;
+  `BaseKnnVectorsFormatTestCase::knn_merge_is_stable` (`be046253`) and
+  `BaseDocIdSetTestCase::iterator_is_null` are removed (`cdd6cb7c`).
 * **`StandardDirectoryReader::segment_infos`** returns `&SharedSegmentInfos`
   instead of `&SegmentInfos`: the object the reader holds. **Migration:** call
   `lock()` to read it, or `snapshot()` for a copy. #788 (`bc59f6fe`).
@@ -266,8 +324,10 @@ The codec name stays `Lucene104`.
   is Java's `ConcurrentModificationException` when the messenger changes the
   tracked files during the call (`01ef65b2`).
 * **`FrozenBufferedUpdates::new`** takes the info stream first, as
-  `Option<&dyn InfoStream>`, as Java's constructor does. **Migration:** pass
-  `None`, or the stream that receives the message about its size. #809.
+  `Option<&dyn InfoStream>`, and the private segment as
+  `Option<SegmentCommitInfo>` instead of its name, as Java's constructor does.
+  **Migration:** pass `None`, or the stream that receives the message about its
+  size. #809.
 * **`IndexReaderCore::dec_ref_with_close`** is removed: Lucene has no such
   method, nothing called it, and it did not notify the closed listeners.
   **Migration:** call `IndexReader::dec_ref`, which runs `do_close`. #804.
@@ -300,9 +360,10 @@ The codec name stays `Lucene104`.
 
 Methods with default bodies were added to `KnnVectorsReader`, `LeafReader`,
 `DocIdSetIterator`, `TwoPhaseIterator`, `Scorer`, `SlotComparator`, `Bits`,
-`DataInput`, `IOContext`, `FileOpenHint` and the vector-value traits.
-Implementors need no change, but a type that wraps another one must forward
-them to keep the behaviour and the speed of the wrapped type.
+`DataInput`, `IOContext`, `DoubleValuesSource`, `AttributeImpl`, `TokenizerLogic`
+and the vector-value traits. Implementors need no change, but a type that wraps
+another one must forward them to keep the behaviour and the speed of the wrapped
+type.
 
 ### Changed — behaviour that follows Lucene 10.6.1
 
@@ -328,6 +389,8 @@ them to keep the behaviour and the speed of the wrapped type.
 * **`IndexWriter`** refuses a binary doc-values update of an index-sort field
   (#703), and `add_batch` refuses non-finite vectors and, with cosine similarity,
   zero vectors (#705) (`4f9cb8d9`).
+* **Threads that work inside a merge** carry Lucene's names instead of none. #781
+  (`992bc745`).
 * **Memory estimates** of boxed values, automaton queries, `PointInSetQuery` and
   HNSW writers follow Lucene 10.6.1. #728, #746, #779.
 
@@ -342,11 +405,14 @@ These optimisations of Lucene 10.6.x are ported:
   #739, #740); live documents are masked by words (#763).
 * **Doc values:** ranges over GCD-encoded, fixed-cardinality and sorted-ordinal
   columns are evaluated in bulk (#756, #757, #758), as are the values a
-  single-valued view wraps (#755).
+  single-valued view wraps (#755); `SimpleTextCodec` returns such a view for a
+  field with at most one value per document (#759); a query over few ordinals
+  keeps them in a hash set, not in a bit set over all of them (#760).
 * **Search:** batches in constant-score, two-phase, `MUST_NOT` and cached-filter
   clauses (#761, #765, #766, #771, #772); filters are applied before scoring in
   top-k disjunctions (#768); `WANDScorer` skips blocks inside conjunctions
-  (#770); string sorts skip documents with missing values (#762).
+  (#770); string sorts skip documents with missing values (#762); the accepted
+  documents of a segment with deletions are loaded in bulk (#773).
 * **Vectors:** 4-bit vectors are unpacked with vector instructions (#734).
 * **Facets:** `DirectoryTaxonomyReader` does not open the taxonomy index when every
   ordinal is in its cache (#752).
@@ -374,7 +440,16 @@ themselves (see [`README.md`](README.md#building-and-testing)). #786
 
 On the 28 comparable algorithms of `lucene/benchmark/conf`, Rucene takes 0.634
 (Intel Core i5-9500T) and 0.631 (Intel Core i5-10310U) of the total wall time of
-Lucene 10.6.1 on JDK 25, at `e7abe366`.
+Lucene 10.6.1 on JDK 25, at `e7abe366`. `spatial` is the only one above 1.0 (1.03,
+on the first host). The 28 algorithms were not run again on the later commits.
+Two of them were:
+
+* **`basicNRT`** searches at 1.147 times the rate of Lucene 10.6.1 (median of 5
+  interleaved rounds: 8,374 against 7,299 records per second), and indexes at the
+  same rate, at `5a07b701`. At 0.3.0 its search rate was about 6 % below that of
+  Lucene 10.5.0. #821.
+* **`wikipedia`** takes 0.987 of the cycles it took before sprint 25, at
+  `ee7e5691` (median of 3 interleaved rounds). #879 (`90b6cc4d`).
 
 ### Fixed — defects
 
@@ -391,6 +466,9 @@ Behaviour that Lucene corrected after 10.5.0, and that Rucene now follows:
   document whose field finish fails keeps its stored fields and loses its term
   vectors (#706); span queries masked as a field that no document indexes (#718);
   LZ4 offsets before the start of the output are reported as corruption (#744).
+* **A merge beside a doc-values update** could fail when the update was to a field
+  that the segment did not have yet: the field was registered before its values
+  were written. #699 (`4f9cb8d9`).
 * **Merges:** `finish_merge` runs after every merge, failed ones included (#708);
   HNSW merges stop when the merge is aborted (#722); reused graphs are repaired
   after deletions (#723); the join set follows the degree of each node (#720).
@@ -527,10 +605,10 @@ Defects of the port itself, which Lucene does not have:
 * **`acos`, `hypot` and `log1p`** now return the bits of Java where Lucene calls
   them: the C library of the platform rounds them differently. This corrects the
   last digit of `Rectangle::axis_lat` and of the angles that the tessellator
-  compares, and the centroid that a shape doc value stores for a line. The
-  log-odds queries use the same `log1p`, with unchanged scores. `java_math` has
-  two new functions, `log1p` and `hypot` (`tests/java_math_callers.rs`,
-  `tests/java_math_oracle.rs`). #890.
+  compares, and the centroid that a shape doc value stores for a line, which was
+  one unit off for 6 of 2,000 lines tested. The log-odds queries use the same
+  `log1p`, with unchanged scores. **Migration:** the correction acts on new
+  documents only (`tests/java_math_callers.rs`, `tests/java_math_oracle.rs`). #890.
 * **A closed `FSDirectory`** rejected `delete_file` and `get_pending_deletions`;
   Lucene checks that the directory is open in neither
   (`tests/core_contracts.rs`). #850.
@@ -630,8 +708,11 @@ Defects of the port itself, which Lucene does not have:
   held, as Java has no poisoned locks. Before, buffered deletes were not applied,
   the merge readers, the error of a merge and the tragic event of the writer were
   lost, the query cache and `MultiFields` stopped caching, the merge rate read as
-  infinite, and the readers of `SimpleTextCodec` and `UniformSplit` and the
-  currency and locale names of `icu4j` failed. #866, #870.
+  infinite, a closed listener added to a directory reader was dropped, and the
+  readers of `SimpleTextCodec` and `UniformSplit` and the currency and locale names
+  of `icu4j` failed. #864, #866, #870.
+* **Closing the flush control** updated the stall state too, so a stalled thread
+  could wake at another moment than in Lucene. `close` only sets the flag now. #888.
 * **The readers of `SimpleTextCodec`** for points, postings, vectors, live
   documents, field infos and segment infos close their input when reading it
   panics, and the one for postings when it returns an error too
@@ -715,8 +796,9 @@ Defects of the port itself, which Lucene does not have:
 ### Declared divergences
 
 Divergences between the port and Lucene are declared in the documentation of the
-item concerned. In sprint 23 the number of declarations in `src` and
-`crates/*/src` went from 1,096 to 1,024, with two new ones:
+item concerned. The paragraphs headed "Divergence" in the sources of the crates went
+from 1,096 at `v0.3.0` to 1,041, eight of them in the new crate. Sprint 23 has two new
+ones:
 
 * A corrupt `segments_N` with an absurd overlay count fails with an end-of-file
   error; Java fails with `OutOfMemoryError`, because it allocates the array
@@ -758,6 +840,17 @@ writer's lock is not reentrant (`src/index/index_writer.rs`):
 
 * `IndexWriter::is_closed` does not take the lock.
 * `do_after_flush` runs just after the lock is released, not under it.
+
+It declares four in items it changes:
+
+* The cached delete counts of a merge policy (`CachingMergeContext`) use the name of
+  the segment as key (`src/index/merge_policy.rs`).
+* `throw_class_cast` names an attribute by its Rust type
+  (`src/util/attribute.rs`). #836.
+* The hash code of an automaton that is not determinized comes from its address;
+  the JVM draws one at random (`src/util/automaton/compiled_automaton.rs`). #830.
+* `LuceneTestCase::set_merge_scheduler_hook` of `rucene-test-framework` has no
+  counterpart in Lucene. #819, #824.
 
 It declares one more that existed without a declaration (#881):
 
@@ -899,14 +992,55 @@ do not change.
   `tests/jvm_fixture/mod.rs` defines both versions, so a test can also ask for
   Lucene 10.5.0. The recorded fixtures were made again with 10.6.1. #693, #782
   (`49b4ab62`, `f6c2fccb`).
-* **`randomizedtesting`** ports release 2.9.2. #695 (`49b4ab62`).
+* **`randomizedtesting`** ports release 2.9.2. #695 (`49b4ab62`). A thread counts
+  as alive once it is started, so a suite that ends at once reports it as leaked
+  (`269c92af`).
+* **`tools/bench-compare`** runs against Lucene 10.6.1 and refuses the output of
+  another release; `suite` and `table` run and report every algorithm. #784
+  (`046da4d8`).
+* **Release builds:** the codec oracles of `rucene-test-framework` compare a build
+  without debug assertions with Java without `-ea`. #884, #887.
+* **Dependencies:** `rustix` is built with its `time` feature, for
+  `util::nano_time` (`bc59f6fe`); the unused dev-dependency `tokio-test` and the
+  `async_tokio` feature of `criterion` are removed (#810).
 * **The generators** in `tools/gen` and `tools/translate` read the clone of Lucene
   10.6.1 (`/tmp/lucene1061`) by default. #785.
 * **Documentation:** the specifications, `CLAUDE.md`, `README.md` and the crate
-  documentation name Lucene 10.6.1. Citations of source lines in items that did
-  not change still refer to 10.5.0; see
-  [`specs/workflow.md`](specs/workflow.md#21-lucene-version-of-a-source-citation).
-  #785.
+  documentation name Lucene 10.6.1, and the citations of source lines give the
+  lines of 10.6.1 (#785, #806, #813, #814, #877). The specifications describe the
+  synchronous API that exists, not an asynchronous one (`17a1dad5`), and `NOTICE`
+  attributes `randomizedtesting`. `cargo doc` gives no warning (#805, #812).
+
+### Known limitations of 0.4.0
+
+Changes since 0.3.0 only; the lists of the earlier releases were not re-verified
+unless stated.
+
+* **No longer applies:** the `basicNRT` search rate below Lucene's (#821), and the
+  growth of `collector` from round to round: every round executes the same
+  instructions, and the heap grows by the `TaskStats` records that Lucene keeps too
+  (#822).
+* **No longer applies:** the three optimisations that awaited a decision. F22-5-9,
+  the concrete phrase matcher, is in (`a1df5a40`, #829). F22-5-4 and F22-5-8 gave
+  no gain and were reverted (`5356fd28`, #827, #828).
+* **New: isolated search cases slower than Lucene.** Five of the 59 cases measured
+  one by one take between 1.01 and 1.07 times Lucene's time with the build flags of
+  this repository, `2ph-dv1/HighHigh` and `alone/2ph-phrase5` among them; they are
+  accepted. Without `-x86-branches-within-32B-boundaries`, nine cases took between
+  1.04 and 1.21 times. #786.
+* **Documented now: `BEST_COMPRESSION` on corrupted data.** With the default
+  `zlib-rs`, 65 of 19,626 reads of corrupted chunks returned other bytes than Java;
+  with `zlib-c`, none. Valid data reads alike. #785.
+* **New: citations of Java lines.** About 1 % of the 9,155 citations in the comments
+  may name the wrong lines, by two random samples of 100. The code is not affected.
+  #877.
+* **Open: one `SIGABRT` of `core_index_tests`**, seen once in an instrumented build
+  before 0.1.0. It did not come back in 20 runs, and its cause is unknown. #845.
+* **Corrected without a test that proves it:** the order in which `delete_all`
+  releases its locks (#863), and, when an operation of `IndexWriter` ends with a
+  panic, an interrupted wait and merges aborted on other threads (#878).
+* **Release builds:** `test_simple_text_term_vectors_format` of `rucene-codecs`
+  fails without debug assertions, as in Java without `-ea`. #852.
 
 ## [0.3.0] - 2026-12-01
 
@@ -1650,7 +1784,8 @@ all ported):
   fixed by rmp #576; the missing `NOTICE` file (sprint 12) is added in this
   release (see [Licensing and attribution](#added--licensing-and-attribution)).
 
-[Unreleased]: https://github.com/FlavioCFOliveira/Rucene/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/FlavioCFOliveira/Rucene/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/FlavioCFOliveira/Rucene/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/FlavioCFOliveira/Rucene/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/FlavioCFOliveira/Rucene/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/FlavioCFOliveira/Rucene/releases/tag/v0.1.0

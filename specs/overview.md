@@ -1,6 +1,6 @@
 # Rucene — Project Specification Overview
 
-**Version:** 0.3.0  
+**Version:** 0.4.0  
 **Target reference:** Apache Lucene Core 10.6.1  
 **Reference URLs:**
 - Source tree: <https://github.com/apache/lucene/tree/releases/lucene/10.6.1/lucene/core>
