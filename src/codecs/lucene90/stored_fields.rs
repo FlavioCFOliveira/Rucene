@@ -1188,8 +1188,6 @@ enum MergeStrategy {
 /// `org.apache.lucene.codecs.lucene90.compressing.Lucene90CompressingStoredFieldsWriter.CompressingStoredFieldsMergeSub`.
 struct CompressingStoredFieldsMergeSub {
     doc_map: DocMap,
-    /// The constant `doc_map` adds, when that is all it does.
-    doc_base: Option<i32>,
     reader_index: usize,
     max_doc: i32,
     merge_strategy: MergeStrategy,
@@ -1209,11 +1207,6 @@ impl DocIDMergerSub for CompressingStoredFieldsMergeSub {
 
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
-    }
-
-    #[inline]
-    fn doc_base(&self) -> Option<i32> {
-        self.doc_base
     }
 
     fn mapped_doc_id(&self) -> i32 {
@@ -1982,7 +1975,6 @@ impl StoredFieldsWriter for Lucene90CompressingStoredFieldsWriter {
             });
             subs.push(CompressingStoredFieldsMergeSub {
                 doc_map: Arc::clone(&merge_state.doc_maps[i]),
-                doc_base: merge_state.doc_base(i),
                 reader_index: i,
                 max_doc: merge_state.max_docs[i],
                 merge_strategy,

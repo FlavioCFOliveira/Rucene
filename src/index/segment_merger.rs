@@ -1034,63 +1034,6 @@ mod tests {
         }
     }
 
-    /// A merge reads the doc maps that are in `mergeState.docMaps` when it
-    /// runs: replaced ones decide the order of the merged documents, although
-    /// the state knows the constant that each original map adds.
-    #[test]
-    fn a_merge_follows_replaced_doc_maps() {
-        for replaced in [false, true] {
-            let (_dir, infos) = stored_only_segments(3);
-            let readers: Vec<Arc<dyn CodecReader>> = infos
-                .iter()
-                .map(|info| reader_with_min_version(info, Some(Version::LATEST), 10))
-                .collect();
-            let target: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
-            let mut merger = merger_over(&readers, &target);
-            let state = &mut merger.merge_state;
-            assert_eq!(
-                (0..3).map(|i| state.doc_base(i)).collect::<Vec<_>>(),
-                vec![Some(0), Some(1), Some(2)]
-            );
-            if replaced {
-                state.doc_maps = (0..3)
-                    .map(|i| Arc::new(move |doc: i32| 2 - i + doc) as crate::index::merge::DocMap)
-                    .collect();
-                state.needs_index_sort = true;
-            }
-            merger.merge().unwrap();
-
-            let merged = SegmentCommitInfo::new(
-                merger.into_segment_info(),
-                0,
-                0,
-                -1,
-                -1,
-                -1,
-                crate::util::StringHelper::random_id(),
-            )
-            .unwrap();
-            let reader = SegmentReader::new(merged, 10, &*DEFAULT_IO_CONTEXT).unwrap();
-            let stored_fields = reader.stored_fields().unwrap();
-            let ids: Vec<String> = (0..3)
-                .map(|doc| {
-                    stored_fields
-                        .document(doc)
-                        .unwrap()
-                        .get("id")
-                        .unwrap()
-                        .to_string()
-                })
-                .collect();
-            let expected = if replaced {
-                ["doc-2", "doc-1", "doc-0"]
-            } else {
-                ["doc-0", "doc-1", "doc-2"]
-            };
-            assert_eq!(ids, expected);
-        }
-    }
-
     /// A merge into a sorted segment reports the sort on the `SM` component
     /// with Java's text (`SegmentMerger.java:92-97`); an unsorted one reports
     /// nothing there. The sources are written under the same sort, as

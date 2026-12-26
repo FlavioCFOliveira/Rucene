@@ -241,7 +241,6 @@ pub trait StoredFieldsWriter: Accountable + Send + fmt::Debug {
             reader.check_integrity()?;
             subs.push(StoredFieldsMergeSub {
                 doc_map: Arc::clone(&merge_state.doc_maps[i]),
-                doc_base: merge_state.doc_base(i),
                 reader_index: readers.len(),
                 max_doc: merge_state.max_docs[i],
                 doc_id: -1,
@@ -379,8 +378,6 @@ pub(crate) fn merge_visitor_remapper(
 /// Equivalent to `StoredFieldsWriter.StoredFieldsMergeSub`.
 struct StoredFieldsMergeSub {
     doc_map: DocMap,
-    /// The constant `doc_map` adds, when that is all it does.
-    doc_base: Option<i32>,
     /// Index into the merge's reader list, so the reader itself stays outside
     /// the merger and need not be cloned per document.
     reader_index: usize,
@@ -401,11 +398,6 @@ impl DocIDMergerSub for StoredFieldsMergeSub {
 
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
-    }
-
-    #[inline]
-    fn doc_base(&self) -> Option<i32> {
-        self.doc_base
     }
 
     fn mapped_doc_id(&self) -> i32 {

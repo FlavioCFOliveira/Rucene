@@ -190,14 +190,6 @@ The codec name stays `Lucene104`.
 * **Deprecated:** `VectorValueSource` and `MultiValueSource` of `rucene-queries`.
   #753 (`81b5236e`).
 
-**Changes that make a merge cheaper**
-
-* **`MergeState` can no longer be built with a struct literal**: it has a
-  crate-private field that records which doc maps only add a constant, so that a
-  merge adds it without a dynamic call. All its public fields stay public.
-  **Migration:** build it with `MergeState::new`, `from_readers` or
-  `from_fields_producers`, and assign the public fields that differ. #827.
-
 **Changes that remove a difference between the port and Java**
 
 * **Analysis factories take a `JavaHashMap<String>`** instead of

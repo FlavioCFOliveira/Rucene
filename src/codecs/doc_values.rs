@@ -924,8 +924,6 @@ const COMPACT: f32 = 0.0;
 /// Equivalent to `DocValuesConsumer.NumericDocValuesSub`.
 pub(crate) struct NumericDocValuesSub {
     pub(crate) doc_map: DocMap,
-    /// The constant `doc_map` adds, when that is all it does.
-    pub(crate) doc_base: Option<i32>,
     pub(crate) values: Box<dyn NumericDocValues>,
     pub(crate) mapped_doc_id: i32,
 }
@@ -936,10 +934,6 @@ impl DocIDMergerSub for NumericDocValuesSub {
     }
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
-    }
-    #[inline]
-    fn doc_base(&self) -> Option<i32> {
-        self.doc_base
     }
     fn mapped_doc_id(&self) -> i32 {
         self.mapped_doc_id
@@ -954,8 +948,6 @@ impl DocIDMergerSub for NumericDocValuesSub {
 /// Equivalent to `DocValuesConsumer.BinaryDocValuesSub`.
 struct BinaryDocValuesSub {
     doc_map: DocMap,
-    /// The constant `doc_map` adds, when that is all it does.
-    doc_base: Option<i32>,
     values: Box<dyn BinaryDocValues>,
     mapped_doc_id: i32,
 }
@@ -966,10 +958,6 @@ impl DocIDMergerSub for BinaryDocValuesSub {
     }
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
-    }
-    #[inline]
-    fn doc_base(&self) -> Option<i32> {
-        self.doc_base
     }
     fn mapped_doc_id(&self) -> i32 {
         self.mapped_doc_id
@@ -985,8 +973,6 @@ impl DocIDMergerSub for BinaryDocValuesSub {
 /// Equivalent to `DocValuesConsumer.SortedDocValuesSub`.
 struct SortedDocValuesSub {
     doc_map: DocMap,
-    /// The constant `doc_map` adds, when that is all it does.
-    doc_base: Option<i32>,
     values: Box<dyn SortedDocValues>,
     map: Arc<OrdinalMap>,
     segment: usize,
@@ -999,10 +985,6 @@ impl DocIDMergerSub for SortedDocValuesSub {
     }
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
-    }
-    #[inline]
-    fn doc_base(&self) -> Option<i32> {
-        self.doc_base
     }
     fn mapped_doc_id(&self) -> i32 {
         self.mapped_doc_id
@@ -1017,8 +999,6 @@ impl DocIDMergerSub for SortedDocValuesSub {
 /// Equivalent to `DocValuesConsumer.SortedNumericDocValuesSub`.
 struct SortedNumericDocValuesSub {
     doc_map: DocMap,
-    /// The constant `doc_map` adds, when that is all it does.
-    doc_base: Option<i32>,
     values: Box<dyn SortedNumericDocValues>,
     mapped_doc_id: i32,
 }
@@ -1029,10 +1009,6 @@ impl DocIDMergerSub for SortedNumericDocValuesSub {
     }
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
-    }
-    #[inline]
-    fn doc_base(&self) -> Option<i32> {
-        self.doc_base
     }
     fn mapped_doc_id(&self) -> i32 {
         self.mapped_doc_id
@@ -1048,8 +1024,6 @@ impl DocIDMergerSub for SortedNumericDocValuesSub {
 /// Equivalent to `DocValuesConsumer.SortedSetDocValuesSub`.
 struct SortedSetDocValuesSub {
     doc_map: DocMap,
-    /// The constant `doc_map` adds, when that is all it does.
-    doc_base: Option<i32>,
     values: Box<dyn SortedSetDocValues>,
     map: Arc<OrdinalMap>,
     segment: usize,
@@ -1075,10 +1049,6 @@ impl DocIDMergerSub for SortedSetDocValuesSub {
     }
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
-    }
-    #[inline]
-    fn doc_base(&self) -> Option<i32> {
-        self.doc_base
     }
     fn mapped_doc_id(&self) -> i32 {
         self.mapped_doc_id
@@ -1237,7 +1207,6 @@ pub fn get_merged_numeric_doc_values(
         debug_assert!(values.doc_id() == -1);
         subs.push(NumericDocValuesSub {
             doc_map: Arc::clone(&merge_state.doc_maps[i]),
-            doc_base: merge_state.doc_base(i),
             values,
             mapped_doc_id: -1,
         });
@@ -1317,7 +1286,6 @@ pub fn get_merged_binary_doc_values(
         debug_assert!(values.doc_id() == -1);
         subs.push(BinaryDocValuesSub {
             doc_map: Arc::clone(&merge_state.doc_maps[i]),
-            doc_base: merge_state.doc_base(i),
             values,
             mapped_doc_id: -1,
         });
@@ -1426,7 +1394,6 @@ pub fn get_merged_sorted_numeric_doc_values(
         debug_assert!(values.doc_id() == -1);
         subs.push(SortedNumericDocValuesSub {
             doc_map: Arc::clone(&merge_state.doc_maps[i]),
-            doc_base: merge_state.doc_base(i),
             values,
             mapped_doc_id: -1,
         });
@@ -1446,7 +1413,6 @@ pub fn get_merged_sorted_numeric_doc_values(
             debug_assert!(single.doc_id() == -1);
             single_valued_subs.push(NumericDocValuesSub {
                 doc_map: sub.doc_map,
-                doc_base: sub.doc_base,
                 values: single,
                 mapped_doc_id: -1,
             });
@@ -1768,7 +1734,6 @@ pub fn get_merged_sorted_doc_values(
         debug_assert!(values.doc_id() == -1);
         subs.push(SortedDocValuesSub {
             doc_map: Arc::clone(&merge_state.doc_maps[i]),
-            doc_base: merge_state.doc_base(i),
             values,
             map: Arc::clone(&map),
             segment: i,
@@ -1990,7 +1955,6 @@ pub fn get_merged_sorted_set_doc_values(
         debug_assert!(values.doc_id() == -1);
         subs.push(SortedSetDocValuesSub {
             doc_map: Arc::clone(&merge_state.doc_maps[i]),
-            doc_base: merge_state.doc_base(i),
             values,
             map: Arc::clone(&map),
             segment: i,
@@ -2010,7 +1974,6 @@ pub fn get_merged_sorted_set_doc_values(
             debug_assert!(single.doc_id() == -1);
             single_valued_subs.push(SortedDocValuesSub {
                 doc_map: sub.doc_map,
-                doc_base: sub.doc_base,
                 values: single,
                 map: sub.map,
                 segment: sub.segment,
@@ -2549,7 +2512,6 @@ mod merge_helper_member_tests {
         let expected_values = values.java_to_string();
         let sub = SortedSetDocValuesSub {
             doc_map: crate::index::merge::identity_doc_map(0, 0),
-            doc_base: None,
             values,
             map: Arc::new(OrdinalMap::build(None, Vec::new(), &[], COMPACT).unwrap()),
             segment: 0,

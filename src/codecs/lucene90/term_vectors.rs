@@ -447,8 +447,6 @@ const BULK_MERGE_ENABLED: bool = true;
 /// `org.apache.lucene.codecs.lucene90.compressing.Lucene90CompressingTermVectorsWriter.CompressingTermVectorsSub`.
 struct CompressingTermVectorsSub {
     doc_map: DocMap,
-    /// The constant `doc_map` adds, when that is all it does.
-    doc_base: Option<i32>,
     max_doc: i32,
     reader_index: usize,
     can_perform_bulk_merge: bool,
@@ -468,11 +466,6 @@ impl DocIDMergerSub for CompressingTermVectorsSub {
 
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
-    }
-
-    #[inline]
-    fn doc_base(&self) -> Option<i32> {
-        self.doc_base
     }
 
     fn mapped_doc_id(&self) -> i32 {
@@ -1581,7 +1574,6 @@ impl TermVectorsWriter for Lucene90CompressingTermVectorsWriter {
                 self.can_perform_bulk_merge(merge_state, &matching_readers, i);
             subs.push(CompressingTermVectorsSub {
                 doc_map: Arc::clone(&merge_state.doc_maps[i]),
-                doc_base: merge_state.doc_base(i),
                 max_doc: merge_state.max_docs[i],
                 reader_index: i,
                 can_perform_bulk_merge,

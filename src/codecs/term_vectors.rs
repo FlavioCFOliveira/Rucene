@@ -361,7 +361,6 @@ pub trait TermVectorsWriter: Send + Sync + fmt::Debug + Accountable {
             }
             subs.push(TermVectorsMergeSub {
                 doc_map: Arc::clone(&merge_state.doc_maps[i]),
-                doc_base: merge_state.doc_base(i),
                 reader_index: i,
                 max_doc: merge_state.max_docs[i],
                 doc_id: -1,
@@ -498,8 +497,6 @@ impl TermVectorsWriter for EmptyTermVectorsWriter {
 /// document.
 struct TermVectorsMergeSub {
     doc_map: DocMap,
-    /// The constant `doc_map` adds, when that is all it does.
-    doc_base: Option<i32>,
     reader_index: usize,
     max_doc: i32,
     doc_id: i32,
@@ -518,11 +515,6 @@ impl DocIDMergerSub for TermVectorsMergeSub {
 
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
-    }
-
-    #[inline]
-    fn doc_base(&self) -> Option<i32> {
-        self.doc_base
     }
 
     fn mapped_doc_id(&self) -> i32 {
