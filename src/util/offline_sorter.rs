@@ -26,6 +26,7 @@
 
 #![deny(unsafe_code)]
 
+use std::cell::Cell;
 use std::fmt::{self, Display, Formatter};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
@@ -659,9 +660,40 @@ impl Shared {
     /// reader); }`, which Java writes around every `next()` alone
     /// (`OfflineSorter.java:442-446, 458-462, 712-716, 728-732`): what
     /// appending, comparing or writing the entry throws is not checked.
-    fn next_verified(&self, reader: &mut ByteSequencesReader) -> Result<Option<BytesRef>> {
-        IOUtils::try_block(|| reader.next())
-            .map_err(|thrown| self.verify_checksum(thrown, reader.name()))
+    ///
+    /// A returned error is verified here. For a panic, `reading` holds `index`
+    /// while `next()` runs, and only then; the caller runs its loop through
+    /// [`verify_panicked_next`](Self::verify_panicked_next).
+    ///
+    /// PERF: Java's `try` costs nothing per entry; a `catch_unwind` per entry
+    /// does, and two stores do not.
+    #[inline]
+    fn next_verified(
+        &self,
+        reader: &mut ByteSequencesReader,
+        index: usize,
+        reading: &Cell<Option<usize>>,
+    ) -> Result<Option<BytesRef>> {
+        reading.set(Some(index));
+        let item = reader.next();
+        reading.set(None);
+        item.map_err(|error| self.verify_checksum(Thrown::Error(error), reader.name()))
+    }
+
+    /// The `catch` of [`next_verified`](Self::next_verified) for a panic: runs
+    /// `body` over `readers`, and when it panics inside the `next()` of one of
+    /// them verifies the checksum of that one. Whatever else `body` throws is
+    /// thrown again as it is.
+    fn verify_panicked_next<R: AsRef<[ByteSequencesReader]> + ?Sized, T>(
+        &self,
+        readers: &mut R,
+        body: impl FnOnce(&mut R, &Cell<Option<usize>>) -> Result<T>,
+    ) -> Result<T> {
+        let reading = Cell::new(None);
+        IOUtils::try_block(|| body(readers, &reading)).map_err(|thrown| match reading.get() {
+            Some(index) => self.verify_checksum(thrown, readers.as_ref()[index].name()),
+            None => thrown.rethrow(),
+        })
     }
 
     /// Verifies the checksum of a reader whose `next()` already failed, with an
@@ -766,39 +798,42 @@ impl Shared {
                 IOUtils::try_with_resource(
                     &mut writer,
                     |writer| {
-                        // Open streams and read the top for each file
-                        for segment in &segments_to_merge {
-                            let segment = segment.get_partition()?;
-                            let file_name = segment
-                                .file_name
-                                .as_deref()
-                                .expect("INVARIANT: a merged partition always has a file");
-                            streams.push(self.open_reader(file_name)?);
-                            let fd = streams.len() - 1;
-                            let item = self
-                                .next_verified(&mut streams[fd])?
-                                .expect("INVARIANT: a sorted partition is never empty");
-                            queue.insert_with_overflow(FileAndTop { fd, current: item });
-                        }
+                        self.verify_panicked_next(&mut *streams, |streams, reading| {
+                            // Open streams and read the top for each file
+                            for segment in &segments_to_merge {
+                                let segment = segment.get_partition()?;
+                                let file_name = segment
+                                    .file_name
+                                    .as_deref()
+                                    .expect("INVARIANT: a merged partition always has a file");
+                                streams.push(self.open_reader(file_name)?);
+                                let fd = streams.len() - 1;
+                                let item = self
+                                    .next_verified(&mut streams[fd], fd, reading)?
+                                    .expect("INVARIANT: a sorted partition is never empty");
+                                queue.insert_with_overflow(FileAndTop { fd, current: item });
+                            }
 
-                        // Unix utility sort() uses ordered array of files to pick the next
-                        // line from, updating it as it reads new lines. The PQ used here is
-                        // a more elegant solution and has a nicer theoretical complexity
-                        // bound :) The entire sorting process is I/O bound anyway so it
-                        // shouldn't make much of a difference (didn't check).
-                        while let Some((fd, current)) =
-                            queue.top().map(|top| (top.fd, top.current.clone()))
-                        {
-                            writer.write(current.slice())?;
-                            match self.next_verified(&mut streams[fd])? {
-                                Some(item) => {
-                                    queue.update_top_with(FileAndTop { fd, current: item });
-                                }
-                                None => {
-                                    queue.pop();
+                            // Unix utility sort() uses ordered array of files to pick the next
+                            // line from, updating it as it reads new lines. The PQ used here is
+                            // a more elegant solution and has a nicer theoretical complexity
+                            // bound :) The entire sorting process is I/O bound anyway so it
+                            // shouldn't make much of a difference (didn't check).
+                            while let Some((fd, current)) =
+                                queue.top().map(|top| (top.fd, top.current.clone()))
+                            {
+                                writer.write(current.slice())?;
+                                match self.next_verified(&mut streams[fd], fd, reading)? {
+                                    Some(item) => {
+                                        queue.update_top_with(FileAndTop { fd, current: item });
+                                    }
+                                    None => {
+                                        queue.pop();
+                                    }
                                 }
                             }
-                        }
+                            Ok(())
+                        })?;
 
                         codec_util::write_footer(writer.out())?;
 
@@ -1230,44 +1265,51 @@ impl OfflineSorter {
     fn read_partition_body(&mut self, reader: &mut ByteSequencesReader) -> Result<Partition> {
         let start = Instant::now();
         let mut exhausted = false;
-        let buffer: Box<dyn SortableBytesRefArray + Send> = if self.value_length != -1 {
-            // fixed length case
-            let value_length = self.value_length as usize;
-            let mut buffer = FixedLengthBytesRefArray::new(value_length);
-            let limit = self.ram_buffer_size.bytes / value_length;
-            for _ in 0..limit {
-                match self.shared.next_verified(reader)? {
-                    None => {
-                        exhausted = true;
-                        break;
+        let readers = std::slice::from_mut(reader);
+        let buffer = self
+            .shared
+            .verify_panicked_next(readers, |readers, reading| {
+                let reader = &mut readers[0];
+                let buffer: Box<dyn SortableBytesRefArray + Send> = if self.value_length != -1 {
+                    // fixed length case
+                    let value_length = self.value_length as usize;
+                    let mut buffer = FixedLengthBytesRefArray::new(value_length);
+                    let limit = self.ram_buffer_size.bytes / value_length;
+                    for _ in 0..limit {
+                        match self.shared.next_verified(reader, 0, reading)? {
+                            None => {
+                                exhausted = true;
+                                break;
+                            }
+                            Some(item) => {
+                                buffer.append(&item)?;
+                            }
+                        }
                     }
-                    Some(item) => {
-                        buffer.append(&item)?;
+                    Box::new(buffer)
+                } else {
+                    let buffer_bytes_used = Arc::new(Counter::new_counter());
+                    let mut buffer = BytesRefArray::new(Arc::clone(&buffer_bytes_used));
+                    loop {
+                        match self.shared.next_verified(reader, 0, reading)? {
+                            None => {
+                                exhausted = true;
+                                break;
+                            }
+                            Some(item) => {
+                                buffer.append(&item)?;
+                            }
+                        }
+                        // Account for the created objects.
+                        // (buffer slots do not account to buffer size.)
+                        if buffer_bytes_used.get() > self.ram_buffer_size.bytes as i64 {
+                            break;
+                        }
                     }
-                }
-            }
-            Box::new(buffer)
-        } else {
-            let buffer_bytes_used = Arc::new(Counter::new_counter());
-            let mut buffer = BytesRefArray::new(Arc::clone(&buffer_bytes_used));
-            loop {
-                match self.shared.next_verified(reader)? {
-                    None => {
-                        exhausted = true;
-                        break;
-                    }
-                    Some(item) => {
-                        buffer.append(&item)?;
-                    }
-                }
-                // Account for the created objects.
-                // (buffer slots do not account to buffer size.)
-                if buffer_bytes_used.get() > self.ram_buffer_size.bytes as i64 {
-                    break;
-                }
-            }
-            Box::new(buffer)
-        };
+                    Box::new(buffer)
+                };
+                Ok(buffer)
+            })?;
         self.shared.sort_info().read_time_ms += start.elapsed().as_millis() as i64;
         Ok(Partition::in_memory(buffer, exhausted))
     }
@@ -1427,6 +1469,64 @@ mod footer_after_panic_tests {
 
         fn input(&mut self) -> &mut dyn ChecksumIndexInput {
             self.reader.input()
+        }
+    }
+
+    /// Writers that call the function, when there is one, before the bytes of
+    /// every entry.
+    struct PanickingWriterHooks(Option<Arc<dyn Fn() + Send + Sync>>);
+
+    impl OfflineSorterHooks for PanickingWriterHooks {
+        fn get_writer(
+            &self,
+            out: Box<dyn IndexOutput>,
+            _item_count: i64,
+        ) -> Result<ByteSequencesWriter> {
+            Ok(ByteSequencesWriter::new(match &self.0 {
+                Some(fail) => Box::new(PanickingOutput {
+                    inner: out,
+                    fail: Arc::clone(fail),
+                }),
+                None => out,
+            }))
+        }
+    }
+
+    struct PanickingOutput {
+        inner: Box<dyn IndexOutput>,
+        fail: Arc<dyn Fn() + Send + Sync>,
+    }
+
+    impl crate::store::DataOutput for PanickingOutput {
+        fn write_byte(&mut self, b: u8) -> Result<()> {
+            self.inner.write_byte(b)
+        }
+
+        fn write_bytes(&mut self, b: &[u8], offset: usize, len: usize) -> Result<()> {
+            (self.fail)();
+            self.inner.write_bytes(b, offset, len)
+        }
+    }
+
+    impl IndexOutput for PanickingOutput {
+        fn close(&mut self) -> Result<()> {
+            self.inner.close()
+        }
+
+        fn file_pointer(&self) -> i64 {
+            self.inner.file_pointer()
+        }
+
+        fn checksum(&self) -> Result<i64> {
+            self.inner.checksum()
+        }
+
+        fn resource_description(&self) -> &str {
+            self.inner.resource_description()
+        }
+
+        fn name(&self) -> &str {
+            self.inner.name()
         }
     }
 
@@ -1680,6 +1780,80 @@ mod footer_after_panic_tests {
         let left = dir.list_all()?;
         assert!(left.contains(&names[0]), "{left:?}");
         assert!(!left.contains(&names[1]), "{left:?}");
+        Ok(())
+    }
+
+    /// The `try` holds `next()` alone: a panic of the comparator or of the
+    /// writer comes back as it is, although the partitions are corrupt by then.
+    #[test]
+    fn a_panic_outside_next_does_not_verify_the_checksum() -> Result<()> {
+        for in_writer in [false, true] {
+            let mut panics = 0;
+            for fail_at in 1.. {
+                let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+                let names = Arc::new(Mutex::new(Vec::<String>::new()));
+                let calls = AtomicUsize::new(0);
+                let fail = {
+                    let (dir, names) = (Arc::clone(&dir), Arc::clone(&names));
+                    Arc::new(move || {
+                        if calls.fetch_add(1, Ordering::SeqCst) + 1 == fail_at {
+                            for name in names.lock().unwrap().iter() {
+                                flip_first_byte(dir.as_ref(), name).unwrap();
+                            }
+                            panic!("{PANIC_MESSAGE}");
+                        }
+                    })
+                };
+                let comparator = {
+                    let fail = Arc::clone(&fail);
+                    OfflineSorterComparator::Custom(Arc::new(move |a, b| {
+                        if !in_writer {
+                            fail();
+                        }
+                        natural_compare(a, b)
+                    }))
+                };
+                let sorter = OfflineSorter::with_hooks(
+                    Arc::clone(&dir),
+                    "sorted",
+                    comparator,
+                    BufferSize::automatic()?,
+                    2,
+                    -1,
+                    None,
+                    0,
+                    Arc::new(PanickingWriterHooks(in_writer.then_some(fail))),
+                )?;
+                let mut partitions = Vec::new();
+                for values in [["a", "c"], ["b", "d"]] {
+                    let mut writer =
+                        ByteSequencesWriter::new(sorter.shared.create_tracked_temp_output()?);
+                    let name = writer.out().name().to_string();
+                    for value in values {
+                        writer.write(value.as_bytes())?;
+                    }
+                    codec_util::write_footer(writer.out())?;
+                    writer.close()?;
+                    let partition = PartitionFuture::new();
+                    partition.run(|| Ok(Partition::on_disk(name.clone(), 2)));
+                    partitions.push(partition);
+                    names.lock().unwrap().push(name);
+                }
+                match IOUtils::try_block(|| sorter.shared.merge_partitions_task(partitions)) {
+                    Ok(_) => break,
+                    Err(Thrown::Panic(payload)) => assert_eq!(
+                        crate::util::concurrent::panic_text(payload.as_ref()),
+                        PANIC_MESSAGE
+                    ),
+                    Err(Thrown::Error(error)) => {
+                        panic!("in the writer: {in_writer}, call {fail_at}: {error}")
+                    }
+                }
+                panics += 1;
+            }
+            // The first calls are made before and between the entries read.
+            assert!(panics >= 3, "in the writer: {in_writer}, {panics}");
+        }
         Ok(())
     }
 
