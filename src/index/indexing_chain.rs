@@ -1313,7 +1313,7 @@ fn read_token(
     // The term is written into `term`, a buffer reused across tokens, instead
     // of into a new `BytesRef` per token.
     if let Some(term_attribute) = &attributes.term {
-        aborting.guard(|| true, || term_attribute.borrow().copy_bytes_ref_to(term));
+        aborting.guard(|| term_attribute.borrow().copy_bytes_ref_to(term));
     }
 
     let position_increment = attributes.pos_incr.borrow().get_position_increment();
@@ -1323,9 +1323,10 @@ fn read_token(
         (attribute.start_offset(), attribute.end_offset())
     };
 
-    let payload = attributes.payload.as_ref().and_then(|attribute| {
-        aborting.guard(|| true, || attribute.borrow().get_payload().cloned())
-    });
+    let payload = attributes
+        .payload
+        .as_ref()
+        .and_then(|attribute| aborting.guard(|| attribute.borrow().get_payload().cloned()));
 
     let term_freq = attributes.term_freq.borrow().get_term_frequency();
 
@@ -1382,19 +1383,14 @@ fn read_packed_token(
             has_term_freq_attribute: true,
         };
     }
-    aborting.guard(
-        || true,
-        || cast::<dyn TermToBytesRefAttribute>(att).copy_bytes_ref_to(term),
-    );
+    aborting.guard(|| cast::<dyn TermToBytesRefAttribute>(att).copy_bytes_ref_to(term));
     let position_increment = cast::<dyn PositionIncrementAttribute>(att).get_position_increment();
     let offset = cast::<dyn OffsetAttribute>(att);
     let (start_offset, end_offset) = (offset.start_offset(), offset.end_offset());
-    let payload = attributes.payload.as_ref().and_then(|_| {
-        aborting.guard(
-            || true,
-            || cast::<dyn PayloadAttribute>(att).get_payload().cloned(),
-        )
-    });
+    let payload = attributes
+        .payload
+        .as_ref()
+        .and_then(|_| aborting.guard(|| cast::<dyn PayloadAttribute>(att).get_payload().cloned()));
     let term_freq = cast::<dyn TermFrequencyAttribute>(att).get_term_frequency();
     RawToken {
         has_term: true,
@@ -1424,8 +1420,8 @@ fn read_stream_end(attributes: &InvertAttributes) -> (i32, i32) {
 ///
 /// Java catches at every place whose failure leaves the segment corrupt, one of
 /// them once per token. A panic is caught here only where a document, or a
-/// field, ends its own `try`; [`guard`](Self::guard) marks that it left one of
-/// those places, which costs the successful path nothing, and
+/// field, ends its own `try`: [`enter`](Self::enter) and [`leave`](Self::leave)
+/// mark the extent of each of those places, a panic skips the second, and
 /// [`caught`](Self::caught) then records it.
 #[derive(Debug, Default)]
 struct AbortingException {
@@ -1433,9 +1429,9 @@ struct AbortingException {
     /// `DocumentsWriterPerThread` installs asserts that it is called once
     /// (`DocumentsWriterPerThread.java:56-60`).
     error: Option<LuceneError>,
-    /// A panic left the body of a [`guard`](Self::guard) and was not recorded
-    /// yet.
-    panicked: bool,
+    /// The chain runs one of those places, or a panic left it and was not
+    /// recorded yet.
+    entered: bool,
 }
 
 impl AbortingException {
@@ -1451,16 +1447,26 @@ impl AbortingException {
         }
     }
 
-    /// Runs `body`; a panic that leaves it aborts the segment when `aborting`
-    /// answers `true`.
+    /// Enters a place whose failure aborts the segment: a panic before
+    /// [`leave`](Self::leave) is recorded by [`caught`](Self::caught).
     #[inline(always)]
-    fn guard<T>(&mut self, aborting: impl Fn() -> bool, body: impl FnOnce() -> T) -> T {
-        let on_panic = MarkOnPanic {
-            panicked: &mut self.panicked,
-            aborting,
-        };
+    fn enter(&mut self) {
+        self.entered = true;
+    }
+
+    /// Leaves the place [`enter`](Self::enter) entered. The places are not
+    /// nested.
+    #[inline(always)]
+    fn leave(&mut self) {
+        self.entered = false;
+    }
+
+    /// Runs `body`; a panic that leaves it aborts the segment.
+    #[inline(always)]
+    fn guard<T>(&mut self, body: impl FnOnce() -> T) -> T {
+        self.enter();
         let value = body();
-        std::mem::forget(on_panic);
+        self.leave();
         value
     }
 
@@ -1468,44 +1474,17 @@ impl AbortingException {
     /// for an error; a panic is recorded by [`caught`](Self::caught).
     #[inline(always)]
     fn catch<T>(&mut self, body: impl FnOnce() -> Result<T>) -> Result<T> {
-        self.catch_if(|| true, body)
-    }
-
-    /// [`catch`](Self::catch), when `aborting` answers `true` for the failure.
-    #[inline(always)]
-    fn catch_if<T>(
-        &mut self,
-        aborting: impl Fn() -> bool,
-        body: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
-        self.guard(&aborting, body).inspect_err(|error| {
-            if aborting() {
-                // Java hands the throwable itself to `onAbortingException`.
-                self.record(error.duplicate());
-            }
+        self.guard(body).inspect_err(|error| {
+            // Java hands the throwable itself to `onAbortingException`.
+            self.record(error.duplicate());
         })
     }
 
-    /// Records `thrown` when it is a panic that left a [`guard`](Self::guard).
+    /// Records `thrown` when it is a panic that left an entered place.
     #[cold]
     fn caught(&mut self, thrown: &Thrown) {
-        if std::mem::take(&mut self.panicked) {
+        if std::mem::take(&mut self.entered) {
             self.record(thrown.to_error());
-        }
-    }
-}
-
-/// Dropped only by a panic: [`AbortingException::guard`] forgets it when its
-/// body returns.
-struct MarkOnPanic<'a, F: Fn() -> bool> {
-    panicked: &'a mut bool,
-    aborting: F,
-}
-
-impl<F: Fn() -> bool> Drop for MarkOnPanic<'_, F> {
-    fn drop(&mut self) {
-        if (self.aborting)() {
-            *self.panicked = true;
         }
     }
 }
@@ -1746,10 +1725,11 @@ impl DefaultIndexingChain {
         // in both.
         // PERF: the value is read through `stored_value_ref`, so a string or
         // binary value is written from the field without a copy.
-        let value = self.aborting.catch_if(
-            || crate::document::holds_stored_input(field),
-            || field.stored_value_ref(),
-        )?;
+        let value = if crate::document::holds_stored_input(field) {
+            self.aborting.catch(|| field.stored_value_ref())
+        } else {
+            field.stored_value_ref()
+        }?;
         let Some(value) = value else {
             // Lucene reaches this when `Field.storedValue()` returns null.
             return Err(LuceneError::illegal_argument(
@@ -3205,27 +3185,27 @@ impl DefaultIndexingChain {
         } else {
             &[]
         };
-        let added = aborting.guard(
-            || true,
-            || {
-                if !token.has_term {
-                    return Err(TermsHashAddError::Other(LuceneError::null_pointer()));
-                }
-                writer
-                    .add_classified(
-                        pool,
-                        int_pool,
-                        &mut per_field.invert_state,
-                        term,
-                        doc_id,
-                        &inverted,
-                    )
-                    .and_then(|text_start| {
-                        Self::add_to_vectors(term_vectors, per_field, text_start, &inverted)
-                            .map_err(TermsHashAddError::Other)
-                    })
-            },
-        );
+        // PERF: the extent of the `try` is marked in place, not by a closure:
+        // the compiler keeps the closure out of line, one more call per token.
+        aborting.enter();
+        let added = if token.has_term {
+            writer
+                .add_classified(
+                    pool,
+                    int_pool,
+                    &mut per_field.invert_state,
+                    term,
+                    doc_id,
+                    &inverted,
+                )
+                .and_then(|text_start| {
+                    Self::add_to_vectors(term_vectors, per_field, text_start, &inverted)
+                        .map_err(TermsHashAddError::Other)
+                })
+        } else {
+            Err(TermsHashAddError::Other(LuceneError::null_pointer()))
+        };
+        aborting.leave();
         if let Err(error) = added {
             return Err(Self::catch_terms_hash_add_error(
                 info_stream,
@@ -6003,7 +5983,7 @@ mod tests {
 
     /// `catch (Throwable th) { onAbortingException(th); throw th; }`: the first
     /// failure of a guarded body is kept, error or panic, and one that left no
-    /// guarded body, or a guarded body the predicate exempts, is not.
+    /// guarded body is not, even after a guarded body that completed.
     #[test]
     fn an_aborting_exception_is_the_first_failure_of_a_guarded_body() {
         fn panics<T>() -> T {
@@ -6015,13 +5995,9 @@ mod tests {
         aborting.caught(&thrown);
         assert!(!aborting.is_hit(), "the panic left no guarded body");
 
-        let thrown = IOUtils::try_block(|| aborting.catch_if(|| false, panics::<Result<()>>));
-        aborting.caught(&thrown.unwrap_err());
-        assert!(!aborting.is_hit(), "the predicate exempts the panic");
-        assert!(aborting
-            .catch_if(|| false, || Err::<(), _>(LuceneError::null_pointer()))
-            .is_err());
-        assert!(!aborting.is_hit(), "the predicate exempts the error");
+        aborting.catch(|| Ok(())).unwrap();
+        aborting.caught(&thrown);
+        assert!(!aborting.is_hit(), "the guarded body completed");
 
         let thrown = IOUtils::try_block(|| aborting.catch(panics::<Result<()>>));
         aborting.caught(&thrown.unwrap_err());
