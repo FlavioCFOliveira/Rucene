@@ -19,16 +19,16 @@
 
 use std::sync::Arc;
 
-use rucene::codecs::codec_util::check_footer_with_prior;
+use rucene::codecs::codec_util::check_footer_with_thrown;
 use rucene::error::{LuceneError, Result};
 use rucene::index::documents_writer::SharedDirectory;
 use rucene::index::{IntersectVisitor, MutablePointTree, Relation};
-use rucene::store::{Directory, IndexOutput, TrackingDirectoryWrapper};
+use rucene::store::{Directory, IndexInput, IndexOutput, TrackingDirectoryWrapper};
 use rucene::util::bkd::{
     BKDConfig, BKDRadixSelector, HeapPointWriter, MutablePointTreeReaderUtils, OfflinePointWriter,
     PathSlice, PointValue, PointWriter,
 };
-use rucene::util::{ArrayUtil, BytesRef, FixedBitSet, NumericUtils};
+use rucene::util::{ArrayUtil, BytesRef, FixedBitSet, IOUtils, NumericUtils, Thrown};
 
 use super::points_writer::{
     BLOCK_COUNT, BLOCK_DOC_ID, BLOCK_FP, BLOCK_VALUE, BYTES_PER_DIM, DOC_COUNT, INDEX_COUNT,
@@ -150,7 +150,7 @@ impl SimpleTextBKDWriter {
         let tracking_dir = Arc::new(TrackingDirectoryWrapper::new(Box::new(SharedDirectory(
             temp_dir,
         ))));
-        // `docsSeen = new FixedBitSet(maxDoc)` (`SimpleTextBKDWriter.java:148`).
+        // `docsSeen = new FixedBitSet(maxDoc)` (`SimpleTextBKDWriter.java:145`).
         let docs_seen = FixedBitSet::new_java(max_doc)?;
 
         let bytes_per_dim = config.bytes_per_dim as usize;
@@ -630,23 +630,28 @@ impl SimpleTextBKDWriter {
         let min = self.min_packed_value.clone();
         let max = self.max_packed_value.clone();
         let mut spare = vec![0i32; self.config.max_points_in_leaf_node as usize];
-        let result = self.build_path_slice(
-            1,
-            num_leaves,
-            points,
-            out,
-            &mut radix_selector,
-            &min,
-            &max,
-            &mut split_packed_values,
-            &mut leaf_block_fps,
-            &mut spare,
-        );
+        let result = IOUtils::try_block(|| {
+            self.build_path_slice(
+                1,
+                num_leaves,
+                points,
+                out,
+                &mut radix_selector,
+                &min,
+                &max,
+                &mut split_packed_values,
+                &mut leaf_block_fps,
+                &mut spare,
+            )
+        });
         if let Err(error) = result {
-            for name in self.tracking_dir.get_created_files() {
-                let _ = self.temp_dir.delete_file(&name);
-            }
-            return Err(error);
+            // `IOUtils.deleteFilesIgnoringExceptions(tempDir,
+            // tempDir.getCreatedFiles())` (`SimpleTextBKDWriter.java:711-715`).
+            IOUtils::delete_files_ignoring_exceptions_in(
+                self.temp_dir.as_ref(),
+                self.tracking_dir.get_created_files(),
+            );
+            return Err(error.rethrow());
         }
         // If no exception, we should have cleaned everything up:
         debug_assert!(self.tracking_dir.get_created_files().is_empty());
@@ -756,20 +761,21 @@ impl SimpleTextBKDWriter {
             // NOTE: this should only happen on exception, e.g. caller calls
             // close w/o calling finish:
             // `try { tempInput.close(); } finally { tempDir.deleteFile(…); }`
-            // (`SimpleTextBKDWriter.java:615-627`): the raw spill output is
+            // (`SimpleTextBKDWriter.java:824-828`): the raw spill output is
             // closed, with no codec footer, and a failure to delete replaces
             // a failure to close.
-            let closed = match self
-                .point_writer
-                .as_mut()
-                .and_then(|w| w.as_any_mut().downcast_mut::<OfflinePointWriter>())
-            {
-                Some(offline) => offline.out_mut().close(),
-                None => Ok(()),
-            };
-            let deleted = self.temp_dir.delete_file(&name);
-            deleted?;
-            closed?;
+            IOUtils::try_finally(
+                self,
+                |writer| match writer
+                    .point_writer
+                    .as_mut()
+                    .and_then(|w| w.as_any_mut().downcast_mut::<OfflinePointWriter>())
+                {
+                    Some(offline) => offline.out_mut().close(),
+                    None => Ok(()),
+                },
+                |writer| writer.temp_dir.delete_file(&name),
+            )?;
         }
         Ok(())
     }
@@ -781,7 +787,7 @@ impl SimpleTextBKDWriter {
     /// Port of the private `verifyChecksum`.
     fn verify_checksum(
         &self,
-        prior_exception: LuceneError,
+        prior_exception: Thrown,
         writer: &mut dyn PointWriter,
     ) -> LuceneError {
         if let Some(offline) = writer.as_any_mut().downcast_mut::<OfflinePointWriter>() {
@@ -790,10 +796,15 @@ impl SimpleTextBKDWriter {
             // `try (ChecksumIndexInput in = ...)`: closed on every exit.
             return match self.temp_dir.open_checksum_input(&temp_file_name) {
                 Ok(mut input) => {
-                    let error = check_footer_with_prior(&mut *input, prior_exception);
-                    // A failure closing it is suppressed into `error` in Java, dropped
-                    // here (see `close_after`).
-                    let _ = rucene::store::IndexInput::close(input.as_mut());
+                    let Err(error) = IOUtils::try_with_resource(
+                        input.as_mut(),
+                        |input| {
+                            Err::<std::convert::Infallible, _>(
+                                check_footer_with_thrown(input, prior_exception).rethrow(),
+                            )
+                        },
+                        |input| input.close(),
+                    );
                     error
                 }
                 Err(error) => error,
@@ -801,7 +812,7 @@ impl SimpleTextBKDWriter {
         }
 
         // We are reading from heap; nothing to add:
-        prior_exception
+        prior_exception.rethrow()
     }
 
     /// Port of the protected `split`: find which dim has the largest span so
@@ -835,21 +846,27 @@ impl SimpleTextBKDWriter {
     /// Port of the private `switchToHeap`.
     fn switch_to_heap(&self, source: &mut dyn PointWriter) -> Result<HeapPointWriter> {
         let count = source.count();
-        let result = (|| -> Result<HeapPointWriter> {
-            let mut writer = HeapPointWriter::new(self.config.clone(), count)?;
-            {
-                let mut reader = source.get_reader(0, count)?;
-                for _ in 0..count {
-                    let has_next = reader.next()?;
-                    debug_assert!(has_next);
-                    writer.append(reader.point_value())?;
-                }
-                reader.close()?;
-            }
-            writer.close()?;
-            Ok(writer)
-        })();
-        result.map_err(|t| self.verify_checksum(t, source))
+        // `try (PointReader reader = ...; HeapPointWriter writer = ...)`
+        // (`SimpleTextBKDWriter.java:907`): the heap writer holds no resource
+        // and cannot fail to close.
+        let result = IOUtils::try_block(|| {
+            let mut reader = source.get_reader(0, count)?;
+            IOUtils::try_with_resource(
+                &mut reader,
+                |reader| {
+                    let mut writer = HeapPointWriter::new(self.config.clone(), count)?;
+                    for _ in 0..count {
+                        let has_next = reader.next()?;
+                        debug_assert!(has_next);
+                        writer.append(reader.point_value())?;
+                    }
+                    writer.close()?;
+                    Ok(writer)
+                },
+                |reader| reader.close(),
+            )
+        });
+        result.map_err(|thrown| self.verify_checksum(thrown, source))
     }
 
     /// Recursively reorders the provided reader and writes the bkd-tree on
@@ -1285,7 +1302,7 @@ impl SimpleTextBKDWriter {
 }
 
 /// A `name value` line.
-/// Port of `valuesInOrderAndBounds` (`SimpleTextBKDWriter.java:960-985`),
+/// Port of `valuesInOrderAndBounds` (`SimpleTextBKDWriter.java:1336-1365`),
 /// which only assertions call: `Err` carries the `AssertionError` message
 /// (empty for a bare `assert`).
 #[cfg(debug_assertions)]
@@ -1322,7 +1339,7 @@ fn values_in_order_and_bounds(
     Ok(())
 }
 
-/// Port of `valueInBounds` (`SimpleTextBKDWriter.java:637-663`).
+/// Port of `valueInBounds` (`SimpleTextBKDWriter.java:856-882`).
 #[cfg(debug_assertions)]
 fn value_in_bounds(
     config: &BKDConfig,
@@ -1344,7 +1361,7 @@ fn value_in_bounds(
     true
 }
 
-/// Port of `valueInOrder` (`SimpleTextBKDWriter.java:987-1046`): `Err`
+/// Port of `valueInOrder` (`SimpleTextBKDWriter.java:1367-1431`): `Err`
 /// carries the message of the `AssertionError` it throws; it copies the
 /// value into `last_packed_value` either way.
 #[cfg(debug_assertions)]
@@ -1664,7 +1681,7 @@ mod tests {
     }
 
     /// Regression (rmp #526): `valueInOrder` throws `docs out of order` for
-    /// equal values with decreasing docs (`SimpleTextBKDWriter.java:1032-1042`);
+    /// equal values with decreasing docs (`SimpleTextBKDWriter.java:1416-1424`);
     /// the port's 1-D check compared the values only.
     #[cfg(debug_assertions)]
     #[test]

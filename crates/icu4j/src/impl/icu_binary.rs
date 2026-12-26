@@ -906,51 +906,52 @@ impl ICUBinary {
     pub fn get_byte_buffer_from_input_stream_and_close_stream(
         is: &mut dyn InputStream,
     ) -> Result<ByteBuffer> {
-        let result = (|| -> Result<ByteBuffer> {
-            // is.available() may return 0, or 1, or the total number of bytes in the stream,
-            // or some other number.
-            // Do not try to use is.available() == 0 to find the end of the stream!
-            let avail = is.available()?;
-            let mut bytes: Vec<u8> = if avail > 32 {
-                // There are more bytes available than just the ICU data header length.
-                // With luck, it is the total number of bytes.
-                vec![0u8; avail as usize]
-            } else {
-                vec![0u8; 128] // empty .res files are even smaller
-            };
-            // Call is.read(...) until one returns a negative value.
-            let mut length = 0usize;
-            loop {
-                if length < bytes.len() {
-                    let cap = bytes.len();
-                    let num_read = is.read(&mut bytes, length, cap - length)?;
-                    if num_read < 0 {
-                        break; // end of stream
-                    }
-                    length += num_read as usize;
+        // `finally { is.close(); }`
+        rucene::util::IOUtils::try_finally(
+            is,
+            |is| {
+                // is.available() may return 0, or 1, or the total number of bytes in the stream,
+                // or some other number.
+                // Do not try to use is.available() == 0 to find the end of the stream!
+                let avail = is.available()?;
+                let mut bytes: Vec<u8> = if avail > 32 {
+                    // There are more bytes available than just the ICU data header length.
+                    // With luck, it is the total number of bytes.
+                    vec![0u8; avail as usize]
                 } else {
-                    // See if we are at the end of the stream before we grow the array.
-                    let next_byte = is.read_byte()?;
-                    if next_byte < 0 {
-                        break;
+                    vec![0u8; 128] // empty .res files are even smaller
+                };
+                // Call is.read(...) until one returns a negative value.
+                let mut length = 0usize;
+                loop {
+                    if length < bytes.len() {
+                        let cap = bytes.len();
+                        let num_read = is.read(&mut bytes, length, cap - length)?;
+                        if num_read < 0 {
+                            break; // end of stream
+                        }
+                        length += num_read as usize;
+                    } else {
+                        // See if we are at the end of the stream before we grow the array.
+                        let next_byte = is.read_byte()?;
+                        if next_byte < 0 {
+                            break;
+                        }
+                        let mut capacity = 2 * bytes.len();
+                        if capacity < 128 {
+                            capacity = 128;
+                        } else if capacity < 0x4000 {
+                            capacity *= 2; // Grow faster until we reach 16kB.
+                        }
+                        bytes.resize(capacity, 0);
+                        bytes[length] = next_byte as u8;
+                        length += 1;
                     }
-                    let mut capacity = 2 * bytes.len();
-                    if capacity < 128 {
-                        capacity = 128;
-                    } else if capacity < 0x4000 {
-                        capacity *= 2; // Grow faster until we reach 16kB.
-                    }
-                    bytes.resize(capacity, 0);
-                    bytes[length] = next_byte as u8;
-                    length += 1;
                 }
-            }
-            Ok(ByteBuffer::wrap_range(bytes, 0, length as i32))
-        })();
-        let closed = is.close();
-        let buffer = result?;
-        closed?;
-        Ok(buffer)
+                Ok(ByteBuffer::wrap_range(bytes, 0, length as i32))
+            },
+            |is| is.close().map_err(rucene::error::LuceneError::from),
+        )
     }
 
     /// `getVersionInfoFromCompactInt(int version)`.

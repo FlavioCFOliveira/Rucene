@@ -44,7 +44,7 @@ use rucene::util::{BytesRef, IOUtils};
 /// `SortedDocValuesField.TYPE` with an empty binary value, as Java's
 /// `fieldsData = bytes` sets it.
 ///
-/// **Divergence from Lucene 10.5.0 (inherited).** Java points its `bytes`
+/// **Divergence from Lucene 10.6.1 (inherited).** Java points its `bytes`
 /// (the field's value) at the key's array (`bytes.bytes = key.bytes`,
 /// `bytes.length = key.size`); here the value is a new `BytesRef` holding
 /// the key's first `size` bytes, as `CollationDocValuesField` of

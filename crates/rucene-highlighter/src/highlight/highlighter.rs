@@ -24,6 +24,7 @@ use rucene::analysis::tokenattributes::{CharTermAttribute, OffsetAttribute};
 use rucene::analysis::{Analyzer, AttributeHandle, SharedTokenStream, TokenStream};
 use rucene::error::Result;
 use rucene::util::extra::{PriorityQueue, PriorityQueueComparator};
+use rucene::util::IOUtils;
 
 use crate::highlight::default_encoder::DefaultEncoder;
 use crate::highlight::encoder::Encoder;
@@ -231,21 +232,31 @@ impl Highlighter {
 
         let mut frag_queue = PriorityQueue::new(max_num_fragments.max(0) as usize, FragmentQueue)?;
 
-        let result = self.best_text_fragments_body(
+        IOUtils::try_finally(
             &mut *token_stream,
-            text,
-            merge_contiguous_fragments,
-            &term_att,
-            &offset_att,
-            &new_text,
-            &mut current_frag,
-            &mut doc_frags,
-            &mut frag_queue,
-        );
-        // finally: the stream is ended and closed, ignoring their failures
-        let _ = token_stream.end();
-        let _ = token_stream.close();
-        result
+            |token_stream| {
+                self.best_text_fragments_body(
+                    token_stream,
+                    text,
+                    merge_contiguous_fragments,
+                    &term_att,
+                    &offset_att,
+                    &new_text,
+                    &mut current_frag,
+                    &mut doc_frags,
+                    &mut frag_queue,
+                )
+            },
+            // `try { tokenStream.end(); tokenStream.close(); } catch (Exception
+            // e) {}` (`Highlighter.java:308-318`): a stream that fails to end
+            // is not closed, and only a Java `Error` is thrown.
+            |token_stream| {
+                IOUtils::close_while_handling_exception([Some(|| {
+                    token_stream.end()?;
+                    token_stream.close()
+                })])
+            },
+        )
     }
 
     /// The `try` block of `getBestTextFragments`.

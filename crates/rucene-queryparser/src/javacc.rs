@@ -72,7 +72,8 @@ impl<T: fmt::Debug> fmt::Debug for Shared<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0.try_lock() {
             Ok(value) => value.fmt(f),
-            Err(_) => f.write_str("Shared(<locked>)"),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner().fmt(f),
+            Err(std::sync::TryLockError::WouldBlock) => f.write_str("Shared(<locked>)"),
         }
     }
 }

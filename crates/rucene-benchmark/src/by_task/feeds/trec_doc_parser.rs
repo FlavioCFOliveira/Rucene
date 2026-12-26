@@ -72,7 +72,7 @@ impl ParsePathType {
 
 /// Equivalent to `org.apache.lucene.benchmark.byTask.feeds.TrecDocParser`
 /// (`public abstract class TrecDocParser`): parser for trec doc content,
-/// invoked on doc text excluding <DOC> and <DOCNO> which are handled in
+/// invoked on doc text excluding `<DOC>` and `<DOCNO>` which are handled in
 /// TrecContentSource. Required to be stateless and hence thread safe.
 ///
 /// The text is the UTF-16 code units Java's `StringBuilder` holds, so the

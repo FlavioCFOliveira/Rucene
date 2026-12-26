@@ -1,5 +1,5 @@
 //! Port of the `lucene/core/src/test/org/apache/lucene/internal/hppc/` test
-//! classes of Lucene 10.5.0, each run as a suite by the ported runner:
+//! classes of Lucene 10.6.1, each run as a suite by the ported runner:
 //! `TestIntIntHashMap`, `TestIntLongHashMap`, `TestLongIntHashMap`, `TestIntFloatHashMap`, `TestIntDoubleHashMap`, `TestLongFloatHashMap`, `TestIntObjectHashMap`, `TestLongObjectHashMap`, `TestCharObjectHashMap`, `TestIntHashSet`, `TestLongHashSet`, `TestCharHashSet`, `TestIntArrayList`, `TestLongArrayList`, `TestFloatArrayList`, `TestMaxSizedIntArrayList`, `TestMaxSizedFloatArrayList`.
 
 mod core_internal_hppc;

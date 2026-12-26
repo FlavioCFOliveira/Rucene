@@ -318,7 +318,7 @@ mod oracle {
 
     /// G-022: `QueryVisitor.termCollector(Set<Term>)` fills the caller's set;
     /// over a `java.util.HashSet` the terms iterate in `HashSet` order
-    /// (`QueryVisitor.java:79-86`), which `JavaObjectHashSet` reproduces.
+    /// (`QueryVisitor.java:92-99`), which `JavaObjectHashSet` reproduces.
     /// `Term.hashCode` hashes the bytes with `StringHelper.GOOD_FAST_HASH_SEED`,
     /// derived from `tests.seed` (`StringHelper.java:142-151`), so both sides
     /// run under the same seed.
@@ -1069,8 +1069,8 @@ mod messages {
         );
     }
 
-    /// `Polygon`, `XYPolygon` and `XYLine` constructors (`Polygon.java:73-76`,
-    /// `XYPolygon.java:57-60`, `XYLine.java:53-56`).
+    /// `Polygon`, `XYPolygon` and `XYLine` constructors (`Polygon.java:74-76`,
+    /// `XYPolygon.java:58-60`, `XYLine.java:54-56`).
     #[test]
     fn gap_g109_geometry_equal_length_messages() {
         use crate::geo::geometry::{Polygon, XYLine, XYPolygon};
@@ -1143,7 +1143,7 @@ mod messages {
         );
     }
 
-    /// `CompressionAlgorithm.byCode` (`CompressionAlgorithm.java:56-62`).
+    /// `CompressionAlgorithm.byCode` (`CompressionAlgorithm.java:57-62`).
     #[test]
     fn gap_g109_blocktree_compression_code_message() {
         let error = crate::codecs::lucene103::blocktree::CompressionAlgorithm::by_code(3)
@@ -1203,7 +1203,7 @@ mod absent_throws {
     }
 
     /// `ConcurrentApproximatePriorityQueue(int)` checks the concurrency
-    /// range (`ConcurrentApproximatePriorityQueue.java:50-57`).
+    /// range (`ConcurrentApproximatePriorityQueue.java:52-57`).
     #[test]
     fn gap_g111_concurrent_approximate_priority_queue_concurrency_range() {
         let error = crate::index::index_utilities::ConcurrentApproximatePriorityQueue::<i32>::with_concurrency(0)
@@ -1502,7 +1502,7 @@ mod index_read_path {
     /// `SegmentCoreReaders` turns a `NoSuchFileException` into
     /// `CorruptIndexException("Problem reading index.", e.getFile(), e)` and
     /// an `EOFException` into `CorruptIndexException("Problem reading index
-    /// from " + dir, dir.toString(), e)` (`SegmentCoreReaders.java:140-147`).
+    /// from " + dir, dir.toString(), e)` (`SegmentCoreReaders.java:143-146`).
     #[test]
     fn gap_g111_segment_core_readers_wrap_missing_and_short_files() {
         let dir = committed_index();
@@ -1543,7 +1543,7 @@ mod term_vectors {
 
     /// `TVPostingsEnum.checkPosition()` throws `IllegalStateException("Position
     /// enum not started")` when an offset is read before `nextPosition()`
-    /// (`Lucene90CompressingTermVectorsReader.java:1256-1265`).
+    /// (`Lucene90CompressingTermVectorsReader.java:1257-1264`).
     #[test]
     fn gap_g111_term_vectors_position_enum_not_started() {
         let field_type = FieldType::new();
@@ -2009,7 +2009,7 @@ mod terms_and_queries {
 
     /// G-113: `CompressionAlgorithm.byCode`'s `IllegalArgumentException` is
     /// rethrown as `CorruptIndexException(e.getMessage(), in, e)`
-    /// (`SegmentTermsEnumFrame.java:197-201`, `IntersectTermsEnumFrame.java:182-187`).
+    /// (`SegmentTermsEnumFrame.java:197-201`, `IntersectTermsEnumFrame.java:183-187`).
     #[test]
     fn gap_g113_compression_code_failure_is_corrupt_index_with_cause() {
         let by_code = crate::codecs::lucene103::blocktree::CompressionAlgorithm::by_code(3)
@@ -2263,7 +2263,7 @@ mod members {
     }
 
     /// G-107: `PriorityQueue(int, Supplier)` pre-populates the queue with
-    /// sentinels, so `size() == maxSize` (`PriorityQueue.java:96-112`).
+    /// sentinels, so `size() == maxSize` (`PriorityQueue.java:97-112`).
     #[test]
     fn gap_g107_priority_queue_sentinels_fill_the_queue() {
         struct Less;
@@ -2297,7 +2297,7 @@ mod members {
 
     /// G-416: `FSTCompiler.NullFSTReader` throws
     /// `UnsupportedOperationException("FST was not constructed with
-    /// getOnHeapReaderWriter()")` (`FSTCompiler.java:205-217`).
+    /// getOnHeapReaderWriter()")` (`FSTCompiler.java:206-217`).
     #[test]
     fn gap_g416_null_fst_reader_message() {
         use crate::util::fst::{FSTReader, NullFSTReader};

@@ -63,7 +63,7 @@ import org.apache.lucene.util.quantization.LegacyQuantizedByteVectorValues;
 import org.apache.lucene.util.quantization.ScalarQuantizer;
 
 /**
- * Reference tool for the kNN scorers of Apache Lucene Core 10.5.0, judged
+ * Reference tool for the kNN scorers of Apache Lucene Core 10.6.1, judged
  * against by {@code tests/knn_scorers.rs}.
  *
  * <ul>

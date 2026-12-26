@@ -18,7 +18,7 @@ use crate::util::{AttributeSource, BytesRef, IOBooleanSupplier};
 /// `if (buf == null || buf.length < n) buf = new byte[ArrayUtil.oversize(n, 1)];`,
 /// the allocation every blocktree frame performs for each of its block
 /// buffers (`SegmentTermsEnumFrame.java:194-196`,
-/// `IntersectTermsEnumFrame.java:179-181`).
+/// `IntersectTermsEnumFrame.java:180-181`).
 ///
 /// `is_null` stands for Java's `buf == null`. A corrupt negative `n` only
 /// reaches `ArrayUtil.oversize`, and its `IllegalArgumentException`, while the
@@ -58,7 +58,7 @@ pub(crate) fn java_read_len(len: i32, array_len: usize) -> Result<usize> {
 
 /// `new CorruptIndexException(e.getMessage(), in, e)` around the
 /// `IllegalArgumentException` of `CompressionAlgorithm.byCode`
-/// (`SegmentTermsEnumFrame.java:197-201`, `IntersectTermsEnumFrame.java:182-187`).
+/// (`SegmentTermsEnumFrame.java:197-201`, `IntersectTermsEnumFrame.java:183-187`).
 pub(crate) fn corrupt_from_by_code(error: LuceneError, input: &dyn IndexInput) -> LuceneError {
     let message = match error.kind() {
         crate::error::LuceneErrorKind::IllegalArgument { message, .. } => message.clone(),
@@ -129,9 +129,9 @@ pub struct SegmentTermsEnumFrame {
     pub fp_end: i64,
 
     // Java's frame keeps a `ByteArrayDataInput` next to each of these buffers
-    // (`SegmentTermsEnumFrame.java:49`, `:52`, `:56`, `:97`) and resets it over
+    // (`SegmentTermsEnumFrame.java:49`, `:52`, `:56`, `:99`) and resets it over
     // the buffer it sits beside — `suffixesReader.reset(suffixBytes, 0,
-    // numSuffixBytes)` and its three siblings (`:201`, `:214`, `:231`, `:247`).
+    // numSuffixBytes)` and its three siblings (`:206`, `:220`, `:240`, `:260`).
     // A struct that
     // holds both a buffer and a view of that same buffer is a self-reference
     // Rust forbids, so the frame keeps the view's two fields — position and
@@ -141,7 +141,7 @@ pub struct SegmentTermsEnumFrame {
     //
     // Java's four buffers start `null` and are allocated by the first
     // `loadBlock` (`SegmentTermsEnumFrame.java:194-196`, `:212-214`,
-    // `:229-231`, `:252-254`); `buffers_null` records that state, because
+    // `:233-235`, `:253-255`); `buffers_null` records that state, because
     // `ArrayUtil.oversize` only sees a corrupt negative length while it is.
     suffix_bytes: Vec<u8>,
     /// Whether each of Java's four block buffers — `suffixBytes`,

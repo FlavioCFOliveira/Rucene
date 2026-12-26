@@ -1,7 +1,7 @@
 //! Portability tests for the `FST.BytesReader`s `FSTEnum` opens and for
 //! `BytesRefFSTEnum.current()`, for rmp tasks #332 and #333.
 //!
-//! Every expected value is **measured from `lucene-core-10.5.0.jar`** by
+//! Every expected value is **measured from `lucene-core-10.6.1.jar`** by
 //! `org.apache.lucene.util.fst.RuceneFSTEnumReaderFixture` in the same run:
 //! the FST is read through a counting `FSTReader`, and every operation of a
 //! `BytesRefFSTEnum` reports how many `FST.getBytesReader()` calls it made.

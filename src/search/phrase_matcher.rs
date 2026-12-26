@@ -544,10 +544,10 @@ enum PhraseImpacts {
 ///
 /// Equivalent to the `ConjunctionDISI` that
 /// `ConjunctionUtils.intersectIterators` builds over the phrase's
-/// `PostingsEnum`s (`ConjunctionUtils.java:52-63`, `ConjunctionDISI.java:93-199`):
+/// `PostingsEnum`s (`ConjunctionUtils.java:52-63`, `ConjunctionDISI.java:94-200`):
 /// the iterators sorted by
 /// increasing cost, a stable sort, the two cheapest leading
-/// (`ConjunctionDISI.doNext`, `ConjunctionDISI.java:165-199`). Postings are
+/// (`ConjunctionDISI.doNext`, `ConjunctionDISI.java:166-200`). Postings are
 /// never bit set iterators nor two-phase iterators, so the bit set and
 /// two-phase branches of `createConjunction` never apply.
 ///
@@ -583,7 +583,7 @@ impl PhraseConjunction {
             ));
         }
         // Check that all sub-iterators are on the same doc ID
-        // (`ConjunctionDISI.java:95-104`).
+        // (`ConjunctionDISI.java:97-105`).
         let cur_doc = postings[0].doc_id();
         if postings.iter().any(|p| p.doc_id() != cur_doc) {
             return Err(crate::error::LuceneError::illegal_argument(
@@ -591,7 +591,7 @@ impl PhraseConjunction {
             ));
         }
         // Sort the list first to allow the sparser iterator to lead the
-        // matching (`ConjunctionDISI.java:129-131`; `CollectionUtil.timSort` is
+        // matching (`ConjunctionDISI.java:130-132`; `CollectionUtil.timSort` is
         // stable, and so is `sort_by_key`).
         let mut order: Vec<usize> = (0..postings.len()).collect();
         order.sort_by_key(|&i| postings[i].cost());
@@ -638,7 +638,7 @@ impl PhraseConjunction {
     }
 
     /// Equivalent to the private `ConjunctionDISI.doNext(int)`
-    /// (`ConjunctionDISI.java:165-199`).
+    /// (`ConjunctionDISI.java:166-200`).
     ///
     /// PERF: compiled into its two callers. A conjunction that leap-frogs with
     /// another iterator makes one call of `advance` per candidate, so a second
@@ -915,7 +915,7 @@ impl PhraseScoring {
     /// The score of `freq` on `doc`, whose norm is `1` when the field has none.
     ///
     /// PERF: a document whose highest score is competitive is scored twice, by
-    /// `matches()` and by `score()` (`PhraseScorer.java:64-81, 87-98`); the
+    /// `matches()` and by `score()` (`PhraseScorer.java:66-81, 87-98`); the
     /// norm the first read is kept for the second.
     #[inline(always)]
     pub(crate) fn score(&mut self, freq: f32, doc: i32) -> Result<f32> {
@@ -1029,7 +1029,7 @@ pub trait PhraseMatcher {
     }
 
     /// The `matches()` of `PhraseScorer`'s two-phase view
-    /// (`PhraseScorer.java:64-81`), with the scoring it reads once a minimum
+    /// (`PhraseScorer.java:66-81`), with the scoring it reads once a minimum
     /// competitive score is set.
     ///
     /// As a method of the trait it is compiled once per matcher, with direct
@@ -1075,7 +1075,7 @@ pub trait PhraseMatcher {
     /// its current one up to `up_to`, on which the phrase occurs.
     ///
     /// **This has no counterpart in Lucene.** It is the loop of
-    /// `TwoPhaseIterator.intoBitSet` (`TwoPhaseIterator.java:128-137`) over the
+    /// `TwoPhaseIterator.intoBitSet` (`TwoPhaseIterator.java:147-154`) over the
     /// two-phase view of `PhraseScorer` without a minimum competitive score.
     /// As a method of the trait it is compiled once per matcher, with direct
     /// calls; none should override it with another result.

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of `JustCompileSearchSpans.java` of Lucene 10.5.0
+//! Port of `JustCompileSearchSpans.java` of Lucene 10.6.1
 //! `lucene/queries/src/test/org/apache/lucene/queries/spans/`.
 //!
 //! Holds all implementations of classes in the o.a.l.s.spans package as a

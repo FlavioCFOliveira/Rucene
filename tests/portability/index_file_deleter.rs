@@ -1,4 +1,4 @@
-//! `IndexFileDeleter` portability tests against Apache Lucene Core 10.5.0.
+//! `IndexFileDeleter` portability tests against Apache Lucene Core 10.6.1.
 //!
 //! These tests drive the Java reference harness in
 //! `tests/fixtures/java-codec-harness` (class `IndexFileDeleterFixture`), which
@@ -144,7 +144,7 @@ fn generations(stdout: &str, key: &str) -> Vec<i64> {
 // Rust-side helpers
 // -----------------------------------------------------------------------------
 
-/// Registers the real Lucene 10.5.0 codec, so `.si` files written by Java can be
+/// Registers the real Lucene 10.6.1 codec, so `.si` files written by Java can be
 /// read back.
 fn register_lucene_codec() {
     static ONCE: std::sync::Once = std::sync::Once::new();

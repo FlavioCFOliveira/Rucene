@@ -129,6 +129,15 @@ pub trait DoubleValuesSource: SegmentCacheable + Debug + Send + Sync {
     /// wherever Java's value is an identity hash.
     fn source_hash(&self) -> i32;
 
+    /// The binary name of this source's class, `getClass().getName()`.
+    ///
+    /// Every source of this port returns the name of its Java class. The
+    /// default is the Rust type's own name, the class of a source that Java
+    /// does not have.
+    fn java_class_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Renders the source.
     ///
     /// Equivalent to the abstract `DoubleValuesSource.toString()`.
@@ -294,6 +303,10 @@ impl SegmentCacheable for ScoresValuesSource {
 }
 
 impl DoubleValuesSource for ScoresValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.search.DoubleValuesSource$1"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         _ctx: &LeafReaderContext,
@@ -379,6 +392,10 @@ impl SegmentCacheable for ConstantValuesSource {
 }
 
 impl DoubleValuesSource for ConstantValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.search.DoubleValuesSource$ConstantValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         _ctx: &LeafReaderContext,
@@ -475,6 +492,10 @@ impl SegmentCacheable for FieldValuesSource {
 }
 
 impl DoubleValuesSource for FieldValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.search.DoubleValuesSource$FieldValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,
@@ -563,6 +584,10 @@ impl SegmentCacheable for QueryDoubleValuesSource {
 }
 
 impl DoubleValuesSource for QueryDoubleValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.search.DoubleValuesSource$QueryDoubleValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         _ctx: &LeafReaderContext,
@@ -684,6 +709,10 @@ impl SegmentCacheable for WeightDoubleValuesSource {
 }
 
 impl DoubleValuesSource for WeightDoubleValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.search.DoubleValuesSource$WeightDoubleValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,
@@ -902,7 +931,7 @@ pub struct DoubleValuesComparatorSource {
     producer: Arc<dyn DoubleValuesSource>,
     /// Java's mutable `double missingValue`, held as its bits, which
     /// `DoubleValuesSortField.setMissingValue` changes on the source the sort
-    /// field shares (`DoubleValuesSource.java:584-589`).
+    /// field shares (`DoubleValuesSource.java:586-589`).
     missing_value: std::sync::atomic::AtomicU64,
 }
 

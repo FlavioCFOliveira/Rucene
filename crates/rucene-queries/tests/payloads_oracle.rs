@@ -25,7 +25,7 @@
 //! with positions that have no payload, three segments and deleted
 //! documents.
 //!
-//! For each query Lucene 10.5.0 and Rucene must give the same `toString()`
+//! For each query Lucene 10.6.1 and Rucene must give the same `toString()`
 //! and class tree before and after rewrite, count, hits with bit-exact
 //! `float` scores, `explain` of every document, and the same spans with the
 //! payloads `collect` reports; edge cases (more payloads than terms, `null`
@@ -246,7 +246,7 @@ fn assert_parity(oracle: &SearchOracle, min_hits: usize, min_payloads: usize) ->
         "the dump is too small to prove parity ({hits} hits, {payloads} payloads)"
     );
     if let Err(diff) = compare(&java, &rust) {
-        panic!("payload parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("payload parity with Lucene 10.6.1 fails:\n{diff}");
     }
     (java, rust)
 }

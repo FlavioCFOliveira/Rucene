@@ -37,7 +37,7 @@ use super::simple_pattern_tokenizer::to_code_point;
 /// The body of [`SimplePatternSplitTokenizer`]: what Lucene's
 /// `SimplePatternSplitTokenizer` adds to `Tokenizer`.
 ///
-/// **Divergence from Lucene 10.5.0.** As for `SimplePatternTokenizer`: the
+/// **Divergence from Lucene 10.6.1.** As for `SimplePatternTokenizer`: the
 /// units Java scans into the term's `char[]` are held by this logic
 /// (`token`) and copied into the term when a token is emitted.
 #[derive(Debug)]

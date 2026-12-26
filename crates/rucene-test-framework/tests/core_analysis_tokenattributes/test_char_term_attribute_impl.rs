@@ -233,7 +233,7 @@ fn test_appendable_interface() -> Result<()> {
     // `t.append((CharSequence) CharBuffer.wrap("0123456789".toCharArray()), 3, 5)`.
     t.append_string_range(Some(&char_buffer_wrap("0123456789", 0, 10)), 3, 5);
     Assert::assert_equals_str(None, Some("12345678901234"), Some(&t.to_string()));
-    // `t.append((CharSequence) t)`. **Divergence from Lucene 10.5.0.** Rust
+    // `t.append((CharSequence) t)`. **Divergence from Lucene 10.6.1.** Rust
     // cannot borrow `t` as the argument while appending to it; Java copies
     // out of `t.buffer()` after `resizeBuffer` has preserved its content, so
     // appending a copy of `t` appends the same characters.

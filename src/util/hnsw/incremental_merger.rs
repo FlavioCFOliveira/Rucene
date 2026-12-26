@@ -227,7 +227,7 @@ impl IncrementalHnswGraphMerger {
         let mut graphs: Vec<Box<dyn HnswGraph>> = Vec::with_capacity(self.graph_readers.len());
         for graph_reader in &self.graph_readers {
             // `((HnswGraphProvider) graphReaders.get(i).reader).getGraph(..)`
-            // (`IncrementalHnswGraphMerger.java:151`).
+            // (`IncrementalHnswGraphMerger.java:178`).
             let graph = graph_reader
                 .graph_provider()
                 .get_graph(&self.field_info.name)?;
@@ -270,7 +270,7 @@ impl IncrementalHnswGraphMerger {
         let mut old_to_new_ordinal_map: Vec<Vec<i32>> = Vec::with_capacity(num_graphs);
         for graph_reader in &self.graph_readers {
             // `graphReaders.get(i).reader.get{Byte,Float}VectorValues(fieldInfo.name)
-            // .iterator()` (`IncrementalHnswGraphMerger.java:175-181`).
+            // .iterator()` (`IncrementalHnswGraphMerger.java:203-209`).
             let values = self
                 .vector_values(graph_reader.field_reader())?
                 .ok_or_else(|| {

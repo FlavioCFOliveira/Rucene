@@ -446,7 +446,7 @@ pub trait BaseGeoPointTestCase: Send + Sync + 'static {
     /// `newRectQuery(String field, double minLat, double maxLat, double
     /// minLon, double maxLon)` (`protected abstract`).
     ///
-    /// **Divergence from Lucene 10.5.0 (API only).** Java's nullable `String`
+    /// **Divergence from Lucene 10.6.1 (API only).** Java's nullable `String`
     /// field is `Option<&str>` in `newRectQuery`, `newDistanceQuery` and
     /// `newPolygonQuery`; `None` is Java's `null`.
     fn new_rect_query(

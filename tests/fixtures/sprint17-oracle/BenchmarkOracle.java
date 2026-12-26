@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 
+import java.io.ByteArrayOutputStream;
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -33,6 +34,7 @@ import java.util.TreeMap;
 import java.util.stream.Stream;
 import org.apache.lucene.benchmark.byTask.Benchmark;
 import org.apache.lucene.benchmark.byTask.PerfRunData;
+import org.apache.lucene.benchmark.byTask.feeds.ContentItemsSource;
 import org.apache.lucene.benchmark.byTask.feeds.DemoHTMLParser;
 import org.apache.lucene.benchmark.byTask.feeds.DocData;
 import org.apache.lucene.benchmark.byTask.feeds.LineDocSource;
@@ -125,6 +127,7 @@ public class BenchmarkOracle {
       case "report" -> report(args, out);
       case "collation" -> collation(args, out);
       case "spell" -> spell(out);
+      case "items" -> items(out);
       default -> throw unknown(scenario);
     }
   }
@@ -405,5 +408,33 @@ public class BenchmarkOracle {
     StringBuilder sb = new StringBuilder();
     for (long v : vals) sb.append(v).append('\t').append(f.format(v)).append('\n');
     out.print(sb);
+  }
+
+  /** A source that counts 2^24 + 1 items, which a {@code float} cannot hold. */
+  static final class Items extends ContentItemsSource {
+    void count() {
+      for (int i = 0; i < (1 << 24) + 1; i++) addItem();
+      addBytes((1 << 24) + 1);
+    }
+
+    @Override
+    public void close() {}
+  }
+
+  /** The text that {@code ContentItemsSource.printStatistics} prints. */
+  static void items(PrintStream out) throws Exception {
+    Properties props = new Properties();
+    props.setProperty("print.props", "false");
+    props.setProperty("content.source.verbose", "true");
+    try (Items items = new Items()) {
+      items.setConfig(new Config(props));
+      items.count();
+      ByteArrayOutputStream text = new ByteArrayOutputStream();
+      PrintStream old = System.out;
+      System.setOut(new PrintStream(text, true, StandardCharsets.UTF_8));
+      items.printStatistics("docs");
+      System.setOut(old);
+      out.print(text.toString(StandardCharsets.UTF_8));
+    }
   }
 }

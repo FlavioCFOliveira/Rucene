@@ -152,7 +152,7 @@ fn closed() -> LuceneError {
 /// Port of `org.apache.lucene.codecs.blockterms.VariableGapTermsIndexWriter`.
 ///
 /// Java's protected hook `indexedTermPrefixLength` has no override in Lucene
-/// 10.5.0; it is the private `indexed_term_prefix_length`.
+/// 10.6.1; it is the private `indexed_term_prefix_length`.
 pub struct VariableGapTermsIndexWriter {
     shared: Rc<RefCell<Shared>>,
 }
@@ -183,7 +183,7 @@ impl VariableGapTermsIndexWriter {
                 policy,
             })),
         };
-        let opened = (|| -> Result<()> {
+        let opened = IOUtils::try_block(|| {
             let mut shared = writer.shared.borrow_mut();
             shared.meta_out = Some(
                 state
@@ -210,11 +210,11 @@ impl VariableGapTermsIndexWriter {
                 &segment_id,
                 &state.segment_suffix,
             )
-        })();
+        });
         if let Err(e) = opened {
             // `IOUtils.closeWhileHandlingException(this)`
             IOUtils::close_while_handling_exception([IOUtils::closeable(|| writer.close())])?;
-            return Err(e);
+            return Err(e.rethrow());
         }
         Ok(writer)
     }
@@ -321,29 +321,32 @@ impl TermsIndexWriterBase for VariableGapTermsIndexWriter {
 
     fn close(&mut self) -> Result<()> {
         let mut shared = self.shared.borrow_mut();
-        let written = (|| -> Result<()> {
-            if let Some(meta_out) = shared.meta_out.as_mut() {
-                meta_out.write_int(-1)?;
-                write_footer(meta_out.as_mut())?;
-            }
-            if let Some(out) = shared.out.as_mut() {
-                write_footer(out.as_mut())?;
-            }
-            Ok(())
-        })();
-        // finally: IOUtils.close(out, metaOut); out = null; metaOut = null;
-        let mut out = shared.out.take();
-        let mut meta_out = shared.meta_out.take();
-        let closed = IOUtils::close([
-            out.as_mut()
-                .and_then(|o| IOUtils::closeable(move || o.close())),
-            meta_out
-                .as_mut()
-                .and_then(|o| IOUtils::closeable(move || o.close())),
-        ]);
         // A `finally` that throws replaces the exception of its `try`.
-        closed?;
-        written
+        IOUtils::try_finally(
+            &mut *shared,
+            |shared| {
+                if let Some(meta_out) = shared.meta_out.as_mut() {
+                    meta_out.write_int(-1)?;
+                    write_footer(meta_out.as_mut())?;
+                }
+                if let Some(out) = shared.out.as_mut() {
+                    write_footer(out.as_mut())?;
+                }
+                Ok(())
+            },
+            |shared| {
+                // finally: IOUtils.close(out, metaOut); out = null; metaOut = null;
+                let mut out = shared.out.take();
+                let mut meta_out = shared.meta_out.take();
+                IOUtils::close([
+                    out.as_mut()
+                        .and_then(|o| IOUtils::closeable(move || o.close())),
+                    meta_out
+                        .as_mut()
+                        .and_then(|o| IOUtils::closeable(move || o.close())),
+                ])
+            },
+        )
     }
 }
 

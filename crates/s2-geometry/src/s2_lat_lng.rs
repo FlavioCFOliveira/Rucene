@@ -139,7 +139,10 @@ impl S2LatLng {
     /// `normalized()`.
     pub fn normalized(&self) -> S2LatLng {
         S2LatLng::from_radians(
-            (-S2::M_PI_2).max(S2::M_PI_2.min(self.lat().radians())),
+            java_math::max_f64(
+                -S2::M_PI_2,
+                java_math::min_f64(S2::M_PI_2, self.lat().radians()),
+            ),
             java_math::ieee_remainder(self.lng().radians(), 2.0 * S2::M_PI),
         )
     }
@@ -166,7 +169,10 @@ impl S2LatLng {
         let dlng = java_math::sin(0.5 * (lng2 - lng1));
         let x = dlat * dlat + dlng * dlng * java_math::cos(lat1) * java_math::cos(lat2);
         S1Angle::from_radians(
-            2.0 * java_math::atan2(java_math::sqrt(x), java_math::sqrt(0.0f64.max(1.0 - x))),
+            2.0 * java_math::atan2(
+                java_math::sqrt(x),
+                java_math::sqrt(java_math::max_f64(0.0, 1.0 - x)),
+            ),
         )
     }
 

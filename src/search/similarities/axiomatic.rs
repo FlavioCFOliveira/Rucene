@@ -22,10 +22,10 @@ use super::{
 };
 
 /// Default hyper-parameter of the primitive weighting function, as in every
-/// Java constructor that leaves `k` out (`Axiomatic.java:73`).
+/// Java constructor that leaves `k` out (`Axiomatic.java:88`).
 const DEFAULT_K: f32 = 0.35;
 /// Default hyper-parameter of the growth function, as in `new Axiomatic()`
-/// (`Axiomatic.java:85`).
+/// (`Axiomatic.java:103`).
 const DEFAULT_S: f32 = 0.25;
 /// Default query length, as in every Java constructor that leaves it out.
 const DEFAULT_QUERY_LEN: i32 = 1;
@@ -48,7 +48,7 @@ impl AxiomaticParams {
     /// Validates and stores the hyper-parameters.
     ///
     /// This is the body of `Axiomatic(boolean, float, int, float)`
-    /// (`Axiomatic.java:57-75`). Java tests `Float.isFinite(x) == false ||
+    /// (`Axiomatic.java:65-80`). Java tests `Float.isFinite(x) == false ||
     /// Float.isNaN(x)`, which is redundant — a NaN is not finite — and is
     /// collapsed here.
     pub fn new(discount_overlaps: bool, s: f32, query_len: i32, k: f32) -> Result<Self> {
@@ -134,7 +134,7 @@ impl AxiomaticParams {
 }
 
 impl Default for AxiomaticParams {
-    /// Equivalent to `new Axiomatic()` (`Axiomatic.java:84-86`).
+    /// Equivalent to `new Axiomatic()` (`Axiomatic.java:102-104`).
     fn default() -> Self {
         Self {
             s: DEFAULT_S,
@@ -170,74 +170,74 @@ pub trait Axiomatic: SimilarityBase<Stats = BasicStats> {
     /// Returns the hyper-parameter of the growth function.
     ///
     /// Java holds it in the `protected final float s` field
-    /// (`Axiomatic.java:33`).
+    /// (`Axiomatic.java:38`).
     fn s(&self) -> f32;
 
     /// Returns the hyper-parameter of the primitive weighting function.
     ///
     /// Java holds it in the `protected final float k` field
-    /// (`Axiomatic.java:36`).
+    /// (`Axiomatic.java:41`).
     fn k(&self) -> f32;
 
     /// Returns the query length.
     ///
     /// Java holds it in the `protected final int queryLen` field
-    /// (`Axiomatic.java:39`).
+    /// (`Axiomatic.java:44`).
     fn query_len(&self) -> i32;
 
     /// Computes the term frequency component.
     ///
-    /// Equivalent to the abstract `Axiomatic.tf` (`Axiomatic.java:148`).
+    /// Equivalent to the abstract `Axiomatic.tf` (`Axiomatic.java:175`).
     fn tf(&self, stats: &BasicStats, freq: f64, doc_len: f64) -> f64;
 
     /// Computes the document length component.
     ///
-    /// Equivalent to the abstract `Axiomatic.ln` (`Axiomatic.java:151`).
+    /// Equivalent to the abstract `Axiomatic.ln` (`Axiomatic.java:178`).
     fn ln(&self, stats: &BasicStats, freq: f64, doc_len: f64) -> f64;
 
     /// Computes the mixed term frequency and document length component.
     ///
-    /// Equivalent to the abstract `Axiomatic.tfln` (`Axiomatic.java:154`).
+    /// Equivalent to the abstract `Axiomatic.tfln` (`Axiomatic.java:181`).
     fn tfln(&self, stats: &BasicStats, freq: f64, doc_len: f64) -> f64;
 
     /// Computes the inverted document frequency component.
     ///
-    /// Equivalent to the abstract `Axiomatic.idf` (`Axiomatic.java:157`).
+    /// Equivalent to the abstract `Axiomatic.idf` (`Axiomatic.java:184`).
     fn idf(&self, stats: &BasicStats, freq: f64, doc_len: f64) -> f64;
 
     /// Computes the gamma component, which only the F3 variants use.
     ///
-    /// Equivalent to the abstract `Axiomatic.gamma` (`Axiomatic.java:160`).
+    /// Equivalent to the abstract `Axiomatic.gamma` (`Axiomatic.java:187`).
     fn gamma(&self, stats: &BasicStats, freq: f64, doc_len: f64) -> f64;
 
     /// Explains the term frequency component.
     ///
     /// Equivalent to the abstract `Axiomatic.tfExplain`
-    /// (`Axiomatic.java:170`).
+    /// (`Axiomatic.java:197`).
     fn tf_explain(&self, stats: &BasicStats, freq: f64, doc_len: f64) -> Explanation;
 
     /// Explains the document length component.
     ///
     /// Equivalent to the abstract `Axiomatic.lnExplain`
-    /// (`Axiomatic.java:180`).
+    /// (`Axiomatic.java:207`).
     fn ln_explain(&self, stats: &BasicStats, freq: f64, doc_len: f64) -> Explanation;
 
     /// Explains the mixed term frequency and document length component.
     ///
     /// Equivalent to the abstract `Axiomatic.tflnExplain`
-    /// (`Axiomatic.java:191`).
+    /// (`Axiomatic.java:218`).
     fn tfln_explain(&self, stats: &BasicStats, freq: f64, doc_len: f64) -> Explanation;
 
     /// Explains the inverted document frequency component.
     ///
     /// Equivalent to the abstract `Axiomatic.idfExplain`
-    /// (`Axiomatic.java:201`).
+    /// (`Axiomatic.java:228`).
     fn idf_explain(&self, stats: &BasicStats, freq: f64, doc_len: f64) -> Explanation;
 }
 
 /// Scores a document with the axiomatic formula.
 ///
-/// This is the body of `Axiomatic.score` (`Axiomatic.java:88-98`): the product
+/// This is the body of `Axiomatic.score` (`Axiomatic.java:107-117`): the product
 /// of the four components minus gamma, boosted, and floored at zero — the F3
 /// variants can produce negative scores through their gamma component.
 pub fn axiomatic_score<A: Axiomatic + ?Sized>(
@@ -258,7 +258,7 @@ pub fn axiomatic_score<A: Axiomatic + ?Sized>(
 /// Adds the axiomatic components to an explanation.
 ///
 /// This is the body of `Axiomatic.explain(List, BasicStats, double, double)`
-/// (`Axiomatic.java:128-142`). Its trailing `super.explain` call reaches
+/// (`Axiomatic.java:154-168`). Its trailing `super.explain` call reaches
 /// `SimilarityBase`'s empty implementation and adds nothing.
 pub fn axiomatic_explain_details<A: Axiomatic + ?Sized>(
     similarity: &A,
@@ -305,7 +305,7 @@ pub fn axiomatic_explain_details<A: Axiomatic + ?Sized>(
 /// Explains the axiomatic score.
 ///
 /// This is the body of `Axiomatic.explain(BasicStats, Explanation, double)`
-/// (`Axiomatic.java:100-126`). Unlike the other similarities in this package it
+/// (`Axiomatic.java:119-151`). Unlike the other similarities in this package it
 /// wraps rather than replaces: the unboosted score is explained first, then
 /// wrapped in a boost node when the boost is not `1`, then wrapped again in a
 /// `max of:` node when the raw score is negative.
@@ -734,7 +734,7 @@ impl AxiomaticF1LOG {
     /// Creates the similarity with the default `s = 0.25`, `queryLen = 1` and
     /// `k = 0.35`.
     ///
-    /// Equivalent to `new AxiomaticF1LOG()` (`AxiomaticF1LOG.java:37-39`).
+    /// Equivalent to `new AxiomaticF1LOG()` (`AxiomaticF1LOG.java:38-39`).
     pub fn new() -> Self {
         Self {
             params: AxiomaticParams::default(),

@@ -22,7 +22,7 @@ type NormalizeFn<K> = Box<dyn Fn(K) -> Option<K> + Send + Sync>;
 /// the collector may clear (removing the entries through a
 /// `ReferenceQueue`); a Rust process has no collector, so the values stay
 /// cached, one of the behaviours the `SoftReference` contract allows (as
-/// [`CacheValue`](crate::r#impl::cache_value::CacheValue) does). The map
+/// [`CacheValue`](crate::impl::cache_value::CacheValue) does). The map
 /// therefore holds each value itself where Java holds a
 /// `LocaleObjectCache.CacheEntry` (the value's `SoftReference`, carrying its
 /// key for the removal, `LocaleObjectCache.java:83-94`).

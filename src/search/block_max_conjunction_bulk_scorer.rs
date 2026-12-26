@@ -260,7 +260,7 @@ impl BlockMaxConjunctionBulkScorer {
                     ..
                 } = self;
                 // `ScorerUtil.applyRequiredClause(docAndScoreAccBuffer,
-                // iterators[i], scorables[i])` (`BlockMaxConjunctionBulkScorer.java:190`).
+                // iterators[i], scorables[i])` (`BlockMaxConjunctionBulkScorer.java:191`).
                 ScorerUtil::apply_required_clause(doc_and_score_acc_buffer, &mut *scorers[i])?;
             }
 
@@ -347,7 +347,7 @@ fn block_terms(scorers: &mut [Box<dyn Scorer>]) -> Option<Vec<BlockTerm<'_>>> {
     Some(terms)
 }
 
-/// `scoreDocFirstUntilDynamicPruning` (`BlockMaxConjunctionBulkScorer.java:115-152`)
+/// `scoreDocFirstUntilDynamicPruning` (`BlockMaxConjunctionBulkScorer.java:116-153`)
 /// over clauses that are all `TermScorer`s over the core's postings: the same
 /// steps, in the same order, with `terms[0]` as `lead`.
 ///

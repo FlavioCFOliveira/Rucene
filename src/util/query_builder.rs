@@ -51,6 +51,7 @@ use crate::search::{
 use crate::util::graph::GraphTokenStreamFiniteStrings;
 use crate::util::AttributeSource;
 use crate::util::BytesRef;
+use crate::util::IOUtils;
 
 /// `catch (IOException e) { throw new RuntimeException("Error analyzing query
 /// text", e); }` (`QueryBuilder.java:257-258`, `366-367`): an `IOException`
@@ -65,21 +66,6 @@ fn wrap_analysis_io_exception(e: LuceneError) -> LuceneError {
         })
     } else {
         e
-    }
-}
-
-/// The outcome of a try-with-resources body followed by the resource's
-/// `close()`: the body's failure wins and carries a close failure as
-/// suppressed; otherwise the close failure, if any, is the outcome.
-fn close_after<T>(result: Result<T>, closed: Result<()>) -> Result<T> {
-    match (result, closed) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Ok(_), Err(close_error)) => Err(close_error),
-        (Err(e), Ok(())) => Err(e),
-        (Err(mut e), Err(close_error)) => {
-            e.add_suppressed(close_error);
-            Err(e)
-        }
     }
 }
 
@@ -442,80 +428,83 @@ pub trait QueryBuilderOps {
         // (`QueryBuilder.java:297-368`): the stream is closed on every path out
         // of the body, a close failure is suppressed into a body failure, and an
         // `IOException` from either becomes a `RuntimeException`.
-        let result = (|| -> Result<Option<Arc<dyn Query>>> {
-            // `QueryBuilder.java:300-306`: the stream's term attribute, if any,
-            // and the position attributes, which `addAttribute` creates.
-            let has_term = has_term_attribute(stream.attribute_source());
-            {
-                let atts = stream.attribute_source_mut();
-                atts.add_attribute_interface::<dyn PositionIncrementAttribute>()?;
-                atts.add_attribute_interface::<dyn PositionLengthAttribute>()?;
-            }
-            if !has_term {
-                return Ok(None);
-            }
+        IOUtils::try_with_resource(
+            &mut stream,
+            |stream| {
+                // `QueryBuilder.java:300-306`: the stream's term attribute, if any,
+                // and the position attributes, which `addAttribute` creates.
+                let has_term = has_term_attribute(stream.attribute_source());
+                {
+                    let atts = stream.attribute_source_mut();
+                    atts.add_attribute_interface::<dyn PositionIncrementAttribute>()?;
+                    atts.add_attribute_interface::<dyn PositionLengthAttribute>()?;
+                }
+                if !has_term {
+                    return Ok(None);
+                }
 
-            // phase 1: read through the stream and assess the situation: counting
-            // the number of tokens/positions and marking if we have any synonyms.
+                // phase 1: read through the stream and assess the situation: counting
+                // the number of tokens/positions and marking if we have any synonyms.
 
-            let mut num_tokens = 0usize;
-            let mut position_count = 0i32;
-            let mut has_synonyms = false;
-            let mut is_graph = false;
+                let mut num_tokens = 0usize;
+                let mut position_count = 0i32;
+                let mut has_synonyms = false;
+                let mut is_graph = false;
 
-            stream.reset()?;
-            while stream.increment_token()? {
-                num_tokens += 1;
-                let position_increment = position_increment_of(stream.attribute_source());
-                if position_increment != 0 {
-                    position_count += position_increment;
+                stream.reset()?;
+                while stream.increment_token()? {
+                    num_tokens += 1;
+                    let position_increment = position_increment_of(stream.attribute_source());
+                    if position_increment != 0 {
+                        position_count += position_increment;
+                    } else {
+                        has_synonyms = true;
+                    }
+
+                    let position_length = position_length_of(stream.attribute_source());
+                    if self.query_builder().get_enable_graph_queries() && position_length > 1 {
+                        is_graph = true;
+                    }
+                }
+
+                // phase 2: based on token count, presence of synonyms, and options
+                // formulate a single term, boolean, or phrase.
+
+                if num_tokens == 0 {
+                    Ok(None)
+                } else if num_tokens == 1 {
+                    // single term
+                    self.analyze_term(field, stream)
+                } else if is_graph {
+                    // graph
+                    if quoted {
+                        self.analyze_graph_phrase(stream, field, phrase_slop)
+                    } else {
+                        self.analyze_graph_boolean(field, stream, operator)
+                    }
+                } else if quoted && position_count > 1 {
+                    // phrase
+                    if has_synonyms {
+                        // complex phrase with synonyms
+                        self.analyze_multi_phrase(field, stream, phrase_slop)
+                    } else {
+                        // simple phrase
+                        self.analyze_phrase(field, stream, phrase_slop)
+                    }
                 } else {
-                    has_synonyms = true;
+                    // boolean
+                    if position_count == 1 {
+                        // only one position, with synonyms
+                        self.analyze_boolean(field, stream)
+                    } else {
+                        // complex case: multiple positions
+                        self.analyze_multi_boolean(field, stream, operator)
+                    }
                 }
-
-                let position_length = position_length_of(stream.attribute_source());
-                if self.query_builder().get_enable_graph_queries() && position_length > 1 {
-                    is_graph = true;
-                }
-            }
-
-            // phase 2: based on token count, presence of synonyms, and options
-            // formulate a single term, boolean, or phrase.
-
-            if num_tokens == 0 {
-                Ok(None)
-            } else if num_tokens == 1 {
-                // single term
-                self.analyze_term(field, &mut stream)
-            } else if is_graph {
-                // graph
-                if quoted {
-                    self.analyze_graph_phrase(&mut stream, field, phrase_slop)
-                } else {
-                    self.analyze_graph_boolean(field, &mut stream, operator)
-                }
-            } else if quoted && position_count > 1 {
-                // phrase
-                if has_synonyms {
-                    // complex phrase with synonyms
-                    self.analyze_multi_phrase(field, &mut stream, phrase_slop)
-                } else {
-                    // simple phrase
-                    self.analyze_phrase(field, &mut stream, phrase_slop)
-                }
-            } else {
-                // boolean
-                if position_count == 1 {
-                    // only one position, with synonyms
-                    self.analyze_boolean(field, &mut stream)
-                } else {
-                    // complex case: multiple positions
-                    self.analyze_multi_boolean(field, &mut stream, operator)
-                }
-            }
-        })();
-        let closed = stream.close();
-        close_after(result, closed).map_err(wrap_analysis_io_exception)
+            },
+            |stream| stream.close(),
+        )
+        .map_err(wrap_analysis_io_exception)
     }
 
     /// Creates a simple term query from the cached token-stream contents.

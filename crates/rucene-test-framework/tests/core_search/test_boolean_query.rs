@@ -633,7 +633,7 @@ impl SimpleCollectorImpl for SameScoresCollector {
         ScoreMode::COMPLETE
     }
 
-    fn do_set_next_reader(&mut self, context: &LeafReaderContext) -> Result<()> {
+    fn do_set_next_reader(&mut self, context: &LeafReaderContext) -> CollectionResult<()> {
         self.doc_base = context.doc_base();
         Ok(())
     }
@@ -1552,7 +1552,7 @@ fn test_clause_sets_immutability() -> Result<()> {
     assert_equals(&1, &bq.get_clauses(Occur::FILTER).len());
     assert_equals(&1, &bq.get_clauses(Occur::MUST_NOT).len());
     // check immutability
-    // **Divergence from Lucene 10.5.0.** Java: `assertThrows(
+    // **Divergence from Lucene 10.6.1.** Java: `assertThrows(
     // UnsupportedOperationException.class, () ->
     // bq.getClauses(occur).add(MatchNoDocsQuery.INSTANCE))` and the same on
     // `bq.clauses().add(...)`. Rucene: `get_clauses` answers an owned copy

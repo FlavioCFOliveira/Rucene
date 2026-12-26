@@ -36,6 +36,25 @@ CARGO_TARGET_DIR=../../../.rucene-kg-target/kgsync cargo build --release --offli
 The run ends with one line: the slices it reconciled, `+created ~updated -deleted`,
 the statements it sent, and the total time.
 
+### After a reference project changes version
+
+The `project` names in `references.json` are keys of the graph: they equal
+`Project.name` and `Module.project`, and each one states the version of its root. The
+java layer stops with an error when a module names a project `references.json` does not
+have, so **rename the project in the graph before the next sync**, never by letting the
+sync create it.
+
+The names were `Apache Lucene Core 10.5.0` and `randomizedtesting 2.8.1` until
+`references.json` took the versions of its roots, 10.6.1 and 2.9.2. A graph last synced
+with the old names needs these statements, once, before the next run:
+
+```cypher
+MATCH (p:Project {name: 'Apache Lucene Core 10.5.0'}) SET p.name = 'Apache Lucene Core 10.6.1', p.version = '10.6.1';
+MATCH (m:Module {project: 'Apache Lucene Core 10.5.0'}) SET m.project = 'Apache Lucene Core 10.6.1';
+MATCH (p:Project {name: 'randomizedtesting 2.8.1'}) SET p.name = 'randomizedtesting 2.9.2', p.version = '2.9.2';
+MATCH (m:Module {project: 'randomizedtesting 2.8.1'}) SET m.project = 'randomizedtesting 2.9.2';
+```
+
 ## Design
 
 **Desired state versus current state, and nothing else.** Each layer computes from the

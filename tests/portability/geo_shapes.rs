@@ -1,4 +1,4 @@
-//! Geo points and shapes against Apache Lucene Core 10.5.0 (rmp task #408).
+//! Geo points and shapes against Apache Lucene Core 10.6.1 (rmp task #408).
 //!
 //! The geo corpus is defined by the same formulas here and in
 //! `GeoShapeFixture.java`: per document a `LatLonPoint` and a

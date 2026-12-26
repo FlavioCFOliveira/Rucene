@@ -190,7 +190,7 @@ impl<L: ConditionalTokenFilterLogic + 'static> TokenStream for OneTimeWrapper<L>
 /// a
 /// `TokenFilter`: the subclass is `L`.
 ///
-/// **Divergence from Lucene 10.5.0.** The filter's `input` is shared with
+/// **Divergence from Lucene 10.6.1.** The filter's `input` is shared with
 /// its `OneTimeWrapper` (see `SharedState`), so the filter cannot lend it
 /// out: it does not answer `TokenStream::as_unwrappable` (Java's
 /// `TokenFilter.unwrap()`).

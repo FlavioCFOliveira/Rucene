@@ -1,5 +1,5 @@
 //! Oracle parity of the helpers of `org.apache.lucene.tests.util` (rmp #342)
-//! against Apache Lucene 10.5.0.
+//! against Apache Lucene 10.6.1.
 //!
 //! The Java oracle (`org.apache.lucene.tests.util.TestUtilOracle`, in the
 //! workspace harness `crates/randomizedtesting/tests/fixtures/oracle/`)

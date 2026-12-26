@@ -325,7 +325,7 @@ impl TrecContentSource {
         }
     }
 
-    /// `parseDate(String dateStr)`: the first of [`DATE_FORMATS`] that
+    /// `parseDate(String dateStr)`: the first of `DATE_FORMATS` that
     /// parses, or `None` (the caller assigns 'now').
     ///
     /// # Errors

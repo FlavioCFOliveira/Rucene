@@ -802,7 +802,7 @@ impl<O: Outputs> FST<O> {
             // Accepts the empty string; 1 KB blocks.
             let mut empty_bytes = get_on_heap_reader_writer(10)?;
             let num_bytes = meta_in.read_v_int()?;
-            // `DataOutput.copyBytes` (`DataOutput.java:263-276`) loops while
+            // `DataOutput.copyBytes` (`DataOutput.java:281-293`) loops while
             // `left > 0`, so a negative length copies nothing (FST.java:470-471);
             // the empty-output decode below then fails as Java's does.
             if num_bytes > 0 {

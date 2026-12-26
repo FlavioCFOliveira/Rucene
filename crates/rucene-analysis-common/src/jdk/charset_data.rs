@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! The charsets of the JDK that runs Lucene 10.5.0, as
+//! The charsets of the JDK that runs Lucene 10.6.1, as
 //! [`charset`](super::charset) reads them: the canonical name and the
 //! aliases of every charset `Charset.availableCharsets()` lists, how each
 //! decodes, and the decoding table of every single-byte charset (the data

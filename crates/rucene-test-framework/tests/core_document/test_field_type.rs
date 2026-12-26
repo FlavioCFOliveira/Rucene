@@ -174,7 +174,7 @@ fn random_int() -> i32 {
 /// draws `randomValue` (or the `setDimensions` special cases) makes.
 ///
 /// **Declared reflection.** Rust has no reflection: this list is the
-/// declaration of the setters `FieldType.java` (10.5.0) declares, in
+/// declaration of the setters `FieldType.java` (10.6.1) declares, in
 /// declaration order, and [`setter_names_match_field_type`] checks it names
 /// every one of them. `Class.getMethods()` returns them in an unspecified,
 /// JVM-dependent order, so the draw order of the setters' arguments can
@@ -236,7 +236,7 @@ fn invoke_setter(ft: &mut FieldType, setter: &str) -> Result<()> {
 }
 
 /// The declared setter list names exactly the `set*` methods of
-/// `FieldType.java` 10.5.0 (lines 127-531).
+/// `FieldType.java` 10.6.1 (lines 127-531).
 fn setter_names_match_field_type() {
     let java_setters = [
         "setStored",

@@ -353,7 +353,7 @@ impl TwoPhaseIterator for ReqOptCore {
 /// The methods an anonymous subclass of `ReqOptSumScorer` overrides.
 ///
 /// Java tests subclass the scorer anonymously and override
-/// `getMaxScore(int)` (`TestReqOptSumScorer.java:378-383`), which the
+/// `getMaxScore(int)` (`TestReqOptSumScorer.java:409-410`), which the
 /// impact-aware approximation also calls on `this`
 /// (`ReqOptSumScorer.java:83`). An implementation, installed with
 /// [`ReqOptSumScorer::set_overrides`], receives the inherited body as

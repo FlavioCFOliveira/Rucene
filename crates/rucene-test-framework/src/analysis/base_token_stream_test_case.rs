@@ -184,6 +184,10 @@ pub fn java_message(e: &LuceneError) -> Option<String> {
         // `getMessage()` is `null`; the core reads an empty message the same
         // way (`rucene::util::concurrent::throwable_to_string`).
         LuceneErrorKind::AssertionError(message) if message.is_empty() => return None,
+        // `new UnsupportedOperationException()`, which the core raises as
+        // `unsupported_operation(String::new())`; Lucene never passes an empty
+        // message to that constructor.
+        LuceneErrorKind::UnsupportedOperation { message, .. } if message.is_empty() => return None,
         LuceneErrorKind::AssertionError(message) => message.clone(),
         LuceneErrorKind::IllegalArgument { message, .. }
         | LuceneErrorKind::IllegalState { message, .. }
@@ -356,7 +360,7 @@ impl BaseTokenStreamTestCase {
                 // `assertSame(message, termAtt, bytesAtt)`: JUnit's
                 // `failNotSame` renders both with `toString()`; a
                 // `CharTermAttributeImpl` (and every subclass) renders its
-                // term. **Divergence from Lucene 10.5.0**
+                // term. **Divergence from Lucene 10.6.1**
                 // (`BaseTokenStreamTestCase.java:126-128`): any other
                 // implementation renders `Object.toString()`, a class name and
                 // an identity hash Rust cannot reproduce; its `Debug` stands in.

@@ -45,7 +45,7 @@ use rucene::util::refs::CharsRefBuilder;
 /// [`TFIDFSimilarity`] of this instance — and builds a disjunction of term
 /// queries over the best of them.
 ///
-/// **Divergences from Lucene 10.5.0.**
+/// **Divergences from Lucene 10.6.1.**
 ///
 /// * Java's stop words are a `Set<?>` probed with `contains(String)`
 ///   (`MoreLikeThis.java:852`); this port takes a `HashSet<String>`, the set
@@ -82,20 +82,6 @@ impl std::fmt::Debug for MoreLikeThis {
             .field("boost", &self.boost)
             .field("boost_factor", &self.boost_factor)
             .finish_non_exhaustive()
-    }
-}
-
-/// `try (TokenStream ts = ...) { ... }`: the body's result, with a failure to
-/// close suppressed into a body failure.
-fn close_after<T>(result: Result<T>, closed: Result<()>) -> Result<T> {
-    match (result, closed) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Ok(_), Err(close_error)) => Err(close_error),
-        (Err(e), Ok(())) => Err(e),
-        (Err(mut e), Err(close_error)) => {
-            e.add_suppressed(close_error);
-            Err(e)
-        }
     }
 }
 
@@ -748,50 +734,52 @@ impl MoreLikeThis {
             per_field_term_frequencies.compute_if_absent(field_name, JavaHashMap::new);
         let ts = analyzer.token_stream(field_name, r)?;
         let mut ts = ts.borrow_mut();
-        let result = (|| -> Result<()> {
-            let mut token_count = 0i32;
-            // for every token
-            ts.attribute_source_mut()
-                .add_attribute_interface::<dyn CharTermAttribute>()?;
-            ts.attribute_source_mut()
-                .add_attribute_interface::<dyn TermFrequencyAttribute>()?;
-            ts.reset()?;
-            while ts.increment_token()? {
-                let word: String = {
-                    let term_att = ts
+        rucene::util::IOUtils::try_with_resource(
+            &mut *ts,
+            |ts| {
+                let mut token_count = 0i32;
+                // for every token
+                ts.attribute_source_mut()
+                    .add_attribute_interface::<dyn CharTermAttribute>()?;
+                ts.attribute_source_mut()
+                    .add_attribute_interface::<dyn TermFrequencyAttribute>()?;
+                ts.reset()?;
+                while ts.increment_token()? {
+                    let word: String = {
+                        let term_att = ts
+                            .attribute_source()
+                            .get_attribute_interface::<dyn CharTermAttribute>()
+                            .expect("INVARIANT: CharTermAttribute was added above");
+                        term_att.term_string()
+                    };
+                    token_count = token_count.wrapping_add(1);
+                    if token_count > self.max_num_tokens_parsed {
+                        break;
+                    }
+                    if self.is_noise_word(&word) {
+                        continue;
+                    }
+                    let term_frequency = ts
                         .attribute_source()
-                        .get_attribute_interface::<dyn CharTermAttribute>()
-                        .expect("INVARIANT: CharTermAttribute was added above");
-                    term_att.term_string()
-                };
-                token_count = token_count.wrapping_add(1);
-                if token_count > self.max_num_tokens_parsed {
-                    break;
-                }
-                if self.is_noise_word(&word) {
-                    continue;
-                }
-                let term_frequency = ts
-                    .attribute_source()
-                    .get_attribute_interface::<dyn TermFrequencyAttribute>()
-                    .expect("INVARIANT: TermFrequencyAttribute was added above")
-                    .get_term_frequency();
+                        .get_attribute_interface::<dyn TermFrequencyAttribute>()
+                        .expect("INVARIANT: TermFrequencyAttribute was added above")
+                        .get_term_frequency();
 
-                // increment frequency
-                match term_freq_map.get_mut(&word) {
-                    None => {
-                        term_freq_map.insert(word, Int::with_initial_value(term_frequency));
-                    }
-                    Some(cnt) => {
-                        cnt.x = cnt.x.wrapping_add(term_frequency);
+                    // increment frequency
+                    match term_freq_map.get_mut(&word) {
+                        None => {
+                            term_freq_map.insert(word, Int::with_initial_value(term_frequency));
+                        }
+                        Some(cnt) => {
+                            cnt.x = cnt.x.wrapping_add(term_frequency);
+                        }
                     }
                 }
-            }
-            ts.end()?;
-            Ok(())
-        })();
-        let closed = ts.close();
-        close_after(result, closed)
+                ts.end()?;
+                Ok(())
+            },
+            |ts| ts.close(),
+        )
     }
 
     /// Determines if the passed term is likely to be of interest in "more

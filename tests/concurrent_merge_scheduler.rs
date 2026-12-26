@@ -1,31 +1,31 @@
 //! `ConcurrentMergeScheduler`, `MultiIndexMergeScheduler` and the merged-segment
-//! warmer, against Apache Lucene Core 10.5.0.
+//! warmer, against Apache Lucene Core 10.6.1.
 //!
 //! The cases port `TestConcurrentMergeScheduler` (lucene/core/src/test,
-//! 10.5.0) where Rucene has the machinery they need, and pin the contracts of
+//! 10.6.1) where Rucene has the machinery they need, and pin the contracts of
 //! `ConcurrentMergeScheduler.java`:
 //!
 //! * `merge` starts a `MergeThread` per merge and returns without waiting
-//!   (`ConcurrentMergeScheduler.java:541-603`); `IndexWriter.close` and
-//!   `waitForMerges` wait (`IndexWriter.java:1333-1334, 2845-2869`);
+//!   (`ConcurrentMergeScheduler.java:545-604`); `IndexWriter.close` and
+//!   `waitForMerges` wait (`IndexWriter.java:1334-1335, 2897-2921`);
 //! * `maybeStall` stalls the producer once `maxMergeCount` merges run and more
 //!   are pending (`:614-645`; `testMaxMergeCount`);
 //! * `updateMergeThreads` stops the biggest merges beyond `maxThreadCount` and
 //!   `updateIOThrottle` retunes the auto throttle (`:312-420, 825-923`);
 //! * a merge failure becomes a tragic event on the writer and reaches
-//!   `handleMergeException` on the merge thread (`IndexWriter.java:4950-4965`,
-//!   `ConcurrentMergeScheduler.java:755-774`);
+//!   `handleMergeException` on the merge thread (`IndexWriter.java:5201-5233`,
+//!   `ConcurrentMergeScheduler.java:757-774`);
 //! * a tragic merge failure closes the writer through `rollbackInternal`,
 //!   releasing the write lock and the writer itself
-//!   (`IndexWriter.java:5876-5884`);
+//!   (`IndexWriter.java:6222-6230`);
 //! * `forceMerge` marks the merges already running, which then cascade
-//!   (`IndexWriter.java:2229-2237, 4877-4883`); a forced merge that is aborted
-//!   surfaces "background merge hit exception" (`:2253-2264`);
-//! * a second `close` waits for the first (`IndexWriter.java:1382-1400`);
+//!   (`IndexWriter.java:2282-2289, 5220-5225`); a forced merge that is aborted
+//!   surfaces "background merge hit exception" (`:2305-2316`);
+//! * a second `close` waits for the first (`IndexWriter.java:1383-1401`);
 //! * `MultiIndexMergeScheduler.close` waits only for its own index's merges
-//!   (`MultiIndexMergeScheduler.java:73-79, 160-193`);
+//!   (`MultiIndexMergeScheduler.java:75-79, 160-193`);
 //! * the `IndexReaderWarmer` runs once per merged segment, with reader pooling
-//!   on (`IndexWriter.java:5562-5574`).
+//!   on (`IndexWriter.java:5908-5920`).
 //!
 //! Every case that waits on another thread runs under a watchdog, so a
 //! deadlock fails the test instead of hanging it.
@@ -238,7 +238,7 @@ fn force_merge_without_waiting_returns_and_wait_for_merges_waits() {
     );
 
     // `forceMerge(1, false)` returns while the merge it started is blocked
-    // (`IndexWriter.java:2283-2285`).
+    // (`IndexWriter.java:2332-2335`).
     let writer2 = Arc::clone(&writer);
     watchdog(60, move || writer2.force_merge_with(1, false)).unwrap();
     let (done_tx, done_rx) = mpsc::channel();
@@ -588,10 +588,10 @@ fn a_merge_exception_reaches_the_writer_and_the_merge_thread() {
     );
     assert!(writer.ensure_open().is_err(), "a tragic writer is closed");
     // `maybeCloseOnTragicEvent` rolled the writer back: it is closed, not
-    // merely refusing work (`IndexWriter.java:5876-5884`).
+    // merely refusing work (`IndexWriter.java:6222-6230`).
     assert!(writer.is_closed());
     // `hasPendingMerges` and `getNextMerge` refuse to hand out merges once
-    // the writer is tragic (`IndexWriter.java:2498-2524`).
+    // the writer is tragic (`IndexWriter.java:2550-2576`).
     match writer.has_pending_merges_pub() {
         // `new IllegalStateException("this writer hit an unrecoverable error;
         // cannot merge", tragedy.get())`: Java's message, and the tragedy as
@@ -961,7 +961,7 @@ fn the_warmer_runs_once_per_merged_segment_when_readers_are_pooled() {
 }
 
 /// `forceMerge` with the default scheduler and no merge policy cascade: the
-/// writer, not the scheduler, waits (`IndexWriter.java:2243-2273`).
+/// writer, not the scheduler, waits (`IndexWriter.java:2295-2325`).
 #[test]
 fn force_merge_waits_for_background_merges() {
     ensure_codec();
@@ -993,10 +993,10 @@ fn eventually(seconds: u64, condition: impl Fn() -> bool) -> bool {
     condition()
 }
 
-/// `forceMerge` marks the merges already running (`IndexWriter.java:2229-2237`)
+/// `forceMerge` marks the merges already running (`IndexWriter.java:2282-2289`)
 /// on the one `OneMerge` object the merge thread runs, so a merge that started
 /// before the call asks the policy for the next forced merge when it finishes
-/// (`IndexWriter.java:4877-4883`), and `forceMerge(1)` ends with one segment.
+/// (`IndexWriter.java:5220-5225`), and `forceMerge(1)` ends with one segment.
 #[test]
 fn force_merge_marks_a_running_merge_which_then_cascades() {
     let gate = Arc::new(Gate::default());
@@ -1061,7 +1061,7 @@ fn force_merge_marks_a_running_merge_which_then_cascades() {
     watchdog(60, move || writer.close()).unwrap();
 }
 
-/// `shouldClose(true)` (`IndexWriter.java:1382-1400`): a second `close` waits
+/// `shouldClose(true)` (`IndexWriter.java:1383-1401`): a second `close` waits
 /// until the first one has closed the writer, and returns without closing it
 /// again.
 #[test]
@@ -1114,9 +1114,9 @@ fn a_concurrent_close_waits_for_the_first_close() {
 }
 
 /// `forceMerge` forwards the failure of a forced merge to its caller, an
-/// abort included (`IndexWriter.java:2253-2264`): `handleMergeException`
+/// abort included (`IndexWriter.java:2305-2316`): `handleMergeException`
 /// records every merge registered since `resetMergeExceptions`, because
-/// `mergeGen` only moves there (`IndexWriter.java:3012-3015, 4996, 5600-5603`),
+/// `mergeGen` only moves there (`IndexWriter.java:3064-3067, 5338, 5946-5949`),
 /// even when other merges are registered after it.
 #[test]
 fn an_aborted_forced_merge_surfaces_background_merge_hit_exception() {
@@ -1184,7 +1184,7 @@ fn an_aborted_forced_merge_surfaces_background_merge_hit_exception() {
                 "{error}"
             );
             // `new IOException(..., merge.getException())`
-            // (`IndexWriter.java:2259-2260`): the cause is the merge's
+            // (`IndexWriter.java:2311-2312`): the cause is the merge's
             // `MergeAbortedException`.
             assert!(
                 matches!(rucene::store::java_nio_file::java_cause_of(error), Some(__lerr) if matches!(&__lerr.kind, LuceneErrorKind::MergeAborted(_))),
@@ -1316,8 +1316,8 @@ impl MergePolicy for CommitOnlyMergePolicy {
 }
 
 /// `shutdown` closes through `rollbackInternal` once its commit succeeded
-/// (`IndexWriter.java:1343`), whose deleter checkpoint and refresh
-/// (`IndexWriter.java:2629-2633`) remove what a merge aborted after the final
+/// (`IndexWriter.java:1344`), whose deleter checkpoint and refresh
+/// (`IndexWriter.java:2681-2685`) remove what a merge aborted after the final
 /// commit wrote. Here the commit's own full-flush merge outlives
 /// `maxFullFlushMergeWaitMillis`, leaves a partial file, and is aborted by the
 /// close.

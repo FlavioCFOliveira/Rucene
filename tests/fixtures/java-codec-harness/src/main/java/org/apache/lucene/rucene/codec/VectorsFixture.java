@@ -44,7 +44,7 @@ import org.apache.lucene.search.DocIdSetIterator;
 import org.apache.lucene.store.FSDirectory;
 
 /**
- * Writes a single-segment Apache Lucene Core 10.5.0 index whose only content is
+ * Writes a single-segment Apache Lucene Core 10.6.1 index whose only content is
  * KNN vector values, so that the resulting {@code .vec}, {@code .vemf},
  * {@code .vex} and {@code .vem} files depend only on
  * {@code VectorValuesConsumer}, on {@code PerFieldKnnVectorsFormat} and on the

@@ -132,7 +132,7 @@ mod tests {
 
     /// Regression for rmp #669: before `createWeight`, Java's `getValues`
     /// returns the `null` its context map holds
-    /// (`TotalTermFreqValueSource.java:62-65`) and fails only when that
+    /// (`TotalTermFreqValueSource.java:58-62`) and fails only when that
     /// reference is used, with a `NullPointerException`.
     #[test]
     fn get_values_before_create_weight_fails_only_on_use() {

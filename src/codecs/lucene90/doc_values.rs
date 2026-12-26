@@ -58,7 +58,7 @@ use crate::util::{ArrayUtil, BytesRef, BytesRefBuilder, IOUtils, MathUtil, Strin
 // -----------------------------------------------------------------------------
 
 /// `Lucene90DocValuesProducer.DOC_VALUES_RANGE_SUPPORT`: the selected
-/// provider's range support, looked up once (`Lucene90DocValuesProducer.java:465-468`).
+/// provider's range support, looked up once (`Lucene90DocValuesProducer.java:526-529`).
 static DOC_VALUES_RANGE_SUPPORT: std::sync::LazyLock<
     &'static dyn crate::internal::vectorization::DocValuesRangeSupport,
 > = std::sync::LazyLock::new(|| {
@@ -74,7 +74,7 @@ thread_local! {
 }
 
 /// `Lucene90DocValuesProducer.DOC_VALUES_BULK_DECODE_SUPPORT`: the selected
-/// provider's bulk decoder, looked up once (`Lucene90DocValuesProducer.java:469-472`).
+/// provider's bulk decoder, looked up once (`Lucene90DocValuesProducer.java:530-533`).
 static DOC_VALUES_BULK_DECODE_SUPPORT: std::sync::LazyLock<
     &'static dyn crate::internal::vectorization::DocValuesBulkDecodeSupport,
 > = std::sync::LazyLock::new(|| {
@@ -139,9 +139,9 @@ const SKIP_INDEX_LEVEL_SHIFT: i32 = 3;
 const SKIP_INDEX_MAX_LEVEL: usize = 4;
 
 /// Jump length per level, pre-computed from Java's static initializer
-/// (`Lucene90DocValuesFormat.java:232-246`). The skipper's `advance` skips
+/// (`Lucene90DocValuesFormat.java:242-256`). The skipper's `advance` skips
 /// this many bytes past an interval whose `maxDocID` is below the target
-/// (`Lucene90DocValuesProducer.java:2408-2411`).
+/// (`Lucene90DocValuesProducer.java:2650-2653`).
 const SKIP_INDEX_JUMP_LENGTH_PER_LEVEL: [i64; SKIP_INDEX_MAX_LEVEL] = [
     SKIP_INDEX_INTERVAL_BYTES - 5,
     SKIP_INDEX_INTERVAL_BYTES - 5 + (1 << SKIP_INDEX_LEVEL_SHIFT) * SKIP_INDEX_INTERVAL_BYTES - 1,
@@ -185,7 +185,7 @@ impl Lucene90DocValuesFormat {
     /// Creates a new format instance with the given skip-index interval size.
     ///
     /// Equivalent to `Lucene90DocValuesFormat(int)`
-    /// (`Lucene90DocValuesFormat.java:150-157`).
+    /// (`Lucene90DocValuesFormat.java:152-159`).
     ///
     /// # Panics
     ///
@@ -240,7 +240,7 @@ impl DocValuesFormat for Lucene90DocValuesFormat {
 ///
 /// The four outputs are opened in the segment's directory by the constructor
 /// and written as each field arrives, as Java's are
-/// (`Lucene90DocValuesConsumer.java:73-125`).
+/// (`Lucene90DocValuesConsumer.java:73-137`).
 pub struct Lucene90DocValuesConsumer<'a> {
     data: Box<dyn IndexOutput>,
     meta: Box<dyn IndexOutput>,
@@ -250,14 +250,14 @@ pub struct Lucene90DocValuesConsumer<'a> {
     /// its footer.
     disi_data: Box<dyn IndexOutput>,
     /// Set once [`close`](DocValuesConsumer::close) ran: Java nulls the four
-    /// outputs (`:147`), so a second close does nothing.
+    /// outputs (`:162`), so a second close does nothing.
     closed: bool,
     /// Scratch buffer for the terms dictionary, reused across every field of
     /// the segment that writes one.
     ///
     /// Equivalent to the field `termsDictBuffer`
     /// (`Lucene90DocValuesConsumer.java:69`), allocated once at `1 << 14`
-    /// bytes in the constructor (`:83`) and grown in place by
+    /// bytes in the constructor (`:85`) and grown in place by
     /// [`Self::maybe_grow_buffer`]. It is a field, and not a local of
     /// [`Self::add_terms_dict_values`], because Lucene makes it one: a second
     /// terms-dictionary field in the same segment starts from the length the
@@ -437,7 +437,7 @@ impl Lucene90DocValuesConsumer<'_> {
         let mut global_max_value_count = 0i32;
         let mut max_doc_id = -1i32;
         // Java's `accumulator` is the last element of `accumulators` (the same
-        // object, `Lucene90DocValuesConsumer.java:276-304`): `open` says
+        // object, `Lucene90DocValuesConsumer.java:305-333`): `open` says
         // whether it is non-null, and the open interval is widened in place
         // as the last element of the list.
         let mut accumulators: Vec<SkipAccumulator> = Vec::new();
@@ -610,7 +610,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
             Ok(max_doc) => max_doc,
             Err(error) => {
                 // `IOUtils.closeWhileHandlingException(this)`
-                // (`Lucene90DocValuesConsumer.java:119-123`).
+                // (`Lucene90DocValuesConsumer.java:131-135`).
                 IOUtils::close_while_handling_exception([Some(|| {
                     Self::close_outputs(
                         data.as_mut(),
@@ -630,7 +630,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
             skip_index: skip_index.expect(expect),
             disi_data: disi_data.expect(expect),
             // `this.termsDictBuffer = new byte[1 << 14]`,
-            // `Lucene90DocValuesConsumer.java:83`. A Java array of that length
+            // `Lucene90DocValuesConsumer.java:85`. A Java array of that length
             // is zero-filled and *has* that length; a `Vec::with_capacity`
             // would have length zero, which would make every growth test in
             // `maybe_grow_buffer` compare against nothing.
@@ -644,7 +644,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
 }
 
 /// The statistics `writeValues` gathers in its second pass over the values
-/// (`Lucene90DocValuesConsumer.java:382-433`).
+/// (`Lucene90DocValuesConsumer.java:411-462`).
 #[derive(Debug, Clone)]
 struct NumericStats {
     /// `numDocsWithValue`.
@@ -660,7 +660,7 @@ struct NumericStats {
 
 impl NumericStats {
     /// The statistics pass of `writeValues`
-    /// (`Lucene90DocValuesConsumer.java:382-433`) over a fresh iterator: the
+    /// (`Lucene90DocValuesConsumer.java:411-462`) over a fresh iterator: the
     /// GCD of the deltas from `first_value`, the global and per-block bit
     /// budgets, and the unique values up to 256 of them.
     ///
@@ -668,7 +668,7 @@ impl NumericStats {
     ///
     /// Returns [`LuceneErrorKind::IllegalState`] with Java's messages when
     /// ordinals do not start at zero or share a GCD other than one
-    /// (`Lucene90DocValuesConsumer.java:421-430`), and propagates whatever
+    /// (`Lucene90DocValuesConsumer.java:450-459`), and propagates whatever
     /// reading the values raises.
     fn compute(
         values: &mut dyn SortedNumericDocValues,
@@ -740,7 +740,7 @@ impl NumericStats {
         });
 
         // "We do blocks if that appears to save 10+% storage"
-        // (`Lucene90DocValuesConsumer.java:485-487`). `writeValues` only
+        // (`Lucene90DocValuesConsumer.java:508-510`). `writeValues` only
         // consults it once the unique-value table has been ruled out.
         let do_blocks = min_max.space_in_bits > 0
             && (block_min_max.space_in_bits as f64 / min_max.space_in_bits as f64) <= 0.9;
@@ -760,7 +760,7 @@ impl NumericStats {
 /// Tracks the bounds of a run of values and the packed bits they need.
 ///
 /// Equivalent to `Lucene90DocValuesConsumer.MinMaxTracker`
-/// (`Lucene90DocValuesConsumer.java:169-209`): `spaceInBits` accumulates over
+/// (`Lucene90DocValuesConsumer.java:198-238`): `spaceInBits` accumulates over
 /// every [`finish`](Self::finish), and [`reset`](Self::reset) leaves it alone,
 /// so the per-block tracker ends up holding the sum over all blocks.
 #[derive(Debug)]
@@ -828,7 +828,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
     /// Writes the docs-with-field entry of a field that `num_docs_with_field`
     /// documents have: `-2` for none, `-1` for all, otherwise the
     /// `IndexedDISI` bit set of a fresh iterator over the documents
-    /// (`Lucene90DocValuesConsumer.java:437-456, 629-648`).
+    /// (`Lucene90DocValuesConsumer.java:466-479, 652-665`).
     ///
     /// PERF: the documents are streamed from `docs`, a new iterator of the
     /// producer, as Java's `IndexedDISI.writeBitSet(valuesProducer.get…(field),
@@ -880,7 +880,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
     /// returns `(numDocsWithValue, numValues)`.
     ///
     /// Equivalent to `Lucene90DocValuesConsumer.writeValues(FieldInfo,
-    /// DocValuesProducer, boolean)` (`Lucene90DocValuesConsumer.java:373-519`).
+    /// DocValuesProducer, boolean)` (`Lucene90DocValuesConsumer.java:402-542`).
     /// PERF: like Java, it streams the producer once per pass — the first
     /// value, the statistics, the docs-with-field bit set and the values —
     /// instead of holding every document and value of the field in memory
@@ -897,7 +897,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
         ords: bool,
     ) -> Result<(i32, i64)> {
         // `firstValue` is the first value of the first document, or `0` when
-        // no document has one (`Lucene90DocValuesConsumer.java:375-381`). A
+        // no document has one (`Lucene90DocValuesConsumer.java:404-410`). A
         // field whose every value belongs to a deleted document has none left
         // after a merge; the trackers then keep their initial bounds and the
         // `gcd` its initial `0`, and the values are written as they are.
@@ -1019,7 +1019,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
         Ok((num_docs_with_value, num_values))
     }
 
-    /// `writeValuesSingleBlock` (`Lucene90DocValuesConsumer.java:521-541`),
+    /// `writeValuesSingleBlock` (`Lucene90DocValuesConsumer.java:544-564`),
     /// over a fresh iterator of the field.
     fn write_values_single_block(
         &mut self,
@@ -1049,7 +1049,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
         Ok(-1)
     }
 
-    /// `writeValuesMultipleBlocks` (`Lucene90DocValuesConsumer.java:544-575`),
+    /// `writeValuesMultipleBlocks` (`Lucene90DocValuesConsumer.java:567-598`),
     /// over a fresh iterator of the field; returns the offset of the jump
     /// table.
     fn write_values_multiple_blocks(
@@ -1098,7 +1098,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
         let mut max = values[0];
         for &v in values.iter().skip(1) {
             // Java's `assert Math.floorMod(values[i] - min, gcd) == 0`
-            // (`Lucene90DocValuesConsumer.java:584`), with its wrapping
+            // (`Lucene90DocValuesConsumer.java:607`), with its wrapping
             // subtraction: an assertion, so compiled out of release builds as
             // Java runs without `-ea`.
             debug_assert_eq!(v.wrapping_sub(min).rem_euclid(gcd), 0);
@@ -1176,7 +1176,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
         // Lucene wraps the sorted values in an `EmptyDocValuesProducer` whose
         // `getSortedNumeric` is the singleton view of their ordinals, and feeds
         // that to both the skip index and `writeValues`
-        // (`Lucene90DocValuesConsumer.java:682-741`).
+        // (`Lucene90DocValuesConsumer.java:699-758`).
         let producer = SortedOrdinalsProducer {
             inner: values_producer,
         };
@@ -1187,11 +1187,11 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
             self.meta.write_byte(0u8)?; // multiValued (0 = singleValued)
         }
         // PERF: `writeValues(field, producer, true)` streams the ordinals
-        // (`Lucene90DocValuesConsumer.java:741`).
+        // (`Lucene90DocValuesConsumer.java:758`).
         self.write_values(field, &producer, true)?;
 
         // `addTermsDict(DocValues.singleton(valuesProducer.getSorted(field)))`
-        // (`Lucene90DocValuesConsumer.java:742`).
+        // (`Lucene90DocValuesConsumer.java:759`).
         let sorted =
             crate::codecs::doc_values::non_null(values_producer.get_sorted(field)?, field)?;
         let mut singleton = crate::index::doc_values::SingletonSortedSetDocValues::new(sorted)?;
@@ -1228,7 +1228,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
             self.meta.write_byte(1u8)?; // multiValued (1 = multiValued)
         }
         // PERF: streamed by `writeValues`, and the addresses below by one more
-        // pass, as in Java (`Lucene90DocValuesConsumer.java:914, 930-937`).
+        // pass, as in Java (`Lucene90DocValuesConsumer.java:931, 947-954`).
         let (num_docs_with_field, num_values) = self.write_values(field, values_producer, ords)?;
         debug_assert!(num_values >= num_docs_with_field as i64);
 
@@ -1273,7 +1273,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
     /// Propagates any I/O error raised while writing to the data file.
     ///
     /// Divergence: Lucene reads `this.data` and `this.termsDictBuffer` from the
-    /// instance (`Lucene90DocValuesConsumer.java:831-838`). Here the caller is
+    /// instance (`Lucene90DocValuesConsumer.java:848-855`). Here the caller is
     /// holding a `DirectMonotonicWriter` that borrows `self.meta` for the whole
     /// terms-dictionary loop, so `&mut self` cannot be taken again; the data
     /// output and the buffer are passed explicitly instead. Nothing else
@@ -1306,7 +1306,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
     ///
     /// Equivalent to
     /// `org.apache.lucene.codecs.lucene90.Lucene90DocValuesConsumer#maybeGrowBuffer`
-    /// (`Lucene90DocValuesConsumer.java:840-847`). Java rebuilds the
+    /// (`Lucene90DocValuesConsumer.java:857-864`). Java rebuilds the
     /// `ByteArrayDataOutput` over the new array at the position the old one had
     /// reached and returns it; here the array and the position are the two
     /// things the caller carries, and the view over them is built per write
@@ -1331,7 +1331,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
     /// Writes into `terms_dict_buffer` at `position` through a
     /// [`ByteArrayDataOutput`], and returns the position the output reached.
     ///
-    /// This is Lucene's `bufferedOutput` (`Lucene90DocValuesConsumer.java:768`):
+    /// This is Lucene's `bufferedOutput` (`Lucene90DocValuesConsumer.java:785`):
     /// a `ByteArrayDataOutput` over the terms-dictionary array, positioned where
     /// the last write left off and limited by the array's length. Every write in
     /// [`Self::add_terms_dict_values`] goes through it, so the encoding — the
@@ -1341,7 +1341,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
     ///
     /// Java keeps one `ByteArrayDataOutput` alive across the whole loop while
     /// also reading `termsDictBuffer` directly, both to compress a finished
-    /// block (`:836`) and to test its length before growing it (`:841`). Those
+    /// block (`:853`) and to test its length before growing it (`:858`). Those
     /// are two live references to one array, one of them writing, which Rust
     /// forbids: a `ByteArrayDataOutput<'a>` holds `&'a mut [u8]` for as long as
     /// it lives, and nothing else may look at the array meanwhile. The array
@@ -1349,7 +1349,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
     /// constructed around them for each burst of writes and dropped again —
     /// which is exactly the object Java rebuilds on every growth
     /// (`new ByteArrayDataOutput(termsDictBuffer, pos, termsDictBuffer.length - pos)`,
-    /// `:844`), only built more often. It allocates nothing: the view is a
+    /// `:861`), only built more often. It allocates nothing: the view is a
     /// slice reference and two indices.
     fn write_buffered<F>(terms_dict_buffer: &mut [u8], position: usize, write: F) -> Result<usize>
     where
@@ -1366,10 +1366,10 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
     /// reverse index.
     ///
     /// Equivalent to `Lucene90DocValuesConsumer.addTermsDict(SortedSetDocValues)`
-    /// (`Lucene90DocValuesConsumer.java:745-829`): the terms are walked with
-    /// `values.termsEnum()` (`:765`), so a merge reads the merged dictionary
+    /// (`Lucene90DocValuesConsumer.java:762-846`): the terms are walked with
+    /// `values.termsEnum()` (`:782`), so a merge reads the merged dictionary
     /// sequentially through `DocValuesConsumer.MergedTermsEnum`; the reverse
-    /// index walks a second `termsEnum()` of the same values (`:865`).
+    /// index walks a second `termsEnum()` of the same values (`:882`).
     fn add_terms_dict_values(&mut self, values: &mut dyn SortedSetDocValues) -> Result<()> {
         let value_count = values.get_value_count()?;
         self.meta.write_v_long(value_count)?;
@@ -1393,7 +1393,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
         let mut max_block_length = 0i32;
         let mut ht = FastCompressionHashTable::new();
         // Lucene's `bufferedOutput` is a `ByteArrayDataOutput` over
-        // `termsDictBuffer` (`Lucene90DocValuesConsumer.java:768`). Here the
+        // `termsDictBuffer` (`Lucene90DocValuesConsumer.java:785`). Here the
         // array is `self.terms_dict_buffer` and the output's position is
         // carried alongside it; `Self::write_buffered` builds the view for each
         // burst of writes. See its documentation for why it cannot be held.
@@ -1415,7 +1415,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
                         &mut ht,
                     )?;
                     max_block_length = max_block_length.max(uncompressed_length as i32);
-                    // `bufferedOutput.reset(termsDictBuffer)` (`:778`): back to
+                    // `bufferedOutput.reset(termsDictBuffer)` (`:795`): back to
                     // position 0 over the whole array, however long it has
                     // grown by now.
                     buffered_position = 0;
@@ -1435,7 +1435,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
                 dict_length = term.length;
             } else {
                 // PERF: `StringHelper.bytesDifference(previous.get(), term)`
-                // (`Lucene90DocValuesConsumer.java:790`) on the builder's own
+                // (`Lucene90DocValuesConsumer.java:807`) on the builder's own
                 // buffer, not a clone of it per term.
                 let prefix = StringHelper::bytes_difference(previous.get_ref(), term)? as usize;
                 let suffix_length = term.length - prefix;
@@ -1495,8 +1495,8 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
     /// Writes the reverse terms index of a sorted or sorted-set field.
     ///
     /// Equivalent to `Lucene90DocValuesConsumer.writeTermsIndex(SortedSetDocValues)`
-    /// (`Lucene90DocValuesConsumer.java:849-896`), walking `values.termsEnum()`
-    /// (`:865`).
+    /// (`Lucene90DocValuesConsumer.java:866-913`), walking `values.termsEnum()`
+    /// (`:882`).
     fn write_terms_index_values(&mut self, values: &mut dyn SortedSetDocValues) -> Result<()> {
         let value_count = values.get_value_count()?;
         self.meta.write_int(TERMS_DICT_REVERSE_INDEX_SHIFT)?;
@@ -1526,7 +1526,7 @@ impl<'a> Lucene90DocValuesConsumer<'a> {
                 let sort_key_length = if ord == 0 {
                     0
                 } else {
-                    // PERF: `sortKeyLength(previous.get(), term)` (`:877`) on
+                    // PERF: `sortKeyLength(previous.get(), term)` (`:894`) on
                     // the builder's own buffer.
                     StringHelper::sort_key_length(previous.get_ref(), term)?
                 };
@@ -1565,7 +1565,7 @@ impl<'a> DocValuesConsumer for Lucene90DocValuesConsumer<'a> {
         // A numeric field is seen as a single-valued sorted-numeric one, the
         // shape both the skip index and `writeValues` read; Lucene writes the
         // skip index between the type byte and the values, and the reader
-        // reads it in the same place (`Lucene90DocValuesConsumer.java:152-166`).
+        // reads it in the same place (`Lucene90DocValuesConsumer.java:181-195`).
         let producer = SingletonNumericProducer { inner: values };
         if field.doc_values_skip_index_type != crate::index::DocValuesSkipIndexType::NONE {
             self.write_skip_index(field, &producer)?;
@@ -1583,7 +1583,7 @@ impl<'a> DocValuesConsumer for Lucene90DocValuesConsumer<'a> {
         self.meta.write_int(field.number)?;
         self.meta.write_byte(TYPE_BINARY)?;
 
-        // PERF: Java's three passes (`Lucene90DocValuesConsumer.java:608-673`):
+        // PERF: Java's three passes (`Lucene90DocValuesConsumer.java:631-690`):
         // the values are written as they are read, then the docs-with-field
         // bit set and the addresses are each streamed from a fresh iterator;
         // no copy of the field's documents or values is kept.
@@ -1669,7 +1669,7 @@ impl<'a> DocValuesConsumer for Lucene90DocValuesConsumer<'a> {
         self.meta.write_byte(TYPE_SORTED_SET)?;
 
         // Java decides the layout with `isSingleValued`
-        // (Lucene90DocValuesConsumer.java:942-956): a full scan of the sorted
+        // (Lucene90DocValuesConsumer.java:959-973): a full scan of the sorted
         // set for any document carrying more than one value. The scan runs on
         // one iterator and both write paths below request fresh iterators, so
         // producers must return independent cursors per call.
@@ -1680,17 +1680,17 @@ impl<'a> DocValuesConsumer for Lucene90DocValuesConsumer<'a> {
             // Java's `doAddSortedField(field, ..., addTypeByte=true)` route:
             // meta byte 0, the minimum ord of every document laid out exactly
             // like `TYPE_SORTED`, then the terms dictionary
-            // (Lucene90DocValuesConsumer.java:962-975).
+            // (Lucene90DocValuesConsumer.java:979-992).
             let producer = MinOrdinalOfSortedSetProducer { inner: values };
             return self.do_add_sorted_field(field, &producer, true);
         }
 
         // Multi-valued: Java's `doAddSortedNumericField(field, ..., ords=true)`
-        // route (Lucene90DocValuesConsumer.java:977-1046).
+        // route (Lucene90DocValuesConsumer.java:996-1063).
         let producer = OrdinalsAsSortedNumericProducer { inner: values };
         self.do_add_sorted_numeric_field(field, &producer, true)?;
 
-        // `addTermsDict(valuesProducer.getSortedSet(field))` (`:1048`).
+        // `addTermsDict(valuesProducer.getSortedSet(field))` (`:1065`).
         let mut sorted_set =
             crate::codecs::doc_values::non_null(values.get_sorted_set(field)?, field)?;
         self.add_terms_dict_values(sorted_set.as_mut())?;
@@ -1698,7 +1698,7 @@ impl<'a> DocValuesConsumer for Lucene90DocValuesConsumer<'a> {
     }
 
     /// Equivalent to `Lucene90DocValuesConsumer.close()`
-    /// (`Lucene90DocValuesConsumer.java:127-149`): the EOF marker and the four
+    /// (`Lucene90DocValuesConsumer.java:139-164`): the EOF marker and the four
     /// footers, then the outputs closed in Java's order.
     fn close(&mut self) -> Result<()> {
         if self.closed {
@@ -1716,7 +1716,7 @@ impl<'a> DocValuesConsumer for Lucene90DocValuesConsumer<'a> {
 
 impl Lucene90DocValuesConsumer<'_> {
     /// The body of `Lucene90DocValuesConsumer.close()`
-    /// (`Lucene90DocValuesConsumer.java:127-149`) over the outputs that are
+    /// (`Lucene90DocValuesConsumer.java:139-178`) over the outputs that are
     /// not null: the EOF marker and the footers, then
     /// `IOUtils.close(data, meta, skipIndex, disiData)`, or
     /// `IOUtils.closeWhileHandlingException(data, meta, skipIndex, disiData)` when
@@ -1727,7 +1727,7 @@ impl Lucene90DocValuesConsumer<'_> {
         mut skip_index: Option<&mut Box<dyn IndexOutput>>,
         mut disi_data: Option<&mut Box<dyn IndexOutput>>,
     ) -> Result<()> {
-        let written = (|| -> Result<()> {
+        let written = IOUtils::try_block(|| {
             if let Some(meta) = meta.as_deref_mut() {
                 meta.write_int(-1)?; // write EOF marker
                 write_footer(meta.as_mut())?; // write checksum
@@ -1742,13 +1742,13 @@ impl Lucene90DocValuesConsumer<'_> {
                 write_footer(disi_data.as_mut())?; // write checksum
             }
             Ok(())
-        })();
+        });
         let closeables = [data, meta, skip_index, disi_data].map(|o| o.map(|o| move || o.close()));
         match written {
             Ok(()) => IOUtils::close(closeables),
             Err(error) => {
                 IOUtils::close_while_handling_exception(closeables)?;
-                Err(error)
+                Err(error.rethrow())
             }
         }
     }
@@ -1780,7 +1780,7 @@ fn new_byte_array(length: i32) -> Result<Vec<u8>> {
     }
     Vec::<u8>::new()
         .try_reserve_exact(length as usize)
-        .map_err(|_| LuceneError::unchecked("java.lang.OutOfMemoryError", "Java heap space"))?;
+        .map_err(|_| LuceneError::jvm_out_of_memory("Java heap space"))?;
     Ok(vec![0; length as usize])
 }
 
@@ -1824,11 +1824,11 @@ fn corrupt<T>(message: String) -> Result<T> {
 }
 
 /// The largest table `readNumeric` accepts, verbatim from
-/// `Lucene90DocValuesProducer.java:317-320`.
+/// `Lucene90DocValuesProducer.java:395-397`.
 const MAX_TABLE_SIZE: i32 = 256;
 
 /// One `NUMERIC` metadata entry, exactly the fields `readNumeric` reads
-/// (`Lucene90DocValuesProducer.java:311-341`). Nothing is decoded here: the
+/// (`Lucene90DocValuesProducer.java:372-402`). Nothing is decoded here: the
 /// values stay in the file until an iterator asks for one.
 #[derive(Debug, Clone)]
 struct NumericEntry {
@@ -1851,7 +1851,7 @@ struct NumericEntry {
     value_jump_table_offset: i64,
 }
 
-/// One `BINARY` metadata entry (`Lucene90DocValuesProducer.java:343-378`).
+/// One `BINARY` metadata entry (`Lucene90DocValuesProducer.java:404-439`).
 #[derive(Debug, Clone)]
 struct BinaryEntry {
     data_offset: i64,
@@ -1868,7 +1868,7 @@ struct BinaryEntry {
     addresses_length: i64,
 }
 
-/// One term dictionary's metadata (`Lucene90DocValuesProducer.java:408-429`).
+/// One term dictionary's metadata (`Lucene90DocValuesProducer.java:469-490`).
 ///
 /// Java also keeps `maxTermLength` and `maxBlockLength`, which only size its
 /// scratch buffers; this port grows its buffers to each term and block.
@@ -1909,7 +1909,7 @@ struct SortedNumericEntry {
 }
 
 /// `SORTED_SET` has two layouts, chosen by the `multiValued` byte
-/// (`Lucene90DocValuesProducer.java:389-406`).
+/// (`Lucene90DocValuesProducer.java:450-467`).
 #[derive(Debug, Clone)]
 enum SortedSetEntry {
     /// Every document carries at most one value: written exactly like `SORTED`.
@@ -1921,7 +1921,7 @@ enum SortedSetEntry {
 }
 
 /// One doc-values skip-index metadata entry, exactly the fields
-/// `readDocValueSkipperMeta` reads (`Lucene90DocValuesProducer.java:309-325`).
+/// `readDocValueSkipperMeta` reads (`Lucene90DocValuesProducer.java:370-386`).
 #[derive(Debug, Clone, Copy)]
 struct DocValuesSkipperEntry {
     offset: i64,
@@ -1937,7 +1937,7 @@ struct DocValuesSkipperEntry {
 ///
 /// Equivalent to the anonymous `DocValuesSkipper` of
 /// `Lucene90DocValuesProducer.getSkipper(FieldInfo)`
-/// (`Lucene90DocValuesProducer.java:2375-2468`).
+/// (`Lucene90DocValuesProducer.java:2617-2710`).
 struct Lucene90DocValuesSkipper {
     entry: DocValuesSkipperEntry,
     input: Box<dyn IndexInput>,
@@ -1980,7 +1980,7 @@ impl DocValuesSkipper for Lucene90DocValuesSkipper {
         );
         loop {
             self.levels = i32::from(self.input.read_byte()? as i8);
-            // `Lucene90DocValuesProducer.java:2402-2420`: Java asserts
+            // `Lucene90DocValuesProducer.java:2644-2662`: Java asserts
             // `0 < levels <= SKIP_INDEX_MAX_LEVEL`; without assertions a level
             // above the maximum throws ArrayIndexOutOfBoundsException at
             // `maxDocID[levels - 1]`, and a negative level throws it at
@@ -2101,7 +2101,7 @@ pub struct Lucene90DocValuesProducer {
     data: SharedIndexInput,
     max_doc: i32,
     /// The metadata maps, shared with every merge instance as Java's cloning
-    /// constructor shares its maps (`Lucene90DocValuesProducer.java:187-216`).
+    /// constructor shares its maps (`Lucene90DocValuesProducer.java:221-252`).
     // PERF: shared, not copied, by `get_merge_instance`.
     entries: Arc<DocValuesEntries>,
     /// The `.dvs` skip-index file, opened when the segment was written at
@@ -2109,7 +2109,7 @@ pub struct Lucene90DocValuesProducer {
     /// skip index inside the data file.
     ///
     /// Equivalent to `Lucene90DocValuesProducer.skipIndexData`
-    /// (`Lucene90DocValuesProducer.java:70,155-183`).
+    /// (`Lucene90DocValuesProducer.java:70,160-188`).
     skip_index_data: Option<SharedIndexInput>,
     /// The `.dvp` file of the sparse fields' `IndexedDISI`s. `None` for a
     /// segment written before [`VERSION_DISI_SEPARATE_FILE`], which still keeps
@@ -2118,7 +2118,7 @@ pub struct Lucene90DocValuesProducer {
     /// Equivalent to `Lucene90DocValuesProducer.disiData`.
     disi_data: Option<SharedIndexInput>,
     /// Set on the instance `get_merge_instance` hands out, exactly as Lucene's
-    /// `merging` field is (`Lucene90DocValuesProducer.java:2295-2310`).
+    /// `merging` field is (`Lucene90DocValuesProducer.java:76, 249-263`).
     merging: bool,
 }
 
@@ -2142,30 +2142,35 @@ impl Lucene90DocValuesProducer {
         // `try (ChecksumIndexInput in = state.directory.openChecksumInput(
         // metaName))`, whose `try` block's failure `CodecUtil.checkFooter(in,
         // priorE)` weighs in the `finally`
-        // (`Lucene90DocValuesProducer.java:96-120`).
+        // (`Lucene90DocValuesProducer.java:101-125`).
         let mut meta = state.directory.open_checksum_input(&meta_name)?;
-        let read = (|| -> Result<_> {
-            let version = check_index_header(
-                &mut *meta,
-                META_CODEC,
-                VERSION_START,
-                VERSION_CURRENT,
-                &state.segment_info.id(),
-                &state.segment_suffix,
-            )?;
+        let (version, entries) = IOUtils::try_with_resource(
+            meta.as_mut(),
+            |meta| {
+                let read = IOUtils::try_block(|| -> Result<_> {
+                    let version = check_index_header(
+                        &mut *meta,
+                        META_CODEC,
+                        VERSION_START,
+                        VERSION_CURRENT,
+                        &state.segment_info.id(),
+                        &state.segment_suffix,
+                    )?;
 
-            let mut entries = Self::read_fields(&mut *meta, state.field_infos, version)?;
+                    let mut entries = Self::read_fields(&mut *meta, state.field_infos, version)?;
 
-            if version < VERSION_SKIPPER_MAX_VALUE_COUNT {
-                Self::infer_max_value_counts(&mut entries, state.field_infos);
-            }
-            Ok((version, entries))
-        })();
-        let read = check_footer_after(&mut *meta, read);
-        let (version, entries) = crate::store::close_after(&mut *meta, read)?;
+                    if version < VERSION_SKIPPER_MAX_VALUE_COUNT {
+                        Self::infer_max_value_counts(&mut entries, state.field_infos);
+                    }
+                    Ok((version, entries))
+                });
+                check_footer_after(&mut *meta, read)
+            },
+            |meta| meta.close(),
+        )?;
 
         // The data file is opened once the metadata is read, as Java does
-        // (`Lucene90DocValuesProducer.java:131-152`).
+        // (`Lucene90DocValuesProducer.java:136-157`).
         let data_name = segment_file_name(
             &state.segment_info.name,
             &state.segment_suffix,
@@ -2173,42 +2178,42 @@ impl Lucene90DocValuesProducer {
         );
         let mut data = state.directory.open_input(
             &data_name,
-            /* withHints, `Lucene90DocValuesProducer.java:126` */
+            /* withHints, `Lucene90DocValuesProducer.java:131` */
             state
                 .context
                 .with_hints(&[crate::store::FileTypeHint::Data.shared()])
                 .as_ref(),
         )?;
-        let checked = (|| -> Result<()> {
-            let version2 = check_index_header(
-                &mut *data,
-                DATA_CODEC,
-                VERSION_START,
-                VERSION_CURRENT,
-                &state.segment_info.id(),
-                &state.segment_suffix,
-            )?;
-            if version != version2 {
-                return Err(LuceneError::corrupt_index(
-                    format!("Format versions mismatch: meta={version}, data={version2}"),
-                    data.resource_description(),
-                ));
-            }
-            // NOTE: data file is too costly to verify checksum against all
-            // the bytes on open, but for now we at least verify proper
-            // structure of the checksum footer, which detects some forms of
-            // corruption such as file truncation (`Lucene90DocValuesProducer.java:142-146`).
-            let _ = retrieve_checksum(&mut *data)?;
-            Ok(())
-        })();
-        if let Err(error) = checked {
-            // `IOUtils.closeWhileHandlingException(this.data)`
-            // (`Lucene90DocValuesProducer.java:149-152`).
-            IOUtils::close_while_handling_exception([Some(|| data.close())])?;
-            return Err(error);
-        }
+        // `IOUtils.closeWhileHandlingException(this.data)` when a check fails
+        // (`Lucene90DocValuesProducer.java:154-157`).
+        IOUtils::try_or_close(
+            data.as_mut(),
+            |data| {
+                let version2 = check_index_header(
+                    &mut *data,
+                    DATA_CODEC,
+                    VERSION_START,
+                    VERSION_CURRENT,
+                    &state.segment_info.id(),
+                    &state.segment_suffix,
+                )?;
+                if version != version2 {
+                    return Err(LuceneError::corrupt_index(
+                        format!("Format versions mismatch: meta={version}, data={version2}"),
+                        data.resource_description(),
+                    ));
+                }
+                // NOTE: data file is too costly to verify checksum against all
+                // the bytes on open, but for now we at least verify proper
+                // structure of the checksum footer, which detects some forms of
+                // corruption such as file truncation (`Lucene90DocValuesProducer.java:147-151`).
+                let _ = retrieve_checksum(&mut *data)?;
+                Ok(())
+            },
+            |data| data.close(),
+        )?;
 
-        // `Lucene90DocValuesProducer.java:155-183`: from
+        // `Lucene90DocValuesProducer.java:160-188`: from
         // VERSION_SKIPPER_SEPARATE_FILE on, the skip index lives in its own
         // file, whose header must carry the metadata's version.
         let mut skip_index_data = if version >= VERSION_SKIPPER_SEPARATE_FILE {
@@ -2222,7 +2227,7 @@ impl Lucene90DocValuesProducer {
                 let skip_in = skip_in.insert(
                     state.directory.open_input(
                         &skip_index_name,
-                        /* withHints, `Lucene90DocValuesProducer.java:162` */
+                        /* withHints, `Lucene90DocValuesProducer.java:167` */
                         state
                             .context
                             .with_hints(&[crate::store::FileTypeHint::Index.shared()])
@@ -2250,7 +2255,7 @@ impl Lucene90DocValuesProducer {
             });
             if let Err(t) = opened {
                 // `IOUtils.closeWhileSuppressingExceptions(t, data, skipIn)`,
-                // then `throw t` (`Lucene90DocValuesProducer.java:176-179`).
+                // then `throw t` (`Lucene90DocValuesProducer.java:181-184`).
                 return Err(t.rethrow_closing(
                     [Some(&mut data), skip_in.as_mut()].map(|i| i.map(|i| move || i.close())),
                 ));
@@ -2338,7 +2343,7 @@ impl Lucene90DocValuesProducer {
                 break;
             }
             let Some(info) = field_infos.field_info_checked(field_number)? else {
-                // `Lucene90DocValuesProducer.java:281`.
+                // `Lucene90DocValuesProducer.java:342`.
                 return corrupt_in(format!("Invalid field number: {field_number}"), meta);
             };
             let kind = meta.read_byte()?;
@@ -2349,7 +2354,7 @@ impl Lucene90DocValuesProducer {
                 );
             }
             // `numerics.put(info.number, readNumeric(meta))` and its siblings
-            // (`Lucene90DocValuesProducer.java:287-298`).
+            // (`Lucene90DocValuesProducer.java:348-359`).
             match kind {
                 TYPE_NUMERIC => {
                     entries
@@ -2374,7 +2379,7 @@ impl Lucene90DocValuesProducer {
                         .sorted_numerics
                         .insert(info.number, Self::read_sorted_numeric(meta)?);
                 }
-                // `Lucene90DocValuesProducer.java:298`.
+                // `Lucene90DocValuesProducer.java:359`.
                 _ => return corrupt_in(format!("invalid type: {kind}"), meta),
             }
         }
@@ -2891,7 +2896,7 @@ impl Lucene90DocValuesProducer {
         let num_values = meta.read_long()?;
         let table_size = meta.read_int()?;
         if table_size > MAX_TABLE_SIZE {
-            // `Lucene90DocValuesProducer.java:335`.
+            // `Lucene90DocValuesProducer.java:396`.
             return corrupt_in(format!("invalid table size: {table_size}"), meta);
         }
         let table = if table_size > 0 {
@@ -2904,7 +2909,7 @@ impl Lucene90DocValuesProducer {
             None
         };
         // `tableSize < -1` encodes the per-block width layout as
-        // `-2 - blockShift` (`Lucene90DocValuesProducer.java:325-329`).
+        // `-2 - blockShift` (`Lucene90DocValuesProducer.java:394-400`).
         let block_shift = if table_size < -1 { -2 - table_size } else { -1 };
         let bits_per_value = meta.read_byte()?;
         let min_value = meta.read_long()?;
@@ -2984,7 +2989,7 @@ impl Lucene90DocValuesProducer {
                 let terms_dict = Self::read_term_dict(meta)?;
                 Ok(SortedSetEntry::Multi { ords, terms_dict })
             }
-            // `Lucene90DocValuesProducer.java:399`.
+            // `Lucene90DocValuesProducer.java:460`.
             other => corrupt_in(format!("Invalid multiValued flag: {other}"), meta),
         }
     }
@@ -3203,7 +3208,7 @@ impl DocsCursor {
                 Ok(NO_MORE_DOCS)
             }
             // `DenseNumericDocValues.advance` (`Lucene90DocValuesProducer.java:
-            // 695-701`) tests only the upper bound. A `next_doc` past the end
+            // 787-793`) tests only the upper bound. A `next_doc` past the end
             // overflows `doc + 1` to `Integer.MIN_VALUE` in Java exactly as it
             // wraps to `i32::MIN` here, and Java then stores that as the
             // document id; the iterator contract forbids the call, and both
@@ -3292,7 +3297,7 @@ impl DocsCursor {
     /// positioned: `DocValuesIterator` leaves the result undefined unless it
     /// is, and Lucene reads at whatever `doc` holds — a constant field even
     /// answers with its constant after the iterator is exhausted
-    /// (`Lucene90DocValuesProducer.java:789-793`). An out-of-range ordinal
+    /// (`Lucene90DocValuesProducer.java:881-885`). An out-of-range ordinal
     /// still cannot read out of bounds: it reaches `DirectReader::get_checked`,
     /// which reports the read past the end rather than serving it.
     #[inline]
@@ -3316,7 +3321,7 @@ impl DocsCursor {
 /// How a numeric entry's values are decoded, one at a time, from the file.
 ///
 /// The three shapes are the ones `getNumeric` branches on
-/// (`Lucene90DocValuesProducer.java:783-...`): a constant that lives in the
+/// (`Lucene90DocValuesProducer.java:875-...`): a constant that lives in the
 /// metadata, an ordinal into a unique-value table, and `gcd * packed + min`.
 enum NumericValueSource {
     Constant(i64),
@@ -3438,13 +3443,13 @@ impl NumericValueSource {
         let slice = shared_random_access(data, entry.values_offset, entry.values_length)?;
         if entry.block_shift >= 0 {
             // Dense or sparse, "split into blocks of different bits per value"
-            // (`Lucene90DocValuesProducer.java:819-823, 1003-1007, 1063-1065`).
+            // (`Lucene90DocValuesProducer.java:911-915, 1113-1117, 1173-1175`).
             return Ok(Self::Varying(RefCell::new(VaryingBpvReader::new(
                 data, entry, slice, merging,
             )?)));
         }
         // `getDirectReaderInstance(slice, entry.bitsPerValue, 0L,
-        // entry.numValues)` (`Lucene90DocValuesProducer.java:845, 1016`).
+        // entry.numValues)` (`Lucene90DocValuesProducer.java:937, 1126`).
         let reader = if merging {
             DirectReaderValues::Merge(DirectReader::get_merge_instance(
                 Arc::clone(&slice),
@@ -3574,13 +3579,13 @@ impl NumericValueSource {
 /// Reader for longs split into blocks of different bits per value.
 ///
 /// Equivalent to `Lucene90DocValuesProducer.VaryingBPVReader`
-/// (`Lucene90DocValuesProducer.java:2295-2365`). Each block starts with its
+/// (`Lucene90DocValuesProducer.java:2537-2607`). Each block starts with its
 /// width byte and its `delta` long, followed, for a non-zero width, by the
 /// byte length of its packed values and the values themselves. The values must
 /// be requested in increasing order: the next block is reached by walking
 /// from the current one, and any other block through the offsets jump table
 /// the consumer writes after the last block. Each block's values are read the
-/// way `getDirectReaderInstance` chooses (`Lucene90DocValuesProducer.java:774-781`):
+/// way `getDirectReaderInstance` chooses (`Lucene90DocValuesProducer.java:866-873`):
 /// through `DirectReader`'s merge instance, sized to the block, while the
 /// producer serves a merge, and through a plain `DirectReader` otherwise.
 struct VaryingBpvReader {
@@ -3604,7 +3609,7 @@ struct VaryingBpvReader {
 }
 
 /// The `LongValues` `getDirectReaderInstance` returns
-/// (`Lucene90DocValuesProducer.java:774-781`) — what a single-block numeric
+/// (`Lucene90DocValuesProducer.java:866-873`) — what a single-block numeric
 /// entry reads its values through, and what Java's `VaryingBPVReader.values`
 /// holds for the block it sits on.
 enum DirectReaderValues {
@@ -3740,7 +3745,7 @@ fn producer_anonymous_to_string(n: u32) -> String {
 }
 
 /// The anonymous class `getNumeric(NumericEntry)` returns for `docs` and
-/// `values` (`Lucene90DocValuesProducer.java:783-976`): `$1`-`$5` dense and
+/// `values` (`Lucene90DocValuesProducer.java:875-1087`): `$1`-`$5` dense and
 /// `$6`-`$10` sparse, each in the order constant, blocks, table, plain packed,
 /// `gcd`/`min` packed; an empty entry is `DocValues.emptyNumeric()`.
 fn numeric_to_string(docs: &DocsCursor, values: &NumericValueSource) -> String {
@@ -3773,7 +3778,7 @@ fn single_block_ordinals(values: &NumericValueSource) -> bool {
 }
 
 /// The anonymous `BaseSortedDocValues` `getSorted(SortedEntry)` returns
-/// (`Lucene90DocValuesProducer.java:1316-1450`): `$20` dense and `$21` sparse
+/// (`Lucene90DocValuesProducer.java:1481-1623`): `$20` dense and `$21` sparse
 /// on the single-block path, `$22` otherwise.
 fn sorted_to_string(docs: &DocsCursor, values: &NumericValueSource) -> String {
     producer_anonymous_to_string(match docs {
@@ -3825,7 +3830,7 @@ impl LazyNumericDocValues {
     /// and leaves the iterator on the first document at or above `up_to`.
     ///
     /// Equivalent to `TwoPhaseIterator.intoBitSet`
-    /// (`TwoPhaseIterator.java:128-137`) over this iterator with the check
+    /// (`TwoPhaseIterator.java:147-154`) over this iterator with the check
     /// `DocValuesRangeIterator.forRange` installs, `v >= min && v <= max`: the
     /// same documents, values and order.
     ///
@@ -4066,7 +4071,7 @@ impl NumericDocValues for LazyNumericDocValues {
 
     /// Equivalent to the `rangeIntoBitSet` overrides of Lucene's dense,
     /// single-block, untabled numeric views
-    /// (`Lucene90DocValuesProducer.java:1003-1014, 1050-1085`): the values are
+    /// (`Lucene90DocValuesProducer.java:1003-1014, 1051-1085`): the values are
     /// read by document number, through the producer's `rangeIntoBitSet`,
     /// without moving the iterator. With a GCD or a delta the raw values are
     /// compared with the translated bounds (`rangeGcdDeltaIntoBitSet`), or the
@@ -4177,7 +4182,7 @@ impl LazyBinaryDocValues {
 
 impl DocIdSetIterator for LazyBinaryDocValues {
     /// The anonymous class `getBinary` returns
-    /// (`Lucene90DocValuesProducer.java:1210-1305`): `$16`/`$17` dense fixed
+    /// (`Lucene90DocValuesProducer.java:1320-1470`): `$16`/`$17` dense fixed
     /// and variable length, `$18`/`$19` sparse; an empty entry is
     /// `DocValues.emptyBinary()`.
     fn java_to_string(&self) -> String {
@@ -4233,7 +4238,7 @@ impl DocValuesIterator for LazyBinaryDocValues {
 
 impl BinaryDocValues for LazyBinaryDocValues {
     /// Equivalent to the `binaryValue()` of the four binary views of
-    /// `getBinary` (`Lucene90DocValuesProducer.java:1233-1305`): a fixed
+    /// `getBinary` (`Lucene90DocValuesProducer.java:1343-1470`): a fixed
     /// length reads `length` bytes at `(long) index * length`, a variable one
     /// reads `(int) (addresses.get(index + 1) - start)` bytes at
     /// `start = addresses.get(index)`, both into the `byte[maxLength]` buffer
@@ -4406,11 +4411,11 @@ struct TermsDict {
     data_length: i64,
     ord: i64,
     /// `term`: `new BytesRef(entry.maxTermLength)`
-    /// (`Lucene90DocValuesProducer.java:1603`), a buffer of `maxTermLength`
+    /// (`Lucene90DocValuesProducer.java:1785`), a buffer of `maxTermLength`
     /// bytes whose `length` is the current term's, which
     /// [`TermsEnum::term`](crate::index::TermsEnum::term) and
     /// [`TermsEnum::next`](crate::index::TermsEnum::next) lend as Java returns
-    /// `term` (`Lucene90DocValuesProducer.java:1613-1634, 1790-1792`).
+    /// `term` (`Lucene90DocValuesProducer.java:1795-1816, 1972-1974`).
     term: BytesRef,
     /// `blockBuffer.bytes`: `entry.maxBlockLength + entry.maxTermLength +
     /// LZ4_DECOMPRESSOR_PADDING` bytes.
@@ -4436,7 +4441,7 @@ impl TermsDict {
     const LZ4_DECOMPRESSOR_PADDING: i32 = 7;
 
     /// Equivalent to `TermsDict(TermsDictEntry, IndexInput)`
-    /// (`Lucene90DocValuesProducer.java:1589-1609`).
+    /// (`Lucene90DocValuesProducer.java:1771-1791`).
     fn new(data: &dyn IndexInput, entry: &TermsDictEntry) -> Result<Self> {
         let addresses = shared_random_access(
             data,
@@ -4541,7 +4546,7 @@ impl TermsDict {
     /// Reads the `index`-th term of the reverse index into `term`.
     ///
     /// Equivalent to `TermsDict.getTermFromIndex(long)`
-    /// (`Lucene90DocValuesProducer.java:1660-1666`).
+    /// (`Lucene90DocValuesProducer.java:1842-1848`).
     fn get_term_from_index(&mut self, index: i64) -> Result<()> {
         debug_assert!(
             index >= 0
@@ -4568,7 +4573,7 @@ impl TermsDict {
     /// -1 when there is none.
     ///
     /// Equivalent to `TermsDict.seekTermsIndex(BytesRef)`
-    /// (`Lucene90DocValuesProducer.java:1668-1688`).
+    /// (`Lucene90DocValuesProducer.java:1850-1870`).
     fn seek_terms_index(&mut self, text: &[u8]) -> Result<i64> {
         let mut lo = 0i64;
         let mut hi = self
@@ -4609,7 +4614,7 @@ impl TermsDict {
     /// Reads the first term of `block` into `term`, leaving `ord` alone.
     ///
     /// Equivalent to `TermsDict.getFirstTermFromBlock(long)`
-    /// (`Lucene90DocValuesProducer.java:1690-1697`).
+    /// (`Lucene90DocValuesProducer.java:1872-1879`).
     fn get_first_term_from_block(&mut self, block: i64) -> Result<()> {
         debug_assert!(
             block >= 0
@@ -4628,7 +4633,7 @@ impl TermsDict {
     /// and -2 for an empty dictionary.
     ///
     /// Equivalent to `TermsDict.seekBlock(BytesRef)`
-    /// (`Lucene90DocValuesProducer.java:1699-1737`).
+    /// (`Lucene90DocValuesProducer.java:1881-1919`).
     fn seek_block(&mut self, text: &[u8]) -> Result<i64> {
         let index = self.seek_terms_index(text)?;
         if index == -1 {
@@ -4639,7 +4644,7 @@ impl TermsDict {
 
         let ord_lo = index.wrapping_shl(self.index_shift as u32);
         // `Math.min(entry.termsDictSize, ordLo + (1L << entry.termsDictIndexShift))
-        // - 1L` (`Lucene90DocValuesProducer.java:1705`): `long` arithmetic, which
+        // - 1L` (`Lucene90DocValuesProducer.java:1887`): `long` arithmetic, which
         // wraps, and `termsDictSize` comes off disk.
         let ord_hi = std::cmp::min(
             self.size,
@@ -4693,7 +4698,7 @@ impl TermsDict {
     /// Positions the enum on the smallest term at least `text`.
     ///
     /// Equivalent to `TermsDict.seekCeil(BytesRef)`
-    /// (`Lucene90DocValuesProducer.java:1739-1761`).
+    /// (`Lucene90DocValuesProducer.java:1921-1943`).
     fn seek_ceil_term(&mut self, text: &[u8]) -> Result<crate::index::SeekStatus> {
         use crate::index::SeekStatus;
         let block = self.seek_block(text)?;
@@ -4722,7 +4727,7 @@ impl TermsDict {
     /// the rest of it against that term.
     ///
     /// Equivalent to `TermsDict.decompressBlock()`
-    /// (`Lucene90DocValuesProducer.java:1763-1787`).
+    /// (`Lucene90DocValuesProducer.java:1945-1969`).
     fn decompress_block(&mut self) -> Result<()> {
         // The first term is kept uncompressed, so no need to decompress block if only
         // look up the first term when doing seek block.
@@ -4806,13 +4811,16 @@ impl TermsDict {
     /// Positions the enum on the term of ordinal `ord`.
     ///
     /// Equivalent to `TermsDict.seekExact(long)`
-    /// (`Lucene90DocValuesProducer.java:1637-1656`), whose out-of-range
+    /// (`Lucene90DocValuesProducer.java:1819-1838`), whose out-of-range
     /// ordinal is `throw new IndexOutOfBoundsException()`: no message, carried
     /// by [`LuceneErrorKind::IllegalArgument`] as this crate carries every
     /// `IndexOutOfBoundsException`.
     fn seek_exact(&mut self, ord: i64) -> Result<&[u8]> {
         if ord < 0 || ord >= self.size {
-            return Err(LuceneError::illegal_argument(String::new()));
+            return Err(LuceneError::unchecked_with_message(
+                "java.lang.IndexOutOfBoundsException",
+                None,
+            ));
         }
         // Signed shift, because `ord` is -1 while the cursor is unpositioned.
         let current_block = self.ord >> TERMS_DICT_BLOCK_LZ4_SHIFT;
@@ -4841,7 +4849,7 @@ impl fmt::Display for TermsDict {
     }
 }
 
-/// `TermsDict extends BaseTermsEnum` (`Lucene90DocValuesProducer.java:1573-1817`):
+/// `TermsDict extends BaseTermsEnum` (`Lucene90DocValuesProducer.java:1755-1999`):
 /// the enum `BaseSortedDocValues.termsEnum()` returns. It enumerates terms
 /// and ordinals only; the per-term statistics and postings a doc-values
 /// dictionary does not have are unsupported, and `totalTermFreq()` is -1.
@@ -4858,7 +4866,7 @@ impl crate::index::TermsEnum for TermsDict {
         self.seek_exact(ord).map(|_| ())
     }
 
-    /// `TermsDict.term()` (`Lucene90DocValuesProducer.java:1790-1792`): the
+    /// `TermsDict.term()` (`Lucene90DocValuesProducer.java:1972-1974`): the
     /// enum's own `term`.
     fn term(&self) -> Result<Option<&BytesRef>> {
         Ok(Some(&self.term))
@@ -4903,7 +4911,7 @@ impl crate::index::TermsEnum for TermsDict {
 ///
 /// Equivalent to the check `getSorted` and `getSortedSet` make before
 /// specialising "the common case for ordinals: single block of packed
-/// integers" (`Lucene90DocValuesProducer.java:1319-1324, 2064-2067`).
+/// integers" (`Lucene90DocValuesProducer.java:1484-1489, 2304-2307`).
 ///
 /// # Errors
 ///
@@ -4921,7 +4929,7 @@ fn check_ordinals_entry(ords: &NumericEntry) -> Result<()> {
 }
 
 /// Equivalent to the `BaseSortedDocValues` `getSorted` returns
-/// (`Lucene90DocValuesProducer.java:1490-1530`), over a lazily read ordinals
+/// (`Lucene90DocValuesProducer.java:1673-1711`), over a lazily read ordinals
 /// stream.
 struct LazySortedDocValues {
     ords: LazyNumericDocValues,
@@ -5033,14 +5041,14 @@ impl SortedDocValues for LazySortedDocValues {
     }
 
     /// `Math.toIntExact(entry.termsDictEntry.termsDictSize)`
-    /// (`Lucene90DocValuesProducer.java:1502-1504`): a terms dictionary larger
+    /// (`Lucene90DocValuesProducer.java:1684-1686`): a terms dictionary larger
     /// than an `int` fails with `ArithmeticException("integer overflow")`.
     fn get_value_count(&self) -> Result<i32> {
         crate::error::to_int_exact(self.value_count)
     }
 
     /// `BaseSortedDocValues.lookupOrd(int)`
-    /// (`Lucene90DocValuesProducer.java:1506-1510`): `termsEnum.seekExact(ord);
+    /// (`Lucene90DocValuesProducer.java:1688-1692`): `termsEnum.seekExact(ord);
     /// return termsEnum.term()`, the dictionary's own term, lent.
     fn lookup_ord(&mut self, ord: i32) -> Result<&BytesRef> {
         self.terms.seek_exact(i64::from(ord))?;
@@ -5048,7 +5056,7 @@ impl SortedDocValues for LazySortedDocValues {
     }
 
     /// `BaseSortedDocValues.lookupTerm(BytesRef)`
-    /// (`Lucene90DocValuesProducer.java:1513-1523`): a `seekCeil` on the
+    /// (`Lucene90DocValuesProducer.java:1695-1705`): a `seekCeil` on the
     /// dictionary, whose ordinal — or `-1 - ord` when the term is absent — is
     /// narrowed with `Math.toIntExact`.
     fn lookup_term(&mut self, key: &BytesRef) -> Result<i32> {
@@ -5062,7 +5070,7 @@ impl SortedDocValues for LazySortedDocValues {
     }
 
     /// `BaseSortedDocValues.termsEnum()`
-    /// (`Lucene90DocValuesProducer.java:1525-1528`): a dictionary of its own
+    /// (`Lucene90DocValuesProducer.java:1707-1710`): a dictionary of its own
     /// over the same entry, not a view over `lookupOrd`.
     fn terms_enum(&mut self) -> Result<Box<dyn crate::index::TermsEnum + '_>> {
         Ok(Box::new(TermsDict::new(
@@ -5085,7 +5093,7 @@ impl SortedDocValues for LazySortedDocValues {
 ///
 /// When `numValues == numDocsWithField` the consumer writes no address table
 /// and Lucene serves the entry through `DocValues.singleton`
-/// (`Lucene90DocValuesProducer.java:437-450`); that is the `addresses == None`
+/// (`Lucene90DocValuesProducer.java:498-511`); that is the `addresses == None`
 /// case here, where a document's single value sits at its own index.
 struct LazySortedNumericDocValues {
     docs: DocsCursor,
@@ -5095,7 +5103,7 @@ struct LazySortedNumericDocValues {
     /// The fixed number of values every document holds, or `-1`.
     ///
     /// Equivalent to the `denseFixedCardinality` local of `getSortedNumeric`
-    /// (`Lucene90DocValuesProducer.java:1843`).
+    /// (`Lucene90DocValuesProducer.java:2025`).
     dense_fixed_cardinality: i32,
     cost: i64,
     start: i64,
@@ -5499,7 +5507,7 @@ impl LazySortedSetDocValues {
         merging: bool,
     ) -> Result<Self> {
         // `getSortedSet` checks the single-valued entry through `getSorted`
-        // and the multi-valued one itself (`Lucene90DocValuesProducer.java:2059-2067`).
+        // and the multi-valued one itself (`Lucene90DocValuesProducer.java:2299-2307`).
         match entry {
             SortedSetEntry::Single(single) => check_ordinals_entry(&single.ords)?,
             SortedSetEntry::Multi { ords, .. } => check_ordinals_entry(&ords.numeric)?,
@@ -5602,7 +5610,7 @@ impl SortedSetDocValues for LazySortedSetDocValues {
     }
 
     /// `BaseSortedSetDocValues.lookupOrd(long)`
-    /// (`Lucene90DocValuesProducer.java:1548-1552`): `termsEnum.seekExact(ord);
+    /// (`Lucene90DocValuesProducer.java:1730-1734`): `termsEnum.seekExact(ord);
     /// return termsEnum.term()`, the dictionary's own term, lent.
     fn lookup_ord(&mut self, ord: i64) -> Result<&BytesRef> {
         self.terms.seek_exact(ord)?;
@@ -5614,9 +5622,9 @@ impl SortedSetDocValues for LazySortedSetDocValues {
     }
 
     /// `BaseSortedSetDocValues.lookupTerm(BytesRef)`
-    /// (`Lucene90DocValuesProducer.java:1554-1565`): a `seekCeil` on the
+    /// (`Lucene90DocValuesProducer.java:1736-1747`): a `seekCeil` on the
     /// dictionary, answering its ordinal or `-1 - ord`. For a single-valued
-    /// entry it is `BaseSortedDocValues.lookupTerm` (`:1513-1523`), whose
+    /// entry it is `BaseSortedDocValues.lookupTerm` (`:1695-1705`), whose
     /// result `Math.toIntExact` narrows first.
     fn lookup_term(&mut self, key: &BytesRef) -> Result<i64> {
         let terms = &mut self.terms;
@@ -5634,7 +5642,7 @@ impl SortedSetDocValues for LazySortedSetDocValues {
     }
 
     /// `BaseSortedSetDocValues.termsEnum()`
-    /// (`Lucene90DocValuesProducer.java:1567-1570`): a dictionary of its own
+    /// (`Lucene90DocValuesProducer.java:1749-1752`): a dictionary of its own
     /// over the same entry.
     fn terms_enum(&mut self) -> Result<Box<dyn crate::index::TermsEnum + '_>> {
         Ok(Box::new(TermsDict::new(
@@ -5679,7 +5687,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
                 )?)),
                 // `numerics.get(field.number)` is `null` for a field without
                 // a numeric entry, and `getNumeric(entry)` dereferences it
-                // (`Lucene90DocValuesProducer.java:671-674, 783-784`).
+                // (`Lucene90DocValuesProducer.java:763-766, 875-876`).
                 _ => Err(null_entry("docsWithFieldOffset")),
             }
         };
@@ -5692,9 +5700,9 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
             match self.entries.binaries.get(&field.number) {
                 // A field no document has a value for: `DocValues.emptyBinary()`,
                 // before anything else of the entry is looked at
-                // (`Lucene90DocValuesProducer.java:1210-1215`). Its lengths are
+                // (`Lucene90DocValuesProducer.java:1320-1325`). Its lengths are
                 // the consumer's initial `Integer.MAX_VALUE` and `0`
-                // (`Lucene90DocValuesConsumer.java:616-617, 651-652`), which describe
+                // (`Lucene90DocValuesConsumer.java:639-640, 668-669`), which describe
                 // no value.
                 Some(entry) if entry.docs_with_field_offset == -2 => {
                     Ok(Box::new(EmptyBinaryDocValues::new()))
@@ -5706,7 +5714,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
                     entry,
                 )?)),
                 // `binaries.get(field.number)` is `null`
-                // (`Lucene90DocValuesProducer.java:1210-1213`).
+                // (`Lucene90DocValuesProducer.java:1320-1323`).
                 _ => Err(null_entry("docsWithFieldOffset")),
             }
         };
@@ -5725,7 +5733,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
                     self.merging,
                 )?)),
                 // `sorted.get(field.number)` is `null`, and `getSorted(entry)`
-                // reads `entry.ordsEntry` (`Lucene90DocValuesProducer.java:1311-1318`).
+                // reads `entry.ordsEntry` (`Lucene90DocValuesProducer.java:1476-1483`).
                 _ => Err(null_entry("ordsEntry")),
             }
         };
@@ -5741,7 +5749,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
             match self.entries.sorted_numerics.get(&field.number) {
                 // `if (entry.numValues == entry.numDocsWithField) return
                 // DocValues.singleton(getNumeric(entry));`
-                // (`Lucene90DocValuesProducer.java:1828-1830`), so that
+                // (`Lucene90DocValuesProducer.java:2010-2012`), so that
                 // `DocValues.unwrapSingleton` answers the numeric view.
                 Some(entry) if entry.numeric.num_values == i64::from(entry.num_docs_with_field) => {
                     Ok(Box::new(crate::index::DocValues::singleton_numeric(
@@ -5755,7 +5763,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
                     )?))
                 }
                 Some(entry) => {
-                    // `Lucene90DocValuesProducer.java:1823,1843`.
+                    // `Lucene90DocValuesProducer.java:2005,2025`.
                     let dense_fixed_cardinality = Self::fixed_cardinality(
                         entry.numeric.num_values,
                         entry.num_docs_with_field,
@@ -5775,7 +5783,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
                 }
                 // `sortedNumerics.get(field.number)` is `null`, and
                 // `getSortedNumeric(entry, ...)` reads `entry.numValues`
-                // (`Lucene90DocValuesProducer.java:1821-1828`).
+                // (`Lucene90DocValuesProducer.java:2003-2010`).
                 _ => Err(null_entry("numValues")),
             }
         };
@@ -5788,7 +5796,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
             match self.entries.sorted_sets.get(&field.number) {
                 // `if (entry.singleValueEntry != null) return
                 // DocValues.singleton(getSorted(entry.singleValueEntry));`
-                // (`Lucene90DocValuesProducer.java:2059-2062`), so that
+                // (`Lucene90DocValuesProducer.java:2299-2302`), so that
                 // `DocValues.unwrapSingleton` answers the sorted view.
                 Some(SortedSetEntry::Single(single)) => Ok(Box::new(
                     crate::index::DocValues::singleton_sorted(Box::new(LazySortedDocValues::new(
@@ -5807,7 +5815,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
                     self.merging,
                 )?)),
                 // `sortedSets.get(field.number)` is `null`
-                // (`Lucene90DocValuesProducer.java:2056-2058`).
+                // (`Lucene90DocValuesProducer.java:2296-2298`).
                 _ => Err(null_entry("singleValueEntry")),
             }
         };
@@ -5815,7 +5823,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
     }
 
     /// Equivalent to `Lucene90DocValuesProducer.getSkipper(FieldInfo)`
-    /// (`Lucene90DocValuesProducer.java:2368-2470`): a cursor over the field's
+    /// (`Lucene90DocValuesProducer.java:2610-2712`): a cursor over the field's
     /// slice of the skip-index file (or of the data file, for a segment written
     /// before `VERSION_SKIPPER_SEPARATE_FILE`).
     ///
@@ -5823,10 +5831,10 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
     ///
     /// A field with no skip-index entry returns Java's `NullPointerException`.
     /// Java reads `skippers.get(field.number)` and dereferences the result
-    /// unchecked (`Lucene90DocValuesProducer.java:2370-2373`), so it throws
+    /// unchecked (`Lucene90DocValuesProducer.java:2612-2615`), so it throws
     /// `NullPointerException`; its callers never reach that case, because
     /// `CodecReader.getDocValuesSkipper` returns `null` first when the field's
-    /// `docValuesSkipIndexType()` is `NONE` (`index/CodecReader.java:198-206`).
+    /// `docValuesSkipIndexType()` is `NONE` (`index/CodecReader.java:200-207`).
     /// The port fails the same call, with an error instead of a panic.
     fn get_skipper(&self, field: &FieldInfo) -> Result<Option<Box<dyn DocValuesSkipper>>> {
         let Some(entry) = self.entries.skippers.get(&field.number).copied() else {
@@ -5849,7 +5857,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
     }
 
     fn check_integrity(&self) -> Result<()> {
-        // `Lucene90DocValuesProducer.java:2285-2291`.
+        // `Lucene90DocValuesProducer.java:2525-2533`.
         let mut data = self.data.clone_input()?;
         checksum_entire_file(&mut *data)?;
         if let Some(skip_index_data) = &self.skip_index_data {
@@ -5899,7 +5907,7 @@ impl DocValuesProducer for Lucene90DocValuesProducer {
 mod tests {
     /// Round 2, item 1: `getSorted`/`getSortedSet` refuse a single-block
     /// ordinals entry with a GCD, an offset or a table
-    /// (`Lucene90DocValuesProducer.java:1319-1324, 2064-2067`), and accept
+    /// (`Lucene90DocValuesProducer.java:1484-1489, 2304-2307`), and accept
     /// the other shapes untouched.
     #[test]
     fn ordinals_entries_refuse_gcd_offset_or_table() {
@@ -6099,10 +6107,10 @@ mod tests {
 
     /// `writeSkipIndex` widens the open interval through the list that holds
     /// it (`accumulator` is the last element of `accumulators`,
-    /// `Lucene90DocValuesConsumer.java:276-311`), the interval that fills the
+    /// `Lucene90DocValuesConsumer.java:305-340`), the interval that fills the
     /// list to `maxAccumulators` (512) included: every interval's level-0
     /// `docCount` adds up to the field's `docCount`, the check
-    /// `CheckIndex.checkDocValueSkipper` makes (`CheckIndex.java:3430-3490`).
+    /// `CheckIndex.checkDocValueSkipper` makes (`CheckIndex.java:3448-3508`).
     /// 1 200 documents with distinct values under an interval of 2 make 600
     /// intervals, past one full list.
     #[test]
@@ -6153,7 +6161,7 @@ mod tests {
     /// `BaseSortedDocValues.lookupTerm` seeks the dictionary with `seekCeil`
     /// — through the reverse index and the blocks' first terms — and
     /// `termsEnum()` returns the dictionary itself, a `TermsDict`
-    /// (`Lucene90DocValuesProducer.java:1513-1528, 1573-1817`). Measured
+    /// (`Lucene90DocValuesProducer.java:1695-1710, 1755-1999`). Measured
     /// against `lucene-core-10.5.0.jar` (`oracle/fix/SortedDict.java`) over
     /// the 3 000 values `t0000`..`t2999`, which span 47 blocks of 64 terms
     /// and three reverse-index entries.
@@ -6236,9 +6244,9 @@ mod tests {
     }
 
     /// `lookupOrd` is `termsEnum.seekExact(ord); return termsEnum.term()`
-    /// (`Lucene90DocValuesProducer.java:1506-1510, 1548-1552`): the sorted
+    /// (`Lucene90DocValuesProducer.java:1688-1692, 1730-1734`): the sorted
     /// and sorted-set values lend every value from their dictionary's one
-    /// term buffer, `new BytesRef(entry.maxTermLength)` (`:1603`), whatever
+    /// term buffer, `new BytesRef(entry.maxTermLength)` (`:1785`), whatever
     /// the order of the lookups (forwards, backwards across blocks), so a
     /// lookup allocates nothing.
     #[test]
@@ -6294,7 +6302,7 @@ mod tests {
     }
 
     /// `BaseSortedSetDocValues.lookupTerm` and `termsEnum`
-    /// (`Lucene90DocValuesProducer.java:1554-1570`). Measured against
+    /// (`Lucene90DocValuesProducer.java:1736-1752`). Measured against
     /// `lucene-core-10.5.0.jar` (`oracle/fix/LastPass.java`, case C4) over a
     /// multi-valued field holding `t0000`..`t2999`, two per document:
     /// `lookupTerm t0000=0 t0064=64 t1024=1024 t15005=-1502 t2999=2999 a=-1
@@ -6349,7 +6357,7 @@ mod tests {
 
     /// `TermsDict.seekExact(long)` refuses an ordinal outside the dictionary
     /// with `new IndexOutOfBoundsException()`, which has no message
-    /// (`Lucene90DocValuesProducer.java:1637-1641`). Measured against
+    /// (`Lucene90DocValuesProducer.java:1819-1823`). Measured against
     /// `lucene-core-10.5.0.jar` (`oracle/fix/LastPass.java`, case C11):
     /// `lookupOrd(3000)` and `termsEnum().seekExact(-1)` both throw
     /// `IndexOutOfBoundsException: null`.
@@ -6375,11 +6383,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(
-            matches!(values.lookup_ord(3000), Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::IllegalArgument { ref message, .. } if message.is_empty()))
+            matches!(values.lookup_ord(3000), Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::Unchecked { class: "java.lang.IndexOutOfBoundsException", message: None, .. }))
         );
         let mut terms = values.terms_enum().unwrap();
         assert!(
-            matches!(terms.seek_ord(-1), Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::IllegalArgument { ref message, .. } if message.is_empty()))
+            matches!(terms.seek_ord(-1), Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::Unchecked { class: "java.lang.IndexOutOfBoundsException", message: None, .. }))
         );
         drop(leaves);
         drop(reader);
@@ -6387,7 +6395,7 @@ mod tests {
 
     /// A single-block packed numeric entry is read through
     /// `getDirectReaderInstance(slice, entry.bitsPerValue, 0L, entry.numValues)`
-    /// (`Lucene90DocValuesProducer.java:774-781, 1016`): a merge instance
+    /// (`Lucene90DocValuesProducer.java:866-873, 1126`): a merge instance
     /// decodes it with `DirectReader.getMergeInstance`. With the entry's width
     /// patched from 4 to 3 in the metadata (and its checksum rewritten), the
     /// plain reader refuses the width while the merge instance decodes 126
@@ -6467,7 +6475,7 @@ mod tests {
 
     /// `VaryingBPVReader.getLongValue` reads a block through
     /// `getDirectReaderInstance(slice, bitsPerValue, offset, numValues)`
-    /// (`Lucene90DocValuesProducer.java:2357-2362, 774-781`): a merge instance
+    /// (`Lucene90DocValuesProducer.java:2599-2604, 866-873`): a merge instance
     /// decodes it with `DirectReader.getMergeInstance`, sized to the block.
     /// With the first block's width byte patched from 4 to 3, the plain
     /// reader refuses the width while the merge instance decodes 126 values
@@ -6983,7 +6991,7 @@ mod tests {
 
     /// Round 2, item 5: the consumer opens its three outputs in the segment's
     /// directory when it is created and writes through them, as Java's
-    /// constructor does (`Lucene90DocValuesConsumer.java:73-125`), instead of
+    /// constructor does (`Lucene90DocValuesConsumer.java:73-137`), instead of
     /// buffering the files until `close`.
     #[test]
     fn the_consumer_creates_its_files_when_it_opens() {
@@ -7145,10 +7153,10 @@ mod tests {
     /// The consumer streams the producer pass by pass, as Java does, and
     /// keeps no copy of a field's documents or values: one iterator per pass
     /// of `writeValues` — first value, statistics, docs-with-field, values
-    /// (`Lucene90DocValuesConsumer.java:375, 382, 450, 514`) — plus the
-    /// addresses of a multi-valued field (`:930`), and the data,
+    /// (`Lucene90DocValuesConsumer.java:404, 411, 477, 537`) — plus the
+    /// addresses of a multi-valued field (`:947`), and the data,
     /// docs-with-field and addresses passes of a variable-length binary field
-    /// (`:612, 642, 663`). The values still round-trip.
+    /// (`:635, 663, 680`). The values still round-trip.
     #[test]
     fn the_consumer_streams_each_field_pass_by_pass() {
         let field = FieldInfo::new("num", 0);
@@ -7337,9 +7345,9 @@ mod tests {
     }
 
     /// Regression for rmp #662: `addTermsDict` and `writeTermsIndex` walk
-    /// `values.termsEnum()` (`Lucene90DocValuesConsumer.java:765, 865`), once
+    /// `values.termsEnum()` (`Lucene90DocValuesConsumer.java:782, 882`), once
     /// each, on the one values object `addTermsDict(valuesProducer
-    /// .getSortedSet(field))` hands them (`:1048`), rather than `lookupOrd`
+    /// .getSortedSet(field))` hands them (`:1065`), rather than `lookupOrd`
     /// per term.
     #[test]
     fn the_terms_dictionary_is_written_through_the_terms_enum() {
@@ -7495,7 +7503,7 @@ mod tests {
     }
 
     /// A `.dvs` interval whose level byte is outside `[0, 4]` fails as Java
-    /// fails (`Lucene90DocValuesProducer.java:2402-2420`): above the maximum,
+    /// fails (`Lucene90DocValuesProducer.java:2644-2662`): above the maximum,
     /// `maxDocID[levels - 1]` is out of bounds; below zero, the level
     /// adjustment's `maxDocID[levels]` is. The port reports a corrupt index.
     #[test]
@@ -8437,7 +8445,7 @@ impl DocValuesProducer for OrdinalsAsSortedNumericProducer<'_> {
 /// Equivalent to the anonymous `EmptyDocValuesProducer` in
 /// `Lucene90DocValuesConsumer.doAddSortedField`, whose `getSortedNumeric`
 /// returns `DocValues.singleton` over a `NumericDocValues` view of the field's
-/// `SortedDocValues.ordValue()` (`Lucene90DocValuesConsumer.java:684-733`).
+/// `SortedDocValues.ordValue()` (`Lucene90DocValuesConsumer.java:701-750`).
 #[derive(Debug)]
 struct SortedOrdinalsProducer<'a> {
     inner: &'a dyn DocValuesProducer,
@@ -8509,7 +8517,7 @@ impl DocValuesProducer for SortedOrdinalsProducer<'_> {
 ///
 /// Equivalent to the anonymous `NumericDocValues` that
 /// `Lucene90DocValuesConsumer.doAddSortedField` builds over the field's
-/// `SortedDocValues` (`Lucene90DocValuesConsumer.java:687-731`).
+/// `SortedDocValues` (`Lucene90DocValuesConsumer.java:704-748`).
 struct SortedOrdinals {
     values: Box<dyn SortedDocValues>,
 }
@@ -8557,7 +8565,7 @@ impl NumericDocValues for SortedOrdinals {
 /// Equivalent to the anonymous `EmptyDocValuesProducer` in
 /// `Lucene90DocValuesConsumer.addSortedSetField`, whose `getSorted` returns
 /// `SortedSetSelector.wrap(valuesProducer.getSortedSet(field),
-/// SortedSetSelector.Type.MIN)` (`Lucene90DocValuesConsumer.java:964-973`).
+/// SortedSetSelector.Type.MIN)` (`Lucene90DocValuesConsumer.java:981-990`).
 #[derive(Debug)]
 struct MinOrdinalOfSortedSetProducer<'a> {
     inner: &'a dyn DocValuesProducer,
@@ -8690,7 +8698,7 @@ mod close_family_tests {
     }
 
     /// A constructor that fails runs `IOUtils.closeWhileHandlingException(this)`
-    /// (`Lucene90DocValuesConsumer.java:119-123`): `close()` over the outputs
+    /// (`Lucene90DocValuesConsumer.java:131-135`): `close()` over the outputs
     /// already created closes the `.dvd`.
     #[test]
     fn a_failed_consumer_constructor_closes_the_outputs_it_created() {
@@ -8708,7 +8716,7 @@ mod close_family_tests {
 
     /// A bad `.dvd` header closes the data input:
     /// `IOUtils.closeWhileHandlingException(this.data)`
-    /// (`Lucene90DocValuesProducer.java:149-152`).
+    /// (`Lucene90DocValuesProducer.java:154-157`).
     #[test]
     fn a_bad_data_header_closes_the_data_input() {
         let (dir, tracking, log) = tracking_directory();
@@ -8724,7 +8732,7 @@ mod close_family_tests {
 
     /// A bad `.dvs` header closes the data and skip inputs and raises the
     /// header's failure: `IOUtils.closeWhileSuppressingExceptions(t, data,
-    /// skipIn)` (`Lucene90DocValuesProducer.java:176-179`).
+    /// skipIn)` (`Lucene90DocValuesProducer.java:181-184`).
     #[test]
     fn a_bad_skip_index_header_closes_data_and_skip_inputs() {
         let (dir, tracking, log) = tracking_directory();

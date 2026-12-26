@@ -29,7 +29,7 @@
 //!
 //! (`package-info.java`.)
 //!
-//! | Rucene | Apache Lucene 10.5.0 |
+//! | Rucene | Apache Lucene 10.6.1 |
 //! | --- | --- |
 //! | [`FieldMetadataTermState`] | `FieldMetadataTermState` |
 //! | [`STBlockLine`] | `STBlockLine` (and its `Serializer`) |

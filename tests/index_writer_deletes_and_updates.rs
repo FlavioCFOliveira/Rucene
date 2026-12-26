@@ -1,5 +1,5 @@
 //! How `IndexWriter` resolves, writes and carries deletes and doc-values
-//! updates, pinned against Apache Lucene Core 10.5.0.
+//! updates, pinned against Apache Lucene Core 10.6.1.
 //!
 //! * **Lost deletes (defect A of rmp #234).** `SegmentInfos.remove` matched a
 //!   segment by value. The pool's copy of a segment carried other delete counts
@@ -8,14 +8,14 @@
 //!   away. Java matches the very instance (`SegmentCommitInfo` does not
 //!   override `equals`).
 //! * **rmp #257.** `ReaderPool.release` writes a segment's live docs when
-//!   readers are not pooled (`ReaderPool.java:183-230`); `writeReaderPool`
-//!   drops the segments it finds fully deleted (`IndexWriter.java:4112-4127`);
+//!   readers are not pooled (`ReaderPool.java:187-234`); `writeReaderPool`
+//!   drops the segments it finds fully deleted (`IndexWriter.java:4175-4190`);
 //!   `writeSomeDocValuesUpdates` writes updates only once the pool holds more
 //!   than half of the RAM buffer (`IndexWriter.java:810-885`).
 //! * **rmp #264.** The doc-values updates a merge carries over arrive in hash
 //!   order; the value a document ends with is the one of the highest
 //!   generation, as `DocValuesFieldUpdates.mergedIterator` picks it
-//!   (`ReadersAndUpdates.java:333-345`), not the last one in the list.
+//!   (`ReadersAndUpdates.java:437-449`), not the last one in the list.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -113,7 +113,7 @@ fn a_segment_emptied_over_two_commits_is_dropped_with_both_deletes() {
 ///
 /// `ReaderPool.release` writes the segment's live docs and drops its entry
 /// when it releases the last reference besides the pool's own and readers are
-/// not pooled (`ReaderPool.java:198-221`).
+/// not pooled (`ReaderPool.java:202-225`).
 #[test]
 fn without_reader_pooling_a_resolved_delete_is_written_when_released() {
     ensure_codec();
@@ -145,7 +145,7 @@ fn without_reader_pooling_a_resolved_delete_is_written_when_released() {
 ///
 /// The soft delete only reaches the segment's counts when its doc-values
 /// update is written, so it is `writeReaderPool`'s own check that finds the
-/// segment fully deleted (`IndexWriter.java:4112-4127`).
+/// segment fully deleted (`IndexWriter.java:4175-4190`).
 #[test]
 fn write_reader_pool_drops_a_segment_its_writes_emptied() {
     ensure_codec();
@@ -181,7 +181,7 @@ fn write_reader_pool_drops_a_segment_its_writes_emptied() {
 /// NRT reader, and then offered to `write_some_doc_values_updates`.
 ///
 /// `tryUpdateDocValue` adds the update to the pooled `ReadersAndUpdates`
-/// without writing it (`IndexWriter.java:1733-1760`), which leaves
+/// without writing it (`IndexWriter.java:1734-1761`), which leaves
 /// `writeSomeDocValuesUpdates` to decide.
 fn doc_values_gen_after_write_some(ram_buffer_size_mb: f64) -> i64 {
     ensure_codec();

@@ -2,7 +2,7 @@
  * Reference values for the Rucene portability test `portability_member_contracts`.
  *
  * This class lives in `org.apache.lucene.util` on purpose: `ByteBlockPool.setBytesRef`
- * is package-private in Apache Lucene Core 10.5.0, so the only way to drive the real
+ * is package-private in Apache Lucene Core 10.6.1, so the only way to drive the real
  * method -- rather than a transcription of it -- is from inside its own package. The
  * other package-private members it measures (`BufferedChecksum.updateShort/Int/Long/Longs`
  * and `Lucene90StoredFieldsFormat.impl`) are reached reflectively. Nothing here is part

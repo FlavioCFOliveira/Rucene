@@ -254,6 +254,7 @@ impl NormsProducer for MergedNormsProducer<'_> {
                 debug_assert!(values.doc_id() == -1);
                 subs.push(NumericDocValuesSub {
                     doc_map: Arc::clone(&self.merge_state.doc_maps[i]),
+                    doc_base: self.merge_state.doc_base(i),
                     values,
                     mapped_doc_id: -1,
                 });

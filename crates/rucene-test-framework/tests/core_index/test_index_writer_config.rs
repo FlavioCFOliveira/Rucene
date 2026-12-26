@@ -68,6 +68,11 @@ impl Similarity for MySimilarity {
         "org.apache.lucene.index.TestIndexWriterConfig$MySimilarity"
     }
 
+    /// `MySimilarity extends ClassicSimilarity`.
+    fn as_tfidf_similarity(&self) -> Option<&dyn TFIDFSimilarity> {
+        Some(self)
+    }
+
     fn scorer<'a>(
         &'a self,
         boost: f32,
@@ -211,7 +216,7 @@ fn test_defaults() -> Result<()> {
 }
 
 /// The getters `IndexWriterConfig.class.getDeclaredMethods()` lists: the
-/// ones `IndexWriterConfig.java` itself declares (`:162-392`), the others
+/// ones `IndexWriterConfig.java` itself declares (`:170-423`), the others
 /// being inherited from `LiveIndexWriterConfig`.
 const IWC_GETTERS: &[&str] = &[
     "getOpenMode",
@@ -328,7 +333,7 @@ fn test_setters_chaining() -> Result<()> {
 ///
 /// **Divergence.** Java opens a second `RandomIndexWriter` on the same
 /// `IndexWriterConfig` and expects `IllegalStateException`
-/// (`TestIndexWriterConfig.java:144-149`); Rucene's `IndexWriter::new` takes
+/// (`TestIndexWriterConfig.java:130-141`); Rucene's `IndexWriter::new` takes
 /// the config by value, so the second use does not compile: the reuse the
 /// exception guards against is rejected by the type system, and only the
 /// first writer is opened.
@@ -392,7 +397,7 @@ fn test_constants() -> Result<()> {
     Ok(())
 }
 
-/// The instance fields `IndexWriterConfig.java` declares (`writer`, line 112).
+/// The instance fields `IndexWriterConfig.java` declares (`writer`, line 120).
 const IWC_FIELDS: &[&str] = &["writer"];
 
 /// Port of `TestIndexWriterConfig.testToString`.
@@ -523,4 +528,13 @@ fn test_live_change_to_cfs() -> Result<()> {
     Assert::assert_true_msg("Expected CFS after merge", newest_uses_cfs(&w)?);
     w.close()?;
     dir.close()
+}
+
+/// `sim instanceof TFIDFSimilarity` (`IDFValueSource.java:63-72`)
+/// holds for `MySimilarity`: the cast answers the similarity itself.
+#[test]
+fn my_similarity_is_a_tfidf_similarity() {
+    let sim = MySimilarity::default();
+    let seen = Similarity::as_tfidf_similarity(&sim).expect("MySimilarity extends TFIDFSimilarity");
+    assert!(std::ptr::addr_eq(seen, &sim));
 }

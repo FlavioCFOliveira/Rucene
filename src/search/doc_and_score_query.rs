@@ -449,7 +449,7 @@ struct DocAndScoreScorer {
 
 impl Scorable for DocAndScoreScorer {
     fn score(&mut self) -> Result<f32> {
-        // `scores[upTo] * boost` (`DocAndScoreQuery.java:136-138`): before
+        // `scores[upTo] * boost` (`DocAndScoreQuery.java:166-168`): before
         // the iterator moves, `upTo` is `-1` and the array access throws.
         let up_to = self.iterator.up_to;
         match usize::try_from(up_to).ok().and_then(|i| self.scores.get(i)) {

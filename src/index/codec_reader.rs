@@ -112,7 +112,7 @@ pub trait CodecReader: LeafReader {
 // -----------------------------------------------------------------------------
 
 /// The bodies of the `LeafReader` members Java's `CodecReader` declares
-/// `final` (`index/CodecReader.java:86-290`), which answer every leaf query
+/// `final` (`index/CodecReader.java:87-297`), which answer every leaf query
 /// through the reader's own codec producers.
 ///
 /// Rust has no `final` trait member that overrides a supertrait's, so a
@@ -141,7 +141,7 @@ pub mod final_members {
 
     /// The `StoredFields` view `CodecReader.storedFields()` returns: every
     /// access checks the document number against `maxDoc` before reaching the
-    /// codec (`index/CodecReader.java:86-104`).
+    /// codec (`index/CodecReader.java:87-105`).
     #[derive(Debug)]
     struct CodecStoredFields {
         reader: Option<Box<dyn StoredFieldsReader>>,
@@ -186,7 +186,7 @@ pub mod final_members {
 
     /// Equivalent to `Objects.checkIndex(docID, maxDoc())`, which every access
     /// of the `StoredFields` view of `CodecReader.storedFields()` runs first
-    /// (`index/CodecReader.java:91-102`): a `java.lang.IndexOutOfBoundsException`
+    /// (`index/CodecReader.java:92-103`): a `java.lang.IndexOutOfBoundsException`
     /// with the JDK's message.
     ///
     /// Measured against `lucene-core-10.5.0.jar` on JDK 25:
@@ -206,7 +206,7 @@ pub mod final_members {
         Ok(())
     }
 
-    /// Equivalent to `CodecReader.storedFields()` (`index/CodecReader.java:86-104`).
+    /// Equivalent to `CodecReader.storedFields()` (`index/CodecReader.java:87-105`).
     ///
     /// # Errors
     ///
@@ -218,7 +218,7 @@ pub mod final_members {
         }))
     }
 
-    /// Equivalent to `CodecReader.termVectors()` (`index/CodecReader.java:106-114`):
+    /// Equivalent to `CodecReader.termVectors()` (`index/CodecReader.java:107-115`):
     /// the term-vectors reader itself, or `TermVectors.EMPTY` without one.
     ///
     /// # Errors
@@ -231,7 +231,7 @@ pub mod final_members {
         })
     }
 
-    /// Equivalent to `CodecReader.terms(String)` (`index/CodecReader.java:116-125`).
+    /// Equivalent to `CodecReader.terms(String)` (`index/CodecReader.java:117-126`).
     ///
     /// # Errors
     ///
@@ -255,7 +255,7 @@ pub mod final_members {
     }
 
     /// Equivalent to `CodecReader.getNumericDocValues(String)`
-    /// (`index/CodecReader.java:148-156`).
+    /// (`index/CodecReader.java:149-157`).
     ///
     /// # Errors
     ///
@@ -276,7 +276,7 @@ pub mod final_members {
     }
 
     /// Equivalent to `CodecReader.getBinaryDocValues(String)`
-    /// (`index/CodecReader.java:158-166`).
+    /// (`index/CodecReader.java:159-167`).
     ///
     /// # Errors
     ///
@@ -296,7 +296,7 @@ pub mod final_members {
     }
 
     /// Equivalent to `CodecReader.getSortedDocValues(String)`
-    /// (`index/CodecReader.java:168-176`).
+    /// (`index/CodecReader.java:169-177`).
     ///
     /// # Errors
     ///
@@ -316,7 +316,7 @@ pub mod final_members {
     }
 
     /// Equivalent to `CodecReader.getSortedNumericDocValues(String)`
-    /// (`index/CodecReader.java:178-186`).
+    /// (`index/CodecReader.java:179-187`).
     ///
     /// # Errors
     ///
@@ -336,7 +336,7 @@ pub mod final_members {
     }
 
     /// Equivalent to `CodecReader.getSortedSetDocValues(String)`
-    /// (`index/CodecReader.java:189-197`).
+    /// (`index/CodecReader.java:190-198`).
     ///
     /// # Errors
     ///
@@ -356,7 +356,7 @@ pub mod final_members {
     }
 
     /// Equivalent to `CodecReader.getDocValuesSkipper(String)`
-    /// (`index/CodecReader.java:199-207`).
+    /// (`index/CodecReader.java:200-208`).
     ///
     /// # Errors
     ///
@@ -378,7 +378,7 @@ pub mod final_members {
     }
 
     /// Equivalent to `CodecReader.getNormValues(String)`
-    /// (`index/CodecReader.java:209-219`).
+    /// (`index/CodecReader.java:210-220`).
     ///
     /// # Errors
     ///
@@ -402,7 +402,7 @@ pub mod final_members {
     }
 
     /// Equivalent to `CodecReader.getPointValues(String)`
-    /// (`index/CodecReader.java:221-231`).
+    /// (`index/CodecReader.java:222-232`).
     ///
     /// # Errors
     ///
@@ -426,7 +426,7 @@ pub mod final_members {
     }
 
     /// Whether `field` holds vectors of `encoding`, as each vector member of
-    /// `CodecReader` checks first (`index/CodecReader.java:233-289`).
+    /// `CodecReader` checks first (`index/CodecReader.java:234-296`).
     fn has_vectors<R: CodecReader + ?Sized>(
         reader: &R,
         field: &str,
@@ -439,7 +439,7 @@ pub mod final_members {
     }
 
     /// Equivalent to `CodecReader.getFloatVectorValues(String)`
-    /// (`index/CodecReader.java:233-245`).
+    /// (`index/CodecReader.java:234-252`).
     ///
     /// # Errors
     ///
@@ -480,7 +480,7 @@ pub mod final_members {
     }
 
     /// Equivalent to `CodecReader.getByteVectorValues(String)`
-    /// (`index/CodecReader.java:247-259`).
+    /// (`index/CodecReader.java:254-266`).
     ///
     /// # Errors
     ///
@@ -500,7 +500,7 @@ pub mod final_members {
     }
 
     /// Equivalent to `CodecReader.searchNearestVectors(String, float[],
-    /// KnnCollector, AcceptDocs)` (`index/CodecReader.java:261-274`).
+    /// KnnCollector, AcceptDocs)` (`index/CodecReader.java:268-281`).
     ///
     /// # Errors
     ///
@@ -524,7 +524,7 @@ pub mod final_members {
     }
 
     /// Equivalent to `CodecReader.searchNearestVectors(String, byte[],
-    /// KnnCollector, AcceptDocs)` (`index/CodecReader.java:276-289`).
+    /// KnnCollector, AcceptDocs)` (`index/CodecReader.java:283-296`).
     ///
     /// # Errors
     ///
@@ -546,7 +546,7 @@ pub mod final_members {
         }
     }
 
-    /// Equivalent to `CodecReader.checkIntegrity()` (`index/CodecReader.java:294-332`):
+    /// Equivalent to `CodecReader.checkIntegrity()` (`index/CodecReader.java:301-339`):
     /// every producer the reader has, in Java's order.
     ///
     /// # Errors
@@ -655,7 +655,7 @@ mod tests {
     }
 
     /// `Objects.checkIndex(docID, maxDoc())` of `CodecReader.storedFields()`
-    /// (`CodecReader.java:91-102`), measured against `lucene-core-10.5.0.jar`
+    /// (`CodecReader.java:92-103`), measured against `lucene-core-10.5.0.jar`
     /// on JDK 25 over a two-document segment: `Index 2 out of bounds for
     /// length 2` and `Index -1 out of bounds for length 2`, both
     /// `java.lang.IndexOutOfBoundsException`.

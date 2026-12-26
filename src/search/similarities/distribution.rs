@@ -29,7 +29,7 @@ pub trait Distribution: fmt::Display + Debug + Send + Sync {
     /// Computes the score.
     ///
     /// Equivalent to `Distribution.score(BasicStats, double, double)`
-    /// (`Distribution.java:29`).
+    /// (`Distribution.java:33`).
     fn score(&self, stats: &BasicStats, tfn: f64, lambda: f64) -> f64;
 
     /// Explains the score.
@@ -109,8 +109,8 @@ impl Distribution for DistributionSPL {
 
     /// Scores a document.
     ///
-    /// Equivalent to `DistributionSPL.score` (`DistributionSPL.java:33-58`).
-    /// Java asserts `lambda != 1` (`DistributionSPL.java:36`), which the
+    /// Equivalent to `DistributionSPL.score` (`DistributionSPL.java:37-63`).
+    /// Java asserts `lambda != 1` (`DistributionSPL.java:38`), which the
     /// [`Lambda`](super::Lambda) implementations guarantee by nudging a
     /// lambda of exactly `1` off the singularity; so does this port, in debug
     /// builds.

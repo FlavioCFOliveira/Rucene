@@ -2,7 +2,7 @@
 //!
 //! | Rucene | JDK |
 //! | --- | --- |
-//! | [`sin`], [`cos`], [`tan`], [`asin`], [`acos`], [`atan`], [`atan2`], [`pow`], [`sqrt`], [`ieee_remainder`], [`exp`], [`tanh`], [`log()`] | `java.lang.Math` |
+//! | [`sin`], [`cos`], [`tan`], [`asin`], [`acos`], [`atan`], [`atan2`], [`pow`], [`sqrt`], [`ieee_remainder`], [`exp`], [`tanh`], [`log()`], [`min_f32`], [`min_f64`], [`max_f32`], [`max_f64`] | `java.lang.Math` |
 //!
 //! `java.lang.Math` may use any algorithm within 1 ulp; each function here is
 //! the matching [`StrictMath`] (fdlibm) function. Measured on JDK 25.0.5
@@ -104,4 +104,60 @@ pub fn log(x: f64) -> f64 {
 #[inline]
 pub fn tanh(x: f64) -> f64 {
     StrictMath::tanh(x)
+}
+
+/// `Math.min(float, float)`: NaN if either value is NaN, and `-0.0` is
+/// smaller than `0.0`.
+///
+/// [`f32::min`] drops the NaN, and may return either zero.
+#[inline]
+pub fn min_f32(a: f32, b: f32) -> f32 {
+    if a == 0.0 && b == 0.0 && b.is_sign_negative() {
+        b
+    } else if a.is_nan() || a <= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// `Math.max(float, float)`: NaN if either value is NaN, and `0.0` is
+/// larger than `-0.0`; see [`min_f32`].
+#[inline]
+pub fn max_f32(a: f32, b: f32) -> f32 {
+    if a == 0.0 && b == 0.0 && a.is_sign_negative() {
+        b
+    } else if a.is_nan() || a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// `Math.min(double, double)`: NaN if either value is NaN, and `-0.0` is
+/// smaller than `0.0`.
+///
+/// [`f64::min`] drops the NaN, and may return either zero.
+#[inline]
+pub fn min_f64(a: f64, b: f64) -> f64 {
+    if a == 0.0 && b == 0.0 && b.is_sign_negative() {
+        b
+    } else if a.is_nan() || a <= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// `Math.max(double, double)`: NaN if either value is NaN, and `0.0` is
+/// larger than `-0.0`; see [`min_f64`].
+#[inline]
+pub fn max_f64(a: f64, b: f64) -> f64 {
+    if a == 0.0 && b == 0.0 && a.is_sign_negative() {
+        b
+    } else if a.is_nan() || a >= b {
+        a
+    } else {
+        b
+    }
 }

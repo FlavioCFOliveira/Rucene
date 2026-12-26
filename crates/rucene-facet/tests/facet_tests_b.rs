@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test classes of Lucene 10.5.0 `lucene/facet/src/test`
+//! Port of the test classes of Lucene 10.6.1 `lucene/facet/src/test`
 //! packages `range`, `rangeonrange`, `facetset` and `sortedset`, and of
 //! `TestDrillSideways`, `TestParallelDrillSideways`,
 //! `taxonomy.TestTaxonomyFacetCounts`, `taxonomy.TestTaxonomyFacetAssociations`,

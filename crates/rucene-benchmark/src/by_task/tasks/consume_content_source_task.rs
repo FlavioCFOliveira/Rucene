@@ -34,7 +34,7 @@ use crate::jdk::ThreadLocal;
 ///
 /// **Divergence.** Java's first call on a thread passes the thread-local's
 /// `null` to `getNextDocData`, which throws `NullPointerException` where the
-/// source first touches the `DocData` (`ConsumeContentSourceTask.java:43`).
+/// source first touches the `DocData` (`ConsumeContentSourceTask.java:41`).
 /// Rust has no `null` `DocData`: the first call passes a fresh one and
 /// raises the `NullPointerException` after the source returns, so the
 /// source's work after that first touch also happens.

@@ -1,5 +1,5 @@
 //! Portability tests for the document and analysis modules against the
-//! reference behavior of Apache Lucene Core 10.5.0.
+//! reference behavior of Apache Lucene Core 10.6.1.
 //!
 //! These tests lock in encoding and formatting decisions that must match the
 //! Java implementation for index compatibility.
@@ -37,7 +37,7 @@ fn standard_analyzer_tokens_match_java() {
         tokens.push(term);
     }
     stream.end().unwrap();
-    // Lucene 10.5.0 keeps `123.45` whole (UAX #29 WB11/WB12):
+    // Lucene 10.6.1 keeps `123.45` whole (UAX #29 WB11/WB12):
     // `hello|world|123.45|`.
     assert_eq!(tokens, vec!["hello", "world", "123.45"]);
 }
@@ -157,7 +157,7 @@ fn document_with_combined_fields_matches_java_types() {
 // `IntPoint.pack(int...)` and its three siblings produce exactly the bytes the
 // field stores and the BKD tree indexes, so a query that builds its bounds with
 // `pack` and an index built through the constructor have to agree byte for
-// byte. Every expected value below is the encoding Lucene 10.5.0 documents:
+// byte. Every expected value below is the encoding Lucene 10.6.1 documents:
 // `NumericUtils.intToSortableBytes` / `longToSortableBytes` flip the sign bit so
 // that signed order becomes unsigned byte order, and the float and double
 // families go through `floatToSortableInt` / `doubleToSortableLong` first.
@@ -317,7 +317,7 @@ fn field_typed_setters_refuse_to_change_the_value_type() {
 
 #[test]
 fn field_byte_and_short_setters_refuse_every_constructible_field() {
-    // In Lucene 10.5.0 `Field.setByteValue` and `Field.setShortValue` are the
+    // In Lucene 10.6.1 `Field.setByteValue` and `Field.setShortValue` are the
     // only assignments of a `Byte` or a `Short` to `fieldsData` in the whole of
     // Lucene Core, and each demands one be there already: no constructor and no
     // subclass ever puts one there, so both always throw. They answer the same
@@ -460,4 +460,111 @@ fn range_fields_refuse_more_than_four_dimensions() {
     // Four dimensions is the maximum Lucene accepts, and it yields eight point
     // dimensions.
     assert!(IntRange::new("r", &[0i32; 4], &[1i32; 4]).is_ok());
+}
+
+/// Every type of `org.apache.lucene.document` is a name of `rucene::document`,
+/// whatever submodule holds it.
+#[test]
+fn every_document_type_is_exported_from_the_document_module() {
+    fn name<T: ?Sized>() -> &'static str {
+        std::any::type_name::<T>()
+    }
+    macro_rules! names {
+        ($($type:ident),* $(,)?) => {
+            [$((stringify!($type), name::<rucene::document::$type>())),*]
+        };
+    }
+    for (java, rust) in names![
+        BinaryDocValuesField,
+        BinaryPoint,
+        BinaryRangeDocValues,
+        BinaryRangeDocValuesField,
+        BinaryRangeFieldRangeQuery,
+        DateTools,
+        DocValuesLongHashSet,
+        Document,
+        DocumentStoredFieldVisitor,
+        DoubleDocValuesField,
+        DoubleField,
+        DoublePoint,
+        DoubleRange,
+        DoubleRangeDocValuesField,
+        DoubleRangeSlowRangeQuery,
+        FeatureDoubleValuesSource,
+        FeatureField,
+        FeatureQuery,
+        FeatureSortField,
+        Field,
+        FieldType,
+        FloatDocValuesField,
+        FloatField,
+        FloatPoint,
+        FloatRange,
+        FloatRangeDocValuesField,
+        FloatRangeSlowRangeQuery,
+        InetAddressPoint,
+        InetAddressRange,
+        IntField,
+        IntPoint,
+        IntRange,
+        IntRangeDocValuesField,
+        IntRangeSlowRangeQuery,
+        InvertableType,
+        KeywordField,
+        KnnByteVectorField,
+        KnnFloatVectorField,
+        LatLonDocValuesBoxQuery,
+        LatLonDocValuesField,
+        LatLonDocValuesQuery,
+        LatLonPoint,
+        LatLonPointDistanceComparator,
+        LatLonPointDistanceFeatureQuery,
+        LatLonPointDistanceQuery,
+        LatLonPointQuery,
+        LatLonPointSortField,
+        LatLonShape,
+        LatLonShapeBoundingBoxQuery,
+        LatLonShapeDocValues,
+        LatLonShapeDocValuesField,
+        LatLonShapeDocValuesQuery,
+        LatLonShapeQuery,
+        LateInteractionField,
+        LongDistanceFeatureQuery,
+        LongField,
+        LongPoint,
+        LongRange,
+        LongRangeDocValuesField,
+        LongRangeSlowRangeQuery,
+        NearestNeighbor,
+        NumericDocValuesField,
+        RangeBulkScorer,
+        RangeFieldQuery,
+        ShapeDocValues,
+        ShapeDocValuesField,
+        ShapeField,
+        SortedDocValuesField,
+        SortedNumericDocValuesField,
+        SortedNumericDocValuesRangeQuery,
+        SortedNumericDocValuesSetQuery,
+        SortedSetDocValuesField,
+        SortedSetDocValuesRangeQuery,
+        SpatialQuery,
+        StoredField,
+        StoredValue,
+        StringField,
+        TextField,
+        XYDocValuesField,
+        XYDocValuesPointInGeometryQuery,
+        XYPointDistanceComparator,
+        XYPointField,
+        XYPointInGeometryQuery,
+        XYPointSortField,
+        XYShape,
+        XYShapeDocValues,
+        XYShapeDocValuesField,
+        XYShapeDocValuesQuery,
+        XYShapeQuery,
+    ] {
+        assert_eq!(rust.rsplit("::").next(), Some(java), "{rust}");
+    }
 }

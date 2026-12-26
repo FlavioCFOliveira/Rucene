@@ -18,6 +18,7 @@
 //! Port of `QueryScorer.java`, of the Java package
 //! `org.apache.lucene.search.highlight`.
 
+use rucene::util::java_math;
 use std::any::Any;
 use std::collections::HashSet;
 use std::fmt;
@@ -177,7 +178,8 @@ impl QueryScorer {
                 if existing_term.is_none_or(|existing| existing.weight < weighted_term.weight) {
                     // if a term is defined more than once, always use the
                     // highest scoring weight
-                    max_term_weight = max_term_weight.max(weighted_term.get_weight());
+                    max_term_weight =
+                        java_math::max_f32(max_term_weight, weighted_term.get_weight());
                     map.put(weighted_term.get_term().to_string(), weighted_term);
                 }
             }

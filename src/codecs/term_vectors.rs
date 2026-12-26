@@ -40,7 +40,7 @@ pub trait TermVectorsFormat: Send + Sync + fmt::Debug {
     /// `Directory` reference, the writer may create, read back and delete
     /// files after this call returns — the fields index streams to temporary
     /// files it only turns into the `.fdx`/`.tvx` at `finish`
-    /// (`FieldsIndexWriter.java:83-87, 105-181`).
+    /// (`FieldsIndexWriter.java:83-87, 106-181`).
     fn vectors_writer(
         &self,
         directory: &std::sync::Arc<dyn Directory>,
@@ -87,7 +87,7 @@ pub trait TermVectorsReader: TermVectors {
     ///
     /// Divergence: Lucene writes `mergeState.termVectorsReaders[readerIndex]
     /// instanceof Lucene90CompressingTermVectorsReader`
-    /// (`Lucene90CompressingTermVectorsWriter.java:956-971`). Rust has no
+    /// (`Lucene90CompressingTermVectorsWriter.java:958-973`). Rust has no
     /// `instanceof` over a trait object, so the concrete type is reached
     /// through `Any`. The default answers `None`, which reads as "not a type
     /// anybody can bulk-merge from" and lands the caller on the same
@@ -361,6 +361,7 @@ pub trait TermVectorsWriter: Send + Sync + fmt::Debug + Accountable {
             }
             subs.push(TermVectorsMergeSub {
                 doc_map: Arc::clone(&merge_state.doc_maps[i]),
+                doc_base: merge_state.doc_base(i),
                 reader_index: i,
                 max_doc: merge_state.max_docs[i],
                 doc_id: -1,
@@ -497,6 +498,8 @@ impl TermVectorsWriter for EmptyTermVectorsWriter {
 /// document.
 struct TermVectorsMergeSub {
     doc_map: DocMap,
+    /// The constant `doc_map` adds, when that is all it does.
+    doc_base: Option<i32>,
     reader_index: usize,
     max_doc: i32,
     doc_id: i32,
@@ -515,6 +518,11 @@ impl DocIDMergerSub for TermVectorsMergeSub {
 
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
+    }
+
+    #[inline]
+    fn doc_base(&self) -> Option<i32> {
+        self.doc_base
     }
 
     fn mapped_doc_id(&self) -> i32 {

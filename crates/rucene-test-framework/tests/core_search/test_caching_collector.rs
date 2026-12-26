@@ -153,7 +153,7 @@ fn test_cached_arrays_allocation() -> Result<()> {
         for i in 0..num_docs {
             coll(acc.collect(i, &mut MockScorable))?;
         }
-        // **Divergence from Lucene 10.5.0.** Java keeps `acc` while it asks
+        // **Divergence from Lucene 10.6.1.** Java keeps `acc` while it asks
         // `cc.isCached()`; the Rust leaf collector borrows `cc` mutably, so
         // it is finished and released for the check, and a leaf collector is
         // taken again for the same context. `finish()` hands the cached docs
@@ -182,7 +182,7 @@ fn test_no_wrapped_collector() -> Result<()> {
             let mut acc = coll(cc.get_leaf_collector(&leaves[0]))?;
             acc.set_scorer(&mut MockScorable)?;
             coll(acc.collect(0, &mut MockScorable))?;
-            // **Divergence from Lucene 10.5.0.** Java asks `cc.isCached()`
+            // **Divergence from Lucene 10.6.1.** Java asks `cc.isCached()`
             // before `acc.finish()`; the Rust leaf collector borrows `cc`
             // mutably, so it finishes before the check.
             acc.finish()?;

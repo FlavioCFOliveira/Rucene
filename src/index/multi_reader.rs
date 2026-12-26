@@ -140,7 +140,7 @@ pub mod reader_util {
     /// `doc_starts[i]` is the first global doc ID of sub-reader `i`).
     ///
     /// Ports `ReaderUtil.subIndex(int n, int[] docStarts)`
-    /// (`ReaderUtil.java:49-69`). The array need not carry a trailing
+    /// (`ReaderUtil.java:48-68`). The array need not carry a trailing
     /// sentinel: the binary search returns the last index whose start is
     /// `<= doc_id`, or `-1` when there is none (an empty table, or `doc_id`
     /// before `doc_starts[0]`), as Java does.
@@ -171,7 +171,7 @@ pub mod reader_util {
     /// `doc_id`, using each leaf's `doc_base()` as the start table.
     ///
     /// Ports `ReaderUtil.subIndex(int n, List<LeafReaderContext> leaves)`
-    /// (`ReaderUtil.java:75-95`): the index of the last leaf whose `docBase`
+    /// (`ReaderUtil.java:74-94`): the index of the last leaf whose `docBase`
     /// is not greater than `doc_id`, or `-1` when there is none (an empty
     /// list, or `doc_id` before the first leaf's `docBase`).
     pub fn sub_index_from_leaves(doc_id: i32, leaves: &[Arc<LeafReaderContext>]) -> i32 {
@@ -203,7 +203,7 @@ pub mod reader_util {
     /// This is the `ReaderSlice`-driven counterpart of [`sub_index`]; Lucene
     /// does not expose this exact overload but it is the natural mapping when
     /// the caller already holds a `&[ReaderSlice]`. Like Java's `subIndex`
-    /// (`ReaderUtil.java:49-69`), it returns `-1` when no slice starts at or
+    /// (`ReaderUtil.java:48-68`), it returns `-1` when no slice starts at or
     /// before `doc_id`.
     pub fn index_of(doc_id: i32, slices: &[ReaderSlice]) -> i32 {
         let size = slices.len() as i32;
@@ -1117,7 +1117,7 @@ mod tests {
     #[test]
     fn sub_index_returns_minus_one_when_no_sub_reader_owns_the_doc() {
         // `ReaderUtil.subIndex` returns the raw `hi` (= -1) in both of these
-        // cases (`ReaderUtil.java:68`).
+        // cases (`ReaderUtil.java:67`).
         let empty: [i32; 0] = [];
         assert_eq!(sub_index(0, &empty), -1, "empty table: -1, as Java");
         assert_eq!(index_of(0, &[]), -1, "empty table: -1, as Java");

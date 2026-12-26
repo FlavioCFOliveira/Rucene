@@ -11,8 +11,7 @@ use rucene::codecs::knn_vectors::{
 use rucene::codecs::{ByteVectorValues, FloatVectorValues};
 use rucene::error::Result;
 use rucene::index::merge::{DocMap, MergeState};
-use rucene::index::{from_bytes, from_floats, FieldInfos, KnnVectorValues};
-use rucene::util::NoOutputInfoStream;
+use rucene::index::{from_bytes, from_floats, KnnVectorValues};
 
 use crate::core_support::{assert_array_equals, assert_array_equals_f32, class, test};
 
@@ -40,25 +39,7 @@ pub fn class_def() -> Arc<Class> {
 /// `FieldInfos` and the null `InfoStream` the no-output stream, none of
 /// which the merged values read.
 fn null_merge_state() -> MergeState {
-    MergeState {
-        doc_maps: Vec::new(),
-        segment_info: None,
-        merge_field_infos: FieldInfos::empty(),
-        stored_fields_readers: Vec::new(),
-        term_vectors_readers: Vec::new(),
-        norms_producers: Vec::new(),
-        doc_values_producers: Vec::new(),
-        field_infos: Vec::new(),
-        live_docs: Vec::new(),
-        fields_producers: Vec::new(),
-        points_readers: Vec::new(),
-        knn_vectors_readers: Vec::new(),
-        max_docs: Vec::new(),
-        needs_index_sort: false,
-        info_stream: Arc::new(NoOutputInfoStream),
-        intra_merge_task_executor: None,
-        one_merge: None,
-    }
+    MergeState::from_fields_producers(Vec::new(), Vec::new())
 }
 
 /// Java's identity doc map `x -> x`.

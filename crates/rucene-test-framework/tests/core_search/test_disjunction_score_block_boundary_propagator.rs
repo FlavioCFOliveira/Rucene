@@ -1,7 +1,7 @@
 //! Port of
 //! `lucene/core/src/test/org/apache/lucene/search/TestDisjunctionScoreBlockBoundaryPropagator.java`.
 //!
-//! **Divergence from Lucene 10.5.0.** Rucene's propagator does not keep the
+//! **Divergence from Lucene 10.6.1.** Rucene's propagator does not keep the
 //! sub-scorers it is built with: it reads them through a `SubScorers` view
 //! passed to `new` and to `advance_shallow`, here the shuffled list.
 

@@ -16,6 +16,7 @@ use crate::index::{
 };
 use crate::store::{DataInput, Directory, IOContext, IndexInput, IndexOutput};
 use crate::util::java_collections::JavaStringMap;
+use crate::util::IOUtils;
 
 const CODEC_NAME: &str = "Lucene94FieldInfos";
 const FORMAT_START: i32 = 0;
@@ -61,63 +62,68 @@ impl FieldInfosFormat for Lucene94FieldInfosFormat {
         // The `try` block, whose failure `CodecUtil.checkFooter(input,
         // priorE)` weighs in the `finally`, all inside the try-with-resources
         // (`Lucene94FieldInfosFormat.java:134-246`).
-        let read = (|| -> Result<Vec<FieldInfo>> {
-            let format = codec_util::check_index_header(
-                input.as_mut(),
-                CODEC_NAME,
-                FORMAT_START,
-                FORMAT_CURRENT,
-                &segment_info.id(),
-                segment_suffix,
-            )?;
+        IOUtils::try_with_resource(
+            &mut input,
+            |input| {
+                let read = IOUtils::try_block(|| -> Result<Vec<FieldInfo>> {
+                    let format = codec_util::check_index_header(
+                        input.as_mut(),
+                        CODEC_NAME,
+                        FORMAT_START,
+                        FORMAT_CURRENT,
+                        &segment_info.id(),
+                        segment_suffix,
+                    )?;
 
-            let size = input.read_v_int()?;
-            // `infos = new FieldInfo[size]` (`Lucene94FieldInfosFormat.java:148`):
-            // the JVM's `NegativeArraySizeException` (message: the size) for a
-            // negative count.
-            if size < 0 {
-                return Err(LuceneError::unchecked(
-                    "java.lang.NegativeArraySizeException",
-                    size.to_string(),
-                ));
-            }
-            // `new FieldInfo[size]` on JDK 25 (observed, #601): HotSpot's
-            // object-array maximum is `Integer.MAX_VALUE - 2`, above which the
-            // JVM raises `OutOfMemoryError: Requested array size exceeds VM
-            // limit` whatever the heap; below it, `OutOfMemoryError: Java heap
-            // space` when the heap cannot hold the array of references, and
-            // otherwise the read proceeds (and a corrupt count runs out of
-            // file). The array Java allocates is one reference per field, so
-            // the probe reserves one reference-sized slot per field; a Rust
-            // allocation failure would abort the process, so the probe uses
-            // `try_reserve_exact`. Each `FieldInfo` is then allocated as it is
-            // read, as Java allocates each `new FieldInfo(...)`.
-            if size > i32::MAX - 2 {
-                return Err(LuceneError::jvm_out_of_memory(
-                    "Requested array size exceeds VM limit",
-                ));
-            }
-            Vec::<Box<FieldInfo>>::new()
-                .try_reserve_exact(size as usize)
-                .map_err(|_| LuceneError::jvm_out_of_memory("Java heap space"))?;
-            let mut infos = Vec::new();
-            // previous field's attribute map, we share when possible:
-            // `lastAttributes = Collections.emptyMap()`
-            // (`Lucene94FieldInfosFormat.java:150-151`).
-            let mut last_attributes = crate::index::field_infos::empty_attributes();
-            for _ in 0..size {
-                infos.push(read_field_info(
-                    input.as_mut(),
-                    format,
-                    &mut last_attributes,
-                )?);
-            }
-            Ok(infos)
-        })();
-        let read = codec_util::check_footer_after(input.as_mut(), read);
-        // `return new FieldInfos(infos)`, still inside the try-with-resources.
-        let result = read.and_then(FieldInfos::new);
-        crate::store::close_after(input.as_mut(), result)
+                    let size = input.read_v_int()?;
+                    // `infos = new FieldInfo[size]` (`Lucene94FieldInfosFormat.java:148`):
+                    // the JVM's `NegativeArraySizeException` (message: the size) for a
+                    // negative count.
+                    if size < 0 {
+                        return Err(LuceneError::unchecked(
+                            "java.lang.NegativeArraySizeException",
+                            size.to_string(),
+                        ));
+                    }
+                    // `new FieldInfo[size]` on JDK 25 (observed, #601): HotSpot's
+                    // object-array maximum is `Integer.MAX_VALUE - 2`, above which the
+                    // JVM raises `OutOfMemoryError: Requested array size exceeds VM
+                    // limit` whatever the heap; below it, `OutOfMemoryError: Java heap
+                    // space` when the heap cannot hold the array of references, and
+                    // otherwise the read proceeds (and a corrupt count runs out of
+                    // file). The array Java allocates is one reference per field, so
+                    // the probe reserves one reference-sized slot per field; a Rust
+                    // allocation failure would abort the process, so the probe uses
+                    // `try_reserve_exact`. Each `FieldInfo` is then allocated as it is
+                    // read, as Java allocates each `new FieldInfo(...)`.
+                    if size > i32::MAX - 2 {
+                        return Err(LuceneError::jvm_out_of_memory(
+                            "Requested array size exceeds VM limit",
+                        ));
+                    }
+                    Vec::<Box<FieldInfo>>::new()
+                        .try_reserve_exact(size as usize)
+                        .map_err(|_| LuceneError::jvm_out_of_memory("Java heap space"))?;
+                    let mut infos = Vec::new();
+                    // previous field's attribute map, we share when possible:
+                    // `lastAttributes = Collections.emptyMap()`
+                    // (`Lucene94FieldInfosFormat.java:150-151`).
+                    let mut last_attributes = crate::index::field_infos::empty_attributes();
+                    for _ in 0..size {
+                        infos.push(read_field_info(
+                            input.as_mut(),
+                            format,
+                            &mut last_attributes,
+                        )?);
+                    }
+                    Ok(infos)
+                });
+                let read = codec_util::check_footer_after(input.as_mut(), read);
+                // `return new FieldInfos(infos)`, still inside the try-with-resources.
+                read.and_then(FieldInfos::new)
+            },
+            |input| input.close(),
+        )
     }
 
     fn write(
@@ -134,9 +140,11 @@ impl FieldInfosFormat for Lucene94FieldInfosFormat {
         // exit; an exception of the body wins over one of the close, which
         // Java suppresses.
         let mut output = directory.create_output(&file_name, context)?;
-        let body = Self::write_body(output.as_mut(), segment_info, segment_suffix, infos);
-        let closed = output.close();
-        body.and(closed)
+        IOUtils::try_with_resource(
+            output.as_mut(),
+            |output| Self::write_body(output, segment_info, segment_suffix, infos),
+            |output| output.close(),
+        )
     }
 }
 
@@ -233,7 +241,7 @@ fn read_field_info(
         false
     };
 
-    // `Lucene94FieldInfosFormat.java:167-182`: `Integer.toBinaryString(bits)`
+    // `Lucene94FieldInfosFormat.java:168-182`: `Integer.toBinaryString(bits)`
     // of the signed `byte`, unpadded, 32 digits when negative, built inside
     // each `throw`.
     // PERF: built only on the failing branch, as Java builds it; building it
@@ -262,7 +270,7 @@ fn read_field_info(
     }
 
     // `getIndexOptions`, `getDocValuesType`, `getDocValuesSkipIndexType` and
-    // `getVectorEncoding` (`Lucene94FieldInfosFormat.java:290-323, 388-408`)
+    // `getVectorEncoding` (`Lucene94FieldInfosFormat.java:290-323, 390-408`)
     // print the signed `byte` and name `input`.
     let b = input.read_byte()?;
     let index_options = index_options_from_byte(b).ok_or_else(|| {

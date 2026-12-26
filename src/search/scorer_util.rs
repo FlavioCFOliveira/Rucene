@@ -372,7 +372,7 @@ impl ScorerUtil {
     ///
     /// Equivalent to
     /// `ScorerUtil.applyOptionalClause(DocAndScoreAccBuffer, DocIdSetIterator,
-    /// Scorable)` (`ScorerUtil.java:212-230`). The buffer must contain doc IDs
+    /// Scorable)` (`ScorerUtil.java:202-215`). The buffer must contain doc IDs
     /// in sorted order, with no duplicates. See
     /// [`apply_required_clause`](Self::apply_required_clause) for why the
     /// clause is one argument.

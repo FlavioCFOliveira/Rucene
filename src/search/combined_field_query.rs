@@ -417,7 +417,11 @@ impl Query for CombinedFieldQuery {
                 .iter()
                 .zip(&other.field_and_weights)
                 .all(|((ka, va), (kb, vb))| {
-                    ka == kb && va.field == vb.field && va.weight.to_bits() == vb.weight.to_bits()
+                    // The record `FieldAndWeight` compares its `float` as
+                    // `Float.compare` does.
+                    ka == kb
+                        && va.field == vb.field
+                        && crate::util::java_float_compare(va.weight, vb.weight).is_eq()
                 })
             && self.term == other.term
     }
@@ -624,8 +628,11 @@ impl CombinedFieldWeight {
                 let term_stats =
                     searcher.term_statistics(term, ts.doc_freq()?, ts.total_term_freq()?)?;
                 doc_freq = doc_freq.max(term_stats.doc_freq());
-                total_term_freq +=
-                    (f64::from(field.weight()) * term_stats.total_term_freq() as f64) as i64;
+                // Java's `long += double` adds in `double` and narrows the sum
+                // (`CombinedFieldQuery.java:285`).
+                total_term_freq = (total_term_freq as f64
+                    + f64::from(field.weight()) * term_stats.total_term_freq() as f64)
+                    as i64;
             }
             term_states.push(ts);
         }
@@ -681,8 +688,9 @@ fn merge_collection_statistics(
             max_doc = max_doc.max(collection_stats.max_doc());
             doc_count = doc_count.max(collection_stats.doc_count());
             sum_doc_freq = sum_doc_freq.max(collection_stats.sum_doc_freq());
-            sum_total_term_freq += (f64::from(field_weight.weight())
-                * collection_stats.sum_total_term_freq() as f64)
+            // As above: the sum is a `double` (`CombinedFieldQuery.java:311`).
+            sum_total_term_freq = (sum_total_term_freq as f64
+                + f64::from(field_weight.weight()) * collection_stats.sum_total_term_freq() as f64)
                 as i64;
         }
     }

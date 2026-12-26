@@ -169,6 +169,8 @@ impl SubPostings {
 struct MappingPostingsSub {
     /// Java's `DocIDMerger.Sub.docMap`.
     doc_map: DocMap,
+    /// The constant `doc_map` adds, when that is all it does.
+    doc_base: Option<i32>,
     /// Java's `postings`.
     postings: Option<SubPostings>,
     /// Java's `DocIDMerger.Sub.mappedDocID`.
@@ -199,6 +201,11 @@ impl DocIDMergerSub for MappingPostingsSub {
 
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
+    }
+
+    #[inline]
+    fn doc_base(&self) -> Option<i32> {
+        self.doc_base
     }
 
     fn mapped_doc_id(&self) -> i32 {
@@ -299,6 +306,7 @@ impl MappingMultiPostingsEnum {
             })?;
             all_subs.push(Some(Box::new(MappingPostingsSub {
                 doc_map: Arc::clone(doc_map),
+                doc_base: merge_state.doc_base(i),
                 postings: None,
                 mapped_doc_id: -1,
                 reader_index: i,

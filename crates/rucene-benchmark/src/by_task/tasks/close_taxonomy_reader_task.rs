@@ -60,26 +60,20 @@ impl PerfTask for CloseTaxonomyReaderTask {
         let taxo_reader = run_data
             .get_taxonomy_reader()?
             .ok_or_else(LuceneError::null_pointer)?;
-        let body = (|| -> Result<()> {
-            run_data.set_taxonomy_reader(None)?;
-            if taxo_reader.get_ref_count() != 1 {
-                println!(
-                    "WARNING: CloseTaxonomyReader: reference count is currently {}",
-                    taxo_reader.get_ref_count()
-                );
-            }
-            Ok(())
-        })();
-        // try-with-resources: close() after the body, its failure suppressed
-        // into the body's.
-        match (body, taxo_reader.close()) {
-            (Err(mut e), Err(c)) => {
-                e.add_suppressed(c);
-                return Err(e);
-            }
-            (Err(e), Ok(())) | (Ok(()), Err(e)) => return Err(e),
-            (Ok(()), Ok(())) => {}
-        }
+        rucene::util::IOUtils::try_with_resource(
+            &mut (),
+            |()| {
+                run_data.set_taxonomy_reader(None)?;
+                if taxo_reader.get_ref_count() != 1 {
+                    println!(
+                        "WARNING: CloseTaxonomyReader: reference count is currently {}",
+                        taxo_reader.get_ref_count()
+                    );
+                }
+                Ok(())
+            },
+            |()| taxo_reader.close(),
+        )?;
         Ok(1)
     }
 

@@ -25,7 +25,7 @@
 //! queries, over a seeded index Rucene writes (`OracleIndex::standard`:
 //! three segments, deleted documents, a field without positions).
 //!
-//! For each query Lucene 10.5.0 and Rucene must give the same `toString()`
+//! For each query Lucene 10.6.1 and Rucene must give the same `toString()`
 //! and class tree before and after rewrite, count, hits with bit-exact
 //! `float` scores, `explain` of every document, and the same spans (per leaf,
 //! every document, every span's start, end and width, and every term,
@@ -105,7 +105,7 @@ fn assert_parity(oracle: &SearchOracle, min_spans: usize) -> (String, String) {
         "the dump has {spans} spans, too few to prove parity"
     );
     if let Err(diff) = compare(&java, &rust) {
-        panic!("span parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("span parity with Lucene 10.6.1 fails:\n{diff}");
     }
     (java, rust)
 }

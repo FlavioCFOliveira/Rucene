@@ -153,7 +153,7 @@ enum Iteration {
     /// [`Impacts`](Self::Impacts) over the core's own postings enum, held by
     /// its concrete type, as [`SlowBlock`](Self::SlowBlock) holds it: Java's
     /// JIT inlines the monomorphic `docID`/`advance`/`nextDoc`/`freq` calls of
-    /// the conjunction loop (`BlockMaxConjunctionBulkScorer.java:115-152`),
+    /// the conjunction loop (`BlockMaxConjunctionBulkScorer.java:116-153`),
     /// which this port reaches by calling [`BlockPostingsEnum`] statically
     /// (rmp #689, F11-1). Same object, same calls.
     ImpactsBlock(Box<BlockPostingsEnum>, MaxScoreCache),
@@ -398,7 +398,7 @@ impl TermScorer {
     }
 
     /// `iterator.docID()` of the conjunction loop
-    /// (`BlockMaxConjunctionBulkScorer.java:127`): the same call as
+    /// (`BlockMaxConjunctionBulkScorer.java:128`): the same call as
     /// `Scorer::iterator(self).doc_id()`, made statically when the postings
     /// are the core's [`BlockPostingsEnum`] (rmp #689, F11-1).
     #[inline(always)]
@@ -407,7 +407,7 @@ impl TermScorer {
     }
 
     /// `iterator.advance(target)` of the conjunction loop
-    /// (`BlockMaxConjunctionBulkScorer.java:119,129,132`): the same call as
+    /// (`BlockMaxConjunctionBulkScorer.java:120,130,133`): the same call as
     /// `Scorer::iterator(self).advance(target)`, made statically when the
     /// postings are the core's [`BlockPostingsEnum`] (rmp #689, F11-1).
     ///
@@ -422,7 +422,7 @@ impl TermScorer {
         }
     }
 
-    /// `TermScorer.score()` (`TermScorer.java:119-127`), callable statically
+    /// `TermScorer.score()` (`TermScorer.java:96-105`), callable statically
     /// by a loop that holds the concrete scorer; [`Scorable::score`] is this.
     ///
     /// # Errors
@@ -552,7 +552,7 @@ impl Scorer for TermScorer {
     }
 
     // PERF: inlined into the window loop that hoists the iterator
-    // (`BooleanScorer.java:281`).
+    // (`BooleanScorer.java:279`).
     #[inline]
     fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
         self.iteration.iterator()
@@ -561,7 +561,7 @@ impl Scorer for TermScorer {
     fn advance_shallow(&mut self, target: i32) -> Result<i32> {
         // PERF (rmp #691, F22-4-1): the core's block postings reach the cache
         // by their concrete type, so its impacts calls devirtualise, as in
-        // the JIT-inlined window loop (`BlockMaxConjunctionBulkScorer.java:95-105`).
+        // the JIT-inlined window loop (`BlockMaxConjunctionBulkScorer.java:96-106`).
         if let Iteration::ImpactsBlock(source, cache) = &mut self.iteration {
             return cache.advance_shallow(&mut **source, target);
         }

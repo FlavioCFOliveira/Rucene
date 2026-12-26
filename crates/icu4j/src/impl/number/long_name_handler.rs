@@ -912,7 +912,7 @@ impl LongNameHandler {
     ///
     /// # Errors
     ///
-    /// The errors of [`get_measure_data`].
+    /// The errors of `get_measure_data`.
     pub fn get_unit_display_name(
         locale: &ULocale,
         unit: &MeasureUnit,

@@ -40,7 +40,7 @@ import org.apache.lucene.util.Version;
 
 /**
  * Reads the point values of a segment that Rucene wrote, using the real Apache
- * Lucene Core 10.5.0 points reader.
+ * Lucene Core 10.6.1 points reader.
  *
  * <p>Rucene's indexing chain writes only the files of the consumers it drives,
  * so a {@link org.apache.lucene.index.DirectoryReader} cannot open such a

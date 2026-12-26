@@ -6,6 +6,7 @@
 use crate::error::Result;
 use crate::index::{FreqAndNormBuffer, ImpactsSource};
 use crate::search::similarities::SimScorer;
+use crate::util::java_math;
 
 /// Computes maximum scores from the
 /// [`Impacts`](crate::index::Impacts) stored in the index and keeps them in a
@@ -132,7 +133,7 @@ impl MaxScoreCache {
 
         let mut max_score = 0.0f32;
         for &score in &self.score_spare[..size] {
-            max_score = max_score.max(score);
+            max_score = java_math::max_f32(max_score, score);
         }
         max_score
     }

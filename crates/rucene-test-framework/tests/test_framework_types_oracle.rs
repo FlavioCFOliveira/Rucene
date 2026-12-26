@@ -16,7 +16,7 @@
  */
 
 //! Oracle parity of `LuceneTestCase.Nightly`, `LuceneTestCase.SuppressSysoutChecks`
-//! and `StringMockResourceLoader` (rmp #445) against Apache Lucene 10.5.0 on
+//! and `StringMockResourceLoader` (rmp #445) against Apache Lucene 10.6.1 on
 //! JDK 25.
 //!
 //! The Java oracle (`org.apache.lucene.tests.util.TestFrameworkTypesOracle`,

@@ -7,7 +7,7 @@
 //! the input, `Objects.toString(in)`, as its resource
 //! (`CodecUtil.java:201-218`). Rucene writes a header and an index header to
 //! a directory; `CodecHeaderFixture` (`tests/fixtures/java-codec-harness`, run
-//! with `java -cp lucene-core-10.5.0.jar CodecHeaderFixture.java`) reads them
+//! with `java -cp lucene-core-10.6.1.jar CodecHeaderFixture.java`) reads them
 //! through an `NIOFSDirectory`, with a plain and a checksum input, and prints
 //! every exception; Rucene, reading them the same way, must print the same.
 //!
@@ -582,7 +582,7 @@ fn java_fnm_outcomes(base: &Path) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// #601: a `.fnm` with a huge positive field count fails as Lucene 10.5.0
+/// #601: a `.fnm` with a huge positive field count fails as Lucene 10.6.1
 /// does on JDK 25, never aborting. Above `Integer.MAX_VALUE - 2` and for a
 /// count whose array fits, Rucene's outcome equals Lucene's line for line.
 /// For the three heap-dependent counts Lucene's outcome depends on the heap

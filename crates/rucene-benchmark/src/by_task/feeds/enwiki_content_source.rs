@@ -364,9 +364,9 @@ impl DefaultHandler for Parser {
 /// properties:
 ///
 /// * keep.image.only.docs=false|true (default **true**).
-/// * docs.file=<path to the file>
+/// * `docs.file=<path to the file>`
 ///
-/// The XML is parsed by [`SaxParser`](crate::jdk::sax::SaxParser), which
+/// The XML is parsed by [`SaxParser`], which
 /// streams the dump as the JDK's SAX parser does; its differences from the
 /// JDK's parser are declared there.
 pub struct EnwikiContentSource {

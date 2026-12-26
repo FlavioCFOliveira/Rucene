@@ -44,26 +44,13 @@ use rucene::util::java_collections::{
     JavaObjectHashMap,
 };
 use rucene::util::java_fmt::float_to_string;
+use rucene::util::IOUtils;
 
 /// The similarity every instance scores its variants with.
 ///
 /// Equivalent to the private static final `FuzzyLikeThisQuery.sim`, a
 /// `ClassicSimilarity`.
 static SIM: LazyLock<ClassicSimilarity> = LazyLock::new(ClassicSimilarity::new);
-
-/// `try (TokenStream ts = ...) { ... }`: the body's result, with a failure to
-/// close suppressed into a body failure.
-fn close_after<T>(result: Result<T>, closed: Result<()>) -> Result<T> {
-    match (result, closed) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Ok(_), Err(close_error)) => Err(close_error),
-        (Err(e), Ok(())) => Err(e),
-        (Err(mut e), Err(close_error)) => {
-            e.add_suppressed(close_error);
-            Err(e)
-        }
-    }
-}
 
 /// Fuzzifies ALL terms provided as strings and then picks the best n
 /// differentiating terms.
@@ -85,7 +72,7 @@ fn close_after<T>(result: Result<T>, closed: Result<()>) -> Result<T> {
 /// the variant's boost. If the source query term does not exist in the index
 /// the average IDF of the variants is used.
 ///
-/// **Divergences from Lucene 10.5.0.**
+/// **Divergences from Lucene 10.6.1.**
 ///
 /// * `toString(String)` returns `null` in Java (`FuzzyLikeThisQuery.java:370-372`),
 ///   which every caller that renders a query prints as `"null"`; a Rust
@@ -100,7 +87,7 @@ fn close_after<T>(result: Result<T>, closed: Result<()>) -> Result<T> {
 /// Java's `null` analyzer and `null` field name are `None`: a `null` field
 /// has no terms (`MultiTerms.getTerms(reader, null)` is `null` through
 /// `FieldInfos.fieldInfo(null)`, `FieldInfos.java:330-331`,
-/// `CodecReader.java:119-122`), and a `null` analyzer throws Java's
+/// `CodecReader.java:120-123`), and a `null` analyzer throws Java's
 /// `NullPointerException` where `addTerms` dereferences it
 /// (`FuzzyLikeThisQuery.java:198`).
 #[derive(Debug, Clone)]
@@ -226,94 +213,97 @@ impl FuzzyLikeThisQuery {
         })?;
         let ts = analyzer.token_stream_from_str(field_name, query_string)?;
         let mut ts = ts.borrow_mut();
-        let result = (|| -> Result<()> {
-            ts.attribute_source_mut()
-                .add_attribute_interface::<dyn CharTermAttribute>()?;
+        IOUtils::try_with_resource(
+            &mut *ts,
+            |ts| {
+                ts.attribute_source_mut()
+                    .add_attribute_interface::<dyn CharTermAttribute>()?;
 
-            let corpus_num_docs = reader.num_docs();
-            let mut processed_terms: HashSet<String> = HashSet::new();
-            ts.reset()?;
-            while ts.increment_token()? {
-                let term: String = {
-                    let term_att = ts
-                        .attribute_source()
-                        .get_attribute_interface::<dyn CharTermAttribute>()
-                        .expect("INVARIANT: CharTermAttribute was added above");
-                    term_att.term_string()
-                };
-                if !processed_terms.contains(&term) {
-                    processed_terms.insert(term.clone());
-                    // maxNum variants considered for any one term
-                    let mut variants_q = ScoreTermQueue::new(self.max_variants_per_term)?;
-                    let mut min_score = 0f32;
-                    let start_term = Term::from_text(field_name.to_string(), &term);
-                    let mut fe = FuzzyTermsEnum::new(
-                        Arc::clone(&terms),
-                        start_term.clone(),
-                        f.max_edits,
-                        f.prefix_length,
-                        true,
-                    )?;
-                    // store the df so all variants use same idf
-                    let mut df = reader.doc_freq(&start_term)?;
-                    let mut num_variants = 0i32;
-                    let mut total_variant_doc_freqs = 0i32;
-                    // `fe.attributes().addAttribute(BoostAttribute.class)` is the
-                    // attribute the enum installed, which `get_boost` reads.
-                    while let Some(possible_match) = fe.next()?.cloned() {
-                        num_variants = num_variants.wrapping_add(1);
-                        total_variant_doc_freqs =
-                            total_variant_doc_freqs.wrapping_add(fe.doc_freq()?);
-                        let score = fe.get_boost();
-                        if (variants_q.size() as i32) < self.max_variants_per_term
-                            || score > min_score
-                        {
-                            let st = ScoreTerm::new(
-                                Term::new(start_term.field().to_string(), possible_match),
-                                score,
-                                start_term.clone(),
+                let corpus_num_docs = reader.num_docs();
+                let mut processed_terms: HashSet<String> = HashSet::new();
+                ts.reset()?;
+                while ts.increment_token()? {
+                    let term: String = {
+                        let term_att = ts
+                            .attribute_source()
+                            .get_attribute_interface::<dyn CharTermAttribute>()
+                            .expect("INVARIANT: CharTermAttribute was added above");
+                        term_att.term_string()
+                    };
+                    if !processed_terms.contains(&term) {
+                        processed_terms.insert(term.clone());
+                        // maxNum variants considered for any one term
+                        let mut variants_q = ScoreTermQueue::new(self.max_variants_per_term)?;
+                        let mut min_score = 0f32;
+                        let start_term = Term::from_text(field_name.to_string(), &term);
+                        let mut fe = FuzzyTermsEnum::new(
+                            Arc::clone(&terms),
+                            start_term.clone(),
+                            f.max_edits,
+                            f.prefix_length,
+                            true,
+                        )?;
+                        // store the df so all variants use same idf
+                        let mut df = reader.doc_freq(&start_term)?;
+                        let mut num_variants = 0i32;
+                        let mut total_variant_doc_freqs = 0i32;
+                        // `fe.attributes().addAttribute(BoostAttribute.class)` is the
+                        // attribute the enum installed, which `get_boost` reads.
+                        while let Some(possible_match) = fe.next()?.cloned() {
+                            num_variants = num_variants.wrapping_add(1);
+                            total_variant_doc_freqs =
+                                total_variant_doc_freqs.wrapping_add(fe.doc_freq()?);
+                            let score = fe.get_boost();
+                            if (variants_q.size() as i32) < self.max_variants_per_term
+                                || score > min_score
+                            {
+                                let st = ScoreTerm::new(
+                                    Term::new(start_term.field().to_string(), possible_match),
+                                    score,
+                                    start_term.clone(),
+                                );
+                                variants_q.insert_with_overflow(st);
+                                // maintain minScore
+                                min_score = variants_q
+                                    .top()
+                                    .ok_or_else(LuceneError::null_pointer)?
+                                    .score;
+                            }
+                            fe.set_max_non_competitive_boost(
+                                if variants_q.size() as i32 >= self.max_variants_per_term {
+                                    min_score
+                                } else {
+                                    f32::NEG_INFINITY
+                                },
                             );
-                            variants_q.insert_with_overflow(st);
-                            // maintain minScore
-                            min_score = variants_q
-                                .top()
-                                .ok_or_else(LuceneError::null_pointer)?
-                                .score;
-                        }
-                        fe.set_max_non_competitive_boost(
-                            if variants_q.size() as i32 >= self.max_variants_per_term {
-                                min_score
-                            } else {
-                                f32::NEG_INFINITY
-                            },
-                        );
-                    }
-
-                    if num_variants > 0 {
-                        let avg_df = total_variant_doc_freqs / num_variants;
-                        if df == 0 {
-                            // no direct match we can use as df for all variants
-                            df = avg_df; // use avg df of all variants
                         }
 
-                        // take the top variants (scored by edit distance) and reset the score
-                        // to include an IDF factor then add to the global queue for ranking
-                        // overall top query terms
-                        let size = variants_q.size();
-                        for _ in 0..size {
-                            let mut st = variants_q.pop().ok_or_else(LuceneError::null_pointer)?;
-                            st.score = (st.score * st.score)
-                                * SIM.idf(i64::from(df), i64::from(corpus_num_docs));
-                            q.insert_with_overflow(st);
+                        if num_variants > 0 {
+                            let avg_df = total_variant_doc_freqs / num_variants;
+                            if df == 0 {
+                                // no direct match we can use as df for all variants
+                                df = avg_df; // use avg df of all variants
+                            }
+
+                            // take the top variants (scored by edit distance) and reset the score
+                            // to include an IDF factor then add to the global queue for ranking
+                            // overall top query terms
+                            let size = variants_q.size();
+                            for _ in 0..size {
+                                let mut st =
+                                    variants_q.pop().ok_or_else(LuceneError::null_pointer)?;
+                                st.score = (st.score * st.score)
+                                    * SIM.idf(i64::from(df), i64::from(corpus_num_docs));
+                                q.insert_with_overflow(st);
+                            }
                         }
                     }
                 }
-            }
-            ts.end()?;
-            Ok(())
-        })();
-        let closed = ts.close();
-        close_after(result, closed)
+                ts.end()?;
+                Ok(())
+            },
+            |ts| ts.close(),
+        )
     }
 
     /// Equivalent to the private `FuzzyLikeThisQuery.newTermQuery(IndexReader, Term)`.

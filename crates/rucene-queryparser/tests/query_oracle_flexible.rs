@@ -16,7 +16,7 @@
  */
 
 //! The parity of the flexible query parser framework (rmp #486-#491):
-//! Lucene 10.5.0 and Rucene evaluate the same specs and their dumps are
+//! Lucene 10.6.1 and Rucene evaluate the same specs and their dumps are
 //! compared line for line (the harness of rmp #475, `query_oracle`).
 //!
 //! * #486 `messages_*`: `NLS.getLocalizedMessage` and `MessageImpl` of every
@@ -1569,7 +1569,7 @@ fn assert_parity(what: &str, oracle: &ParseOracle) {
         std::fs::write(format!("{dir}/{what}.rust"), &rust).expect("write the Rust dump");
     }
     if let Err(diff) = compare(&java, &rust) {
-        panic!("{what}: parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("{what}: parity with Lucene 10.6.1 fails:\n{diff}");
     }
 }
 

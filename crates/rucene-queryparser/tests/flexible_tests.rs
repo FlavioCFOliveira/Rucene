@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test classes of Lucene 10.5.0
+//! Port of the test classes of Lucene 10.6.1
 //! `lucene/queryparser/src/test/org/apache/lucene/queryparser/flexible/`
 //! that rmp tasks #486, #487 and #491 list, each run as a suite by the
 //! ported runner: `TestNLS` (with `MessagesTestBundle`), `TestQueryNode`,

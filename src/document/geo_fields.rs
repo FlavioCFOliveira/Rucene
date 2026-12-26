@@ -1449,6 +1449,13 @@ impl IndexableField for XYDocValuesField {
 /// A range of IP addresses indexed as a two-dimensional range.
 ///
 /// Equivalent to `org.apache.lucene.document.InetAddressRange`.
+///
+/// **Divergence from Lucene 10.6.1 (declared).** Java's constructor and
+/// `setRangeValues` take two `java.net.InetAddress`; this port takes the raw
+/// address, `InetAddress.getAddress()`: 4 bytes for an IPv4 address and 16 for
+/// an IPv6 one. A slice of any other length, which no `InetAddress` holds, is
+/// an [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument)
+/// error. The indexed bytes are Java's.
 #[derive(Debug)]
 pub struct InetAddressRange {
     name: String,

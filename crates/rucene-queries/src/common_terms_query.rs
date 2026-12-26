@@ -56,14 +56,25 @@ use rucene::util::java_fmt::float_to_string;
 /// rewritten into a plain conjunction query, i.e. all high-frequency terms
 /// need to match in order to match a document.
 ///
-/// **Divergence.** A Java subclass overrides the protected
-/// `newTermQuery(Term, TermStates)` (`CommonTermsQuery.java:387-389`); Rust
-/// has no inheritance, so a subclass is a [`CommonTermsQueryOverrides`]
-/// object given to [`with_overrides`](Self::with_overrides), as
-/// `IndexSearcherOverrides` stands for an `IndexSearcher` subclass. Its
-/// `getClass()` is the override's
+/// **Divergence from Lucene 10.6.1.** A Java subclass overrides the four
+/// protected methods `calcLowFreqMinimumNumberShouldMatch(int)`,
+/// `calcHighFreqMinimumNumberShouldMatch(int)`, `buildQuery(int, TermStates[],
+/// Term[])` and `newTermQuery(Term, TermStates)` (`CommonTermsQuery.java:130,
+/// 134, 145, 387`); Rust has no inheritance, so a subclass is a
+/// [`CommonTermsQueryOverrides`] object given to
+/// [`with_overrides`](Self::with_overrides), as `IndexSearcherOverrides`
+/// stands for an `IndexSearcher` subclass. Its `getClass()` is the override's
 /// [`java_class_name`](CommonTermsQueryOverrides::java_class_name), which
 /// `equals` (`sameClassAs`) and `hashCode` (`classHash`) use as Java does.
+///
+/// What such an object cannot do, and a Java subclass can:
+///
+/// * override the public methods: `add`, `rewrite`, `visit`,
+///   `collectTermStates`, `toString`, `equals`, `hashCode`, and the getters
+///   and setters;
+/// * assign the protected fields without a setter, `lowFreqBoost` and
+///   `highFreqBoost`; the other protected fields are final or have a setter,
+///   and all have a getter.
 #[derive(Debug, Clone)]
 pub struct CommonTermsQuery {
     /// The protected final `terms` field.
@@ -89,11 +100,51 @@ pub struct CommonTermsQuery {
 /// The protected members of [`CommonTermsQuery`] a Java subclass overrides,
 /// and the subclass's class name.
 ///
-/// **This has no counterpart in Lucene 10.5.0** beyond subclassing: see the
+/// **This has no counterpart in Lucene 10.6.1** beyond subclassing: see the
 /// divergence on [`CommonTermsQuery`].
 pub trait CommonTermsQueryOverrides: std::fmt::Debug + Send + Sync {
     /// `getClass().getName()` of the subclass.
     fn java_class_name(&self) -> &'static str;
+
+    /// The subclass's `calcLowFreqMinimumNumberShouldMatch(int)`; by default
+    /// `super.calcLowFreqMinimumNumberShouldMatch(numOptional)`
+    /// ([`CommonTermsQuery::super_calc_low_freq_minimum_number_should_match`]).
+    fn calc_low_freq_minimum_number_should_match(
+        &self,
+        query: &CommonTermsQuery,
+        num_optional: i32,
+    ) -> i32 {
+        query.super_calc_low_freq_minimum_number_should_match(num_optional)
+    }
+
+    /// The subclass's `calcHighFreqMinimumNumberShouldMatch(int)`; by default
+    /// `super.calcHighFreqMinimumNumberShouldMatch(numOptional)`
+    /// ([`CommonTermsQuery::super_calc_high_freq_minimum_number_should_match`]).
+    fn calc_high_freq_minimum_number_should_match(
+        &self,
+        query: &CommonTermsQuery,
+        num_optional: i32,
+    ) -> i32 {
+        query.super_calc_high_freq_minimum_number_should_match(num_optional)
+    }
+
+    /// The subclass's `buildQuery(int, TermStates[], Term[])`; by default
+    /// `super.buildQuery(maxDoc, contextArray, queryTerms)`
+    /// ([`CommonTermsQuery::super_build_query`]).
+    ///
+    /// # Errors
+    ///
+    /// Java's `IOException`; the default fails as
+    /// [`CommonTermsQuery::super_build_query`].
+    fn build_query(
+        &self,
+        query: &CommonTermsQuery,
+        max_doc: i32,
+        context_array: &[Option<Arc<TermStates>>],
+        query_terms: &[Term],
+    ) -> Result<Arc<dyn Query>> {
+        query.super_build_query(max_doc, context_array, query_terms)
+    }
 
     /// The subclass's `newTermQuery(Term, TermStates)`; by default
     /// `super.newTermQuery(term, termStates)`
@@ -182,12 +233,34 @@ impl CommonTermsQuery {
     /// Equivalent to the protected
     /// `CommonTermsQuery.calcLowFreqMinimumNumberShouldMatch(int)`.
     pub fn calc_low_freq_minimum_number_should_match(&self, num_optional: i32) -> i32 {
+        match &self.overrides {
+            Some(overrides) => {
+                overrides.calc_low_freq_minimum_number_should_match(self, num_optional)
+            }
+            None => self.super_calc_low_freq_minimum_number_should_match(num_optional),
+        }
+    }
+
+    /// `CommonTermsQuery.calcLowFreqMinimumNumberShouldMatch(int)` itself,
+    /// which a subclass reaches through `super`.
+    pub fn super_calc_low_freq_minimum_number_should_match(&self, num_optional: i32) -> i32 {
         Self::min_nr_should_match(self.low_freq_min_nr_should_match, num_optional)
     }
 
     /// Equivalent to the protected
     /// `CommonTermsQuery.calcHighFreqMinimumNumberShouldMatch(int)`.
     pub fn calc_high_freq_minimum_number_should_match(&self, num_optional: i32) -> i32 {
+        match &self.overrides {
+            Some(overrides) => {
+                overrides.calc_high_freq_minimum_number_should_match(self, num_optional)
+            }
+            None => self.super_calc_high_freq_minimum_number_should_match(num_optional),
+        }
+    }
+
+    /// `CommonTermsQuery.calcHighFreqMinimumNumberShouldMatch(int)` itself,
+    /// which a subclass reaches through `super`.
+    pub fn super_calc_high_freq_minimum_number_should_match(&self, num_optional: i32) -> i32 {
         Self::min_nr_should_match(self.high_freq_min_nr_should_match, num_optional)
     }
 
@@ -211,6 +284,25 @@ impl CommonTermsQuery {
     /// Propagates any I/O error raised while reading the document
     /// frequencies, and the errors of the boolean builder.
     pub fn build_query(
+        &self,
+        max_doc: i32,
+        context_array: &[Option<Arc<TermStates>>],
+        query_terms: &[Term],
+    ) -> Result<Arc<dyn Query>> {
+        match &self.overrides {
+            Some(overrides) => overrides.build_query(self, max_doc, context_array, query_terms),
+            None => self.super_build_query(max_doc, context_array, query_terms),
+        }
+    }
+
+    /// `CommonTermsQuery.buildQuery(int, TermStates[], Term[])` itself, which
+    /// a subclass reaches as `super.buildQuery`. It calls the subclass's
+    /// other methods, as Java does.
+    ///
+    /// # Errors
+    ///
+    /// As [`build_query`](Self::build_query), for `CommonTermsQuery` itself.
+    pub fn super_build_query(
         &self,
         max_doc: i32,
         context_array: &[Option<Arc<TermStates>>],

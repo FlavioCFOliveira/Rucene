@@ -105,8 +105,8 @@ use crate::util::byte_block_pool::ByteBlockPool;
 use crate::util::bytes_ref_hash::BytesRefHash;
 use crate::util::java_collections::JavaHashMap;
 use crate::util::string_helper::StringHelper;
+use crate::util::{java_fmt::format_fixed, ArrayUtil, IOUtils, RamUsageEstimator, Thrown};
 use crate::util::{Accountable, BytesRef, FixedBitSet, InfoStream, Version};
-use crate::util::{ArrayUtil, RamUsageEstimator};
 
 /// Maximum number of documents a single index may contain.
 ///
@@ -462,7 +462,7 @@ impl Accountable for DeletedTerms {
 /// One field's deleted terms, each mapped to its `docIDUpto`.
 ///
 /// Equivalent to the private `BufferedUpdates.BytesRefIntMap`
-/// (`BufferedUpdates.java:296-352`): a `BytesRefHash` over the shared pool,
+/// (`BufferedUpdates.java:293-349`): a `BytesRefHash` over the shared pool,
 /// whose start offsets sit in a `DirectBytesStartArray` the counter never
 /// sees, and a parallel `int[]` of values grown by `ArrayUtil.grow`.
 #[derive(Debug)]
@@ -474,7 +474,7 @@ struct BytesRefIntMap {
     /// sorts this hash with the destructive `BytesRefHash.sort()`, and Java
     /// reaches it through references that do not grant exclusive access —
     /// `FreqProxTermsWriter.applyDeletes` through `SegmentWriteState.segUpdates`
-    /// (`FreqProxTermsWriter.java:43-46`). The port's state holds a shared
+    /// (`FreqProxTermsWriter.java:53-58`). The port's state holds a shared
     /// `&BufferedUpdates`, so the hash sits behind a `Mutex` that lets the
     /// sort mutate it there; every other access goes through `get_mut` or a
     /// brief lock.
@@ -660,7 +660,7 @@ pub struct BufferedUpdates {
     /// deleted terms reports no `bytesUsed=` clause.
     ///
     /// Crate-visible as Java's package-private field is: the flush reads it
-    /// off `SegmentWriteState.segUpdates` (`FreqProxTermsWriter.java:43-46`).
+    /// off `SegmentWriteState.segUpdates` (`FreqProxTermsWriter.java:56-58`).
     pub(crate) delete_terms: DeletedTerms,
     /// Delete queries mapped to their `docIDUpto`.
     ///
@@ -812,7 +812,7 @@ impl BufferedUpdates {
             }
             DocValuesUpdateValue::None => {
                 // `addNoValue(update.term, docIDUpto)`, which records
-                // `term.field` (`FieldUpdatesBuffer.java:191-194`).
+                // `term.field` (`FieldUpdatesBuffer.java:202-205`).
                 buffer.add_no_value(&update.term, doc_id_upto)?;
             }
         }
@@ -1007,7 +1007,7 @@ impl std::fmt::Display for BufferedUpdates {
 /// Equivalent to `org.apache.lucene.index.FrozenBufferedUpdates`. As in Lucene,
 /// the delete terms are frozen into `PrefixCodedTerms` and the RAM figure is
 /// computed from them when the packet is built
-/// (`FrozenBufferedUpdates.java:80-124`). The queries and the field updates are
+/// (`FrozenBufferedUpdates.java:81-124`). The queries and the field updates are
 /// read from the [`BufferedUpdates`] the packet takes over, which is never
 /// changed afterwards; Java copies them into an array and a map.
 #[derive(Debug)]
@@ -1017,7 +1017,7 @@ pub struct FrozenBufferedUpdates {
     /// then terms by their bytes — when the packet is built.
     ///
     /// Equivalent to `FrozenBufferedUpdates.deleteTerms`
-    /// (`FrozenBufferedUpdates.java:87-89`). Behind a mutex only because
+    /// (`FrozenBufferedUpdates.java:88-89`). Behind a mutex only because
     /// `setDelGen` stamps the generation onto it through a shared reference.
     delete_terms: Mutex<crate::index::PrefixCodedTerms>,
     /// The RAM this packet is charged with.
@@ -1060,7 +1060,7 @@ pub struct FrozenBufferedUpdates {
 
 impl std::fmt::Display for FrozenBufferedUpdates {
     /// Port of `FrozenBufferedUpdates.toString()`
-    /// (`FrozenBufferedUpdates.java:511-531`): `delGen=`, then one optional
+    /// (`FrozenBufferedUpdates.java:517-537`): `delGen=`, then one optional
     /// clause per non-empty part, in Java's order.
     ///
     /// Measured against `lucene-core-10.5.0.jar`, which renders an empty packet
@@ -1092,11 +1092,20 @@ impl std::fmt::Display for FrozenBufferedUpdates {
 }
 
 impl FrozenBufferedUpdates {
-    /// Freezes `updates`.
+    /// Freezes `updates`, and reports on `info_stream` how much smaller they
+    /// became.
     ///
     /// `private_segment` is `Some` for segment-private deletes and `None` for a
     /// global packet.
-    pub fn new(mut updates: BufferedUpdates, private_segment: Option<SegmentCommitInfo>) -> Self {
+    ///
+    /// Equivalent to `new FrozenBufferedUpdates(InfoStream, BufferedUpdates,
+    /// SegmentCommitInfo)` (`FrozenBufferedUpdates.java:81-124`), which accepts
+    /// a `null` info stream.
+    pub fn new(
+        info_stream: Option<&dyn InfoStream>,
+        mut updates: BufferedUpdates,
+        private_segment: Option<SegmentCommitInfo>,
+    ) -> Self {
         // `assert privateSegment == null || updates.deleteTerms.isEmpty()`
         // (`FrozenBufferedUpdates.java:84-85`).
         debug_assert!(
@@ -1105,7 +1114,7 @@ impl FrozenBufferedUpdates {
         );
         // `PrefixCodedTerms.Builder builder = ...;
         // updates.deleteTerms.forEachOrdered((term, doc) -> builder.add(term));`
-        // (`FrozenBufferedUpdates.java:87-89`): `forEachOrdered` already hands
+        // (`FrozenBufferedUpdates.java:88-89`): `forEachOrdered` already hands
         // the terms over in Java's order, fields by `String.compareTo`.
         let mut builder = crate::index::PrefixCodedTermsBuilder::new();
         updates
@@ -1116,7 +1125,7 @@ impl FrozenBufferedUpdates {
         // `updates.fieldUpdates.values().forEach(FieldUpdatesBuffer::finish)`
         // (`FrozenBufferedUpdates.java:105`); `finish` charges the sort state
         // to `fieldUpdatesBytesUsed`, the counter Java shares with the buffer
-        // (`FieldUpdatesBuffer.java:208-219`). A buffer is only ever finished
+        // (`FieldUpdatesBuffer.java:219-230`). A buffer is only ever finished
         // here, once, by the packet that takes the `BufferedUpdates` over.
         for buffer in updates.field_updates.values_mut() {
             buffer
@@ -1128,6 +1137,21 @@ impl FrozenBufferedUpdates {
                 + updates.queries_size() as i64 * FROZEN_BYTES_PER_DEL_QUERY
                 + updates.field_updates_bytes_used.get()) as i32,
         );
+        if let Some(info_stream) = info_stream.filter(|stream| stream.is_enabled("BD")) {
+            // `FrozenBufferedUpdates.java:113-123`.
+            let ram_bytes_used = updates.ram_bytes_used();
+            info_stream.message(
+                "BD",
+                &format!(
+                    "compressed {ram_bytes_used} to {bytes_used} bytes ({}%) for \
+                     deletes/updates; private segment {}",
+                    format_fixed(100.0 * bytes_used as f64 / ram_bytes_used as f64, 2),
+                    private_segment
+                        .as_ref()
+                        .map_or_else(|| "null".to_string(), ToString::to_string)
+                ),
+            );
+        }
         Self {
             updates,
             delete_terms: Mutex::new(delete_terms),
@@ -1143,9 +1167,14 @@ impl FrozenBufferedUpdates {
     /// Takes the apply lock without blocking.
     ///
     /// Equivalent to `FrozenBufferedUpdates.tryLock()`. `None` means another
-    /// thread is already resolving this packet.
+    /// thread is already resolving this packet; a lock that a panic poisoned
+    /// is free, as Java's is once its holder's `finally` has run.
     pub fn try_lock_apply(&self) -> Option<MutexGuard<'_, ()>> {
-        self.apply_lock.try_lock().ok()
+        match self.apply_lock.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
     }
 
     /// Takes the apply lock, blocking until it is free.
@@ -1193,7 +1222,7 @@ impl FrozenBufferedUpdates {
     /// Returns `true` when the packet carries no deletes at all.
     ///
     /// The negation of `FrozenBufferedUpdates.any()`
-    /// (`FrozenBufferedUpdates.java:533-535`), which answers
+    /// (`FrozenBufferedUpdates.java:539-541`), which answers
     /// `deleteTerms.size() > 0 || deleteQueries.length > 0 || fieldUpdatesCount > 0`.
     /// Rust spells the emptiness test `is_empty`, and this crate's own
     /// `Accountable`-shaped types all read that way, so the sense is inverted
@@ -1290,8 +1319,8 @@ impl FrozenBufferedUpdates {
         );
 
         let mut total = self.total_del_count.load(Ordering::Acquire);
-        total += self.apply_term_deletes(seg_states)?;
-        total += self.apply_query_deletes(seg_states)?;
+        total += self.apply_term_deletes(seg_states, info_stream)?;
+        total += self.apply_query_deletes(seg_states, info_stream)?;
         total += self.apply_doc_values_updates(seg_states, info_stream)?;
         self.total_del_count.store(total, Ordering::Release);
         Ok(total)
@@ -1305,7 +1334,7 @@ impl FrozenBufferedUpdates {
     ///
     /// The terms were frozen into a sorted `PrefixCodedTerms` when the packet
     /// was built, and are walked through its iterator to visit each segment's
-    /// term dictionary forwards (`FrozenBufferedUpdates.java:464-482`); each
+    /// term dictionary forwards (`FrozenBufferedUpdates.java:470-488`); each
     /// term is read in the iterator's reused buffer, as Java's `iter.next()`
     /// returns it.
     ///
@@ -1313,7 +1342,11 @@ impl FrozenBufferedUpdates {
     ///
     /// Propagates whatever reading a segment's terms or recording a deletion
     /// raises.
-    fn apply_term_deletes(&self, seg_states: &[SegmentState]) -> Result<i64> {
+    fn apply_term_deletes(
+        &self,
+        seg_states: &[SegmentState],
+        info_stream: &dyn InfoStream,
+    ) -> Result<i64> {
         let frozen_terms = self
             .delete_terms
             .lock()
@@ -1324,6 +1357,7 @@ impl FrozenBufferedUpdates {
         // We apply segment-private deletes on flush.
         debug_assert!(self.private_segment.is_none());
 
+        let start_ns = crate::index::merge_scheduler::now_ns();
         let del_gen = self.del_gen();
         let mut del_count = 0i64;
         for seg_state in seg_states {
@@ -1347,7 +1381,7 @@ impl FrozenBufferedUpdates {
             let mut iter = frozen_terms.iterator();
             let mut term_docs = TermDocsIterator::new(seg_state.reader.as_ref(), true);
             // PERF: `while ((delTerm = iter.next()) != null)` on the iterator's
-            // reused term (`FrozenBufferedUpdates.java:464-467`), not a copy
+            // reused term (`FrozenBufferedUpdates.java:470-473`), not a copy
             // per term and segment.
             while let Some((field, del_term)) = iter.next_field_term()? {
                 if !term_docs.next_term(field, del_term)? {
@@ -1367,6 +1401,19 @@ impl FrozenBufferedUpdates {
                     }
                 }
             }
+        }
+        if info_stream.is_enabled("BD") {
+            // `FrozenBufferedUpdates.java:491-501`.
+            info_stream.message(
+                "BD",
+                &format!(
+                    "applyTermDeletes took {} msec for {} segments and {} del terms; \
+                     {del_count} new deletions",
+                    format_fixed(elapsed_msec(start_ns), 2),
+                    seg_states.len(),
+                    frozen_terms.size()
+                ),
+            );
         }
         Ok(del_count)
     }
@@ -1400,17 +1447,22 @@ impl FrozenBufferedUpdates {
     /// A segment that was sorted on flush matches its documents under their
     /// sorted numbers while the limit is in the pre-sort doc space, so each
     /// match is mapped back through `segState.rld.sortMap` before it is
-    /// compared with the limit (`FrozenBufferedUpdates.java:397-409`).
+    /// compared with the limit (`FrozenBufferedUpdates.java:403-415`).
     ///
     /// # Errors
     ///
     /// Propagates whatever rewriting a query, building its weight, scoring it
     /// against the segment or recording a deletion raises.
-    fn apply_query_deletes(&self, seg_states: &[SegmentState]) -> Result<i64> {
+    fn apply_query_deletes(
+        &self,
+        seg_states: &[SegmentState],
+        info_stream: &dyn InfoStream,
+    ) -> Result<i64> {
         let delete_queries = self.updates.delete_queries();
         if delete_queries.is_empty() {
             return Ok(0);
         }
+        let start_ns = crate::index::merge_scheduler::now_ns();
         let del_gen = self.del_gen();
 
         let mut del_count = 0i64;
@@ -1429,7 +1481,7 @@ impl FrozenBufferedUpdates {
 
             // Java writes `final LeafReaderContext readerContext =
             // segState.reader.getContext()` and builds the searcher over
-            // `readerContext.reader()` (`FrozenBufferedUpdates.java:477-499`),
+            // `readerContext.reader()` (`FrozenBufferedUpdates.java:483-505`),
             // so the weight is created and scored against the same top-level
             // context — `TermQuery`'s `termStates.wasBuiltFor` assertion
             // (`TermQuery.java:121, 207`) depends on it. Holding `context`
@@ -1494,6 +1546,19 @@ impl FrozenBufferedUpdates {
                     },
                 }
             }
+        }
+        if info_stream.is_enabled("BD") {
+            // `FrozenBufferedUpdates.java:428-438`.
+            info_stream.message(
+                "BD",
+                &format!(
+                    "applyQueryDeletes took {} msec for {} segments and {} queries; \
+                     {del_count} new deletions",
+                    format_fixed(elapsed_msec(start_ns), 2),
+                    seg_states.len(),
+                    delete_queries.len()
+                ),
+            );
         }
         Ok(del_count)
     }
@@ -1562,7 +1627,7 @@ impl FrozenBufferedUpdates {
     /// A segment that was sorted on flush is iterated in its sorted doc space
     /// while a segment-private limit is in the pre-sort one, so each document
     /// is mapped back through `segState.rld.sortMap` before it is compared
-    /// with the limit (`FrozenBufferedUpdates.java:315-327`).
+    /// with the limit (`FrozenBufferedUpdates.java:321-333`).
     fn apply_doc_values_updates_to_segment(
         seg_state: &SegmentState,
         updates: &HashMap<String, FieldUpdatesBuffer>,
@@ -1597,7 +1662,7 @@ impl FrozenBufferedUpdates {
                 let index = match dv_updates {
                     Some(index) => index,
                     None => {
-                        // `FrozenBufferedUpdates.java:284-303`: a numeric
+                        // `FrozenBufferedUpdates.java:284-309`: a numeric
                         // field whose buffered updates carry one value gets the
                         // single-value specialisation.
                         let updates = if is_numeric && value.has_single_value() {
@@ -1613,7 +1678,7 @@ impl FrozenBufferedUpdates {
                             // updateField, dvType, value.getMinNumeric(),
                             // value.getMaxNumeric(), maxDoc)`; both getters
                             // answer 0 for a buffer that holds only resets
-                            // (`FieldUpdatesBuffer.java:108-122`).
+                            // (`FieldUpdatesBuffer.java:119-133`).
                             let min_value = value.get_min_numeric();
                             let max_value = value.get_max_numeric();
                             DocValuesFieldUpdates::new_numeric_with_range_of_type(
@@ -1715,15 +1780,15 @@ pub struct TermDocsIterator<'a> {
     terms_enum: Option<Box<dyn TermsEnum>>,
     postings_enum: Option<Box<dyn PostingsEnum>>,
     sorted_terms: bool,
-    /// Java's `readerTerm` (`FrozenBufferedUpdates.java:549`), the term the
-    /// enum's `next()` or `term()` returned (lines 580, 607), meaningful only
+    /// Java's `readerTerm` (`FrozenBufferedUpdates.java:555`), the term the
+    /// enum's `next()` or `term()` returned (lines 586, 613), meaningful only
     /// when [`has_reader_term`](Self::has_reader_term).
     ///
     /// **Divergence from Lucene 10.6.1.** Java keeps the enum's own `BytesRef`;
     /// the term [`TermsEnum`] lends cannot be kept while the enum moves, so it
     /// is copied here, into one buffer reused for every term (no allocation
     /// once it is large enough). Re-reading the enum at each comparison
-    /// (line 596) instead costs a dynamic call per requested term and
+    /// (line 602) instead costs a dynamic call per requested term and
     /// segment, where a copy is made only when the enum is positioned by
     /// `next()` or a `NOT_FOUND` seek. Java's alias also follows the enum
     /// after a `FOUND` seek, where this copy keeps the earlier term: every
@@ -1756,7 +1821,7 @@ impl<'a> TermDocsIterator<'a> {
     }
 
     /// Equivalent to the assert-only `TermDocsIterator.assertSorted(BytesRef)`
-    /// (`FrozenBufferedUpdates.java:624-630`); it takes the two fields it uses
+    /// (`FrozenBufferedUpdates.java:630-636`); it takes the two fields it uses
     /// so that it can run while the terms enum is borrowed.
     fn assert_sorted(
         last_term: &mut Option<BytesRef>,
@@ -1787,7 +1852,7 @@ impl<'a> TermDocsIterator<'a> {
                     self.has_reader_term = if self.sorted_terms {
                         // need to reset, otherwise the sortedness check below
                         // fails, since we sort per field: `assert (lastTerm =
-                        // null) == null;` (`FrozenBufferedUpdates.java:577-578`)
+                        // null) == null;` (`FrozenBufferedUpdates.java:583-584`)
                         self.last_term = None;
                         // `readerTerm = termsEnum.next()`.
                         match terms_enum.next()? {
@@ -1977,7 +2042,7 @@ impl SharedIndexingScratch {
 
 /// `new HashSet<>(directory.getCreatedFiles())`, the file set every flush,
 /// merge and compound-file step hands to `SegmentInfo.setFiles`
-/// (`DocumentsWriterPerThread.java:504`, `IndexWriter.java:3588,5404,6008`).
+/// (`DocumentsWriterPerThread.java:504`, `IndexWriter.java:3644,5750,6354`).
 ///
 /// `getCreatedFiles()` is itself `new HashSet<>(createdFileNames)`
 /// (`TrackingDirectoryWrapper.java:71-73`), so the result is two pre-sized
@@ -2642,6 +2707,8 @@ impl DocumentsWriterDeleteQueue {
     ///
     /// Equivalent to `DocumentsWriterDeleteQueue.tryApplyGlobalSlice()`;
     /// package private in Java, `pub` for `TestDocumentsWriterDeleteQueue`.
+    /// A lock that a panic poisoned is free, as `tryLock` finds it in Java
+    /// once the `finally` of its holder has run.
     ///
     /// # Errors
     ///
@@ -2650,7 +2717,12 @@ impl DocumentsWriterDeleteQueue {
         if self.closed.load(Ordering::Acquire) {
             return Ok(());
         }
-        if let Ok(mut global) = self.global.try_lock() {
+        let global = match self.global.try_lock() {
+            Ok(global) => Some(global),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if let Some(mut global) = global {
             let current_tail = self.read_tail();
             let global = &mut *global;
             if self.update_slice_no_seq_no(&mut global.slice, &current_tail) {
@@ -2725,6 +2797,7 @@ impl DocumentsWriterDeleteQueue {
         }
         if global.updates.any() {
             Ok(Some(FrozenBufferedUpdates::new(
+                Some(self.info_stream.as_ref()),
                 global.updates.take(),
                 None,
             )))
@@ -3078,7 +3151,9 @@ impl DocumentsWriterFlushQueue {
         // First inc the ticket count — freeze opens a window for `any_changes`
         // to fail.
         self.inc_tickets();
-        match supplier() {
+        // `finally { if (!success) decTickets(); }`
+        // (`DocumentsWriterFlushQueue.java:50-54`).
+        match IOUtils::try_block(supplier) {
             Ok(Some(ticket)) => {
                 let ticket = Arc::new(ticket);
                 queue.push_back(Arc::clone(&ticket));
@@ -3088,9 +3163,9 @@ impl DocumentsWriterFlushQueue {
                 self.dec_tickets();
                 Ok(None)
             }
-            Err(error) => {
+            Err(thrown) => {
                 self.dec_tickets();
-                Err(error)
+                Err(thrown.rethrow())
             }
         }
     }
@@ -3180,14 +3255,19 @@ impl DocumentsWriterFlushQueue {
                     _ => return Ok(()),
                 }
             };
-            let outcome = consumer(&head);
-            {
-                let mut queue = self.lock_queue();
-                let polled = queue.pop_front();
-                self.dec_tickets();
-                debug_assert!(polled.is_some_and(|p| Arc::ptr_eq(&p, &head)));
-            }
-            outcome?;
+            // The `finally` removes the published ticket from the queue
+            // however publishing ends (`DocumentsWriterFlushQueue.java:95-112`).
+            IOUtils::try_finally(
+                consumer,
+                |consumer| consumer(&head),
+                |_| {
+                    let mut queue = self.lock_queue();
+                    let polled = queue.pop_front();
+                    self.dec_tickets();
+                    debug_assert!(polled.is_some_and(|p| Arc::ptr_eq(&p, &head)));
+                    Ok(())
+                },
+            )?;
         }
     }
 
@@ -3213,6 +3293,9 @@ struct StallState {
     /// Equivalent to `DocumentsWriterStallControl.waiting`, the
     /// `IdentityHashMap<Thread, Boolean>` that backs `isThreadQueued`.
     waiting: HashSet<std::thread::ThreadId>,
+    /// The number of `notifyAll()` calls on this monitor, by which a waiting
+    /// thread knows a notification from a wait that ended early.
+    notifications: u64,
 }
 
 /// Back-pressure gate that parks indexing threads when flushing falls behind.
@@ -3224,7 +3307,7 @@ struct StallState {
 pub struct DocumentsWriterStallControl {
     stalled: AtomicBool,
     state: Mutex<StallState>,
-    healthy: Condvar,
+    healthy: Arc<Condvar>,
 }
 
 impl DocumentsWriterStallControl {
@@ -3241,6 +3324,7 @@ impl DocumentsWriterStallControl {
             if stalled {
                 state.was_stalled = true;
             }
+            state.notifications = state.notifications.wrapping_add(1);
             self.healthy.notify_all();
         }
     }
@@ -3249,9 +3333,17 @@ impl DocumentsWriterStallControl {
     ///
     /// Like Lucene, the wait is bounded to one second so that a lost wake-up
     /// can never hang an indexing thread for good.
-    pub fn wait_if_stalled(&self) {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::ThreadInterrupted`] when the thread is
+    /// interrupted ([`InterruptHandle::interrupt`](crate::util::InterruptHandle::interrupt))
+    /// before or while it waits. As in Java, whose `catch` follows
+    /// `decrWaiters()` (`DocumentsWriterStallControl.java:66-74`), the thread
+    /// then stays counted among the waiting ones.
+    pub fn wait_if_stalled(&self) -> Result<()> {
         if !self.stalled.load(Ordering::Acquire) {
-            return;
+            return Ok(());
         }
         let mut state = self.lock();
         if self.stalled.load(Ordering::Acquire) {
@@ -3260,14 +3352,21 @@ impl DocumentsWriterStallControl {
             let waiting = crate::util::concurrent::enter_thread_wait(
                 crate::util::concurrent::ThreadWaitState::TimedWaiting,
             );
-            let (guard, _timeout) = self
-                .healthy
-                .wait_timeout(state, Duration::from_secs(1))
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // `wait_interruptibly` without a bound returns every few
+            // milliseconds, and may miss a notification that arrives as it does;
+            // the count tells whether there was one.
+            let deadline = std::time::Instant::now() + Duration::from_secs(1);
+            let notifications = state.notifications;
+            while state.notifications == notifications && std::time::Instant::now() < deadline {
+                let (guard, waited) = crate::util::wait_interruptibly(&self.healthy, state, None)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state = guard;
+                waited.map_err(LuceneError::thread_interrupted)?;
+            }
             drop(waiting);
-            state = guard;
             Self::decr_waiters(&mut state);
         }
+        Ok(())
     }
 
     /// Registers the calling thread as parked.
@@ -3324,7 +3423,8 @@ impl DocumentsWriterStallControl {
     /// thread waiting on this controller's monitor, which re-checks the stall
     /// flag (`TestIndexWriter.testIndexWriterBlocksOnStall`).
     pub fn notify_all(&self) {
-        let _state = self.lock();
+        let mut state = self.lock();
+        state.notifications = state.notifications.wrapping_add(1);
         self.healthy.notify_all();
     }
 
@@ -3507,7 +3607,7 @@ pub trait FlushPolicy: Send + Sync + Debug {
 /// Equivalent to `org.apache.lucene.index.FlushByRamOrCountsPolicy`.
 ///
 /// Every `init` replaces the configuration and the info stream the policy reads
-/// (`FlushPolicy.java:43-44, 61-64`), so of two writers sharing one policy both
+/// (`FlushPolicy.java:61-63, 61-64`), so of two writers sharing one policy both
 /// follow the configuration bound last. The configuration owns its policy, so
 /// the policy keeps the parts of it it reads — the live flush limits and the
 /// info stream — rather than the configuration.
@@ -3923,7 +4023,7 @@ impl PartialEq for DocumentsWriterPerThread {
 
 impl crate::index::index_utilities::TryLockable for Arc<DocumentsWriterPerThread> {
     /// Equivalent to `DocumentsWriterPerThread.tryLock()`
-    /// (`DocumentsWriterPerThread.java:780-782`), the predicate
+    /// (`DocumentsWriterPerThread.java:810-812`), the predicate
     /// `LockableConcurrentApproximatePriorityQueue.lockAndPoll` polls with.
     fn try_lock_entry(&self) -> bool {
         match DocumentsWriterPerThread::try_lock(self) {
@@ -3939,7 +4039,7 @@ impl crate::index::index_utilities::TryLockable for Arc<DocumentsWriterPerThread
     }
 
     /// Equivalent to `DocumentsWriterPerThread.unlock()`
-    /// (`DocumentsWriterPerThread.java:790-792`), which
+    /// (`DocumentsWriterPerThread.java:829-831`), which
     /// `LockableConcurrentApproximatePriorityQueue.addAndUnlock` calls once the
     /// DWPT is back in the free list.
     fn unlock_entry(&self) {
@@ -4479,16 +4579,13 @@ impl DwptGuard {
     where
         F: Fn(),
     {
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.update_documents_inner(docs, del_node, on_new_doc_on_ram)
-        }));
-        // The `finally`: a failure to abort replaces the outcome, a thrown
-        // panic included.
-        self.maybe_abort("updateDocuments", notifications)?;
-        match outcome {
-            Ok(outcome) => outcome,
-            Err(payload) => std::panic::resume_unwind(payload),
-        }
+        // `finally { maybeAbort("updateDocuments", flushNotifications); }`
+        // (`DocumentsWriterPerThread.java:309-311`).
+        IOUtils::try_finally(
+            self,
+            |dwpt| dwpt.update_documents_inner(docs, del_node, on_new_doc_on_ram),
+            |dwpt| dwpt.maybe_abort("updateDocuments", notifications),
+        )
     }
 
     /// Indexes a column-oriented batch of documents, optionally deleting first.
@@ -4510,10 +4607,13 @@ impl DwptGuard {
     where
         F: Fn(i32),
     {
-        let outcome = self.update_batch_inner(column_batch, del_node, on_new_docs_on_ram);
-        // The `finally`: a failure to abort replaces the outcome.
-        self.maybe_abort("updateBatch", notifications)?;
-        outcome
+        // `finally { maybeAbort("updateBatch", flushNotifications); }`
+        // (`DocumentsWriterPerThread.java:356-358`).
+        IOUtils::try_finally(
+            self,
+            |dwpt| dwpt.update_batch_inner(column_batch, del_node, on_new_docs_on_ram),
+            |dwpt| dwpt.maybe_abort("updateBatch", notifications),
+        )
     }
 
     fn update_batch_inner<F>(
@@ -4548,31 +4648,21 @@ impl DwptGuard {
             .fetch_add(num_docs, Ordering::AcqRel);
         on_new_docs_on_ram(num_docs);
 
-        let result = {
-            let state = self
-                .state
-                .as_mut()
-                .expect("INVARIANT: state is only taken in Drop");
+        let state = self
+            .state
+            .as_mut()
+            .expect("INVARIANT: state is only taken in Drop");
+        let processed = IOUtils::try_block(|| {
             state.indexing_chain.process_batch(
                 docs_in_ram_before,
                 column_batch,
                 &mut state.field_infos,
             )
-        };
-
-        match result {
-            // A batch is N independent documents, not a parent-child block, so
-            // `setHasBlocks` is deliberately not called here.
-            Ok(()) => self.finish_documents(del_node, docs_in_ram_before),
-            Err(error) => {
-                if !self.dwpt.is_aborted() {
-                    // The batch threw an error that is not aborting: mark every
-                    // document of it deleted.
-                    self.delete_last_docs(self.dwpt.num_docs_in_ram() - docs_in_ram_before);
-                }
-                Err(error)
-            }
-        }
+        });
+        self.delete_docs_not_indexed(processed, docs_in_ram_before)?;
+        // A batch is N independent documents, not a parent-child block, so
+        // `setHasBlocks` is deliberately not called here.
+        self.finish_documents(del_node, docs_in_ram_before)
     }
 
     fn update_documents_inner<F>(
@@ -4597,8 +4687,9 @@ impl DwptGuard {
 
         let docs_in_ram_before = self.dwpt.num_docs_in_ram();
         let has_index_sort = self.dwpt.index_writer_config.index_sort().is_some();
-        let mut panicked: Option<Box<dyn std::any::Any + Send>> = None;
-        let result = (|| -> Result<()> {
+        // PERF: one `try` for the whole block, whatever the number of its
+        // documents and fields.
+        let indexed = IOUtils::try_block(|| {
             // `docs.iterator()` dereferences a `null` block; `hasNext()`,
             // `next()` and the `hasNext()` that tells the last document run in
             // Java's order, so an iterator failure interrupts the block where
@@ -4625,58 +4716,52 @@ impl DwptGuard {
                     .state
                     .as_mut()
                     .expect("INVARIANT: state is only taken in Drop");
-                // `try { consumer.processDocument(..) } finally {
+                // `try { indexingChain.processDocument(..); } finally {
                 // onNewDocOnRAM.run(); }` (`DocumentsWriterPerThread.java:
-                // 281-285`): a panic — this port's carrier of Java's unchecked
-                // throwables — runs the `finally` too, so the writer's count of
-                // documents in RAM stays equal to the DWPT's.
-                let processed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    state.indexing_chain.process_document(
-                        doc_id,
-                        doc,
-                        is_last_doc,
-                        &mut state.field_infos,
-                    )
-                }));
-                on_new_doc_on_ram();
-                match processed {
-                    Ok(processed) => processed?,
-                    Err(payload) => {
-                        panicked = Some(payload);
-                        return Ok(());
-                    }
-                }
+                // 290-294`): dropping the guard runs it, so the writer's count
+                // of documents in RAM stays equal to the DWPT's after an error
+                // and after a panic.
+                let _on_new_doc_on_ram = RunOnDrop(&on_new_doc_on_ram);
+                state.indexing_chain.process_document(
+                    doc_id,
+                    doc,
+                    is_last_doc,
+                    &mut state.field_infos,
+                )?;
+            }
+            if self.dwpt.num_docs_in_ram() - docs_in_ram_before > 1 {
+                self.dwpt
+                    .segment_info
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .set_has_blocks();
             }
             Ok(())
-        })();
+        });
+        self.delete_docs_not_indexed(indexed, docs_in_ram_before)?;
+        self.finish_documents(del_node, docs_in_ram_before)
+    }
 
-        let num_docs = self.dwpt.num_docs_in_ram() - docs_in_ram_before;
-        if let Some(payload) = panicked {
-            // `catch (Throwable t) { if (isAborted() == false) deleteLastDocs(..);
-            // throw t; }` (`DocumentsWriterPerThread.java:287-295`).
+    /// `finally { if (!allDocsIndexed && !aborted) {
+    /// deleteLastDocs(numDocsInRAM - docsInRamBefore); } }` (`DocumentsWriterPerThread.java:302-308` and
+    /// `349-355`), for a document block or batch whose indexing ended with
+    /// `indexed`: when it threw, an error or a panic, all its documents are
+    /// marked as deleted, unless this DWPT is aborted.
+    ///
+    /// # Errors
+    ///
+    /// Throws again what `indexed` holds.
+    fn delete_docs_not_indexed(
+        &mut self,
+        indexed: std::result::Result<(), Thrown>,
+        docs_in_ram_before: i32,
+    ) -> Result<()> {
+        indexed.map_err(|thrown| {
             if !self.dwpt.is_aborted() {
-                self.delete_last_docs(num_docs);
+                self.delete_last_docs(self.dwpt.num_docs_in_ram() - docs_in_ram_before);
             }
-            std::panic::resume_unwind(payload);
-        }
-        match result {
-            Ok(()) => {
-                if num_docs > 1 {
-                    self.dwpt
-                        .segment_info
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .set_has_blocks();
-                }
-                self.finish_documents(del_node, docs_in_ram_before)
-            }
-            Err(error) => {
-                if !self.dwpt.is_aborted() {
-                    self.delete_last_docs(num_docs);
-                }
-                Err(error)
-            }
-        }
+            thrown.rethrow()
+        })
     }
 
     fn finish_documents(
@@ -4752,14 +4837,12 @@ impl DwptGuard {
     }
 
     /// Aborts this DWPT and fires the tragic event when an aborting exception
-    /// was recorded, and returns the error this DWPT itself recorded.
+    /// was recorded.
     ///
     /// Equivalent to `DocumentsWriterPerThread.maybeAbort(String,
     /// DocumentsWriter.FlushNotifications)`: `try { abort(); } finally {
-    /// flushNotifications.onTragicEvent(...); }`. The error this DWPT recorded
-    /// is returned so that [`flush`](Self::flush) can still propagate the very
-    /// error it caught: [`LuceneError`] is not `Clone`, so it cannot be both
-    /// stored and returned.
+    /// flushNotifications.onTragicEvent(...); }`
+    /// (`DocumentsWriterPerThread.java:594-605`).
     ///
     /// # Errors
     ///
@@ -4769,7 +4852,7 @@ impl DwptGuard {
         &mut self,
         location: &str,
         notifications: &dyn FlushNotifications,
-    ) -> Result<Option<LuceneError>> {
+    ) -> Result<()> {
         let (chain_error, own_error) = {
             let state = self
                 .state
@@ -4781,18 +4864,18 @@ impl DwptGuard {
             )
         };
         if (chain_error.is_some() || own_error.is_some()) && !self.dwpt.is_aborted() {
-            let aborted = self.abort();
-            // whatever we do here we have to fire this tragic event up. The
-            // chain's error wins when both are present: it is the first one
+            // The chain's error wins when both are present: it is the first one
             // recorded, and the one Java would have kept.
             let error = chain_error
-                .as_ref()
-                .or(own_error.as_ref())
+                .or(own_error)
                 .expect("INVARIANT: presence checked above");
-            notifications.on_tragic_event(error, location);
-            aborted?;
+            IOUtils::try_finally(self, Self::abort, |_| {
+                // whatever we do here we have to fire this tragic event up.
+                notifications.on_tragic_event(&error, location);
+                Ok(())
+            })?;
         }
-        Ok(own_error)
+        Ok(())
     }
 
     /// Freezes the global deletes visible to this segment and applies its own
@@ -4841,35 +4924,43 @@ impl DwptGuard {
             "all deletes must be applied in prepareFlush"
         );
 
-        // A failure to abort in the `finally` replaces the outcome and skips
-        // `hasFlushed.set(true)`, as an exception thrown there does.
-        let outcome = match self.flush_inner(notifications) {
-            Ok(value) => {
-                self.maybe_abort("flush", notifications)?;
-                Ok(value)
-            }
-            Err(error) => {
-                // Java's `catch (Throwable t) { onAbortingException(t); throw t; }`
-                // makes every failed flush an aborting one, not only the ones the
-                // indexing chain itself declared corrupt. The error is handed back
-                // by `maybe_abort` so that it can still be propagated unchanged.
-                self.on_aborting_exception(error);
-                let recorded = self.maybe_abort("flush", notifications)?;
-                Err(recorded.expect("INVARIANT: on_aborting_exception recorded it just above"))
-            }
+        // What fails before Java's `try` block neither aborts this DWPT nor
+        // sets `hasFlushed` (`DocumentsWriterPerThread.java:430-484`).
+        let Some(start) = self.start_flush()? else {
+            return Ok(None);
         };
-        self.dwpt.has_flushed.store(true, Ordering::Release);
-        outcome
+        // A failure to abort in the `finally` replaces the outcome and skips
+        // `hasFlushed.set(true)`, as an exception thrown there does
+        // (`DocumentsWriterPerThread.java:585-591`).
+        IOUtils::try_finally(
+            self,
+            |dwpt| {
+                IOUtils::try_block(|| dwpt.flush_inner(start, notifications)).map_err(|thrown| {
+                    // `catch (Throwable t) { onAbortingException(t); throw t; }`
+                    // makes every failed flush an aborting one, not only the
+                    // ones the indexing chain itself declared corrupt.
+                    dwpt.on_aborting_exception(thrown.to_error());
+                    thrown.rethrow()
+                })
+            },
+            |dwpt| {
+                dwpt.maybe_abort("flush", notifications)?;
+                dwpt.dwpt.has_flushed.store(true, Ordering::Release);
+                Ok(())
+            },
+        )
+        .map(Some)
     }
 
-    fn flush_inner(
-        &mut self,
-        notifications: &dyn FlushNotifications,
-    ) -> Result<Option<FlushedSegment>> {
+    /// The part of `DocumentsWriterPerThread.flush` before its `try` block
+    /// (`DocumentsWriterPerThread.java:430-484`). Returns `None` when this DWPT
+    /// is aborted.
+    fn start_flush(&mut self) -> Result<Option<FlushStart>> {
         let max_doc = self.dwpt.num_docs_in_ram();
         let last_committed_bytes_used = self.dwpt.last_committed_bytes_used();
+        let start_mb_used = last_committed_bytes_used as f64 / 1024.0 / 1024.0;
 
-        let mut segment_info = {
+        let segment_info = {
             let mut info = self
                 .dwpt
                 .segment_info
@@ -4896,6 +4987,7 @@ impl DwptGuard {
             }
         };
         self.state_mut().delete_doc_ids = Vec::new();
+        let field_infos = self.state_mut().field_infos.finish()?;
 
         if self.dwpt.is_aborted() {
             if self.dwpt.info_stream.is_enabled("DWPT") {
@@ -4906,6 +4998,8 @@ impl DwptGuard {
             return Ok(None);
         }
 
+        let t0 = crate::index::merge_scheduler::now_ns();
+
         if self.dwpt.info_stream.is_enabled("DWPT") {
             self.dwpt.info_stream.message(
                 "DWPT",
@@ -4915,8 +5009,35 @@ impl DwptGuard {
                 ),
             );
         }
+        Ok(Some(FlushStart {
+            max_doc,
+            last_committed_bytes_used,
+            start_mb_used,
+            segment_info,
+            field_infos,
+            live_docs,
+            del_count,
+            t0,
+        }))
+    }
 
-        let field_infos = self.state_mut().field_infos.finish()?;
+    /// The `try` block of `DocumentsWriterPerThread.flush`
+    /// (`DocumentsWriterPerThread.java:485-584`).
+    fn flush_inner(
+        &mut self,
+        start: FlushStart,
+        notifications: &dyn FlushNotifications,
+    ) -> Result<FlushedSegment> {
+        let FlushStart {
+            max_doc,
+            last_committed_bytes_used,
+            start_mb_used,
+            segment_info,
+            field_infos,
+            live_docs,
+            del_count,
+            t0,
+        } = start;
         let context = flush_io_context(FlushInfo::new(max_doc, last_committed_bytes_used));
         // Lucene takes the soft-deletes iterator off the chain *before* the
         // flush, because the flush drops the buffered doc values
@@ -4970,7 +5091,6 @@ impl DwptGuard {
         // `segmentInfo.setFiles(new HashSet<>(directory.getCreatedFiles()))`
         // (`DocumentsWriterPerThread.java:504`).
         segment_info.set_files(copy_of_created_files(&self.dwpt.directory))?;
-        set_flush_diagnostics(&mut segment_info);
 
         // `flushState.softDelCountOnFlush` (`DocumentsWriterPerThread.java:493-500`):
         // how many of this segment's own documents the soft-deletes field marks,
@@ -5005,19 +5125,6 @@ impl DwptGuard {
             -1,
             StringHelper::random_id(),
         )?;
-
-        let segment_updates = {
-            let updates = &mut self.state_mut().pending_updates;
-            if updates.queries_size() == 0 && updates.num_field_updates() == 0 {
-                updates.clear();
-                None
-            } else {
-                Some(FrozenBufferedUpdates::new(
-                    updates.take(),
-                    Some(segment_commit_info.clone()),
-                ))
-            }
-        };
 
         // `DocumentsWriterPerThread.java:515-537`.
         if self.dwpt.info_stream.is_enabled("DWPT") {
@@ -5072,7 +5179,39 @@ impl DwptGuard {
                 "DWPT",
                 &format!("flushed codec={}", self.dwpt.codec.to_java_string()),
             );
+            // `DocumentsWriterPerThread.java:547-563`.
+            let new_segment_size = segment_commit_info.size_in_bytes()? as f64 / 1024.0 / 1024.0;
+            info_stream.message(
+                "DWPT",
+                &format!(
+                    "flushed: segment={} ramUsed={} MB newFlushedSize={} MB docs/MB={}",
+                    segment_commit_info.info.name,
+                    ROOT_NUMBER_FORMAT.format(start_mb_used),
+                    ROOT_NUMBER_FORMAT.format(new_segment_size),
+                    ROOT_NUMBER_FORMAT.format(f64::from(segment_max_doc) / new_segment_size)
+                ),
+            );
         }
+
+        // `segmentDeletes`, frozen by `new FlushedSegment(...)`
+        // (`DocumentsWriterPerThread.java:539-545, 84-87`).
+        let segment_updates = {
+            let updates = &mut self
+                .state
+                .as_mut()
+                .expect("INVARIANT: state is only taken in Drop")
+                .pending_updates;
+            if updates.queries_size() == 0 && updates.num_field_updates() == 0 {
+                updates.clear();
+                None
+            } else {
+                Some(FrozenBufferedUpdates::new(
+                    Some(self.dwpt.info_stream.as_ref()),
+                    updates.take(),
+                    Some(segment_commit_info.clone()),
+                ))
+            }
+        };
 
         // `packableSortMap != null ? packableSortMap.pack() : null`: use a
         // packed version as the lifetime of FlushedSegment is long
@@ -5101,7 +5240,17 @@ impl DwptGuard {
         if let Some(updates) = flushed.segment_updates.as_mut() {
             updates.private_segment = Some(flushed.segment_info.clone());
         }
-        Ok(Some(flushed))
+        if self.dwpt.info_stream.is_enabled("DWPT") {
+            // `DocumentsWriterPerThread.java:577-583`.
+            self.dwpt.info_stream.message(
+                "DWPT",
+                &format!(
+                    "flush time {} ms",
+                    crate::util::java_fmt::double_to_string(elapsed_msec(t0))
+                ),
+            );
+        }
+        Ok(flushed)
     }
 
     /// Seals the [`SegmentInfo`] of a freshly flushed segment and persists its
@@ -5127,19 +5276,42 @@ impl DwptGuard {
         sort_map: Option<&crate::index::index_sorter::SorterDocMap>,
         notifications: &dyn FlushNotifications,
     ) -> Result<()> {
-        // Java opens with `IndexWriter.setDiagnostics(newSegment.info,
-        // SOURCE_FLUSH)`. This port records the same diagnostics in
-        // `flush_inner`, on the `SegmentInfo` that is about to be moved into the
-        // `SegmentCommitInfo`: Java's `SegmentCommitInfo` holds a reference to a
-        // `SegmentInfo` that can still be mutated afterwards, whereas this port
-        // owns it by value. The recorded map is identical either way.
+        set_flush_diagnostics(Arc::make_mut(&mut flushed_segment.segment_info.info));
         let context = {
             let new_segment = &mut flushed_segment.segment_info;
             let max_doc = new_segment.info.max_doc()?;
             let size = new_segment.size_in_bytes()?;
             flush_io_context(FlushInfo::new(max_doc, size))
         };
+        let segment_name = flushed_segment.segment_info.info.name.clone();
+        IOUtils::try_block(|| {
+            self.write_sealed_segment(flushed_segment, sort_map, notifications, context.as_ref())
+        })
+        .map_err(|thrown| {
+            // The `finally` of an unsuccessful seal
+            // (`DocumentsWriterPerThread.java:705-714`).
+            if self.dwpt.info_stream.is_enabled("DWPT") {
+                self.dwpt.info_stream.message(
+                    "DWPT",
+                    &format!(
+                        "hit exception creating compound file for newly flushed segment \
+                         {segment_name}"
+                    ),
+                );
+            }
+            thrown.rethrow()
+        })
+    }
 
+    /// The `try` block of `DocumentsWriterPerThread.sealFlushedSegment`
+    /// (`DocumentsWriterPerThread.java:639-704`).
+    fn write_sealed_segment(
+        &mut self,
+        flushed_segment: &mut FlushedSegment,
+        sort_map: Option<&crate::index::index_sorter::SorterDocMap>,
+        notifications: &dyn FlushNotifications,
+        context: &dyn IOContext,
+    ) -> Result<()> {
         if self.dwpt.index_writer_config.use_compound_file() {
             let original_files = flushed_segment.segment_info.info.files()?;
             // Java wraps the DWPT's own tracking directory in a second tracking
@@ -5157,7 +5329,7 @@ impl DwptGuard {
                 self.dwpt.info_stream.as_ref(),
                 &tracking,
                 &flushed_segment.segment_info.info,
-                context.as_ref(),
+                context,
                 &mut delete_files,
             )?;
             self.state_mut().files_to_delete.extend(original_files);
@@ -5170,7 +5342,7 @@ impl DwptGuard {
         self.dwpt.codec.segment_info_format().write(
             self.dwpt.directory.as_ref(),
             &flushed_segment.segment_info.info,
-            context.as_ref(),
+            context,
         )?;
 
         // The deleted documents must be written after the compound file too, so
@@ -5205,7 +5377,7 @@ impl DwptGuard {
                 self.dwpt.directory.as_ref(),
                 &flushed_segment.segment_info,
                 del_count,
-                context.as_ref(),
+                context,
             )?;
             flushed_segment.segment_info.set_del_count(del_count)?;
             flushed_segment.segment_info.advance_del_gen();
@@ -5231,31 +5403,96 @@ impl DwptGuard {
         self.dwpt
             .pending_num_docs
             .fetch_sub(num_docs, Ordering::AcqRel);
-        if self.dwpt.info_stream.is_enabled("DWPT") {
-            self.dwpt.info_stream.message("DWPT", "now abort");
-        }
-        let state = self
-            .state
-            .as_mut()
-            .expect("INVARIANT: state is only taken in Drop");
-        let aborted = state.indexing_chain.abort();
-        state.pending_updates.clear();
-        // The counters of a buffer already handed over with the flushed
-        // segment, which Java's `pendingUpdates` still is.
-        self.dwpt.pending_updates_counters.clear();
-        state.delete_doc_ids.clear();
-        if self.dwpt.info_stream.is_enabled("DWPT") {
-            self.dwpt.info_stream.message("DWPT", "done abort");
-        }
-        aborted
+        IOUtils::try_finally(
+            self,
+            |guard| {
+                if guard.dwpt.info_stream.is_enabled("DWPT") {
+                    guard.dwpt.info_stream.message("DWPT", "now abort");
+                }
+                IOUtils::try_finally(
+                    guard,
+                    |guard| guard.state_mut().indexing_chain.abort(),
+                    |guard| {
+                        guard.state_mut().pending_updates.clear();
+                        // The counters of a buffer already handed over with the
+                        // flushed segment, which Java's `pendingUpdates` still
+                        // is.
+                        guard.dwpt.pending_updates_counters.clear();
+                        guard.state_mut().delete_doc_ids.clear();
+                        Ok(())
+                    },
+                )
+            },
+            |guard| {
+                if guard.dwpt.info_stream.is_enabled("DWPT") {
+                    guard.dwpt.info_stream.message("DWPT", "done abort");
+                }
+                Ok(())
+            },
+        )
     }
+}
+
+/// What [`DwptGuard::start_flush`] hands to the `try` block of the flush.
+struct FlushStart {
+    max_doc: i32,
+    last_committed_bytes_used: i64,
+    start_mb_used: f64,
+    segment_info: SegmentInfo,
+    field_infos: FieldInfos,
+    live_docs: Option<FixedBitSet>,
+    del_count: i32,
+    /// `System.nanoTime()` when the flush started.
+    t0: i64,
+}
+
+/// Runs its closure when it is dropped: a `finally` that costs nothing on the
+/// path of one document. The closure must not panic.
+struct RunOnDrop<'a, F: Fn()>(&'a F);
+
+impl<F: Fn()> Drop for RunOnDrop<'_, F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+/// Java's `try { body } finally { last }` for a body that returns no error:
+/// `last` runs after `body` even when it panics, and a panic of `last` replaces
+/// the one of `body` (JLS 14.20.2).
+fn run_finally<S: ?Sized, T>(
+    state: &mut S,
+    body: impl FnOnce(&mut S) -> T,
+    last: impl FnOnce(&mut S),
+) -> T {
+    // `last` leaves the state as Java's `finally` does before the panic goes on.
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(state)));
+    last(state);
+    outcome.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+}
+
+/// `NumberFormat.getInstance(Locale.ROOT)`, the `nf` of
+/// `DocumentsWriterPerThread` (`DocumentsWriterPerThread.java:135`).
+static ROOT_NUMBER_FORMAT: std::sync::LazyLock<crate::util::java_fmt::DecimalFormat> =
+    std::sync::LazyLock::new(|| {
+        crate::util::java_fmt::DecimalFormat::new("#,##0.###")
+            .expect("INVARIANT: \"#,##0.###\" is a well-formed DecimalFormat pattern")
+    });
+
+/// `(System.nanoTime() - startNS) / (double) TimeUnit.MILLISECONDS.toNanos(1)`.
+fn elapsed_msec(start_ns: i64) -> f64 {
+    (crate::index::merge_scheduler::now_ns() - start_ns) as f64 / 1_000_000.0
+}
+
+/// `Thread.currentThread().getName()`.
+fn current_thread_name() -> String {
+    std::thread::current().name().unwrap_or("main").to_string()
 }
 
 /// Records the standard flush diagnostics on a freshly flushed segment.
 ///
 /// Equivalent to `IndexWriter.setDiagnostics(SegmentInfo, IndexWriter.SOURCE_FLUSH)`
 /// (`DocumentsWriterPerThread.java:637`), which delegates to the private
-/// three-argument form (`IndexWriter.java:5131-5149`), as this does.
+/// three-argument form (`IndexWriter.java:5474-5491`), as this does.
 fn set_flush_diagnostics(info: &mut SegmentInfo) {
     crate::index::index_writer::IndexWriter::set_diagnostics(info, SOURCE_FLUSH);
 }
@@ -5270,7 +5507,7 @@ struct PoolState {
     /// Every DWPT that currently belongs to the writer, by identity.
     dwpts: Vec<Arc<DocumentsWriterPerThread>>,
     /// Outstanding [`lock_new_writers`](DocumentsWriterPerThreadPool::lock_new_writers) calls.
-    taken_writer_permits: usize,
+    taken_writer_permits: i32,
 }
 
 /// Pool of [`DocumentsWriterPerThread`]s handed out to indexing threads.
@@ -5286,7 +5523,7 @@ pub struct DocumentsWriterPerThreadPool {
         Arc<DocumentsWriterPerThread>,
     >,
     dwpt_factory: Box<dyn Fn() -> Result<DocumentsWriterPerThread> + Send + Sync>,
-    permits_released: Condvar,
+    permits_released: Arc<Condvar>,
     closed: AtomicBool,
 }
 
@@ -5313,7 +5550,7 @@ impl DocumentsWriterPerThreadPool {
             free_list:
                 crate::index::index_utilities::LockableConcurrentApproximatePriorityQueue::new(),
             dwpt_factory: Box::new(dwpt_factory),
-            permits_released: Condvar::new(),
+            permits_released: Arc::new(Condvar::new()),
             closed: AtomicBool::new(false),
         }
     }
@@ -5367,10 +5604,14 @@ impl DocumentsWriterPerThreadPool {
             let _waiting = crate::util::concurrent::enter_thread_wait(
                 crate::util::concurrent::ThreadWaitState::Waiting,
             );
-            state = self
-                .permits_released
-                .wait(state)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // `catch (InterruptedException ie) { throw new
+            // ThreadInterruptedException(ie); }`
+            // (`DocumentsWriterPerThreadPool.java:89-93`).
+            let (reacquired, waited) =
+                crate::util::wait_interruptibly(&self.permits_released, state, None)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = reacquired;
+            waited.map_err(LuceneError::thread_interrupted)?;
         }
         self.ensure_open()?;
         let dwpt = Arc::new((self.dwpt_factory)()?);
@@ -5622,6 +5863,10 @@ struct FlushControlInner {
     peak_delta: i64,
     /// Equivalent to `DocumentsWriterFlushControl.flushByRAMWasDisabled`.
     flush_by_ram_was_disabled: bool,
+
+    /// Equivalent to `DocumentsWriterFlushControl.stallStartNS`, set only when
+    /// the start of a stall is reported.
+    stall_start_ns: i64,
 }
 
 impl FlushControlInner {
@@ -5763,15 +6008,23 @@ impl DocumentsWriterFlushControl {
     }
 
     /// Parks the calling thread while indexing is stalled.
-    pub fn wait_if_stalled(&self) {
-        self.stall_control.wait_if_stalled();
+    ///
+    /// # Errors
+    ///
+    /// See [`DocumentsWriterStallControl::wait_if_stalled`].
+    pub fn wait_if_stalled(&self) -> Result<()> {
+        self.stall_control.wait_if_stalled()
     }
 
-    /// Closes the flush control.
+    /// Closes the flush control: from now on no thread is stalled any more.
+    ///
+    /// Equivalent to `close()` (`DocumentsWriterFlushControl.java:469-474`),
+    /// which only sets the flag. A thread that is stalled already goes on at the
+    /// next update of the stall state: `IndexWriter.rollbackInternal` calls
+    /// `DocumentsWriter.abort()` next, and `abortPendingFlushes()` updates it.
     pub fn close(&self) {
+        let _inner = self.lock();
         self.closed.store(true, Ordering::Release);
-        let mut inner = self.lock();
-        self.update_stall_state_locked(&mut inner);
     }
 
     /// Accounts a freshly indexed document and returns a DWPT to flush, if the
@@ -5791,31 +6044,47 @@ impl DocumentsWriterFlushControl {
 
         let mut inner = self.lock();
         guard.commit_last_bytes_used(delta);
+        // `DocumentsWriterFlushControl.java:224-247`.
+        run_finally(
+            &mut *inner,
+            |inner| self.account_document(guard, delta, inner),
+            |inner| {
+                let stalled = self.update_stall_state_locked(inner);
+                debug_assert!(
+                    Self::assert_num_docs_since_stalled(inner, stalled)
+                        && self.assert_memory(inner)
+                );
+            },
+        )
+    }
+
+    /// The `try` block of `DocumentsWriterFlushControl.doAfterDocument`
+    /// (`DocumentsWriterFlushControl.java:224-243`).
+    fn account_document(
+        &self,
+        guard: &DwptGuard,
+        delta: i64,
+        inner: &mut FlushControlInner,
+    ) -> Option<Arc<DocumentsWriterPerThread>> {
         if guard.is_flush_pending() {
             inner.flush_bytes += delta;
-            debug_assert!(Self::update_peaks(&mut inner, delta));
+            debug_assert!(Self::update_peaks(inner, delta));
         } else {
             inner.active_bytes += delta;
-            debug_assert!(Self::update_peaks(&mut inner, delta));
+            debug_assert!(Self::update_peaks(inner, delta));
             {
                 let mut handle = FlushControlHandle {
                     control: self,
-                    inner: &mut inner,
+                    inner,
                 };
                 self.flush_policy
                     .on_change(&mut handle, Some(guard.dwpt().as_ref()));
             }
             if !guard.is_flush_pending() && guard.ram_bytes_used() > self.hard_max_bytes_per_dwpt {
-                self.set_flush_pending_locked(guard.dwpt(), &mut inner);
+                self.set_flush_pending_locked(guard.dwpt(), inner);
             }
         }
-        let result = self.checkout(guard, false, &mut inner);
-        let stalled = self.update_stall_state_locked(&mut inner);
-        debug_assert!(
-            Self::assert_num_docs_since_stalled(&mut inner, stalled)
-                && self.assert_memory(&mut inner)
-        );
-        result
+        self.checkout(guard, false, inner)
     }
 
     /// Notifies the policy that a delete was buffered.
@@ -5834,40 +6103,65 @@ impl DocumentsWriterFlushControl {
     ///
     /// Equivalent to `doOnAbort(DocumentsWriterPerThread)`.
     pub fn do_on_abort(&self, guard: &DwptGuard) {
+        // `DocumentsWriterFlushControl.java:377-391`.
         let mut inner = self.lock();
-        debug_assert!(self.per_thread_pool.is_registered(guard.dwpt()));
-        let bytes = guard.last_committed_bytes_used();
-        if guard.is_flush_pending() {
-            inner.flush_bytes -= bytes;
-        } else {
-            inner.active_bytes -= bytes;
-        }
-        debug_assert!(self.assert_memory(&mut inner));
-        self.update_stall_state_locked(&mut inner);
-        drop(inner);
-        let checked_out = self.per_thread_pool.checkout(guard);
-        debug_assert!(checked_out);
+        run_finally(
+            &mut *inner,
+            |inner| {
+                debug_assert!(self.per_thread_pool.is_registered(guard.dwpt()));
+                let bytes = guard.last_committed_bytes_used();
+                if guard.is_flush_pending() {
+                    inner.flush_bytes -= bytes;
+                } else {
+                    inner.active_bytes -= bytes;
+                }
+                debug_assert!(self.assert_memory(inner));
+            },
+            |inner| {
+                self.update_stall_state_locked(inner);
+                let checked_out = self.per_thread_pool.checkout(guard);
+                debug_assert!(checked_out);
+            },
+        );
     }
 
     /// Accounts a finished flush and wakes anyone waiting for it.
     ///
     /// Equivalent to `doAfterFlush(DocumentsWriterPerThread)`.
     pub fn do_after_flush(&self, dwpt: &Arc<DocumentsWriterPerThread>) {
-        let mut inner = self.lock();
+        self.do_after_flush_locked(dwpt, &mut self.lock());
+    }
+
+    fn do_after_flush_locked(
+        &self,
+        dwpt: &Arc<DocumentsWriterPerThread>,
+        inner: &mut FlushControlInner,
+    ) {
         debug_assert!(inner
             .flushing_writers
             .iter()
             .any(|candidate| Arc::ptr_eq(candidate, dwpt)));
-        inner
-            .flushing_writers
-            .retain(|candidate| !Arc::ptr_eq(candidate, dwpt));
-        inner.flush_bytes -= dwpt.last_committed_bytes_used();
-        debug_assert!(self.assert_memory(&mut inner));
-        self.update_stall_state_locked(&mut inner);
-        // `notifyAll()` inside the `synchronized` method
-        // (`DocumentsWriterFlushControl.java:298`), with the monitor held.
-        self.flush_done.notify_all();
-        drop(inner);
+        // `DocumentsWriterFlushControl.java:290-300`: the `notifyAll()` of the
+        // inner `finally` runs however the rest ends, with the monitor held.
+        run_finally(
+            inner,
+            |inner| {
+                run_finally(
+                    inner,
+                    |inner| {
+                        inner
+                            .flushing_writers
+                            .retain(|candidate| !Arc::ptr_eq(candidate, dwpt));
+                        inner.flush_bytes -= dwpt.last_committed_bytes_used();
+                        debug_assert!(self.assert_memory(inner));
+                    },
+                    |inner| {
+                        self.update_stall_state_locked(inner);
+                    },
+                );
+            },
+            |_| self.flush_done.notify_all(),
+        );
     }
 
     /// Returns a snapshot of every currently active DWPT.
@@ -6002,12 +6296,20 @@ impl DocumentsWriterFlushControl {
     ) -> Arc<DocumentsWriterPerThread> {
         debug_assert!(guard.is_flush_pending());
         debug_assert!(self.per_thread_pool.is_registered(guard.dwpt()));
-        Self::add_flushing_dwpt(guard.dwpt(), inner);
-        inner.num_pending -= 1;
-        let checked_out = self.per_thread_pool.checkout(guard);
-        debug_assert!(checked_out);
-        self.update_stall_state_locked(inner);
-        Arc::clone(guard.dwpt())
+        // `DocumentsWriterFlushControl.java:413-421`.
+        run_finally(
+            inner,
+            |inner| {
+                Self::add_flushing_dwpt(guard.dwpt(), inner);
+                inner.num_pending -= 1;
+                let checked_out = self.per_thread_pool.checkout(guard);
+                debug_assert!(checked_out);
+                Arc::clone(guard.dwpt())
+            },
+            |inner| {
+                self.update_stall_state_locked(inner);
+            },
+        )
     }
 
     fn add_flushing_dwpt(dwpt: &Arc<DocumentsWriterPerThread>, inner: &mut FlushControlInner) {
@@ -6027,14 +6329,29 @@ impl DocumentsWriterFlushControl {
     pub fn find_largest_non_pending_writer(&self) -> Option<Arc<DocumentsWriterPerThread>> {
         let mut max_ram_so_far = -1_i64;
         let mut largest = None;
+        let mut count = 0;
         for next in self.per_thread_pool.snapshot() {
             if !next.is_flush_pending() && next.num_docs_in_ram() > 0 {
                 let next_ram = next.last_committed_bytes_used();
+                if self.info_stream.is_enabled("FP") {
+                    self.info_stream.message(
+                        "FP",
+                        &format!(
+                            "thread state has {next_ram} bytes; docInRAM={}",
+                            next.num_docs_in_ram()
+                        ),
+                    );
+                }
+                count += 1;
                 if next_ram > max_ram_so_far {
                     max_ram_so_far = next_ram;
                     largest = Some(next);
                 }
             }
+        }
+        if self.info_stream.is_enabled("FP") {
+            self.info_stream
+                .message("FP", &format!("{count} in-use non-flushing threads states"));
         }
         largest
     }
@@ -6049,10 +6366,14 @@ impl DocumentsWriterFlushControl {
             return None;
         }
         let mut inner = self.lock();
-        let mark_pending = !guard.is_flush_pending();
-        let result = self.checkout(&guard, mark_pending, &mut inner);
-        self.update_stall_state_locked(&mut inner);
-        result
+        // `DocumentsWriterFlushControl.java:787-792`.
+        run_finally(
+            &mut *inner,
+            |inner| self.checkout(&guard, !guard.is_flush_pending(), inner),
+            |inner| {
+                self.update_stall_state_locked(inner);
+            },
+        )
     }
 
     /// Returns a locked DWPT that indexes against the current delete queue.
@@ -6100,9 +6421,17 @@ impl DocumentsWriterFlushControl {
             inner.full_flush = true;
             let flushing_queue = self.shared.delete_queue();
             self.per_thread_pool.lock_new_writers();
-            let seq_no = self.shared.reset_delete_queue(self.per_thread_pool.size());
-            self.per_thread_pool.unlock_new_writers();
-            (flushing_queue, seq_no?)
+            // `DocumentsWriterFlushControl.java:569-576`.
+            let pool = &self.per_thread_pool;
+            let seq_no = IOUtils::try_finally(
+                &mut (),
+                |()| self.shared.reset_delete_queue(pool.size()),
+                |()| {
+                    pool.unlock_new_writers();
+                    Ok(())
+                },
+            )?;
+            (flushing_queue, seq_no)
         };
 
         let mut full_flush_buffer = Vec::new();
@@ -6182,19 +6511,27 @@ impl DocumentsWriterFlushControl {
     ///
     /// Equivalent to `finishFullFlush()`.
     pub fn finish_full_flush(&self) {
-        let current_queue = self.shared.delete_queue();
         let mut inner = self.lock();
+        let current_queue = self.shared.delete_queue();
         debug_assert!(inner.full_flush);
         debug_assert!(inner.flush_queue.is_empty());
         debug_assert!(inner.flushing_writers.is_empty());
-        if !inner.blocked_flushes.is_empty() {
-            Self::assert_blocked_flushes(&current_queue, &inner);
-            Self::prune_blocked_queue(&current_queue, &mut inner);
-            debug_assert!(inner.blocked_flushes.is_empty());
-        }
-        inner.full_flush = false;
-        inner.full_flush_mark_done = false;
-        self.update_stall_state_locked(&mut inner);
+        // `DocumentsWriterFlushControl.java:651-661`.
+        run_finally(
+            &mut *inner,
+            |inner| {
+                if !inner.blocked_flushes.is_empty() {
+                    Self::assert_blocked_flushes(&current_queue, inner);
+                    Self::prune_blocked_queue(&current_queue, inner);
+                    debug_assert!(inner.blocked_flushes.is_empty());
+                }
+            },
+            |inner| {
+                inner.full_flush = false;
+                inner.full_flush_mark_done = false;
+                self.update_stall_state_locked(inner);
+            },
+        );
     }
 
     /// Ends a failed full flush, aborting every DWPT it had selected.
@@ -6206,69 +6543,86 @@ impl DocumentsWriterFlushControl {
     ///
     /// As [`abort_pending_flushes`](Self::abort_pending_flushes).
     pub fn abort_full_flushes(&self) -> Result<()> {
-        let aborted = self.abort_pending_flushes();
-        let mut inner = self.lock();
-        inner.full_flush = false;
-        inner.full_flush_mark_done = false;
-        aborted
+        // `DocumentsWriterFlushControl.java:672-676`.
+        IOUtils::try_finally(
+            &mut *self.lock(),
+            |inner| self.abort_pending_flushes_locked(inner),
+            |inner| {
+                inner.full_flush = false;
+                inner.full_flush_mark_done = false;
+                Ok(())
+            },
+        )
     }
 
     /// Aborts every queued and blocked flush.
     ///
     /// Equivalent to `abortPendingFlushes()` (`DocumentsWriterFlushControl.java:679-712`).
-    /// The DWPT locks are taken with the flush-control monitor released, which
-    /// is the only difference from Java, where `abort()` needs no DWPT lock at
-    /// all. As Java's `catch (Exception ex)`, a DWPT's failure to abort is
-    /// ignored — best effort — unless it is a Java `Error`
+    /// As Java's `catch (Exception ex)`, a DWPT's failure to abort is ignored —
+    /// best effort — unless it is a Java `Error`
     /// ([`LuceneErrorKind::AssertionError`]), which ends the walk once that DWPT is
-    /// accounted for and propagates after the stall state is updated.
+    /// accounted for and propagates after the queues are cleared and the stall
+    /// state is updated.
     ///
-    /// Java walks the two queues in two loops (`DocumentsWriterFlushControl.java:681-706`):
-    /// a queued DWPT is already in `flushingWriters`, and a blocked one is
-    /// added to it by `addFlushingDWPT` inside its own iteration, so an
-    /// `Error` that ends the walk leaves no later blocked DWPT registered. The
-    /// queues are emptied up front rather than in Java's `finally`, because the
-    /// monitor is released during the walk and no other thread may check out
-    /// a DWPT this walk aborts.
+    /// The whole walk runs under one hold of the monitor, as in Java: no other
+    /// thread sees a blocked DWPT in `flushingWriters`, where it only is for
+    /// its own accounting.
     ///
     /// # Errors
     ///
     /// Returns the [`LuceneErrorKind::AssertionError`] a DWPT's abort raised.
     pub fn abort_pending_flushes(&self) -> Result<()> {
-        let (flush_queue, blocked_flushes): (Vec<_>, Vec<_>) = {
-            let mut inner = self.lock();
-            (
-                inner.flush_queue.drain(..).collect(),
-                inner.blocked_flushes.drain(..).collect(),
-            )
-        };
+        self.abort_pending_flushes_locked(&mut self.lock())
+    }
 
+    fn abort_pending_flushes_locked(&self, inner: &mut FlushControlInner) -> Result<()> {
         // One iteration's `try { ... } catch (Exception ex) { } finally {
-        // doAfterFlush(dwpt); }`: only an `Error` ends the walk.
-        let abort = |dwpt: &Arc<DocumentsWriterPerThread>| -> Result<()> {
-            self.shared
-                .subtract_flushed_num_docs(dwpt.num_docs_in_ram());
-            let aborted = DocumentsWriterPerThread::lock(dwpt).abort();
-            self.do_after_flush(dwpt);
-            match aborted {
-                Err(error) if matches!(error.kind, LuceneErrorKind::AssertionError(_)) => {
-                    Err(error)
+        // doAfterFlush(dwpt); }` (`DocumentsWriterFlushControl.java:682-705`):
+        // only an `Error`, returned or raised by a panic, ends the walk.
+        let abort = |inner: &mut FlushControlInner,
+                     dwpt: &Arc<DocumentsWriterPerThread>,
+                     blocked: bool|
+         -> Result<()> {
+            let aborted = IOUtils::try_block(|| {
+                if blocked {
+                    // Add the blocked flush for correct accounting in
+                    // `doAfterFlush`.
+                    Self::add_flushing_dwpt(dwpt, inner);
                 }
+                self.shared
+                    .subtract_flushed_num_docs(dwpt.num_docs_in_ram());
+                // Java's `abort()` needs no DWPT lock. Waiting for it here,
+                // with the monitor held, cannot deadlock: only the thread that
+                // queued or blocked this DWPT can still hold its lock, and it
+                // gives the lock back without the monitor (`release_dwpt`).
+                DocumentsWriterPerThread::lock(dwpt).abort()
+            });
+            self.do_after_flush_locked(dwpt, inner);
+            match aborted {
+                Err(thrown) if thrown.is_java_error() => Err(thrown.rethrow()),
+                // that's fine we just abort everything here this is best effort
                 _ => Ok(()),
             }
         };
-        let outcome = flush_queue.iter().try_for_each(abort).and_then(|()| {
-            blocked_flushes.iter().try_for_each(|blocked| {
-                // `addFlushingDWPT(blockedFlush)`, for the accounting in
-                // `doAfterFlush`.
-                Self::add_flushing_dwpt(blocked, &mut self.lock());
-                abort(blocked)
-            })
-        });
-
-        let mut inner = self.lock();
-        self.update_stall_state_locked(&mut inner);
-        outcome
+        IOUtils::try_finally(
+            inner,
+            |inner| {
+                for dwpt in inner.flush_queue.clone() {
+                    abort(inner, &dwpt, false)?;
+                }
+                for dwpt in inner.blocked_flushes.clone() {
+                    abort(inner, &dwpt, true)?;
+                }
+                Ok(())
+            },
+            // `DocumentsWriterFlushControl.java:707-711`.
+            |inner| {
+                inner.flush_queue.clear();
+                inner.blocked_flushes.clear();
+                self.update_stall_state_locked(inner);
+                Ok(())
+            },
+        )
     }
 
     /// Returns `guard` to the pool, or merely unlocks it when the DWPT must
@@ -6278,10 +6632,16 @@ impl DocumentsWriterFlushControl {
     /// `DocumentsWriter.updateDocuments`; holding the monitor is what makes the
     /// decision atomic with respect to a concurrent flush selection.
     pub fn release_dwpt(&self, guard: DwptGuard) {
+        let must_not_be_reused =
+            || guard.is_flush_pending() || guard.is_aborted() || guard.is_queue_advanced();
+        // None of the three is ever taken back, so the answer needs no monitor
+        // once it is yes. It must not wait for it either: `abort_pending_flushes`
+        // waits for this DWPT's lock with the monitor held.
+        if must_not_be_reused() {
+            return;
+        }
         let _inner = self.lock();
-        if guard.is_flush_pending() || guard.is_aborted() || guard.is_queue_advanced() {
-            drop(guard);
-        } else {
+        if !must_not_be_reused() {
             self.per_thread_pool.mark_as_free_and_unlock(guard);
         }
     }
@@ -6449,13 +6809,25 @@ impl DocumentsWriterFlushControl {
             && !self.closed.load(Ordering::Acquire);
         if self.info_stream.is_enabled("DWFC") && stall != self.stall_control.any_stalled_threads()
         {
-            let message = format!(
-                "now stalling flushes: netBytes: {:.1} MB flushBytes: {:.1} MB fullFlush: {}",
-                (inner.active_bytes + inner.flush_bytes) as f64 / 1024.0 / 1024.0,
-                inner.flush_bytes as f64 / 1024.0 / 1024.0,
+            let state = format!(
+                "netBytes: {} MB flushBytes: {} MB fullFlush: {}",
+                format_fixed(inner.net_bytes() as f64 / 1024.0 / 1024.0, 1),
+                format_fixed(inner.flush_bytes as f64 / 1024.0 / 1024.0, 1),
                 inner.full_flush
             );
-            self.info_stream.message("DW", &message);
+            if stall {
+                self.info_stream
+                    .message("DW", &format!("now stalling flushes: {state}"));
+                inner.stall_start_ns = crate::index::merge_scheduler::now_ns();
+            } else {
+                self.info_stream.message(
+                    "DW",
+                    &format!(
+                        "done stalling flushes for {} msec: {state}",
+                        format_fixed(elapsed_msec(inner.stall_start_ns), 1)
+                    ),
+                );
+            }
         }
         self.stall_control.update_stalled(stall);
         stall
@@ -6776,28 +7148,14 @@ impl DocumentsWriter {
         del_node: Option<Arc<DeleteNode>>,
     ) -> Result<i64> {
         let has_events = self.pre_update()?;
-        let mut guard = self.flush_control.obtain_and_lock()?;
-
-        let outcome: Result<(i64, Option<Arc<DocumentsWriterPerThread>>)> = (|| {
-            self.ensure_open()?;
-            // PERF: borrowed, not an `Arc` clone per document (rmp #679).
-            let shared = &self.shared;
-            let indexed = guard.update_documents(
-                docs,
-                del_node,
-                self.flush_notifications.as_ref(),
-                move || shared.increment_num_docs(),
-            );
-            if guard.is_aborted() {
-                self.flush_control.do_on_abort(&guard);
-            }
-            let seq_no = indexed?;
-            Ok((seq_no, self.flush_control.do_after_document(&mut guard)))
-        })();
-
-        self.flush_control.release_dwpt(guard);
-
-        let (mut seq_no, flushing_dwpt) = outcome?;
+        // PERF: borrowed, not an `Arc` clone per document (rmp #679).
+        let shared = &self.shared;
+        let (mut seq_no, flushing_dwpt) =
+            self.index_and_release(self.flush_control.obtain_and_lock()?, |guard| {
+                guard.update_documents(docs, del_node, self.flush_notifications.as_ref(), || {
+                    shared.increment_num_docs()
+                })
+            })?;
         if self.post_update(flushing_dwpt, has_events)? {
             seq_no = -seq_no;
         }
@@ -6819,37 +7177,57 @@ impl DocumentsWriter {
         del_node: Option<Arc<DeleteNode>>,
     ) -> Result<i64> {
         let has_events = self.pre_update()?;
-        let mut guard = self.flush_control.obtain_and_lock()?;
-
-        let outcome: Result<(i64, Option<Arc<DocumentsWriterPerThread>>)> = (|| {
-            // This must happen after the DWPT has been taken, because closing
-            // the writer waits for every DWPT to be released.
-            self.ensure_open()?;
-            let shared = Arc::clone(&self.shared);
-            let indexed = guard.update_batch(
-                column_batch,
-                del_node,
-                self.flush_notifications.as_ref(),
-                move |n| {
-                    for _ in 0..n {
-                        shared.increment_num_docs();
-                    }
-                },
-            );
-            if guard.is_aborted() {
-                self.flush_control.do_on_abort(&guard);
-            }
-            let seq_no = indexed?;
-            Ok((seq_no, self.flush_control.do_after_document(&mut guard)))
-        })();
-
-        self.flush_control.release_dwpt(guard);
-
-        let (mut seq_no, flushing_dwpt) = outcome?;
+        let shared = &self.shared;
+        let (mut seq_no, flushing_dwpt) =
+            self.index_and_release(self.flush_control.obtain_and_lock()?, |guard| {
+                guard.update_batch(
+                    column_batch,
+                    del_node,
+                    self.flush_notifications.as_ref(),
+                    |n| {
+                        for _ in 0..n {
+                            shared.increment_num_docs();
+                        }
+                    },
+                )
+            })?;
         if self.post_update(flushing_dwpt, has_events)? {
             seq_no = -seq_no;
         }
         Ok(seq_no)
+    }
+
+    /// The nested `try` blocks `DocumentsWriter.updateDocuments` and
+    /// `updateBatch` share (`DocumentsWriter.java:420-446` and `464-484`):
+    /// indexes with `index`, does the accounting of an aborted DWPT, and
+    /// releases the DWPT however that ends, so that no error and no panic
+    /// leaves it locked or out of the free list.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::AlreadyClosed`] when this writer is closed,
+    /// or the error of `index`.
+    fn index_and_release(
+        &self,
+        mut guard: DwptGuard,
+        index: impl FnOnce(&mut DwptGuard) -> Result<i64>,
+    ) -> Result<(i64, Option<Arc<DocumentsWriterPerThread>>)> {
+        let mut index = Some(index);
+        let outcome = IOUtils::try_block(|| {
+            // This must happen after we've pulled the DWPT because IW.close
+            // waits for all DWPT to be released:
+            self.ensure_open()?;
+            let index = index.take().expect("INVARIANT: this body runs once");
+            let seq_no = IOUtils::try_finally(&mut guard, index, |guard| {
+                if guard.is_aborted() {
+                    self.flush_control.do_on_abort(guard);
+                }
+                Ok(())
+            })?;
+            Ok((seq_no, self.flush_control.do_after_document(&mut guard)))
+        });
+        self.flush_control.release_dwpt(guard);
+        outcome.map_err(Thrown::rethrow)
     }
 
     fn pre_update(&self) -> Result<bool> {
@@ -6860,7 +7238,7 @@ impl DocumentsWriter {
                 && self.flush_control.num_queued_flushes() > 0)
         {
             has_events |= self.maybe_flush()?;
-            self.flush_control.wait_if_stalled();
+            self.flush_control.wait_if_stalled()?;
         }
         Ok(has_events)
     }
@@ -6963,68 +7341,51 @@ impl DocumentsWriter {
             .ticket_queue
             .add_ticket(|| Ok(Some(FlushTicket::new(guard.prepare_flush()?, true))))?;
 
-        let flushing_docs_in_ram = guard.num_docs_in_ram();
-        // A panic — the port's unchecked throwable — leaves through the same
-        // `finally` blocks as an exception (`DocumentsWriter.java:537-563`)
-        // and is rethrown after them.
-        let mut thrown: Option<Box<dyn std::any::Any + Send>> = None;
-        let flushed = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            guard.flush(self.flush_notifications.as_ref())
-        })) {
-            Ok(flushed) => flushed,
-            Err(payload) => {
-                let error = crate::util::concurrent::panic_to_error(&*payload);
-                thrown = Some(payload);
-                Err(error)
-            }
-        };
-        // The DWPT aborted mid-flush when it returns no segment. Lucene
-        // attaches a null segment, which leaves the ticket unpublishable for
-        // ever; treating it as a failed flush instead lets the queue keep
-        // draining while the writer reacts to the tragic event.
-        let dwpt_success = matches!(flushed, Ok(Some(_)));
-        let mut outcome = match flushed {
-            Ok(Some(segment)) => {
-                if let Some(ticket) = &ticket {
-                    self.ticket_queue.add_segment(ticket, segment);
-                }
-                Ok(())
-            }
-            Ok(None) => Ok(()),
-            Err(error) => Err(error),
-        };
-        // The inner `finally` (`DocumentsWriter.java:543-552`). Either
-        // notification may throw `AlreadyClosedException`; a Java `finally`
-        // that throws skips the rest of its body and replaces the exception
-        // in flight.
-        self.shared.subtract_flushed_num_docs(flushing_docs_in_ram);
-        let notified = (|| -> Result<()> {
-            if !guard.pending_files_to_delete().is_empty() {
-                self.flush_notifications
-                    .delete_unused_files(guard.pending_files_to_delete())?;
-            }
-            if !dwpt_success {
-                self.flush_notifications
-                    .flush_failed(&guard.segment_info())?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = notified {
-            // An exception thrown by the `finally` replaces the throwable in
-            // flight, a panic included.
-            outcome = Err(error);
-            thrown = None;
-        }
+        // The guard, and Java's `dwptSuccess`.
+        let mut flushing = (guard, false);
+        let flushed = IOUtils::try_block(|| {
+            let flushing_docs_in_ram = flushing.0.num_docs_in_ram();
+            IOUtils::try_finally(
+                &mut flushing,
+                |(guard, dwpt_success)| {
+                    // The DWPT aborted mid-flush when it returns no segment.
+                    // Lucene attaches a null segment, which leaves the ticket
+                    // unpublishable for ever; treating it as a failed flush
+                    // instead lets the queue keep draining while the writer
+                    // reacts to the tragic event.
+                    if let Some(segment) = guard.flush(self.flush_notifications.as_ref())? {
+                        if let Some(ticket) = &ticket {
+                            self.ticket_queue.add_segment(ticket, segment);
+                        }
+                        *dwpt_success = true;
+                    }
+                    Ok(())
+                },
+                |(guard, dwpt_success)| {
+                    // The inner `finally` (`DocumentsWriter.java:543-552`):
+                    // either notification may throw `AlreadyClosedException`,
+                    // which skips the rest of the block and replaces the
+                    // throwable in flight.
+                    self.shared.subtract_flushed_num_docs(flushing_docs_in_ram);
+                    if !guard.pending_files_to_delete().is_empty() {
+                        self.flush_notifications
+                            .delete_unused_files(guard.pending_files_to_delete())?;
+                    }
+                    if !*dwpt_success {
+                        self.flush_notifications
+                            .flush_failed(&guard.segment_info())?;
+                    }
+                    Ok(())
+                },
+            )
+        });
         // The outer `finally` (`DocumentsWriter.java:556-563`).
-        if !(dwpt_success && outcome.is_ok()) {
+        if flushed.is_err() || !flushing.1 {
             if let Some(ticket) = &ticket {
                 self.ticket_queue.mark_ticket_failed(ticket);
             }
         }
-        if let Some(payload) = thrown {
-            std::panic::resume_unwind(payload);
-        }
-        outcome
+        flushed.map_err(Thrown::rethrow)
     }
 
     /// Selects and flushes every DWPT of the current delete queue.
@@ -7057,39 +7418,50 @@ impl DocumentsWriter {
             .as_ref()
             .is_some_and(|current| !Arc::ptr_eq(current, &self.shared.delete_queue())));
 
-        let outcome = (|| -> Result<bool> {
-            let anything_flushed = self.maybe_flush()?;
-            self.flush_control.wait_for_flush()?;
-            if !anything_flushed && flushing_delete_queue.any_changes() {
-                if self.info_stream.is_enabled("DW") {
-                    self.info_stream
-                        .message("DW", "flush naked frozen global deletes");
+        // `DocumentsWriter.java:685-708`: the queue is closed however the flush
+        // ends.
+        let anything_flushed = IOUtils::try_finally(
+            &mut (),
+            |()| {
+                let anything_flushed = self.maybe_flush()?;
+                self.flush_control.wait_for_flush()?;
+                if !anything_flushed && flushing_delete_queue.any_changes() {
+                    if self.info_stream.is_enabled("DW") {
+                        self.info_stream.message(
+                            "DW",
+                            &format!(
+                                "{}: flush naked frozen global deletes",
+                                current_thread_name()
+                            ),
+                        );
+                    }
+                    debug_assert!(self.assert_ticket_queue_modification(&flushing_delete_queue));
+                    self.ticket_queue.add_ticket(|| {
+                        Ok(Self::maybe_freeze_global_buffer(&flushing_delete_queue))
+                    })?;
                 }
-                debug_assert!(self.assert_ticket_queue_modification(&flushing_delete_queue));
-                self.ticket_queue
-                    .add_ticket(|| Ok(Self::maybe_freeze_global_buffer(&flushing_delete_queue)))?;
-            }
-            // `assert !flushingDeleteQueue.anyChanges()`
-            // (`DocumentsWriter.java:702`), which a delete the queue recorded
-            // but could not apply fails; see
-            // `assert_set_flushing_delete_queue` for why a debug build returns
-            // the failure. Java's `AssertionError` has no message here.
-            if cfg!(debug_assertions) && flushing_delete_queue.any_changes() {
-                return Err(LuceneError::from(LuceneErrorKind::AssertionError(
-                    String::new(),
-                )));
-            }
-            Ok(anything_flushed)
-        })();
-
-        debug_assert!(self
-            .lock_full_flush_queue()
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, &flushing_delete_queue)));
-        // All DWPTs of this queue have been processed: the queue is now sealed.
-        flushing_delete_queue.close()?;
-
-        let anything_flushed = outcome?;
+                // `assert !flushingDeleteQueue.anyChanges()`
+                // (`DocumentsWriter.java:702`), which a delete the queue recorded
+                // but could not apply fails; see
+                // `assert_set_flushing_delete_queue` for why a debug build returns
+                // the failure. Java's `AssertionError` has no message here.
+                if cfg!(debug_assertions) && flushing_delete_queue.any_changes() {
+                    return Err(LuceneError::from(LuceneErrorKind::AssertionError(
+                        String::new(),
+                    )));
+                }
+                Ok(anything_flushed)
+            },
+            |()| {
+                debug_assert!(self
+                    .lock_full_flush_queue()
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &flushing_delete_queue)));
+                // All DWPTs of this queue have been processed: the queue is now
+                // sealed.
+                flushing_delete_queue.close()
+            },
+        )?;
         if anything_flushed {
             Ok(-seq_no)
         } else {
@@ -7106,30 +7478,39 @@ impl DocumentsWriter {
     /// Propagates errors raised while applying the deletes held back during the
     /// full flush.
     pub fn finish_full_flush(&self, success: bool) -> Result<()> {
-        // The `try` block of `DocumentsWriter.java:726-740`.
-        let outcome = (|| -> Result<()> {
-            if self.info_stream.is_enabled("DW") {
-                self.info_stream
-                    .message("DW", &format!("finishFullFlush success={success}"));
-            }
-            // `assert setFlushingDeleteQueue(null)` (`DocumentsWriter.java:732`):
-            // when it fails, the flush control is neither released nor aborted.
-            self.assert_set_flushing_delete_queue(None)?;
-            if success {
-                // Release the flush lock.
-                self.flush_control.finish_full_flush();
-            } else {
-                self.flush_control.abort_full_flushes()?;
-            }
-            Ok(())
-        })();
-        // The `finally` block: a failure to apply the deletes replaces the
-        // original one, as an exception thrown from `finally` does.
-        self.pending_changes_in_current_full_flush
-            .store(false, Ordering::Release);
-        let delete_queue = self.shared.delete_queue();
-        self.apply_all_deletes(&delete_queue)?;
-        outcome
+        // `DocumentsWriter.java:726-743`.
+        IOUtils::try_finally(
+            &mut (),
+            |()| {
+                if self.info_stream.is_enabled("DW") {
+                    self.info_stream.message(
+                        "DW",
+                        &format!(
+                            "{} finishFullFlush success={success}",
+                            current_thread_name()
+                        ),
+                    );
+                }
+                // `assert setFlushingDeleteQueue(null)` (`DocumentsWriter.java:732`):
+                // when it fails, the flush control is neither released nor aborted.
+                self.assert_set_flushing_delete_queue(None)?;
+                if success {
+                    // Release the flush lock.
+                    self.flush_control.finish_full_flush();
+                } else {
+                    self.flush_control.abort_full_flushes()?;
+                }
+                Ok(())
+            },
+            |()| {
+                self.pending_changes_in_current_full_flush
+                    .store(false, Ordering::Release);
+                // make sure we do execute this since we block applying deletes
+                // during full flush
+                let delete_queue = self.shared.delete_queue();
+                self.apply_all_deletes(&delete_queue).map(|_| ())
+            },
+        )
     }
 
     /// Aborts every buffered document.
@@ -7144,13 +7525,13 @@ impl DocumentsWriter {
     /// ([`DocumentsWriterFlushControl::wait_for_flush`]).
     pub fn abort(&self) -> Result<()> {
         let _monitor = self.lock_monitor();
-        let outcome = (|| -> Result<()> {
+        let outcome = IOUtils::try_block(|| {
             self.shared.delete_queue().clear();
             if self.info_stream.is_enabled("DW") {
                 self.info_stream.message("DW", "abort");
             }
-            for guard in self.per_thread_pool.filter_and_lock(|_| true) {
-                self.abort_documents_writer_per_thread(guard)?;
+            for mut guard in self.per_thread_pool.filter_and_lock(|_| true) {
+                self.abort_documents_writer_per_thread(&mut guard)?;
             }
             self.flush_control.abort_pending_flushes()?;
             self.flush_control.wait_for_flush()?;
@@ -7160,7 +7541,7 @@ impl DocumentsWriter {
                 "there are still active DWPTs in the pool"
             );
             Ok(())
-        })();
+        });
         if outcome.is_ok() {
             debug_assert!(
                 self.flush_control.flushing_bytes() == 0,
@@ -7177,7 +7558,7 @@ impl DocumentsWriter {
             self.info_stream
                 .message("DW", &format!("done abort success={}", outcome.is_ok()));
         }
-        outcome
+        outcome.map_err(Thrown::rethrow)
     }
 
     /// Equivalent to `DocumentsWriter.abortDocumentsWriterPerThread`
@@ -7187,12 +7568,19 @@ impl DocumentsWriter {
     /// # Errors
     ///
     /// Returns what the DWPT's abort raised.
-    fn abort_documents_writer_per_thread(&self, mut guard: DwptGuard) -> Result<()> {
-        self.shared
-            .subtract_flushed_num_docs(guard.num_docs_in_ram());
-        let aborted = guard.abort();
-        self.flush_control.do_on_abort(&guard);
-        aborted
+    fn abort_documents_writer_per_thread(&self, guard: &mut DwptGuard) -> Result<()> {
+        IOUtils::try_finally(
+            guard,
+            |guard| {
+                self.shared
+                    .subtract_flushed_num_docs(guard.num_docs_in_ram());
+                guard.abort()
+            },
+            |guard| {
+                self.flush_control.do_on_abort(guard);
+                Ok(())
+            },
+        )
     }
 
     /// Locks every DWPT and aborts it, keeping the pool locked until the
@@ -7225,30 +7613,55 @@ impl DocumentsWriter {
             })
         })?;
 
-        let delete_queue = self.shared.delete_queue();
-        delete_queue.clear();
-        self.per_thread_pool.lock_new_writers();
-        let writers = self.per_thread_pool.filter_and_lock(|_| true);
-        let mut guard = LockAllGuard {
+        let mut release = LockAllGuard {
             pool: &self.per_thread_pool,
+            info_stream: self.info_stream.as_ref(),
             writers: Vec::new(),
+            released: false,
         };
-        for mut writer in writers {
-            // `abortDocumentsWriterPerThread(perThread)`; on failure the
-            // returned guard is dropped, which unlocks every writer, as
-            // Java's `catch` closes `release`.
-            self.shared
-                .subtract_flushed_num_docs(writer.num_docs_in_ram());
-            let aborted = writer.abort();
-            self.flush_control.do_on_abort(&writer);
-            guard.writers.push(writer);
-            aborted?;
+        let aborted = IOUtils::try_block(|| {
+            let delete_queue = self.shared.delete_queue();
+            delete_queue.clear();
+            self.per_thread_pool.lock_new_writers();
+            release
+                .writers
+                .extend(self.per_thread_pool.filter_and_lock(|_| true));
+            for writer in &mut release.writers {
+                self.abort_documents_writer_per_thread(writer)?;
+            }
+            delete_queue.clear();
+            delete_queue.skip_sequence_numbers(self.per_thread_pool.size() as i64 + 1);
+            self.flush_control.abort_pending_flushes()?;
+            self.flush_control.wait_for_flush()?;
+            if self.info_stream.is_enabled("DW") {
+                self.info_stream
+                    .message("DW", "finished lockAndAbortAll success=true");
+            }
+            Ok(())
+        });
+        match aborted {
+            Ok(()) => Ok(release),
+            Err(mut thrown) => {
+                // When this message throws too, Java never closes `release`:
+                // no new per-thread writer can be created any more, and the
+                // next document waits for one for ever.
+                release.released = true;
+                if self.info_stream.is_enabled("DW") {
+                    self.info_stream
+                        .message("DW", "finished lockAndAbortAll success=false");
+                }
+                release.released = false;
+                // If something happens here we unlock all states again.
+                let released = IOUtils::try_block(|| {
+                    release.close();
+                    Ok(())
+                });
+                if let Err(suppressed) = released {
+                    thrown.add_suppressed(suppressed);
+                }
+                Err(thrown.rethrow())
+            }
         }
-        delete_queue.clear();
-        delete_queue.skip_sequence_numbers(self.per_thread_pool.size() as i64 + 1);
-        self.flush_control.abort_pending_flushes()?;
-        self.flush_control.wait_for_flush()?;
-        Ok(guard)
     }
 
     /// Returns the next sequence number of the current delete queue.
@@ -7418,22 +7831,53 @@ impl Accountable for DocumentsWriter {
 /// Keeps every DWPT of a writer locked and new-writer creation blocked.
 ///
 /// Equivalent to the `Closeable` returned by `DocumentsWriter.lockAndAbortAll()`.
-#[derive(Debug)]
 pub struct LockAllGuard<'a> {
     pool: &'a Arc<DocumentsWriterPerThreadPool>,
+    info_stream: &'a dyn InfoStream,
     writers: Vec<DwptGuard>,
+    /// Java's `released`: the guard releases only once.
+    released: bool,
+}
+
+impl LockAllGuard<'_> {
+    /// Unlocks what this guard holds, once.
+    ///
+    /// Equivalent to the `close()` of the `Closeable` that
+    /// `DocumentsWriter.lockAndAbortAll()` returns
+    /// (`DocumentsWriter.java:267-284`). Dropping the guard closes it too; the
+    /// caller that has a throwable in flight closes it itself, so that what an
+    /// `InfoStream` throws here is suppressed.
+    pub(crate) fn close(&mut self) {
+        if std::mem::replace(&mut self.released, true) {
+            return;
+        }
+        if self.info_stream.is_enabled("DW") {
+            self.info_stream.message("DW", "unlockAllAbortedThread");
+        }
+        // The pool first, then each writer.
+        self.pool.unlock_new_writers();
+        self.writers.clear();
+    }
+}
+
+impl Debug for LockAllGuard<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LockAllGuard")
+            .field("pool", &self.pool)
+            .field("writers", &self.writers)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Drop for LockAllGuard<'_> {
     fn drop(&mut self) {
-        self.writers.clear();
-        self.pool.unlock_new_writers();
+        self.close();
     }
 }
 
 impl std::fmt::Display for DocumentsWriterDeleteQueue {
     /// Port of `DocumentsWriterDeleteQueue.toString()`
-    /// (`DocumentsWriterDeleteQueue.java:560-563`). Measured against
+    /// (`DocumentsWriterDeleteQueue.java:562-565`). Measured against
     /// `lucene-core-10.5.0.jar`: a fresh queue renders as
     /// `DWDQ: [ generation: 0 ]`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -7482,7 +7926,7 @@ mod tests {
     /// Delete terms are sorted per field, so a term of the next field may sort
     /// before the last term of the previous one. `setField` resets the
     /// assert-only `lastTerm` with each new field (`assert (lastTerm = null)
-    /// == null;`, `FrozenBufferedUpdates.java:577-578`); without the reset the
+    /// == null;`, `FrozenBufferedUpdates.java:583-584`); without the reset the
     /// sortedness assert fails with `boom: 0 last: z`.
     #[test]
     fn term_docs_iterator_resets_the_sorted_check_per_field() {
@@ -7763,7 +8207,7 @@ mod tests {
             .collect();
         assert_eq!(visited, expected);
 
-        let frozen = FrozenBufferedUpdates::new(updates, None);
+        let frozen = FrozenBufferedUpdates::new(None, updates, None);
         let mut iterator = frozen.delete_terms_iterator();
         let mut frozen_order = Vec::new();
         while let Some(bytes) = iterator.next().unwrap() {
@@ -7829,6 +8273,41 @@ mod tests {
         DocumentsWriterDeleteQueue::new(Arc::new(crate::util::NoOutputInfoStream))
     }
 
+    /// A panic of a thread that held the global buffer's lock does not keep
+    /// later deletes out of the buffer: Java's `tryLock` succeeds once the
+    /// holder has unlocked. A lock still held is not waited for.
+    #[test]
+    fn try_apply_global_slice_applies_despite_a_poisoned_lock() {
+        let queue = new_delete_queue();
+        crate::util::poison(&queue.global);
+
+        queue.add_delete_terms(vec![term("id", "a")]).unwrap();
+        assert_eq!(queue.num_global_term_deletes(), 1);
+
+        let held = queue.lock_global();
+        queue.add_delete_terms(vec![term("id", "b")]).unwrap();
+        assert_eq!(held.updates.terms_size(), 1, "the lock is held");
+        drop(held);
+        queue.try_apply_global_slice().unwrap();
+        assert_eq!(queue.num_global_term_deletes(), 2);
+    }
+
+    /// A packet whose resolution panicked can still be claimed: Java's
+    /// `FrozenBufferedUpdates.tryLock()` fails only while another thread holds
+    /// the lock.
+    #[test]
+    fn try_lock_apply_fails_only_while_the_lock_is_held() {
+        let mut updates = BufferedUpdates::new("_0");
+        updates.add_term(&term("id", "a"), 1).unwrap();
+        let packet = FrozenBufferedUpdates::new(None, updates, None);
+        crate::util::poison(&packet.apply_lock);
+
+        let guard = packet.try_lock_apply().expect("the lock is free");
+        assert!(packet.try_lock_apply().is_none(), "the lock is held");
+        drop(guard);
+        assert!(packet.try_lock_apply().is_some());
+    }
+
     #[test]
     fn delete_queue_slice_only_applies_its_own_window() {
         let queue = new_delete_queue();
@@ -7872,7 +8351,7 @@ mod tests {
     /// `FrozenBufferedUpdates.bytesUsed` is the frozen `PrefixCodedTerms`'
     /// RAM, the frozen `BYTES_PER_DEL_QUERY` per query and the field-updates counter
     /// after `FieldUpdatesBuffer.finish()` charged its sort state
-    /// (`FrozenBufferedUpdates.java:87-111`, `FieldUpdatesBuffer.java:208-219`).
+    /// (`FrozenBufferedUpdates.java:88-111`, `FieldUpdatesBuffer.java:219-230`).
     #[test]
     fn frozen_packet_charges_its_frozen_terms_and_the_finished_field_updates() {
         let mut updates = BufferedUpdates::new("_0");
@@ -7895,7 +8374,7 @@ mod tests {
         builder.add(&term("id", "b")).unwrap();
         let frozen_terms_ram = builder.finish().ram_bytes_used();
 
-        let frozen = FrozenBufferedUpdates::new(updates, None);
+        let frozen = FrozenBufferedUpdates::new(None, updates, None);
         let finished = frozen.updates().field_updates_bytes_used.get();
         assert!(
             finished > field_updates_before_finish,
@@ -8004,7 +8483,7 @@ mod tests {
         updates.add_term(&term("id", "a"), 3).unwrap();
         updates.add_term(&term("id", "b"), 3).unwrap();
         updates.add_query(label_query("q1"), 3);
-        let packet = Arc::new(FrozenBufferedUpdates::new(updates, None));
+        let packet = Arc::new(FrozenBufferedUpdates::new(None, updates, None));
         let bytes = packet.ram_bytes_used();
         assert!(bytes > 3, "bytes, not the operation count: {bytes}");
         let stream = crate::index::buffered_updates_stream::BufferedUpdatesStream::new();
@@ -8113,6 +8592,7 @@ mod tests {
             .add_ticket(|| {
                 Ok(Some(FlushTicket::new(
                     Some(FrozenBufferedUpdates::new(
+                        None,
                         {
                             let mut updates = BufferedUpdates::new("global");
                             updates
@@ -8188,7 +8668,7 @@ mod tests {
             let control = Arc::clone(&control);
             let released = Arc::clone(&released);
             handles.push(thread::spawn(move || {
-                control.wait_if_stalled();
+                control.wait_if_stalled().unwrap();
                 released.fetch_add(1, Ordering::AcqRel);
             }));
         }
@@ -8210,6 +8690,57 @@ mod tests {
         assert_eq!(released.load(Ordering::Acquire), 4);
         assert!(control.is_healthy());
         assert_eq!(control.num_waiting(), 0);
+    }
+
+    /// `catch (InterruptedException e) { throw new ThreadInterruptedException(e); }`
+    /// (`DocumentsWriterStallControl.java:66-74`), for an interrupt that comes
+    /// before the wait and for one that comes during it. The thread stays
+    /// counted, because `decrWaiters()` is skipped.
+    #[test]
+    fn an_interrupted_stalled_thread_throws() {
+        use crate::util::InterruptHandle;
+
+        for before in [true, false] {
+            let control = Arc::new(DocumentsWriterStallControl::new());
+            control.update_stalled(true);
+            let (handle_tx, handle_rx) = std::sync::mpsc::channel();
+            let waiter = {
+                let control = Arc::clone(&control);
+                thread::spawn(move || {
+                    if before {
+                        InterruptHandle::current().interrupt();
+                    }
+                    handle_tx.send(InterruptHandle::current()).unwrap();
+                    let outcome = control.wait_if_stalled();
+                    (outcome, InterruptHandle::current().is_interrupted())
+                })
+            };
+            let handle = handle_rx.recv().unwrap();
+            if !before {
+                assert!(await_blocked(&control), "the thread must wait");
+                handle.interrupt();
+            }
+            let (outcome, still_interrupted) = waiter.join().unwrap();
+            let error = outcome.expect_err("the thread was interrupted");
+            assert!(
+                matches!(error.kind(), LuceneErrorKind::ThreadInterrupted(_)),
+                "before={before}: {error}"
+            );
+            assert!(!still_interrupted, "the wait clears the status");
+            assert_eq!(control.num_waiting(), 1);
+
+            // Positive control: a thread nobody interrupts returns.
+            let other = {
+                let control = Arc::clone(&control);
+                thread::spawn(move || control.wait_if_stalled())
+            };
+            while control.num_waiting() < 2 && !other.is_finished() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            control.update_stalled(false);
+            other.join().unwrap().unwrap();
+            assert_eq!(control.num_waiting(), 1);
+        }
     }
 
     // -- DocumentsWriterPerThreadPool --------------------------------------
@@ -8837,7 +9368,7 @@ mod tests {
             let waiter_done = Arc::clone(&done);
             thread::scope(|scope| {
                 let handle = scope.spawn(move || {
-                    control_stall.wait_if_stalled();
+                    control_stall.wait_if_stalled().unwrap();
                     waiter_done.fetch_add(1, Ordering::AcqRel);
                 });
                 assert!(
@@ -8853,6 +9384,62 @@ mod tests {
         assert_eq!(waiter, 1);
         assert!(!control.any_stalled_threads());
         assert_eq!(control.flushing_bytes(), 0);
+    }
+
+    /// `close()` only sets `closed` (`DocumentsWriterFlushControl.java:469-474`):
+    /// the stall state stays, and a stalled thread goes on waiting. The
+    /// `abort()` that `rollbackInternal` calls next (`IndexWriter.java:2645-2647`)
+    /// releases it, while the flush that caused the stall still runs.
+    #[test]
+    fn a_stalled_thread_goes_on_at_the_abort_and_not_at_the_close() {
+        const LIMIT: Duration = Duration::from_secs(20);
+        // The stall of `flush_control_stalls_indexing_until_the_flush_completes`.
+        let fixture = new_writer_with_chain(
+            config(LiveIndexWriterConfig::DISABLE_AUTO_FLUSH, 1.0),
+            Arc::new(|_| Box::new(ScriptedChain::new(3 * 1024 * 1024))),
+        );
+        let writer = &fixture.writer;
+        let control = writer.flush_control();
+        let mut guard = control.obtain_and_lock().unwrap();
+        guard
+            .update_documents(Some(&[doc("a")]), None, &NoOpFlushNotifications, || {})
+            .unwrap();
+        let flushing = control.do_after_document(&mut guard).expect("flush is due");
+        drop(guard);
+        assert!(control.any_stalled_threads());
+
+        let (updated, update) = std::sync::mpsc::channel();
+        let stalled = Arc::clone(writer);
+        thread::spawn(move || {
+            updated
+                .send(stalled.update_document(&doc("b"), None))
+                .unwrap();
+        });
+        assert!(await_blocked(&control.stall_control));
+
+        writer.close();
+        assert!(control.any_stalled_threads(), "close leaves the stall");
+        assert!(
+            update.recv_timeout(Duration::from_millis(200)).is_err(),
+            "the thread is still stalled"
+        );
+
+        let (aborted, abort) = std::sync::mpsc::channel();
+        let aborting = Arc::clone(writer);
+        thread::spawn(move || aborted.send(aborting.abort()).unwrap());
+        let error = update
+            .recv_timeout(LIMIT)
+            .expect("the abort releases the stalled thread")
+            .expect_err("the writer is closed");
+        assert!(
+            matches!(error.kind(), LuceneErrorKind::AlreadyClosed { .. }),
+            "{error}"
+        );
+        assert!(!control.any_stalled_threads());
+        assert!(abort.try_recv().is_err(), "the abort waits for the flush");
+
+        control.do_after_flush(&flushing);
+        abort.recv_timeout(LIMIT).expect("the abort ends").unwrap();
     }
 
     // -- DocumentsWriter end to end ----------------------------------------
@@ -9279,6 +9866,122 @@ mod tests {
         assert!(!dwpts[1].is_aborted(), "the walk ended at the first");
     }
 
+    /// `abortPendingFlushes()` and `abortFullFlushes()` are `synchronized`
+    /// (`DocumentsWriterFlushControl.java:671-712`): no other thread sees a
+    /// DWPT they abort in `flushingWriters`, nor the full flush still running
+    /// once the DWPTs are aborted. A `finishFullFlush` of another thread
+    /// tripped `assert flushingWriters.isEmpty()` when it did.
+    #[test]
+    fn aborting_the_pending_flushes_holds_the_monitor() {
+        /// At each `now abort`, sends another thread for the monitor, and
+        /// records whether it got it while the DWPT was being aborted.
+        #[derive(Default)]
+        struct Probe {
+            writer: std::sync::OnceLock<std::sync::Weak<DocumentsWriter>>,
+            got_the_monitor: Mutex<Vec<bool>>,
+            contenders: Mutex<Vec<thread::JoinHandle<(usize, bool)>>>,
+        }
+
+        impl InfoStream for Probe {
+            fn java_class_name(&self) -> &'static str {
+                "Probe"
+            }
+
+            fn message(&self, _component: &str, message: &str) {
+                let Some(writer) = self.writer.get().and_then(std::sync::Weak::upgrade) else {
+                    return;
+                };
+                if message == "now abort" {
+                    let contender = thread::spawn(move || {
+                        let control = writer.flush_control();
+                        (control.num_flushing_dwpt(), control.is_full_flush())
+                    });
+                    thread::sleep(Duration::from_millis(100));
+                    self.got_the_monitor
+                        .lock()
+                        .unwrap()
+                        .push(contender.is_finished());
+                    self.contenders.lock().unwrap().push(contender);
+                }
+            }
+
+            fn is_enabled(&self, component: &str) -> bool {
+                component == "DWPT"
+            }
+
+            fn close(&self) {}
+        }
+
+        for full_flush in [false, true] {
+            ensure_default_codec();
+            let probe = Arc::new(Probe::default());
+            let config = crate::index::IndexWriterConfig::new();
+            config
+                .set_info_stream(Arc::clone(&probe) as Arc<dyn InfoStream>)
+                .unwrap();
+            let fixture = new_writer(config.into_live());
+            let _ = probe.writer.set(Arc::downgrade(&fixture.writer));
+            let pool = fixture.writer.per_thread_pool();
+            let guards = [(); 3].map(|()| pool.get_and_lock().unwrap());
+            let control = fixture.writer.flush_control();
+            {
+                // One queued DWPT and two blocked ones.
+                let mut inner = control.lock();
+                inner.full_flush = full_flush;
+                for guard in &guards {
+                    assert!(pool.checkout(guard));
+                }
+                DocumentsWriterFlushControl::add_flushing_dwpt(guards[0].dwpt(), &mut inner);
+                inner.flush_queue.push_back(Arc::clone(guards[0].dwpt()));
+                for guard in &guards[1..] {
+                    inner.blocked_flushes.push_back(Arc::clone(guard.dwpt()));
+                }
+            }
+            drop(guards);
+            if full_flush {
+                control.abort_full_flushes().unwrap();
+            } else {
+                control.abort_pending_flushes().unwrap();
+            }
+            assert_eq!(*probe.got_the_monitor.lock().unwrap(), [false; 3]);
+            for contender in std::mem::take(&mut *probe.contenders.lock().unwrap()) {
+                assert_eq!(contender.join().unwrap(), (0, false));
+            }
+        }
+    }
+
+    /// A thread that blocked its DWPT gives the lock back while another thread
+    /// aborts the pending flushes: Java's `abort()` needs no DWPT lock, this
+    /// port's waits for it with the monitor held.
+    #[test]
+    fn a_blocked_dwpt_is_released_while_the_pending_flushes_are_aborted() {
+        let (ended, end) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let fixture = new_writer(config(1_000_000, 16.0));
+            let control = fixture.writer.flush_control();
+            let pool = fixture.writer.per_thread_pool();
+            let guard = pool.get_and_lock().unwrap();
+            let dwpt = Arc::clone(guard.dwpt());
+            dwpt.set_flush_pending();
+            assert!(pool.checkout(&guard));
+            control.lock().blocked_flushes.push_back(Arc::clone(&dwpt));
+            thread::scope(|scope| {
+                scope.spawn(|| control.abort_pending_flushes().unwrap());
+                // The other thread now waits for the DWPT, with the monitor.
+                while control.inner.try_lock().is_ok() {
+                    thread::yield_now();
+                }
+                control.release_dwpt(guard);
+            });
+            ended.send(dwpt.is_aborted()).unwrap();
+        });
+        assert_eq!(
+            end.recv_timeout(Duration::from_secs(20)),
+            Ok(true),
+            "the two threads wait for each other"
+        );
+    }
+
     /// `DocumentsWriterFlushControl.waitForFlush()`
     /// (`DocumentsWriterFlushControl.java:349-357`) catches the
     /// `InterruptedException` of its `wait()` and throws
@@ -9563,6 +10266,176 @@ mod tests {
         actual.push(second.to_string());
 
         assert_eq!(actual, crate::census_gap_tests::run_index_oracle(&["dwpt"]));
+    }
+
+    /// `addTicket` gives its slot back when the supplier throws anything
+    /// (`DocumentsWriterFlushQueue.java:43-54`): a slot kept would make
+    /// `anyChanges()` answer `true` for good.
+    #[test]
+    fn a_panicking_ticket_supplier_gives_its_slot_back() {
+        let queue = DocumentsWriterFlushQueue::new();
+        let thrown = IOUtils::try_block(|| queue.add_ticket(|| panic!("supplier failed")));
+        assert!(thrown.is_err());
+        assert_eq!(queue.ticket_count(), 0);
+        assert!(!queue.has_tickets());
+    }
+
+    /// A thread that waits for `unlockNewWriters` can be interrupted
+    /// (`DocumentsWriterPerThreadPool.java:86-93`).
+    #[test]
+    fn a_thread_waiting_for_a_new_writer_can_be_interrupted() {
+        use crate::util::concurrent::InterruptHandle;
+
+        let fixture = new_writer(config(1_000_000, 16.0));
+        let pool = Arc::clone(fixture.writer.per_thread_pool());
+        pool.lock_new_writers();
+        let (handle_sender, handle) = std::sync::mpsc::channel();
+        let (outcome_sender, outcome) = std::sync::mpsc::channel();
+        let waiting = Arc::clone(&pool);
+        std::thread::spawn(move || {
+            handle_sender.send(InterruptHandle::current()).unwrap();
+            let error = waiting.get_and_lock().err();
+            let _ = outcome_sender.send(error);
+        });
+        handle
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the thread started")
+            .interrupt();
+        let error = outcome
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the interrupted thread waits no longer")
+            .expect("the wait throws");
+        assert!(
+            matches!(error.kind(), LuceneErrorKind::ThreadInterrupted(_)),
+            "{error:?}"
+        );
+        pool.unlock_new_writers();
+        assert!(pool.get_and_lock().is_ok());
+    }
+
+    /// When the message of the `finally` of `lockAndAbortAll` throws, Java never
+    /// closes `release` (`DocumentsWriter.java:318-339`): no thread can create a
+    /// per-thread writer any more. The wait is ended by an interrupt.
+    #[test]
+    fn lock_and_abort_all_keeps_the_new_writers_locked_when_its_last_message_panics() {
+        use crate::util::concurrent::InterruptHandle;
+
+        /// Panics at both messages that say how `lockAndAbortAll` ended, or at
+        /// the first one only.
+        struct PanickingInfoStream {
+            both: bool,
+        }
+
+        impl InfoStream for PanickingInfoStream {
+            fn java_class_name(&self) -> &'static str {
+                "PanickingInfoStream"
+            }
+
+            fn message(&self, _component: &str, message: &str) {
+                if message == "finished lockAndAbortAll success=true"
+                    || (self.both && message == "finished lockAndAbortAll success=false")
+                {
+                    panic!("java.lang.RuntimeException: message failed");
+                }
+            }
+
+            fn is_enabled(&self, component: &str) -> bool {
+                component == "DW"
+            }
+
+            fn close(&self) {}
+        }
+
+        for both in [true, false] {
+            ensure_default_codec();
+            let config = crate::index::IndexWriterConfig::new();
+            config
+                .set_info_stream(Arc::new(PanickingInfoStream { both }))
+                .unwrap();
+            let fixture = new_writer(config.into_live());
+            let locked = IOUtils::try_block(|| fixture.writer.lock_and_abort_all().map(|_| ()));
+            assert!(locked.is_err());
+
+            let pool = Arc::clone(fixture.writer.per_thread_pool());
+            let (handle_sender, handle) = std::sync::mpsc::channel();
+            let (outcome_sender, outcome) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                handle_sender.send(InterruptHandle::current()).unwrap();
+                let _ = outcome_sender.send(pool.get_and_lock().map(|_| ()));
+            });
+            let handle = handle.recv_timeout(Duration::from_secs(10)).unwrap();
+            if both {
+                assert!(
+                    outcome.recv_timeout(Duration::from_millis(500)).is_err(),
+                    "a new writer waits for the permit nobody gives back"
+                );
+                handle.interrupt();
+            }
+            let outcome = outcome
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the thread ends");
+            assert_eq!(outcome.is_err(), both, "{outcome:?}");
+        }
+    }
+
+    /// `FlushByRamOrCountsPolicy`, panicking at its next `onChange` when told
+    /// to.
+    #[derive(Debug, Default)]
+    struct PanickingPolicy {
+        policy: FlushByRamOrCountsPolicy,
+        panics: std::sync::atomic::AtomicBool,
+    }
+
+    impl FlushPolicy for PanickingPolicy {
+        fn on_change(
+            &self,
+            control: &mut FlushControlHandle<'_>,
+            per_thread: Option<&DocumentsWriterPerThread>,
+        ) {
+            if self.panics.swap(false, Ordering::SeqCst) {
+                panic!("java.lang.RuntimeException: policy failed");
+            }
+            self.policy.on_change(control, per_thread);
+        }
+
+        fn init(&self, config: Arc<LiveIndexWriterConfig>) {
+            self.policy.init(config);
+        }
+    }
+
+    /// `doAfterDocument` updates the stall state in a `finally`, and
+    /// `DocumentsWriter.updateDocuments` gives the segment back in another one
+    /// (`DocumentsWriterFlushControl.java:224-247`,
+    /// `DocumentsWriter.java:420-446`): after a policy threw a
+    /// `RuntimeException`, the document it was asked about is kept, and the next
+    /// one goes to the same segment.
+    #[test]
+    fn a_panicking_flush_policy_leaves_the_segment_usable() {
+        ensure_default_codec();
+        let policy = Arc::new(PanickingPolicy::default());
+        let config = crate::index::IndexWriterConfig::new();
+        config
+            .set_flush_policy(Arc::clone(&policy) as Arc<dyn FlushPolicy>)
+            .unwrap();
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let writer =
+            crate::index::index_writer::IndexWriter::new(Arc::clone(&dir), config).unwrap();
+        policy.panics.store(true, Ordering::SeqCst);
+        assert!(IOUtils::try_block(|| writer.add_document(&id_doc("0"))).is_err());
+        assert!(writer.is_open());
+
+        let (sender, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            writer.add_document(&id_doc("1")).unwrap();
+            writer.commit().unwrap();
+            writer.close().unwrap();
+            let _ = sender.send(());
+        });
+        done.recv_timeout(Duration::from_secs(20))
+            .expect("the writer goes on");
+        let infos = crate::index::SegmentInfos::read_latest_commit(dir).unwrap();
+        assert_eq!(infos.size(), 1);
+        assert_eq!(infos.info(0).info.max_doc().unwrap(), 2);
     }
 
     /// The packets a flush pushes name their private segment as

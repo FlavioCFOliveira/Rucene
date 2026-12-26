@@ -512,7 +512,7 @@ fn test_constant_score_scorer_supplier_bulk_collects_two_phase_with_matcher() ->
     let docs: [i32; 3] = [1, 2, 3];
     let approximation = CountingDocIdSetIterator::new(&docs);
     let into_bit_set_calls = Arc::clone(&approximation.into_bit_set_calls);
-    // **Divergence from Lucene 10.5.0.** Java passes
+    // **Divergence from Lucene 10.6.1.** Java passes
     // `TwoPhaseIterator.asDocIdSetIterator(tpi)` and `fromIterator`
     // unwraps it; Rucene's `from_iterator` takes the unwrapped form, a
     // `ScorerIterator::TwoPhase`.

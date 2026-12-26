@@ -78,8 +78,10 @@ impl FilteredHnswGraphSearcher {
             "graph must have known max connections"
         );
         let filter_ratio = filter_size as f32 / graph.size() as f32;
+        // `1 / filterRatio` is a `float` division here, and `1.0 / filterRatio`
+        // below a `double` one (`FilteredHnswGraphSearcher.java:57,63`).
         let max_exploration_multiplier = java_round_double(f64::min(
-            1.0 / f64::from(filter_ratio),
+            f64::from(1.0 / filter_ratio),
             f64::from(graph.max_conn()) / 2.0,
         )) as i32;
         // As the filter gets exceptionally restrictive, we must spread out the
@@ -358,5 +360,77 @@ impl IntArrayQueue {
     fn clear(&mut self) {
         self.upto = 0;
         self.size = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::hnsw::NodesIterator;
+
+    /// A graph that has only a size and a number of connections.
+    struct SizedGraph {
+        max_conn: i32,
+        size: i32,
+    }
+
+    impl HnswGraph for SizedGraph {
+        fn seek(&mut self, _level: i32, _target: i32) -> Result<()> {
+            unreachable!()
+        }
+
+        fn size(&self) -> i32 {
+            self.size
+        }
+
+        fn next_neighbor(&mut self) -> Result<i32> {
+            unreachable!()
+        }
+
+        fn num_levels(&self) -> Result<i32> {
+            unreachable!()
+        }
+
+        fn max_conn(&self) -> i32 {
+            self.max_conn
+        }
+
+        fn entry_node(&self) -> Result<i32> {
+            unreachable!()
+        }
+
+        fn get_nodes_on_level(&self, _level: i32) -> Result<Box<dyn NodesIterator>> {
+            unreachable!()
+        }
+
+        fn neighbor_count(&self) -> i32 {
+            unreachable!()
+        }
+    }
+
+    /// The connections, the size of the graph and of the filter, and the
+    /// `maxExplorationMultiplier` that `FilteredHnswGraphSearcher.create` of Lucene
+    /// 10.6.1 computes for them, read by reflection. For the filters of two fifths
+    /// and two thirds a `double` quotient is just below the half that rounds up.
+    #[test]
+    fn exploration_multiplier_divides_in_float() {
+        for (max_conn, size, filter_size, expected) in [
+            (32, 5, 2, 3),
+            (32, 10, 4, 3),
+            (32, 1000, 400, 3),
+            (4, 3, 2, 2),
+            (32, 1000, 399, 3),
+            (32, 1000, 250, 4),
+            (32, 9, 2, 5),
+            (32, 13, 2, 6),
+            (32, 1000, 20, 16),
+        ] {
+            let graph = SizedGraph { max_conn, size };
+            let searcher = FilteredHnswGraphSearcher::create(5, &graph, filter_size).unwrap();
+            assert_eq!(
+                searcher.max_exploration_multiplier, expected,
+                "{max_conn} {size} {filter_size}"
+            );
+        }
     }
 }

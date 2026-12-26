@@ -10,7 +10,7 @@
 //! not applicable.
 //!
 //! `org.locationtech.spatial4j.io.GeoJSONReader` parses GeoJSON with the
-//! optional `org.noggit` JSON parser, which is not on Apache Lucene 10.5.0's
+//! optional `org.noggit` JSON parser, which is not on Apache Lucene 10.6.1's
 //! classpath. `SpatialContextFactory.checkDefaultFormats` registers the
 //! reader only through `addReaderIfNoggitExists`, which finds no
 //! `org.noggit.JSONParser` there and adds nothing

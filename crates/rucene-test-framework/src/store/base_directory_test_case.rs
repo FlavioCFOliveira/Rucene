@@ -73,6 +73,7 @@ use rucene::util::{GroupVIntUtil, IOUtils};
 
 use crate::index::base_index_file_format_test_case::assert_array_equals;
 use crate::mockfile::ExtrasFS;
+use crate::store::base_chunked_directory_test_case::assert_float_array_equals;
 use crate::store::{MockDirectoryWrapper, RawDirectoryWrapper, Throttling};
 use crate::util::java_exceptions::{expect_throws, expect_throws_any_of, is_instance, try_with};
 use crate::util::lucene_test_case::{TestDirectory, TEST_NIGHTLY};
@@ -2233,18 +2234,6 @@ fn run_copy_from(source: &dyn Directory, dest: &dyn Directory) -> Result<()> {
     Ok(())
 }
 
-/// `assertArrayEquals(float[], float[], 0)`.
-fn assert_float_array_equals(expected: &[f32], actual: &[f32]) {
-    for (i, (e, a)) in expected.iter().zip(actual).enumerate() {
-        if e.to_bits() != a.to_bits() && e != a {
-            Assert::fail(&format!(
-                "arrays first differed at element [{i}]; expected:<{e}> but was:<{a}>"
-            ));
-        }
-    }
-    Assert::assert_equals(expected.len(), actual.len());
-}
-
 /// `assertEquals(Set, Set)` over a read set of strings.
 fn assert_sets_equal(expected: &[&str], actual: &rucene::util::java_collections::JavaStringSet) {
     let same = actual.len() == expected.len() && expected.iter().all(|s| actual.contains(s));
@@ -2396,5 +2385,26 @@ impl Directory for OwnedTestDirectory {
 
     fn ensure_open(&self) -> Result<()> {
         self.get().ensure_open()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The float comparison of `testAlignedFloats` and `testUnalignedFloats`,
+    /// `assertArrayEquals(float[], float[], 0)`, fails as JUnit 4.13 does.
+    #[test]
+    fn float_array_mismatch_is_an_array_comparison_failure() {
+        let payload = std::panic::catch_unwind(|| {
+            assert_float_array_equals(&[0.0, 3.0, f32::MAX, -3.0], &[0.0, 3.0, 1.0, -3.0])
+        })
+        .unwrap_err();
+        let t = Throwable::from_panic(payload);
+        assert_eq!(t.class_name(), "org.junit.internal.ArrayComparisonFailure");
+        assert_eq!(
+            t.message(),
+            Some("arrays first differed at element [2]; expected:<3.4028235E38> but was:<1.0>")
+        );
     }
 }

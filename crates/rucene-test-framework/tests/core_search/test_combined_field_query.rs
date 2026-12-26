@@ -566,7 +566,7 @@ fn test_multiple_docs_negative_norms() -> Result<()> {
 
 /// `NegativeNormSimilarity extends Similarity`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `scorer` returns
+/// **Divergence from Lucene 10.6.1.** Java's `scorer` returns
 /// `new BM25Similarity().scorer(...)`; a Rucene `SimScorer` borrows the
 /// similarity that made it, so the default `BM25Similarity` is held by the
 /// instance instead of being created per call. It is stateless, so the

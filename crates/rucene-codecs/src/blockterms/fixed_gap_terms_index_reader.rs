@@ -121,17 +121,15 @@ impl FixedGapTermsIndexReader {
             TERMS_INDEX_EXTENSION,
         );
         let mut input = state.directory.open_input(&file_name, state.context)?;
-        let read = Self::read(state, input.as_mut(), &mut term_bytes);
-        let closed = match &read {
-            Ok(_) => IOUtils::close([IOUtils::closeable(|| input.close())]),
-            Err(_) => {
-                IOUtils::close_while_handling_exception([IOUtils::closeable(|| input.close())])
-            }
-        };
-        // `termBytesReader = termBytes.freeze(true)` runs in Java's `finally`.
+        let (index_interval, packed_ints_version, blocksize, fields) = IOUtils::try_or_close(
+            input.as_mut(),
+            |input| Self::read(state, input, &mut term_bytes),
+            |input| input.close(),
+        )?;
+        IOUtils::close([IOUtils::closeable(|| input.close())])?;
+        // Java freezes in the `finally`: after a failure the frozen bytes go
+        // with the reader that was never built.
         let frozen = term_bytes.freeze(true);
-        let (index_interval, packed_ints_version, blocksize, fields) = read?;
-        closed?;
         Ok(Self {
             shared: Arc::new(Shared {
                 index_interval,
@@ -272,38 +270,34 @@ impl FieldIndexData {
         debug_assert!(num_index_terms > 0, "numIndexTerms={num_index_terms}");
 
         // `try (clone)`: closed whatever happens.
-        let read = (|| -> Result<(MonotonicBlockPackedReader, MonotonicBlockPackedReader)> {
-            // -1 is passed to mean "don't load term index", but
-            // if we are then later loaded it's overwritten with
-            // a real value
-            let num_term_bytes = packed_index_start - index_start;
-            term_bytes.copy_from_input(clone.as_mut(), num_term_bytes)?;
+        let (terms_dict_offsets, term_offsets) = IOUtils::try_with_resource(
+            clone.as_mut(),
+            |clone| {
+                // -1 is passed to mean "don't load term index", but
+                // if we are then later loaded it's overwritten with
+                // a real value
+                let num_term_bytes = packed_index_start - index_start;
+                term_bytes.copy_from_input(clone, num_term_bytes)?;
 
-            // records offsets into main terms dict file
-            let terms_dict_offsets = MonotonicBlockPackedReader::of(
-                clone.as_mut(),
-                packed_ints_version,
-                blocksize as usize,
-                num_index_terms,
-            )?;
+                // records offsets into main terms dict file
+                let terms_dict_offsets = MonotonicBlockPackedReader::of(
+                    clone,
+                    packed_ints_version,
+                    blocksize as usize,
+                    num_index_terms,
+                )?;
 
-            // records offsets into byte[] term data
-            let term_offsets = MonotonicBlockPackedReader::of(
-                clone.as_mut(),
-                packed_ints_version,
-                blocksize as usize,
-                1 + num_index_terms,
-            )?;
-            Ok((terms_dict_offsets, term_offsets))
-        })();
-        let closed = match &read {
-            Ok(_) => clone.close(),
-            Err(_) => {
-                IOUtils::close_while_handling_exception([IOUtils::closeable(|| clone.close())])
-            }
-        };
-        let (terms_dict_offsets, term_offsets) = read?;
-        closed?;
+                // records offsets into byte[] term data
+                let term_offsets = MonotonicBlockPackedReader::of(
+                    clone,
+                    packed_ints_version,
+                    blocksize as usize,
+                    1 + num_index_terms,
+                )?;
+                Ok((terms_dict_offsets, term_offsets))
+            },
+            |clone| clone.close(),
+        )?;
         Ok(Self {
             term_bytes_start,
             term_offsets,

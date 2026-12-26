@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of `PayloadHelper.java` of Lucene 10.5.0
+//! Port of `PayloadHelper.java` of Lucene 10.6.1
 //! `lucene/queries/src/test/org/apache/lucene/queries/payloads/`.
 
 use std::sync::Arc;

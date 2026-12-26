@@ -296,9 +296,16 @@ impl TermState for BlockTermState {
             "can not copy from {}",
             std::any::type_name_of_val(other)
         );
-        if let Some(other) = other.as_any().downcast_ref::<Self>() {
-            BlockTermState::copy_from(self, other);
-        }
+        // `(BlockTermState) _other` (`BlockTermState.java:48`): another class
+        // is the cast's `ClassCastException`; its JVM message names the
+        // runtime class too, which a `dyn TermState` cannot report.
+        let other = other.as_any().downcast_ref::<Self>().unwrap_or_else(|| {
+            crate::store::java_nio_file::throw_unchecked(
+                "java.lang.ClassCastException",
+                Some("cannot be cast to class org.apache.lucene.codecs.BlockTermState"),
+            )
+        });
+        BlockTermState::copy_from(self, other);
     }
 
     fn clone_box(&self) -> Box<dyn crate::index::TermState> {
@@ -472,5 +479,45 @@ mod tests {
         };
         a.copy_from(&b);
         assert_eq!(a, b);
+    }
+
+    /// Every `copyFrom` rejects the state of another class: the assertion of
+    /// `BlockTermState.java:47` and `OrdTermState.java:33` under `-ea`, the
+    /// `ClassCastException` of the cast after it otherwise.
+    #[test]
+    fn copy_from_rejects_a_foreign_term_state() {
+        use crate::index::OrdTermState;
+
+        let message = |state: &mut dyn TermState, foreign: &dyn TermState| {
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                state.copy_from(foreign);
+            }))
+            .expect_err("a foreign state is rejected");
+            panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
+                .expect("the panic carries its text")
+        };
+        let mut block = BlockTermState {
+            doc_freq: 7,
+            ..Default::default()
+        };
+        let mut ord = OrdTermState { ord: 3 };
+        let (block_before, ord_before) = (block, ord);
+        let block_message = message(&mut block, &ord_before);
+        let ord_message = message(&mut ord, &block_before);
+        for (text, class) in [
+            (&block_message, "org.apache.lucene.codecs.BlockTermState"),
+            (&ord_message, "org.apache.lucene.index.OrdTermState"),
+        ] {
+            let expected = if cfg!(debug_assertions) {
+                "can not copy from ".to_string()
+            } else {
+                format!("java.lang.ClassCastException: cannot be cast to class {class}")
+            };
+            assert!(text.starts_with(&expected), "{text}");
+        }
+        assert_eq!((block, ord.ord), (block_before, 3));
     }
 }

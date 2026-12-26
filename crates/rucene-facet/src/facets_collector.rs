@@ -135,7 +135,7 @@ pub trait FacetsCollectorOverrides: Send + Sync {
         &self,
         collector: &mut FacetsCollector,
         context: &LeafReaderContext,
-    ) -> Result<()> {
+    ) -> CollectionResult<()> {
         collector.super_do_set_next_reader(context)
     }
 
@@ -252,7 +252,7 @@ impl FacetsCollector {
 
     /// Equivalent to `doSetNextReader(LeafReaderContext)`: the virtual call,
     /// dispatched to the [`FacetsCollectorOverrides`] when present.
-    fn do_set_next_reader(&mut self, context: &LeafReaderContext) -> Result<()> {
+    fn do_set_next_reader(&mut self, context: &LeafReaderContext) -> CollectionResult<()> {
         match self.overrides.clone() {
             Some(overrides) => overrides.do_set_next_reader(self, context),
             None => self.super_do_set_next_reader(context),
@@ -261,7 +261,10 @@ impl FacetsCollector {
 
     /// The base class's `doSetNextReader(LeafReaderContext)`, reached by an
     /// override as `super.doSetNextReader(context)`.
-    pub fn super_do_set_next_reader(&mut self, context: &LeafReaderContext) -> Result<()> {
+    pub fn super_do_set_next_reader(
+        &mut self,
+        context: &LeafReaderContext,
+    ) -> CollectionResult<()> {
         debug_assert!(self.docs_builder.is_none());
         self.docs_builder = Some(DocIdSetBuilder::new(context.leaf_reader().max_doc()));
         self.total_hits = 0;

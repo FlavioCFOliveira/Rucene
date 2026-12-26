@@ -123,9 +123,10 @@ struct SharedData {
 
 impl SharedData {
     fn clone_input(&self) -> Result<Box<dyn IndexInput>> {
-        let guard = self.data.lock().map_err(|_| {
-            LuceneError::illegal_state("doc values input lock was poisoned".to_string())
-        })?;
+        let guard = self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match guard.as_ref() {
             Some(data) => data.clone_input(),
             None => Err(LuceneError::already_closed("this IndexInput is closed")),
@@ -471,7 +472,7 @@ const ARRAY_INDEX_OUT_OF_BOUNDS: &str = "java.lang.ArrayIndexOutOfBoundsExceptio
 
 /// The `catch (IOException ioe) { throw new RuntimeException(ioe); }` around
 /// the body of the value functions: `IntFunction.apply` cannot throw a
-/// checked exception (`SimpleTextDocValuesReader.java:310-314`, `:420-423`).
+/// checked exception (`SimpleTextDocValuesReader.java:314-318`, `:424-427`).
 fn wrap_io_exception(error: LuceneError) -> LuceneError {
     if error.is_io_exception() {
         LuceneError::runtime_exception(error)
@@ -577,7 +578,7 @@ fn parse_length(decoder: &DecimalFormat, scratch: &JavaScratch, resource: &str) 
 /// `getBinary` turns into a `NegativeArraySizeException` in `utf8ToString()`
 /// (after a `readBytes(..., len)` whose outcome depends on the `IndexInput`)
 /// and `lookupOrd` of `getSorted`/`getSortedSet` returns as is
-/// (`SimpleTextDocValuesReader.java:416-419`, `:657-660`, `:844-847`). A Rust
+/// (`SimpleTextDocValuesReader.java:420-423`, `:661-664`, `:882-885`). A Rust
 /// `BytesRef` cannot have a negative length, so every one of these paths
 /// raises `NegativeArraySizeException` with the length.
 fn grow_no_copy_length(len: i32) -> Result<usize> {
@@ -1296,9 +1297,7 @@ impl DocValuesProducer for SimpleTextDocValuesReader {
             .data
             .data
             .lock()
-            .map_err(|_| {
-                LuceneError::illegal_state("doc values input lock was poisoned".to_string())
-            })?
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         match data {
             Some(mut data) => data.close(),
@@ -1346,7 +1345,7 @@ mod tests {
 
     /// Regression (rmp #526): numeric values go through a `BigDecimal`
     /// decoder and `toBigIntegerExact()`, so `1.5` is `ArithmeticException:
-    /// Rounding necessary` (`SimpleTextDocValuesReader.java:303-311`); the
+    /// Rounding necessary` (`SimpleTextDocValuesReader.java:307-315`); the
     /// port read the digits before the `.`.
     #[test]
     fn fractional_numeric_value_needs_rounding() {
@@ -1376,7 +1375,7 @@ mod tests {
     /// Regression (rmp #526): the decoder is `new DecimalFormat(pattern, ...)`
     /// over the header's pattern, so a malformed pattern fails `getNumeric`
     /// with `applyPattern`'s `IllegalArgumentException`, and a `#,##0`
-    /// pattern parses grouped values (`SimpleTextDocValuesReader.java:286-311`).
+    /// pattern parses grouped values (`SimpleTextDocValuesReader.java:290-315`).
     #[test]
     fn decoder_is_built_from_the_header_pattern() {
         let open = |pattern: &str, value: &str| {
@@ -1428,7 +1427,7 @@ mod tests {
     }
 
     /// Regression (rmp #526): `assert field != null;` carries no message
-    /// (`SimpleTextDocValuesReader.java:283-285`); the port's error named
+    /// (`SimpleTextDocValuesReader.java:282`); the port's error named
     /// the field and the map size.
     #[cfg(debug_assertions)]
     #[test]

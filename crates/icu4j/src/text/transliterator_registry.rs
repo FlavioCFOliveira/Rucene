@@ -420,7 +420,7 @@ struct LiveIterator {
 }
 
 /// An enumeration over the visible IDs, sources, targets or variants of a
-/// [`TransliteratorRegistry`], each returned as its string.
+/// `TransliteratorRegistry`, each returned as its string.
 ///
 /// Equivalent to `com.ibm.icu.text.TransliteratorRegistry.IDEnumeration`
 /// over the `Collections.enumeration(c)` the `getAvailable*` methods pass it

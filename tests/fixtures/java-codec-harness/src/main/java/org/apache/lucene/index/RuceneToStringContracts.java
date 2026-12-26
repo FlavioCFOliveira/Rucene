@@ -57,7 +57,7 @@ import org.apache.lucene.util.Version;
 /**
  * Measures the {@code toString()} of the reader, enum, pending-deletes,
  * buffered-update and writer-config families straight out of
- * {@code lucene-core-10.5.0.jar}.
+ * {@code lucene-core-10.6.1.jar}.
  *
  * <p>Lives in {@code org.apache.lucene.index} because most of the types
  * involved — {@code PendingDeletes}, {@code ReadersAndUpdates},

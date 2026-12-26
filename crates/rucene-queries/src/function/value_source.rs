@@ -199,7 +199,7 @@ pub(crate) fn java_double_compare(a: f64, b: f64) -> i32 {
 
 /// The views of a [`ValueSource`] that Java's `this` provides for free.
 ///
-/// **This has no counterpart in Lucene 10.5.0.** Java's default methods of
+/// **This has no counterpart in Lucene 10.6.1.** Java's default methods of
 /// `ValueSource` pass `this` where a `ValueSource` is expected
 /// (`new WrappedLongValuesSource(this, null)`) and compare classes with
 /// `getClass()`. A default method of a Rust trait cannot turn `self` into a
@@ -327,7 +327,7 @@ pub trait ValueSource: ValueSourceDyn + Debug + Send + Sync + 'static {
     /// Returns this source as a [`FieldCacheSource`] when its Java class
     /// extends `FieldCacheSource`, and `None` otherwise.
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** `FieldCacheSource.equals`
+    /// **This has no counterpart in Lucene 10.6.1.** `FieldCacheSource.equals`
     /// tests `o instanceof FieldCacheSource` (`FieldCacheSource.java:43-47`),
     /// which Rust cannot ask of a `dyn ValueSource`; the test is declared
     /// here, `None` by default — Java's `false` branch — and every subclass of
@@ -727,6 +727,10 @@ impl SegmentCacheable for WrappedDoubleValuesSource {
 }
 
 impl DoubleValuesSource for WrappedDoubleValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.queries.function.ValueSource$WrappedDoubleValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,

@@ -89,7 +89,7 @@ impl SimpleTextPointsReader {
 
         // Read index:
         // A `java.util.HashMap`: `initReader` visits the fields in its
-        // iteration order (`SimpleTextPointsReader.java:67-97`).
+        // iteration order (`SimpleTextPointsReader.java:68-97`).
         let mut field_to_file_offset: JavaHashMap<i64> = JavaHashMap::new();
 
         let index_file_name = segment_file_name(
@@ -101,7 +101,7 @@ impl SimpleTextPointsReader {
         {
             // `try (ChecksumIndexInput in = ...)` (`SimpleTextPointsReader.java:73-84`).
             let mut input = read_state.directory.open_checksum_input(&index_file_name)?;
-            let read = (|| -> Result<()> {
+            let read = |input: &mut Box<BufferedChecksumIndexInput>| -> Result<()> {
                 scratch.read_line(input.as_mut())?;
                 let count = parse_int_prefix(&scratch, FIELD_COUNT)?;
                 for _ in 0..count {
@@ -113,8 +113,8 @@ impl SimpleTextPointsReader {
                 }
                 util::check_footer(input.as_mut())?;
                 Ok(())
-            })();
-            rucene::store::close_after(input.as_mut(), read)?;
+            };
+            IOUtils::try_with_resource(&mut input, read, |input| input.close())?;
         }
 
         let file_name = segment_file_name(
@@ -125,24 +125,22 @@ impl SimpleTextPointsReader {
         let data_in = read_state
             .directory
             .open_input(&file_name, &*DEFAULT_IO_CONTEXT)?;
-        let shared = Arc::new(SharedDataIn {
+        let mut shared = Arc::new(SharedDataIn {
             input: Mutex::new(Some(data_in)),
         });
         let mut readers = HashMap::new();
-        let initialized = (|| -> Result<()> {
-            for (name, fp) in field_to_file_offset.iter() {
-                readers.insert(name.clone(), Self::init_reader(&shared, *fp, &mut scratch)?);
-            }
-            Ok(())
-        })();
-        if let Err(error) = initialized {
-            // `IOUtils.closeWhileHandlingException(this)` in the `finally`
-            // (`SimpleTextPointsReader.java:93-102`); `close()` is
-            // `dataIn.close()`.
-            let data_in = shared.input.lock().ok().and_then(|mut input| input.take());
-            IOUtils::close_while_handling_exception([data_in.map(|mut i| move || i.close())])?;
-            return Err(error);
-        }
+        // `if (success == false) IOUtils.closeWhileHandlingException(this)`
+        // (`SimpleTextPointsReader.java:93-102`); `close()` is `dataIn.close()`.
+        IOUtils::try_or_close(
+            &mut shared,
+            |shared| {
+                for (name, fp) in field_to_file_offset.iter() {
+                    readers.insert(name.clone(), Self::init_reader(shared, *fp, &mut scratch)?);
+                }
+                Ok(())
+            },
+            |shared| shared.close(),
+        )?;
 
         Ok(Self {
             data_in: shared,
@@ -159,9 +157,10 @@ impl SimpleTextPointsReader {
         fp: i64,
         scratch: &mut JavaScratch,
     ) -> Result<SimpleTextBKDReader> {
-        let mut guard = shared.input.lock().map_err(|_| {
-            LuceneError::illegal_state("points input lock was poisoned".to_string())
-        })?;
+        let mut guard = shared
+            .input
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let data_in: &mut dyn IndexInput = guard
             .as_deref_mut()
             .ok_or_else(|| LuceneError::already_closed("this IndexInput is closed"))?;
@@ -206,7 +205,7 @@ impl SimpleTextPointsReader {
         debug_assert!(scratch.starts_with(DOC_COUNT));
         let doc_count = parse_int_prefix(scratch, DOC_COUNT)?;
 
-        // `new long[count]` (`SimpleTextPointsReader.java:136`).
+        // `new long[count]` (`SimpleTextPointsReader.java:143`).
         if count < 0 {
             return Err(util::negative_array_size(count));
         }
@@ -224,7 +223,7 @@ impl SimpleTextPointsReader {
             1i32.wrapping_add(bytes_per_dim)
         };
         // `new byte[count * bytesPerIndexEntry]`, an `int` product
-        // (`SimpleTextPointsReader.java:155`).
+        // (`SimpleTextPointsReader.java:158`).
         let split_len = count.wrapping_mul(bytes_per_index_entry);
         if split_len < 0 {
             return Err(util::negative_array_size(split_len));
@@ -327,16 +326,7 @@ impl PointsReader for SimpleTextPointsReader {
     }
 
     fn close(&self) -> Result<()> {
-        let data_in = self
-            .data_in
-            .input
-            .lock()
-            .map_err(|_| LuceneError::illegal_state("points input lock was poisoned".to_string()))?
-            .take();
-        match data_in {
-            Some(mut data_in) => data_in.close(),
-            None => Ok(()),
-        }
+        self.data_in.close()
     }
 }
 
@@ -406,7 +396,7 @@ mod tests {
     }
 
     /// Regression (rmp #526): `new long[count]` rejects a negative leaf
-    /// count (`SimpleTextPointsReader.java:136`).
+    /// count (`SimpleTextPointsReader.java:143`).
     #[test]
     fn negative_leaf_count_is_a_negative_array_size() {
         let dim = header("-1");

@@ -25,7 +25,7 @@ use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, Mutex};
 
 use crate::codecs::codec_util::{
-    check_footer, check_footer_with_prior, check_index_header, checksum_entire_file,
+    check_footer, check_footer_with_thrown, check_index_header, checksum_entire_file,
     index_header_length, retrieve_checksum, write_footer, write_index_header,
 };
 use crate::codecs::compressing::{
@@ -434,7 +434,7 @@ pub struct Lucene90CompressingTermVectorsWriter {
 //
 // Divergence: Lucene reads the switch from the system property named by
 // `BULK_MERGE_ENABLED_SYSPROP`
-// (`Lucene90CompressingTermVectorsWriter.java:795-807`). Rust has no system
+// (`Lucene90CompressingTermVectorsWriter.java:797-809`). Rust has no system
 // properties, and reading an environment variable at first use would give the
 // constant a different lifetime than Java's static initialiser, so the escape
 // hatch is a compile-time constant with Java's default value.
@@ -447,6 +447,8 @@ const BULK_MERGE_ENABLED: bool = true;
 /// `org.apache.lucene.codecs.lucene90.compressing.Lucene90CompressingTermVectorsWriter.CompressingTermVectorsSub`.
 struct CompressingTermVectorsSub {
     doc_map: DocMap,
+    /// The constant `doc_map` adds, when that is all it does.
+    doc_base: Option<i32>,
     max_doc: i32,
     reader_index: usize,
     can_perform_bulk_merge: bool,
@@ -468,6 +470,11 @@ impl DocIDMergerSub for CompressingTermVectorsSub {
         &self.doc_map
     }
 
+    #[inline]
+    fn doc_base(&self) -> Option<i32> {
+        self.doc_base
+    }
+
     fn mapped_doc_id(&self) -> i32 {
         self.mapped_doc_id
     }
@@ -482,7 +489,7 @@ impl DocIDMergerSub for CompressingTermVectorsSub {
 /// Java holds the `CompressingTermVectorsSub` that `DocIDMerger.next()` returns
 /// and compares consecutive steps with `==`, that is by object identity, to
 /// find the run of documents that one segment contributes in a row
-/// (`Lucene90CompressingTermVectorsWriter.java:918-928`). A `&mut` reference
+/// (`Lucene90CompressingTermVectorsWriter.java:920-930`). A `&mut` reference
 /// cannot be held across the next call here, so the loop keeps the sub's
 /// position in the merger — which is exactly its identity — together with the
 /// fields it reads.
@@ -502,7 +509,7 @@ struct TermVectorsMergeStep {
 ///
 /// Equivalent to `DocIDMerger.next()` as
 /// `Lucene90CompressingTermVectorsWriter#merge` uses it
-/// (`Lucene90CompressingTermVectorsWriter.java:915`, `922`, `934`).
+/// (`Lucene90CompressingTermVectorsWriter.java:917`, `922`, `934`).
 fn next_term_vectors_step(
     merger: &mut DocIDMerger<CompressingTermVectorsSub>,
 ) -> Result<Option<TermVectorsMergeStep>> {
@@ -541,7 +548,7 @@ impl Lucene90CompressingTermVectorsWriter {
         // `boolean success = false; try { ... } finally { if (!success)
         // IOUtils.closeWhileHandlingException(metaStream, vectorsStream,
         // indexWriter, indexWriter); }`
-        // (`Lucene90CompressingTermVectorsWriter.java:256-304`): whatever
+        // (`Lucene90CompressingTermVectorsWriter.java:257-306`): whatever
         // fails, everything opened so far is closed, and the index writer's
         // close deletes its temporary files.
         let mut meta_stream: Option<Box<dyn IndexOutput>> = None;
@@ -769,7 +776,7 @@ impl Lucene90CompressingTermVectorsWriter {
     ///
     /// The documents are read through the merge state's own reader, never a
     /// clone, exactly as Java casts `mergeState.termVectorsReaders[readerIndex]`
-    /// (`Lucene90CompressingTermVectorsWriter.java:815-816`): the chunk that
+    /// (`Lucene90CompressingTermVectorsWriter.java:817-818`): the chunk that
     /// reader last decoded ([`is_loaded`](Lucene90CompressingTermVectorsReader::is_loaded))
     /// must survive from one call to the next. An index-sorted merge calls this
     /// once per run of consecutive documents, and a run that starts inside the
@@ -784,7 +791,7 @@ impl Lucene90CompressingTermVectorsWriter {
     ///
     /// Equivalent to
     /// `org.apache.lucene.codecs.lucene90.compressing.Lucene90CompressingTermVectorsWriter#copyChunks`
-    /// (`Lucene90CompressingTermVectorsWriter.java:809-896`).
+    /// (`Lucene90CompressingTermVectorsWriter.java:811-898`).
     fn copy_chunks(
         &mut self,
         merge_state: &MergeState,
@@ -843,7 +850,7 @@ impl Lucene90CompressingTermVectorsWriter {
                 // read header
                 let base = raw_docs.read_v_int()?;
                 if base != doc_id {
-                    // `Lucene90CompressingTermVectorsWriter.java:852-854`.
+                    // `Lucene90CompressingTermVectorsWriter.java:854-856`.
                     return Err(LuceneError::corrupt_index(
                         format!("invalid state: base={base}, docID={doc_id}"),
                         raw_docs.to_java_string(),
@@ -861,7 +868,7 @@ impl Lucene90CompressingTermVectorsWriter {
                 doc_id += buffered_docs;
                 self.num_docs += buffered_docs;
                 if doc_id > to_doc_id {
-                    // `Lucene90CompressingTermVectorsWriter.java:866-873`.
+                    // `Lucene90CompressingTermVectorsWriter.java:868-875`.
                     return Err(LuceneError::corrupt_index(
                         format!(
                             "invalid state: base={base}, count={buffered_docs}, toDocID={to_doc_id}"
@@ -904,7 +911,7 @@ impl Lucene90CompressingTermVectorsWriter {
 
     fn flush(&mut self, force: bool) -> Result<()> {
         // `assert force != triggerFlush()`
-        // (`Lucene90CompressingTermVectorsWriter.java:385`): a forced flush
+        // (`Lucene90CompressingTermVectorsWriter.java:387`): a forced flush
         // never meets a full chunk, which `finishDocument` would have
         // flushed already.
         debug_assert!(force != self.trigger_flush());
@@ -992,7 +999,7 @@ impl Lucene90CompressingTermVectorsWriter {
             ));
         }
         // `PackedInts.bitsRequired`, not `DirectWriter.bitsRequired`
-        // (`Lucene90CompressingTermVectorsWriter.java:467`): the field numbers
+        // (`Lucene90CompressingTermVectorsWriter.java:469`): the field numbers
         // are written with `PackedInts.Format.PACKED`, which accepts any width,
         // so Lucene stores the exact number of bits. `DirectWriter` rounds up
         // to its own supported set — 3 becomes 4 — which still round-trips but
@@ -1007,7 +1014,7 @@ impl Lucene90CompressingTermVectorsWriter {
 
         // `PackedInts.getWriterNoHeader(vectorsStream, Format.PACKED,
         // numDistinctFields, bitsRequired, 1)`, one `add` per field number,
-        // then `finish()` (`Lucene90CompressingTermVectorsWriter.java:473-479`).
+        // then `finish()` (`Lucene90CompressingTermVectorsWriter.java:475-481`).
         let mut writer = PackedInts::get_writer_no_header(
             self.vectors_stream.as_mut(),
             Format::Packed,
@@ -1515,7 +1522,7 @@ impl TermVectorsWriter for Lucene90CompressingTermVectorsWriter {
             self.flush(true)?;
         }
         if num_docs != self.num_docs {
-            // `Lucene90CompressingTermVectorsWriter.java:722-724`: a
+            // `Lucene90CompressingTermVectorsWriter.java:724-726`: a
             // `RuntimeException`.
             return Err(LuceneError::unchecked(
                 "java.lang.RuntimeException",
@@ -1560,7 +1567,7 @@ impl TermVectorsWriter for Lucene90CompressingTermVectorsWriter {
     ///
     /// Equivalent to
     /// `org.apache.lucene.codecs.lucene90.compressing.Lucene90CompressingTermVectorsWriter#merge`
-    /// (`Lucene90CompressingTermVectorsWriter.java:898-939`).
+    /// (`Lucene90CompressingTermVectorsWriter.java:900-941`).
     fn merge(&mut self, merge_state: &MergeState) -> Result<i32> {
         let num_readers = merge_state.term_vectors_readers.len();
         let matching_readers = MatchingReaders::new(merge_state);
@@ -1574,6 +1581,7 @@ impl TermVectorsWriter for Lucene90CompressingTermVectorsWriter {
                 self.can_perform_bulk_merge(merge_state, &matching_readers, i);
             subs.push(CompressingTermVectorsSub {
                 doc_map: Arc::clone(&merge_state.doc_maps[i]),
+                doc_base: merge_state.doc_base(i),
                 max_doc: merge_state.max_docs[i],
                 reader_index: i,
                 can_perform_bulk_merge,
@@ -1613,7 +1621,7 @@ impl TermVectorsWriter for Lucene90CompressingTermVectorsWriter {
             } else {
                 // Decode and re-encode one document; a segment without a
                 // term-vectors reader contributes an empty document
-                // (`Lucene90CompressingTermVectorsWriter.java:929-935`).
+                // (`Lucene90CompressingTermVectorsWriter.java:931-937`).
                 let vectors = match merge_state.term_vectors_readers[current.reader_index].as_ref()
                 {
                     Some(reader) => reader.get(current.doc_id)?,
@@ -1629,7 +1637,7 @@ impl TermVectorsWriter for Lucene90CompressingTermVectorsWriter {
     }
 
     /// Equivalent to `Lucene90CompressingTermVectorsWriter.close()`
-    /// (`Lucene90CompressingTermVectorsWriter.java:307-316`), which is
+    /// (`Lucene90CompressingTermVectorsWriter.java:309-318`), which is
     /// `IOUtils.close(metaStream, vectorsStream, indexWriter)`: all three are
     /// closed even when one fails, the first failure propagates, and the
     /// index writer's close deletes its temporary files. Java does not close
@@ -1660,7 +1668,7 @@ fn java_array_length(length: i64) -> Result<usize> {
 /// allocation.
 fn java_reserve<T>(vec: &mut Vec<T>, length: usize) -> Result<()> {
     vec.try_reserve_exact(length)
-        .map_err(|_| LuceneError::unchecked("java.lang.OutOfMemoryError", "Java heap space"))
+        .map_err(|_| LuceneError::jvm_out_of_memory("Java heap space"))
 }
 
 /// A zeroed `new int[length]`.
@@ -1701,7 +1709,7 @@ fn int_array_get(array: &[i32], index: i32) -> Result<i32> {
 /// `new byte[length]` (`NegativeArraySizeException`, `OutOfMemoryError`), reads
 /// the bytes and wraps them in a `ByteBuffersDataInput`, whereas the callers
 /// here read the length (the first of them as a `vLong`, which is what the
-/// writer emits at `Lucene90CompressingTermVectorsWriter.java:497`) and hand
+/// writer emits at `Lucene90CompressingTermVectorsWriter.java:499`) and hand
 /// it in, because `DirectReader::new` takes the bytes by value rather than a
 /// `RandomAccessInput`.
 ///
@@ -1762,13 +1770,13 @@ pub struct Lucene90CompressingTermVectorsReader {
     /// overwritten round-robin; `-1` marks a free slot.
     ///
     /// Equivalent to Lucene's `long[] prefetchedBlockIDCache`
-    /// (`Lucene90CompressingTermVectorsReader.java:104`). `prefetch` takes
+    /// (`Lucene90CompressingTermVectorsReader.java:105`). `prefetch` takes
     /// `&self`, so the array sits behind a lock.
     prefetched_block_id_cache: Mutex<[i64; PREFETCH_CACHE_SIZE]>,
     /// How many blocks have been prefetched, which picks the next slot.
     ///
     /// Equivalent to Lucene's `int prefetchedBlockIDCacheIndex`
-    /// (`Lucene90CompressingTermVectorsReader.java:105`); it wraps as Java's
+    /// (`Lucene90CompressingTermVectorsReader.java:106`); it wraps as Java's
     /// `int` does.
     prefetched_block_id_cache_index: AtomicI32,
     /// Whether [`close`](TermVectorsReader::close) has already run, so that a
@@ -1820,7 +1828,7 @@ impl Lucene90CompressingTermVectorsReader {
         // `vectorsStream`, the fields index and `metaIn`, held as soon as each
         // is opened; when the `try` block fails,
         // `IOUtils.closeWhileHandlingException(this, metaIn)` closes them
-        // (`Lucene90CompressingTermVectorsReader.java:134-243`).
+        // (`Lucene90CompressingTermVectorsReader.java:135-246`).
         let mut vectors_stream: Option<Box<dyn IndexInput>> = None;
         let mut index_reader: Option<FieldsIndexReader> = None;
         let mut meta_in: Option<Box<crate::store::BufferedChecksumIndexInput>> = None;
@@ -1829,7 +1837,7 @@ impl Lucene90CompressingTermVectorsReader {
             let vectors_stream = vectors_stream.insert(
                 directory.open_input(
                     &vectors_file,
-                    /* withHints, `Lucene90CompressingTermVectorsReader.java:151` */
+                    /* withHints, `Lucene90CompressingTermVectorsReader.java:151-154` */
                     context
                         .with_hints(&[
                             std::sync::Arc::new(crate::store::FileTypeHint::Data),
@@ -1882,7 +1890,7 @@ impl Lucene90CompressingTermVectorsReader {
             let num_dirty_chunks = meta_in.read_v_long()?;
             let num_dirty_docs = meta_in.read_v_long()?;
 
-            // `Lucene90CompressingTermVectorsReader.java:196-219`.
+            // `Lucene90CompressingTermVectorsReader.java:199-222`.
             if num_chunks < num_dirty_chunks {
                 return Err(LuceneError::corrupt_index(
                     format!(
@@ -1938,11 +1946,9 @@ impl Lucene90CompressingTermVectorsReader {
             Err(error) => {
                 // `catch (Throwable t) { if (metaIn != null) {
                 // CodecUtil.checkFooter(metaIn, t); ... } else { throw t; } }`
-                // (`Lucene90CompressingTermVectorsReader.java:232-238`), before the `finally` closes everything.
+                // (`Lucene90CompressingTermVectorsReader.java:235-241`), before the `finally` closes everything.
                 let error = match meta_in.as_mut() {
-                    Some(meta_in) => {
-                        error.map_error(|e| check_footer_with_prior(meta_in.as_mut(), e))
-                    }
+                    Some(meta_in) => check_footer_with_thrown(meta_in.as_mut(), error),
                     None => error,
                 };
                 // `this.close()` is `IOUtils.close(indexReader, vectorsStream)`.
@@ -1968,7 +1974,7 @@ impl Lucene90CompressingTermVectorsReader {
         Ok(Self {
             field_infos,
             // `this.indexReader = fieldsIndexReader`
-            // (`Lucene90CompressingTermVectorsReader.java:189`): the reader
+            // (`Lucene90CompressingTermVectorsReader.java:192`): the reader
             // keeps the fields index it opened, whose `close()` closes `.tvx`.
             index_reader: Box::new(
                 index_reader.expect("INVARIANT: the constructor opened the fields index"),
@@ -2008,7 +2014,7 @@ impl fmt::Debug for Lucene90CompressingTermVectorsReader {
 
 impl Lucene90CompressingTermVectorsReader {
     /// The clone constructor `Lucene90CompressingTermVectorsReader(reader)`
-    /// (`Lucene90CompressingTermVectorsReader.java:107-127`), fallible as
+    /// (`Lucene90CompressingTermVectorsReader.java:108-128`), fallible as
     /// Java's is: it clones `vectorsStream` first, then `indexReader`, so a
     /// reader whose inputs are closed fails with the `.tvd` input's
     /// `AlreadyClosedException` (`Already closed.` for a heap input).
@@ -2077,7 +2083,7 @@ impl TermVectorsReader for Lucene90CompressingTermVectorsReader {
         Ok(())
     }
 
-    /// `clone()` (`Lucene90CompressingTermVectorsReader.java:322-325`), which
+    /// `clone()` (`Lucene90CompressingTermVectorsReader.java:325-328`), which
     /// does not call `ensureOpen()`: a closed reader fails in cloning its
     /// closed `.tvd` input.
     fn clone_reader(&self) -> Result<Box<dyn TermVectorsReader>> {
@@ -2126,7 +2132,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
         input.seek(start_pointer)?;
 
         let doc_base = input.read_v_int()?;
-        // `Lucene90CompressingTermVectorsReader.java:378-383`, in Java's
+        // `Lucene90CompressingTermVectorsReader.java:381-386`, in Java's
         // wrapping `int` arithmetic.
         let chunk_docs = ((input.read_v_int()? as u32) >> 1) as i32;
         let chunk_end = doc_base.wrapping_add(chunk_docs);
@@ -2145,7 +2151,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
             chunk_docs,
         };
         // Java's `reader` is one `BlockPackedReaderIterator` over
-        // `vectorsStream`, built with the reader (`:118`) and reset before
+        // `vectorsStream`, built with the reader (`:119`) and reset before
         // each block-packed section. Each `get` here reads its own clone of the
         // stream, so the iterator is built over that clone, once, and the
         // stream is read through it between two resets.
@@ -2196,7 +2202,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
         total_distinct_fields = total_distinct_fields.wrapping_add(1);
         // `PackedInts.getReaderIteratorNoHeader(vectorsStream, Format.PACKED,
         // packedIntsVersion, totalDistinctFields, bitsPerFieldNum, 1)`, read
-        // with one `next()` per field (`Lucene90CompressingTermVectorsReader.java:424-435`).
+        // with one `next()` per field (`Lucene90CompressingTermVectorsReader.java:427-438`).
         let mut it = PackedInts::get_reader_iterator_no_header(
             reader.input(),
             Format::Packed,
@@ -2274,7 +2280,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
             }
             _ => {
                 // `throw new AssertionError()`
-                // (`Lucene90CompressingTermVectorsReader.java:460-461`).
+                // (`Lucene90CompressingTermVectorsReader.java:463-464`).
                 return Err(LuceneError::from(LuceneErrorKind::AssertionError(
                     String::new(),
                 )));
@@ -2312,7 +2318,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
         }
         let num_terms_at = |index: i64| -> i64 { i64::from(num_terms_per_field[index as usize]) };
 
-        // Term lengths (`Lucene90CompressingTermVectorsReader.java:479-536`).
+        // Term lengths (`Lucene90CompressingTermVectorsReader.java:484-538`).
         let mut doc_off = 0i32;
         let mut doc_len = 0i32;
         let chunk_total_len: i32;
@@ -2439,7 +2445,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
             // subtracted (`Lucene90CompressingTermVectorsWriter.flushOffsets`
             // uses `position - previousPos`). Java therefore delta-decodes the
             // positions only after the offsets are done
-            // (`Lucene90CompressingTermVectorsReader.java:585-645`), and so
+            // (`Lucene90CompressingTermVectorsReader.java:589-648`), and so
             // does this port.
             positions[..num_fields as usize].clone_from_slice(&raw[..num_fields as usize]);
         }
@@ -2550,7 +2556,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
                 let term_count = num_terms_at((skip + i as i32) as i64) as i32;
                 if (f & PAYLOADS) != 0 {
                     let total_freq = position_index[i][term_count as usize];
-                    // `new int[totalFreq + 1]` (`:673`): Java's `int` sum
+                    // `new int[totalFreq + 1]` (`:676`): Java's `int` sum
                     // wraps, and a negative size throws
                     // `NegativeArraySizeException`, whose message is the size.
                     let size = total_freq.wrapping_add(1);
@@ -2562,7 +2568,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
                     }
                     let mut idx = vec![0i32; size as usize];
                     // A store past the array throws
-                    // `ArrayIndexOutOfBoundsException` (`:675`, `:681`).
+                    // `ArrayIndexOutOfBoundsException` (`:678`, `:684`).
                     let out_of_bounds = |index: usize, length: usize| {
                         LuceneError::unchecked(
                             "java.lang.ArrayIndexOutOfBoundsException",
@@ -2573,7 +2579,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
                     // buffer, which every payload-bearing field of the document
                     // shares, so it starts where the previous field ended —
                     // `payloadIndex[i][0] = payloadLen` in
-                    // `Lucene90CompressingTermVectorsReader.java:675`. Starting
+                    // `Lucene90CompressingTermVectorsReader.java:678`. Starting
                     // at zero makes the first payload of the second and every
                     // later field of a document begin at the buffer's start and
                     // run far too long.
@@ -2599,7 +2605,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
             chunk_total_payload_length = chunk_total_payload_length.wrapping_add(payload_len);
             // Java also sums the payloads of the fields that follow this
             // document inside the same chunk
-            // (`Lucene90CompressingTermVectorsReader.java:688-700`); the total
+            // (`Lucene90CompressingTermVectorsReader.java:692-703`); the total
             // is the decompressor's `originalLength`, which bounds the buffer
             // and is checked against what the stream actually holds.
             for i in (skip + num_fields) as usize..total_fields as usize {
@@ -2681,7 +2687,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
         )?;
         // `suffixBytes.length = docLen; payloadBytes = new BytesRef(suffixBytes.bytes,
         // suffixBytes.offset + docLen, payloadLen);`
-        // (`Lucene90CompressingTermVectorsReader.java:714-716`): two windows of
+        // (`Lucene90CompressingTermVectorsReader.java:717-719`): two windows of
         // one decompressed block, which `TVData` holds once.
         let payload_bytes = ByteWindow {
             offset: suffix_bytes.offset + doc_len as usize,
@@ -2744,7 +2750,7 @@ impl TermVectors for Lucene90CompressingTermVectorsReader {
     /// was one of the last sixteen blocks prefetched.
     ///
     /// Equivalent to `Lucene90CompressingTermVectorsReader.prefetch(int)`
-    /// (`Lucene90CompressingTermVectorsReader.java:347-361`).
+    /// (`Lucene90CompressingTermVectorsReader.java:350-364`).
     fn prefetch(&mut self, doc_id: i32) -> Result<()> {
         let block_id = self.index_reader.get_block_id(doc_id)?;
 
@@ -2776,7 +2782,7 @@ impl Lucene90CompressingTermVectorsReader {
     /// segment's `maxDoc`.
     ///
     /// Equivalent to the package-private `Lucene90CompressingTermVectorsReader#getNumDocs`
-    /// (`Lucene90CompressingTermVectorsReader.java:301-303`).
+    /// (`Lucene90CompressingTermVectorsReader.java:304-306`).
     pub fn get_num_docs(&self) -> i32 {
         self.num_docs
     }
@@ -2912,7 +2918,7 @@ impl Lucene90CompressingTermVectorsReader {
     /// Opens a cursor over the `.tvd` file, positioned at its start.
     ///
     /// Divergence: Lucene hands out its own `vectorsStream` and lets the caller
-    /// seek it (`Lucene90CompressingTermVectorsReader.java:333-335`). A `&self`
+    /// seek it (`Lucene90CompressingTermVectorsReader.java:269-271`). A `&self`
     /// method cannot hand out a seekable cursor here, so an independent clone
     /// of the same file is returned; a clone starts at offset zero and the
     /// caller seeks it exactly as Java does.
@@ -2941,7 +2947,7 @@ impl Lucene90CompressingTermVectorsReader {
     ///
     /// Equivalent to the private
     /// `Lucene90CompressingTermVectorsReader.readPositions`
-    /// (`Lucene90CompressingTermVectorsReader.java:783-829`): the shared
+    /// (`Lucene90CompressingTermVectorsReader.java:786-832`): the shared
     /// iterator is reset to `total_positions`, skipped past the fields before
     /// the document, read in batches, and skipped to the end of the section.
     // Lucene: mirrors the eight-parameter `readPositions`; `reader` is Java's field `reader`.
@@ -2980,7 +2986,7 @@ impl Lucene90CompressingTermVectorsReader {
             let term_count = num_terms_at((skip + i as i32) as i64) as i32;
             if (f & flag) != 0 {
                 let total_freq = position_index[i][term_count as usize];
-                // `new int[totalFreq]` (`:816`): the prefix sum wraps as Java's
+                // `new int[totalFreq]` (`:819`): the prefix sum wraps as Java's
                 // `int` does, and a negative total throws
                 // `NegativeArraySizeException`, whose message is the size.
                 if total_freq < 0 {
@@ -3000,7 +3006,7 @@ impl Lucene90CompressingTermVectorsReader {
 
     /// Reads `count` values with `reader.next(count - j)` until all are read,
     /// the loop Java writes out for each per-term array
-    /// (`Lucene90CompressingTermVectorsReader.java:497-502, 518-523, 819-824`).
+    /// (`Lucene90CompressingTermVectorsReader.java:500-505, 521-526, 822-827`).
     fn read_batches(
         reader: &mut BlockPackedReaderIterator<'_, dyn IndexInput>,
         count: usize,
@@ -3035,7 +3041,7 @@ struct ByteWindow {
 /// Java's `TVFields` keeps them in its fields and passes the very same arrays
 /// to every `TVTerms` it builds, which passes them to every `TVTermsEnum`,
 /// which passes them to every `TVPostingsEnum`
-/// (`Lucene90CompressingTermVectorsReader.java:904-940, 999-1015, 1182-1199`);
+/// (`Lucene90CompressingTermVectorsReader.java:907-943, 1002-1018, 1185-1202`);
 /// here they are held once, behind the `Arc` all four share. The outer index
 /// of each array is the field's index in the document.
 struct TVData {
@@ -3092,7 +3098,7 @@ impl Fields for TVFields {
         // Every length here was decoded from the chunk. `Lucene90CompressingTermVectorsReader`
         // bounds the field's window with
         // `new ByteArrayDataInput(termBytes.bytes, termBytes.offset, termBytes.length)`
-        // (`:1013`) and answers a window outside the block with a catchable
+        // (`:1016`) and answers a window outside the block with a catchable
         // `ArrayIndexOutOfBoundsException`; unchecked arithmetic here would
         // overflow instead, and a `usize` cast would then place the window
         // anywhere at all.
@@ -3112,7 +3118,7 @@ impl Fields for TVFields {
             )));
         }
         // PERF: the arrays and the block are shared, not copied, as Java
-        // passes its arrays to `new TVTerms(...)` (`:931-943`).
+        // passes its arrays to `new TVTerms(...)` (`:934-946`).
         Ok(Some(Arc::new(TVTerms {
             num_terms: self.field_num_terms[idx],
             flags: self.field_flags[idx],
@@ -3144,7 +3150,7 @@ struct TVTerms {
 impl Terms for TVTerms {
     fn iterator(&self) -> Result<Box<dyn TermsEnum>> {
         // PERF: shared, as `termsEnum.reset(numTerms, flags, prefixLengths,
-        // ...)` passes the arrays (`:1001-1013`).
+        // ...)` passes the arrays (`:1004-1016`).
         Ok(Box::new(TVTermsEnum::new(
             self.num_terms,
             Arc::clone(&self.data),
@@ -3198,14 +3204,14 @@ struct TVTermsEnum {
     payload_bytes: ByteWindow,
     // Java holds `ByteArrayDataInput in`, constructed over the field's window
     // inside the whole decompressed block
-    // (`Lucene90CompressingTermVectorsReader.java:1013`, `:1069`). A struct that
+    // (`Lucene90CompressingTermVectorsReader.java:1016`, `:1072`). A struct that
     // holds both a buffer and a view of that buffer is a self-reference Rust
     // forbids, so the block stays here and the view's read position sits beside
     // it; Java never consults the view's limit when reading terms.
     /// Read position inside the whole decompressed block, `data.bytes`.
     input_pos: usize,
     /// Where this field's window starts. Java's `TVTermsEnum.startPos`
-    /// (`Lucene90CompressingTermVectorsReader.java:1060`, `:1101`).
+    /// (`Lucene90CompressingTermVectorsReader.java:1063`, `:1104`).
     start_pos: usize,
     term: BytesRef,
     ord: i32,
@@ -3221,7 +3227,7 @@ impl TVTermsEnum {
         term_bytes: ByteWindow,
     ) -> Self {
         // `new ByteArrayDataInput(termBytes.bytes, termBytes.offset,
-        // termBytes.length)` (`Lucene90CompressingTermVectorsReader.java:1013`):
+        // termBytes.length)` (`Lucene90CompressingTermVectorsReader.java:1016`):
         // the window is not an enforced limit in Java —
         // `ByteArrayDataInput.readBytes` is a bare `System.arraycopy` from the
         // backing array (`ByteArrayDataInput.java:141-144`) — so `next()` reads
@@ -3243,7 +3249,7 @@ impl TVTermsEnum {
     fn reset(&mut self) {
         self.term.length = 0;
         // Java's `in.setPosition(startPos)`
-        // (`Lucene90CompressingTermVectorsReader.java:1107`) — the start of the
+        // (`Lucene90CompressingTermVectorsReader.java:1110`) — the start of the
         // field's window, not of the block.
         self.input_pos = self.start_pos;
         self.ord = -1;
@@ -3307,7 +3313,7 @@ impl TermsEnum for TVTermsEnum {
         Err(LuceneError::unsupported_operation(String::new()))
     }
 
-    /// `TVTermsEnum.term()` (`Lucene90CompressingTermVectorsReader.java:1162-1164`):
+    /// `TVTermsEnum.term()` (`Lucene90CompressingTermVectorsReader.java:1165-1167`):
     /// the enum's own `term`.
     fn term(&self) -> Result<Option<&BytesRef>> {
         Ok(Some(&self.term))
@@ -3331,7 +3337,7 @@ impl TermsEnum for TVTermsEnum {
     }
 
     /// Equivalent to `TVTermsEnum.postings(PostingsEnum, int)`
-    /// (`Lucene90CompressingTermVectorsReader.java:1182-1199`): `reuse` is
+    /// (`Lucene90CompressingTermVectorsReader.java:1185-1202`): `reuse` is
     /// reset and handed back when it is a `TVPostingsEnum`
     /// ([`PostingsEnum::as_any_mut`] standing for `instanceof`), otherwise a
     /// new one is built; either way it reads the field's shared arrays.
@@ -3368,7 +3374,7 @@ impl TermsEnum for TVTermsEnum {
     }
 
     /// Equivalent to `TVTermsEnum.impacts(int)`
-    /// (`Lucene90CompressingTermVectorsReader.java:1200-1204`): a
+    /// (`Lucene90CompressingTermVectorsReader.java:1204-1207`): a
     /// `SlowImpactsEnum` over `postings(null, PostingsEnum.FREQS)`, whatever
     /// `flags` asks.
     fn impacts(&mut self, _flags: i32) -> Result<Box<dyn ImpactsEnum>> {
@@ -3397,9 +3403,7 @@ impl TermsEnum for TVTermsEnum {
             let mut bytes = std::mem::take(&mut self.term.bytes);
             bytes
                 .try_reserve_exact(grown.saturating_sub(bytes.len()))
-                .map_err(|_| {
-                    LuceneError::unchecked("java.lang.OutOfMemoryError", "Java heap space")
-                })?;
+                .map_err(|_| LuceneError::jvm_out_of_memory("Java heap space"))?;
             bytes.resize(grown, 0);
             self.term.bytes = bytes;
         }
@@ -3414,7 +3418,7 @@ impl TermsEnum for TVTermsEnum {
         let new_len = new_len as usize;
         self.term.offset = 0;
         self.term.length = new_len;
-        // `return term` (`Lucene90CompressingTermVectorsReader.java:1112-1138`):
+        // `return term` (`Lucene90CompressingTermVectorsReader.java:1115-1141`):
         // the enum's own buffer.
         Ok(Some(&self.term))
     }
@@ -3452,7 +3456,7 @@ impl TVPostingsEnum {
     }
 
     /// Equivalent to `TVPostingsEnum.reset(...)`
-    /// (`Lucene90CompressingTermVectorsReader.java:1225-1244`): the arrays are
+    /// (`Lucene90CompressingTermVectorsReader.java:1228-1247`): the arrays are
     /// the field's shared ones.
     fn reset(
         &mut self,
@@ -3511,7 +3515,7 @@ impl DocIdSetIterator for TVPostingsEnum {
 
     /// Equivalent to `TVPostingsEnum.advance(int)`: `slowAdvance(target)`,
     /// `nextDoc()` until the doc reaches `target`
-    /// (`Lucene90CompressingTermVectorsReader.java:1336-1338`), so a target
+    /// (`Lucene90CompressingTermVectorsReader.java:1339-1341`), so a target
     /// past the only document (doc 0) exhausts the enum.
     fn advance(&mut self, target: i32) -> Result<i32> {
         self.slow_advance(target)
@@ -3541,7 +3545,7 @@ impl std::fmt::Display for TVPostingsEnum {
 
 impl TVPostingsEnum {
     /// `TVPostingsEnum.checkDoc()`
-    /// (`Lucene90CompressingTermVectorsReader.java:1245-1251`): the message of
+    /// (`Lucene90CompressingTermVectorsReader.java:1249-1254`): the message of
     /// the `IllegalStateException` it throws, if any.
     fn check_doc(&self) -> Option<&'static str> {
         if self.doc == NO_MORE_DOCS {
@@ -3554,7 +3558,7 @@ impl TVPostingsEnum {
     }
 
     /// `TVPostingsEnum.checkPosition()`
-    /// (`Lucene90CompressingTermVectorsReader.java:1253-1260`), thrown as the
+    /// (`Lucene90CompressingTermVectorsReader.java:1257-1263`), thrown as the
     /// crate throws an unchecked Java exception from an infallible method
     /// ([`throw_unchecked`](crate::store::java_nio_file::throw_unchecked)).
     fn check_position(&self) {
@@ -3577,13 +3581,13 @@ impl TVPostingsEnum {
 impl PostingsEnum for TVPostingsEnum {
     /// This enum answers with itself: it is the `true` arm of Java's
     /// `reuse instanceof TVPostingsEnum`
-    /// (`Lucene90CompressingTermVectorsReader.java:1184`).
+    /// (`Lucene90CompressingTermVectorsReader.java:1187`).
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         Some(self)
     }
 
     /// Equivalent to `TVPostingsEnum.freq()`: `checkDoc()`
-    /// (`Lucene90CompressingTermVectorsReader.java:1246-1252`), then the
+    /// (`Lucene90CompressingTermVectorsReader.java:1249-1255`), then the
     /// term's frequency.
     fn freq(&self) -> Result<i32> {
         if let Some(message) = self.check_doc() {
@@ -3594,7 +3598,7 @@ impl PostingsEnum for TVPostingsEnum {
 
     fn next_position(&mut self) -> Result<i32> {
         // `new IllegalStateException()`, no message
-        // (`Lucene90CompressingTermVectorsReader.java:1264-1265`).
+        // (`Lucene90CompressingTermVectorsReader.java:1267-1268`).
         if self.doc != 0 {
             return Err(LuceneError::illegal_state(String::new()));
         }
@@ -3633,7 +3637,7 @@ impl PostingsEnum for TVPostingsEnum {
     }
 
     /// Equivalent to `TVPostingsEnum.startOffset()`
-    /// (`Lucene90CompressingTermVectorsReader.java:1284-1292`).
+    /// (`Lucene90CompressingTermVectorsReader.java:1288-1295`).
     fn start_offset(&self) -> i32 {
         self.check_position();
         match self.start_offsets() {
@@ -3643,7 +3647,7 @@ impl PostingsEnum for TVPostingsEnum {
     }
 
     /// Equivalent to `TVPostingsEnum.endOffset()`
-    /// (`Lucene90CompressingTermVectorsReader.java:1294-1302`).
+    /// (`Lucene90CompressingTermVectorsReader.java:1298-1305`).
     fn end_offset(&self) -> i32 {
         self.check_position();
         match (self.start_offsets(), self.lengths()) {
@@ -3658,7 +3662,7 @@ impl PostingsEnum for TVPostingsEnum {
     }
 
     /// Equivalent to `TVPostingsEnum.getPayload()`
-    /// (`Lucene90CompressingTermVectorsReader.java:1304-1312`).
+    /// (`Lucene90CompressingTermVectorsReader.java:1308-1315`).
     fn get_payload(&self) -> Result<Option<&[u8]>> {
         self.check_position();
         if self.payload_index().is_none() || self.payload.length == 0 {
@@ -3741,7 +3745,7 @@ mod tests {
 
     /// rmp #232 (b): a forced flush of a chunk that is not full passes
     /// Java's `assert force != triggerFlush()`
-    /// (`Lucene90CompressingTermVectorsWriter.java:385`).
+    /// (`Lucene90CompressingTermVectorsWriter.java:387`).
     #[test]
     fn forced_flush_of_a_partial_chunk_passes_the_assertion() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
@@ -3752,7 +3756,7 @@ mod tests {
     }
 
     /// rmp #232 (b): a forced flush of a full chunk fails Java's `assert
-    /// force != triggerFlush()` (`Lucene90CompressingTermVectorsWriter.java:385`);
+    /// force != triggerFlush()` (`Lucene90CompressingTermVectorsWriter.java:387`);
     /// the former `force || triggerFlush()` accepted it.
     #[test]
     #[cfg(debug_assertions)]
@@ -3993,7 +3997,7 @@ mod tests {
     /// each block-packed section, skips the terms of the fields before the
     /// document, reads the document's per-term arrays with `next(int)`, and
     /// skips to the end of the section from `ord()`
-    /// (`Lucene90CompressingTermVectorsReader.java:394-547`). Document 1 of
+    /// (`Lucene90CompressingTermVectorsReader.java:397-550`). Document 1 of
     /// three, with 2, 3 and 1 terms.
     #[test]
     fn get_resets_skips_and_batches_one_iterator_as_java() {
@@ -4029,7 +4033,7 @@ mod tests {
     /// rmp #294: positions, start offsets and lengths are each read by
     /// `readPositions` — reset, skip, `next(int)`, `ord()`, skip — and the
     /// payload lengths after one more reset
-    /// (`Lucene90CompressingTermVectorsReader.java:649, 783-829`).
+    /// (`Lucene90CompressingTermVectorsReader.java:652, 786-832`).
     #[test]
     fn get_reads_positions_and_payloads_on_the_same_iterator_as_java() {
         let (trace, read) =
@@ -4141,7 +4145,7 @@ mod tests {
         let t2 = it.next().unwrap().expect("second term");
         assert_eq!(t2.slice(), b"beta");
         // `reuse instanceof TVPostingsEnum`: the enum offered is reset in
-        // place and handed back (`Lucene90CompressingTermVectorsReader.java:1184-1198`).
+        // place and handed back (`Lucene90CompressingTermVectorsReader.java:1187-1201`).
         let reused = &*postings as *const dyn PostingsEnum as *const () as usize;
         let mut postings = it
             .postings(Some(postings), POSTINGS_ENUM_POSITIONS)
@@ -4162,11 +4166,11 @@ mod tests {
 
     /// `TVTermsEnum.impacts` is a `SlowImpactsEnum` whose `getImpacts()`
     /// reads nothing from the postings (one level, freq `Integer.MAX_VALUE`,
-    /// norm 1, `SlowImpactsEnum.java:96-118`), so `CheckIndex` may ask for it
+    /// norm 1, `SlowImpactsEnum.java:85-112`), so `CheckIndex` may ask for it
     /// before `nextDoc()`; `TVPostingsEnum.advance` is `slowAdvance`
-    /// (`Lucene90CompressingTermVectorsReader.java:1336-1338`), so a target
+    /// (`Lucene90CompressingTermVectorsReader.java:1339-1341`), so a target
     /// past doc 0 exhausts the enum; `freq()` before `nextDoc()` fails as
-    /// `checkDoc()` does (`:1246-1252`).
+    /// `checkDoc()` does (`:1249-1255`).
     #[test]
     fn term_vector_impacts_and_advance_are_lucenes() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
@@ -4525,7 +4529,7 @@ mod tests {
         // The decompressor is told the *chunk's* total length, which includes
         // the payload bytes of every document of the chunk — including the ones
         // after the requested document
-        // (`Lucene90CompressingTermVectorsReader.java:688-700`). Leaving that
+        // (`Lucene90CompressingTermVectorsReader.java:692-703`). Leaving that
         // third term out understates the buffer the codec is allowed to
         // produce.
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
@@ -4989,7 +4993,7 @@ mod tests {
     /// `getNumDocs` is the segment's `maxDoc` — the constructor's
     /// `numDocs = si.maxDoc()` — and a merge instance, which Java builds with
     /// the copy constructor's `this.numDocs = reader.numDocs`, reports the same
-    /// (`Lucene90CompressingTermVectorsReader.java:116,143,301-303`).
+    /// (`Lucene90CompressingTermVectorsReader.java:117,144,304-306`).
     #[test]
     fn get_num_docs_is_the_segment_max_doc() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
@@ -5023,7 +5027,7 @@ mod tests {
     /// [`TermVectorsReader::as_any`], whose default answer is `None`; a reader
     /// that keeps the default therefore takes the route Java takes for a
     /// foreign codec's reader, decoding and re-encoding every vector
-    /// (`Lucene90CompressingTermVectorsWriter.java:956-972`). That is what
+    /// (`Lucene90CompressingTermVectorsWriter.java:958-974`). That is what
     /// makes the merge routes comparable over the very same documents.
     #[derive(Debug)]
     struct OpaqueTermVectorsReader(Box<dyn TermVectorsReader>);
@@ -5217,7 +5221,7 @@ mod tests {
     /// whose fields the merged segment numbers exactly as the source did,
     /// written with the writer's compression mode and chunk size, at the
     /// current format and packed-ints versions, carrying no deletions and not
-    /// too dirty (`Lucene90CompressingTermVectorsWriter.java:956-972`,
+    /// too dirty (`Lucene90CompressingTermVectorsWriter.java:958-974`,
     /// `949-954`).
     #[test]
     fn the_term_vectors_bulk_merge_conditions_are_lucenes() {
@@ -5337,7 +5341,7 @@ mod tests {
     /// in the merged segment's `.tvm` that re-encoding cannot leave.
     ///
     /// Copying chunks verbatim preserves the *source* chunk boundaries
-    /// (`Lucene90CompressingTermVectorsWriter.java:845-889`): two segments of
+    /// (`Lucene90CompressingTermVectorsWriter.java:847-891`): two segments of
     /// ten and six documents, chunked four at a time, hold three and two
     /// chunks, the last of each a partial one the writer had to force out. A
     /// bulk merge therefore ends with five chunks, two of them dirty.
@@ -5392,7 +5396,7 @@ mod tests {
     /// Where the writer would have drawn the same chunk boundaries anyway, the
     /// bulk and the re-encoding route must produce the same index, byte for
     /// byte — the property Lucene's own comment says bulk merge broke in the
-    /// past (`Lucene90CompressingTermVectorsWriter.java:791-793`).
+    /// past (`Lucene90CompressingTermVectorsWriter.java:793-795`).
     #[test]
     fn bulk_and_reencoded_term_vectors_merges_produce_the_same_index() {
         for sources in [vec![(0i32, 10i32)], vec![(0i32, 8i32), (100i32, 8i32)]] {
@@ -5472,7 +5476,7 @@ mod tests {
 
     /// `merge` decides per source segment whether its chunks can be copied,
     /// and mixes both routes in one merge
-    /// (`Lucene90CompressingTermVectorsWriter.java:903-936`).
+    /// (`Lucene90CompressingTermVectorsWriter.java:905-938`).
     ///
     /// Four segments: a clean one (copied), one with a deleted document and
     /// one behind a foreign reader (both re-encoded), and another clean one
@@ -5480,7 +5484,7 @@ mod tests {
     /// live documents of the second and the six of the third are re-chunked as
     /// `[4][4]` with three left over, which the last copy forces out as a dirty
     /// chunk before carrying over its own `[4][2]`
-    /// (`Lucene90CompressingTermVectorsWriter.java:839-842`): eight chunks,
+    /// (`Lucene90CompressingTermVectorsWriter.java:841-844`): eight chunks,
     /// three of them dirty, holding 2 + 3 + 2 documents.
     #[test]
     fn a_term_vectors_merge_decides_the_route_per_segment() {
@@ -5540,7 +5544,7 @@ mod tests {
 
     /// A segment that is too dirty is re-encoded instead of copied, so that a
     /// run of tiny flushes cannot degrade the compression ratio for ever
-    /// (`Lucene90CompressingTermVectorsWriter.java:941-954`).
+    /// (`Lucene90CompressingTermVectorsWriter.java:943-956`).
     ///
     /// Bulk-merging three segments of two documents each carries over three
     /// dirty chunks: six dirty documents, more than one chunk holds, in every
@@ -5589,7 +5593,7 @@ mod tests {
     /// the chunk the previous run of the same segment ended in. Those documents
     /// are re-encoded one by one until the next chunk boundary, then whole
     /// chunks are copied, then the leftovers re-encoded one by one
-    /// (`Lucene90CompressingTermVectorsWriter.java:826-895`); that relies on
+    /// (`Lucene90CompressingTermVectorsWriter.java:828-897`); that relies on
     /// the merge state's reader remembering the chunk it last decoded.
     ///
     /// Regression test: `copy_chunks` used to read through a fresh clone of the
@@ -5761,7 +5765,7 @@ mod tests {
     /// last block ending at `maxPointer` — and asks once while it is cached.
     ///
     /// Equivalent to `Lucene90CompressingTermVectorsReader.prefetch(int)`
-    /// (`Lucene90CompressingTermVectorsReader.java:347-361`).
+    /// (`Lucene90CompressingTermVectorsReader.java:350-364`).
     #[test]
     fn term_vectors_prefetch_asks_for_the_whole_block_once_while_it_is_cached() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
@@ -5835,7 +5839,7 @@ mod close_family_tests {
     use crate::index::FieldInfos;
 
     /// A constructor that fails runs `IOUtils.closeWhileHandlingException(this,
-    /// metaIn)` (`Lucene90CompressingTermVectorsReader.java:238-243`),
+    /// metaIn)` (`Lucene90CompressingTermVectorsReader.java:242-246`),
     /// closing `.tvd` and `.tvm`.
     #[test]
     fn a_failed_reader_constructor_closes_what_it_opened() {
@@ -5854,7 +5858,7 @@ mod close_family_tests {
     }
 
     /// rmp #295/#308: closing the reader runs `IOUtils.close(indexReader,
-    /// vectorsStream)` (`Lucene90CompressingTermVectorsReader.java:317`), and the fields
+    /// vectorsStream)` (`Lucene90CompressingTermVectorsReader.java:320`), and the fields
     /// index's `close()` is `indexInput.close()` (`FieldsIndexReader.java:114-117`).
     /// Oracle `scratchpad/fixF/oracle/CloseOracle.java`: `[_0.tvx, _0.tvd]`.
     #[test]
@@ -5876,7 +5880,7 @@ mod close_family_tests {
     /// A corrupt `.tvx` header: `FieldsIndexReader`'s own `finally` closes the
     /// index input (`FieldsIndexReader.java:73-83`), then the reader's
     /// constructor closes the data and metadata files
-    /// (`Lucene90CompressingTermVectorsReader.java:238-243`). Oracle
+    /// (`Lucene90CompressingTermVectorsReader.java:242-246`). Oracle
     /// `scratchpad/fixF/oracle/CloseOracle.java`: `CorruptIndexException`,
     /// `[_0.tvx, _0.tvd, _0.tvm]`.
     #[test]

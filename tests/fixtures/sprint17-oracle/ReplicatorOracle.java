@@ -134,6 +134,8 @@ import org.apache.lucene.util.StringHelper;
  *   <li>{@code replica}: the life cycle of a {@code ReplicaNode} that copies from a primary of the
  *       same process; see {@link #replica}.
  *   <li>{@code errors}: the exceptions of both nodes; see {@link #errors}.
+ *   <li>{@code launched-job}: the job {@code newNRTPoint} launches when {@code curNRTCopy} changes
+ *       while its job starts; see {@link #launchedJob}.
  * </ul>
  *
  * <h2>Sub-commands on a shared directory</h2>
@@ -211,6 +213,7 @@ public class ReplicatorOracle {
       case "primary" -> primary(r, out);
       case "replica" -> replica(r, out);
       case "errors" -> errors(r, out);
+      case "launched-job" -> launchedJob(r, out);
       case "write-infos" -> writeInfos(r, Path.of(args[0]), out);
       case "read-infos" -> readInfos(input, Path.of(args[0]), Long.parseLong(args[1]), out);
       case "open-infos" -> openInfos(r, Path.of(args[0]), out);
@@ -614,6 +617,9 @@ public class ReplicatorOracle {
     private PrimaryNode primary;
     private CopyJob launched;
 
+    /** Whether the next job that starts is replaced in {@code curNRTCopy}. */
+    private boolean replaceStarting;
+
     OracleReplica(int id, Directory dir, PrimaryNode primary, PrintStream stream)
         throws IOException {
       super(id, dir, null, stream);
@@ -646,6 +652,16 @@ public class ReplicatorOracle {
         files = copyState.files();
       }
       return new LocalCopyJob(reason, files, copyState, this, primary, highPriority, onceDone);
+    }
+
+    /** Puts another started job, with the same {@code onceDone}, in {@code curNRTCopy}. */
+    void replace(CopyJob starting) throws IOException {
+      replaceStarting = false;
+      CopyJob other = newCopyJob("replacement", null, lastFileMetaData, true, starting.onceDone);
+      other.start();
+      curNRTCopy = other;
+      // The replaced job never runs, and the primary waits for its copy state when it closes.
+      primary.releaseCopyState(starting.getCopyState());
     }
 
     @Override
@@ -681,11 +697,14 @@ public class ReplicatorOracle {
     }
 
     @Override
-    public void start() {
+    public void start() throws IOException {
       for (Map.Entry<String, FileMetaData> ent : toCopy) {
         totBytes += ent.getValue().length();
       }
       dest.message("start " + this + " toCopy=" + getFileNamesToCopy());
+      if (((OracleReplica) dest).replaceStarting) {
+        ((OracleReplica) dest).replace(this);
+      }
     }
 
     @Override
@@ -1091,6 +1110,31 @@ public class ReplicatorOracle {
 
     primary.close();
     attempt(out, log, "getCopyState after close", () -> primary.getCopyState());
+  }
+
+  /**
+   * {@code newNRTPoint} launches and returns what {@code curNRTCopy} holds once its job has started
+   * ({@code ReplicaNode.java:624-661}), not the job it built: here the job puts another one in the
+   * field while it starts.
+   */
+  static void launchedJob(Random r, PrintStream out) throws Exception {
+    Log log = new Log();
+    OraclePrimary primary =
+        new OraclePrimary(
+            new IndexWriter(FSDirectory.open(log.root(scratch())), config(true, false)),
+            0,
+            0,
+            -1,
+            null);
+    OracleReplica node =
+        new OracleReplica(1, FSDirectory.open(log.root(scratch())), primary, log.stream);
+    node.begin(0);
+    probe(out, log, node, "started");
+    add(primary.writer(), r, 0, 1 + r.nextInt(5));
+    node.replaceStarting = true;
+    sync(out, log, primary, node, "replaced");
+    node.close();
+    primary.close();
   }
 
   // ---------------------------------------------------------------------------

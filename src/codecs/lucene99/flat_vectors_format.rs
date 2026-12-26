@@ -131,6 +131,11 @@ impl KnnVectorsFormat for Lucene99FlatVectorsFormat {
         NAME
     }
 
+    /// `toString()`: the format's [`Display`](std::fmt::Display).
+    fn to_java_string(&self) -> String {
+        self.to_string()
+    }
+
     fn fields_writer(&self, state: &OwnedSegmentWriteState) -> Result<Box<dyn KnnVectorsWriter>> {
         Ok(Box::new(self.create_writer(&state.borrow())?))
     }
@@ -180,7 +185,7 @@ pub struct Lucene99FlatVectorsWriter {
     ///
     /// Java holds the whole `SegmentWriteState` and reads
     /// `segmentWriteState.segmentInfo.maxDoc()` lazily, at the one place that
-    /// needs it — `mergeOneField` (`Lucene99FlatVectorsWriter.java:288`).
+    /// needs it — `mergeOneField` (`Lucene99FlatVectorsWriter.java:293`).
     /// Reading it eagerly in the constructor, as this port used to, made the
     /// writer unconstructible on the flush path: `VectorValuesConsumer` builds
     /// it while the first document is being indexed
@@ -207,12 +212,12 @@ impl fmt::Debug for Lucene99FlatVectorsWriter {
 
 /// The per-field storage factory of a [`Lucene99FlatVectorsWriter`]: Java's
 /// `IOFunction<FieldInfo, FlatFieldVectorsWriter<?>> strategyFactory`
-/// (`Lucene99FlatVectorsWriter.java:62, 96-103`), whose answer's element type
+/// (`Lucene99FlatVectorsWriter.java:64, 98-105`), whose answer's element type
 /// follows the field's encoding.
 pub type FlatFieldWriterFactory =
     Arc<dyn Fn(&FieldInfo) -> Result<FlatFieldVectorWriter> + Send + Sync>;
 
-/// `DefaultFieldWriter::create` (`Lucene99FlatVectorsWriter.java:374-391`):
+/// `DefaultFieldWriter::create` (`Lucene99FlatVectorsWriter.java:379-396`):
 /// the factory of the writer built without one, which keeps every vector on
 /// the heap.
 fn default_field_writer(field_info: &FieldInfo) -> Result<FlatFieldVectorWriter> {
@@ -273,7 +278,7 @@ impl Lucene99FlatVectorsWriter {
     ///
     /// Equivalent to `Lucene99FlatVectorsWriter(SegmentWriteState,
     /// FlatVectorsScorer, IOFunction<FieldInfo, FlatFieldVectorsWriter<?>>)`
-    /// (`Lucene99FlatVectorsWriter.java:96-136`).
+    /// (`Lucene99FlatVectorsWriter.java:98-141`).
     ///
     /// # Errors
     ///
@@ -297,7 +302,7 @@ impl Lucene99FlatVectorsWriter {
         // Both outputs are created inside the `try` block; when it fails,
         // `IOUtils.closeWhileHandlingException(this)` closes what was created
         // through `close()`, `IOUtils.close(meta, vectorData)`
-        // (`Lucene99FlatVectorsWriter.java:113-136, 353-356`).
+        // (`Lucene99FlatVectorsWriter.java:116-141, 358-361`).
         let mut meta_opt: Option<Box<dyn IndexOutput>> = None;
         let mut vector_data_opt: Option<Box<dyn IndexOutput>> = None;
         let result = IOUtils::try_block(|| -> Result<()> {
@@ -462,7 +467,7 @@ impl Lucene99FlatVectorsWriter {
     /// Writes every buffered float vector to the vector-data file, in the
     /// order they were added: each vector goes through a little-endian
     /// buffer of `field_info.getVectorDimension() * Float.BYTES` bytes and
-    /// one `writeBytes` call (`Lucene99FlatVectorsWriter.java:205-215`).
+    /// one `writeBytes` call (`Lucene99FlatVectorsWriter.java:211-220`).
     ///
     /// Equivalent to
     /// `org.apache.lucene.codecs.lucene99.Lucene99FlatVectorsWriter#writeFloat32Vectors`.
@@ -501,7 +506,7 @@ impl Lucene99FlatVectorsWriter {
     ///
     /// Equivalent to
     /// `org.apache.lucene.codecs.lucene99.Lucene99FlatVectorsWriter#writeByteVectorData`
-    /// (`Lucene99FlatVectorsWriter.java:319-331`), which
+    /// (`Lucene99FlatVectorsWriter.java:324-336`), which
     /// [`FlatVectorsWriter::merge_one_flat_vector_field`] calls with the merged
     /// view [`MergedVectorValues::merge_byte_vector_values`] builds.
     fn write_byte_vector_data(
@@ -532,7 +537,7 @@ impl Lucene99FlatVectorsWriter {
     ///
     /// Equivalent to
     /// `org.apache.lucene.codecs.lucene99.Lucene99FlatVectorsWriter#writeVectorData`
-    /// (`Lucene99FlatVectorsWriter.java:336-351`), which
+    /// (`Lucene99FlatVectorsWriter.java:341-356`), which
     /// [`FlatVectorsWriter::merge_one_flat_vector_field`] calls with the merged
     /// view [`MergedVectorValues::merge_float_vector_values`] builds. Each
     /// vector goes through a little-endian buffer sized from `dimension()`
@@ -542,7 +547,7 @@ impl Lucene99FlatVectorsWriter {
     ///
     /// Returns the error of [`KnnVectorValues::try_dimension`] for a merged
     /// view without subs, where Java's `dimension()` call that sizes the buffer
-    /// (`Lucene99FlatVectorsWriter.java:339-341`) throws, and whatever reading
+    /// (`Lucene99FlatVectorsWriter.java:344-346`) throws, and whatever reading
     /// the values or writing the output raises.
     fn write_vector_data(
         output: &mut dyn IndexOutput,
@@ -671,7 +676,7 @@ impl KnnVectorsWriter for Lucene99FlatVectorsWriter {
 
     fn finish(&mut self) -> Result<()> {
         if self.finished {
-            // `Lucene99FlatVectorsWriter.java:159-161`.
+            // `Lucene99FlatVectorsWriter.java:164-166`.
             return Err(LuceneError::illegal_state("already finished".to_string()));
         }
         self.finished = true;
@@ -708,7 +713,7 @@ impl KnnVectorsWriter for Lucene99FlatVectorsWriter {
     }
 
     /// Equivalent to `Lucene99FlatVectorsWriter.ramBytesUsed()`
-    /// (`Lucene99FlatVectorsWriter.java:174-181`): a shallow size plus the
+    /// (`Lucene99FlatVectorsWriter.java:179-186`): a shallow size plus the
     /// footprint of every field writer it holds.
     fn ram_bytes_used(&self) -> i64 {
         let mut total = crate::util::RamUsageEstimator::align_object_size(
@@ -719,12 +724,12 @@ impl KnnVectorsWriter for Lucene99FlatVectorsWriter {
             total += match entry {
                 FieldWriterEntry::Float(writer, _) => writer
                     .lock()
-                    .map(|guard| guard.ram_bytes_used())
-                    .unwrap_or(0),
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .ram_bytes_used(),
                 FieldWriterEntry::Byte(writer, _) => writer
                     .lock()
-                    .map(|guard| guard.ram_bytes_used())
-                    .unwrap_or(0),
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .ram_bytes_used(),
             };
         }
         total
@@ -736,7 +741,7 @@ impl FlatVectorsWriter for Lucene99FlatVectorsWriter {
     /// [`flush`](KnnVectorsWriter::flush), and returns it.
     ///
     /// Equivalent to `Lucene99FlatVectorsWriter.addField(FieldInfo)`
-    /// (`Lucene99FlatVectorsWriter.java:139-144`), which adds the new
+    /// (`Lucene99FlatVectorsWriter.java:144-149`), which adds the new
     /// `FieldWriter` to its `fields` and returns it.
     fn add_field(&mut self, field_info: &FieldInfo) -> Result<FlatFieldVectorWriter> {
         // `var newFieldWriter = fieldWriterFactory.apply(fieldInfo)`
@@ -762,7 +767,7 @@ impl FlatVectorsWriter for Lucene99FlatVectorsWriter {
     /// flat format has no further index to build, so no deferred work is left.
     ///
     /// Equivalent to `Lucene99FlatVectorsWriter.mergeOneFlatVectorField(FieldInfo, MergeState)`
-    /// (`Lucene99FlatVectorsWriter.java:265-292`): align the data file, write
+    /// (`Lucene99FlatVectorsWriter.java:270-297`): align the data file, write
     /// the vectors of the merged view
     /// [`MergedVectorValues`] builds — every surviving document, in merged
     /// order, under its merged document id — then the field's metadata.
@@ -811,10 +816,10 @@ impl FlatVectorsWriter for Lucene99FlatVectorsWriter {
     }
 }
 
-/// `Lucene99FlatVectorsWriter.close()` (`Lucene99FlatVectorsWriter.java:353-356`):
+/// `Lucene99FlatVectorsWriter.close()` (`Lucene99FlatVectorsWriter.java:358-361`):
 /// `IOUtils.close(meta, vectorData)`.
 /// `buffer.asFloatBuffer().put(vector); out.writeBytes(buffer.array(),
-/// buffer.array().length)` (`Lucene99FlatVectorsWriter.java:208-213`,
+/// buffer.array().length)` (`Lucene99FlatVectorsWriter.java:213-218`,
 /// `247-253`, `339-347`): the vector's little-endian bytes in one
 /// `writeBytes` call. A wrapping output (e.g. `MockIndexOutputWrapper`)
 /// sees one write per vector, as in Java, not one per byte.
@@ -1132,22 +1137,26 @@ impl Lucene99FlatVectorsReader {
         let mut meta_checksum = state.directory.open_checksum_input(&meta_file_name)?;
         // The `try` block of the try-with-resources over `meta`, whose failure
         // `CodecUtil.checkFooter(meta, priorE)` weighs in the `finally`
-        // (`Lucene99FlatVectorsReader.java:115-131`).
-        let read = (|| -> Result<_> {
-            let version_meta = check_index_header(
-                meta_checksum.as_mut(),
-                META_CODEC_NAME,
-                VERSION_START,
-                VERSION_CURRENT,
-                &state.segment_info.id(),
-                &state.segment_suffix,
-            )?;
-            let fields = read_fields(meta_checksum.as_mut(), state.field_infos)?;
-            Ok((version_meta, fields))
-        })();
-        let read = check_footer_after(meta_checksum.as_mut(), read);
-        let (version_meta, fields) = crate::store::close_after(meta_checksum.as_mut(), read)?;
-        Ok((version_meta, fields))
+        // (`Lucene99FlatVectorsReader.java:132-148`).
+        IOUtils::try_with_resource(
+            &mut meta_checksum,
+            |meta_checksum| {
+                let read = IOUtils::try_block(|| -> Result<_> {
+                    let version_meta = check_index_header(
+                        meta_checksum.as_mut(),
+                        META_CODEC_NAME,
+                        VERSION_START,
+                        VERSION_CURRENT,
+                        &state.segment_info.id(),
+                        &state.segment_suffix,
+                    )?;
+                    let fields = read_fields(meta_checksum.as_mut(), state.field_infos)?;
+                    Ok((version_meta, fields))
+                });
+                check_footer_after(meta_checksum.as_mut(), read)
+            },
+            |meta_checksum| meta_checksum.close(),
+        )
     }
 
     /// Opens one of the format's data files, checks its header against
@@ -1163,36 +1172,34 @@ impl Lucene99FlatVectorsReader {
         context: &dyn IOContext,
     ) -> Result<Box<dyn IndexInput>> {
         let mut input = state.directory.open_input(file_name, context)?;
-        let checked = (|| -> Result<()> {
-            let version_vector_data = check_index_header(
-                input.as_mut(),
-                codec_name,
-                VERSION_START,
-                VERSION_CURRENT,
-                &state.segment_info.id(),
-                &state.segment_suffix,
-            )?;
-            if version_meta != version_vector_data {
-                // `Lucene99FlatVectorsReader.java:156-164`.
-                return Err(LuceneError::corrupt_index(
+        // `IOUtils.closeWhileHandlingException(in)` when a check fails
+        // (`Lucene99FlatVectorsReader.java:181-183`).
+        IOUtils::try_or_close(
+            &mut input,
+            |input| {
+                let version_vector_data = check_index_header(
+                    input.as_mut(),
+                    codec_name,
+                    VERSION_START,
+                    VERSION_CURRENT,
+                    &state.segment_info.id(),
+                    &state.segment_suffix,
+                )?;
+                if version_meta != version_vector_data {
+                    // `Lucene99FlatVectorsReader.java:167-175`.
+                    return Err(LuceneError::corrupt_index(
                     format!(
                         "Format versions mismatch: meta={version_meta}, {codec_name}={version_vector_data}"
                     ),
                     input.to_java_string(),
                 ));
-            }
-            retrieve_checksum(input.as_mut())?;
-            Ok(())
-        })();
-        match checked {
-            Ok(()) => Ok(input),
-            Err(error) => {
-                // `IOUtils.closeWhileHandlingException(in)`
-                // (`Lucene99FlatVectorsReader.java:169-173`).
-                IOUtils::close_while_handling_exception([Some(|| input.close())])?;
-                Err(error)
-            }
-        }
+                }
+                retrieve_checksum(input.as_mut())?;
+                Ok(())
+            },
+            |input| input.close(),
+        )?;
+        Ok(input)
     }
 
     /// Returns a copy of this reader over a clone of the input for merges.
@@ -1236,7 +1243,7 @@ impl Lucene99FlatVectorsReader {
             self.original.field_infos.field_info(field).ok_or_else(|| {
                 LuceneError::illegal_argument(format!("field=\"{field}\" not found"))
             })?;
-        // `Lucene99FlatVectorsReader.java:210-217`: one message for both a
+        // `Lucene99FlatVectorsReader.java:278-285`: one message for both a
         // missing field and a field without an entry.
         self.original
             .fields
@@ -1251,7 +1258,7 @@ impl Lucene99FlatVectorsReader {
     ) -> Result<&FieldEntry> {
         let entry = self.get_field_entry_or_throw(field)?;
         if entry.vector_encoding != expected_encoding {
-            // `Lucene99FlatVectorsReader.java:219-227`.
+            // `Lucene99FlatVectorsReader.java:287-295`.
             return Err(LuceneError::illegal_argument(format!(
                 "field=\"{field}\" is encoded as: {entry_vector_encoding:?} expected: \
                  {expected_encoding:?}",
@@ -1403,7 +1410,7 @@ impl KnnVectorsReader for Lucene99FlatVectorsReader {
 /// The shallow size Lucene charges for this reader.
 ///
 /// Lucene computes it from `Lucene99FlatVectorsFormat.class`, not from the
-/// reader's own class (`Lucene99FlatVectorsReader.java:61-62`) — an oddity of
+/// reader's own class (`Lucene99FlatVectorsReader.java:65-66`) — an oddity of
 /// the original that is nonetheless the contract. Measured against
 /// `lucene-core-10.5.0.jar`: `shallowSizeOfInstance(Lucene99FlatVectorsFormat.class)`
 /// is 24.
@@ -1412,7 +1419,7 @@ const FLAT_VECTORS_READER_SHALLOW_SIZE: i64 = 24;
 /// Accounts for the field map this reader holds.
 ///
 /// Equivalent to `Lucene99FlatVectorsReader.ramBytesUsed()`
-/// (`Lucene99FlatVectorsReader.java:188-190`): `SHALLOW_SIZE +
+/// (`Lucene99FlatVectorsReader.java:199-201`): `SHALLOW_SIZE +
 /// fields.ramBytesUsed()`, the `IntObjectHashMap`'s own estimate.
 impl crate::util::Accountable for Lucene99FlatVectorsReader {
     fn ram_bytes_used(&self) -> i64 {
@@ -1426,7 +1433,7 @@ impl FlatVectorsReader for Lucene99FlatVectorsReader {
     }
 
     /// Equivalent to `Lucene99FlatVectorsReader.getRandomVectorScorer(String, float[])`
-    /// (`Lucene99FlatVectorsReader.java:267-282`), which never returns `null`:
+    /// (`Lucene99FlatVectorsReader.java:348-363`), which never returns `null`:
     /// an unknown field raises `IllegalArgumentException`.
     fn get_random_vector_scorer_float(
         &self,
@@ -1450,7 +1457,7 @@ impl FlatVectorsReader for Lucene99FlatVectorsReader {
     }
 
     /// Equivalent to `Lucene99FlatVectorsReader.getRandomVectorScorer(String, byte[])`
-    /// (`Lucene99FlatVectorsReader.java:284-299`), which never returns `null`.
+    /// (`Lucene99FlatVectorsReader.java:365-380`), which never returns `null`.
     fn get_random_vector_scorer_byte(
         &self,
         field: &str,
@@ -1485,7 +1492,7 @@ fn read_fields(
     let mut fields = crate::internal::hppc::IntObjectHashMap::new();
     let mut field_number = input.read_int()?;
     while field_number != -1 {
-        // `Lucene99FlatVectorsReader.java:178-181`.
+        // `Lucene99FlatVectorsReader.java:189-192`.
         let Some(info) = field_infos.field_info_checked(field_number)? else {
             return Err(LuceneError::corrupt_index(
                 format!("Invalid field number: {field_number}"),
@@ -1501,7 +1508,7 @@ fn read_fields(
 
 impl FieldEntry {
     fn create(input: &mut dyn DataInput, field_info: &FieldInfo) -> Result<Self> {
-        // `Lucene99FlatVectorsReader.java:366-367`, through the static
+        // `Lucene99FlatVectorsReader.java:453-454`, through the static
         // imports of `Lucene99HnswVectorsReader`.
         let vector_encoding =
             crate::codecs::lucene99::hnsw_vectors_format::read_vector_encoding_input(input)?;
@@ -1514,7 +1521,7 @@ impl FieldEntry {
         let ord_to_doc = OrdToDocDISIReaderConfiguration::read_stored_meta(input, size)?;
 
         // The `FieldEntry` constructor checks
-        // (`Lucene99FlatVectorsReader.java:322-361`).
+        // (`Lucene99FlatVectorsReader.java:409-448`).
         if similarity_function != field_info.vector_similarity_function {
             return Err(LuceneError::illegal_state(format!(
                 "Inconsistent vector similarity function for field=\"{}\"; {:?} != {:?}",
@@ -2864,7 +2871,7 @@ pub(crate) mod tests {
 
     /// Every float vector goes to the vector-data file through a
     /// little-endian buffer and one `writeBytes` call
-    /// (`Lucene99FlatVectorsWriter.java:205-215`, `244-255`, `336-351`): the
+    /// (`Lucene99FlatVectorsWriter.java:211-220`, `244-255`, `336-351`): the
     /// flush, sorted-flush and merge paths each make one write per vector,
     /// with the vector's little-endian bytes. One write per byte instead makes
     /// `MockIndexOutputWrapper` draw once per byte, which shifted the random
@@ -3168,7 +3175,7 @@ mod census_gap_tests {
     /// G-109: a `.vemf` entry whose data length is not `size * dim *
     /// byteSize` is `IllegalStateException("Vector data length <length> not
     /// matching size=<size> * dim=<dim> * byteSize=<byteSize> = <numBytes>")`
-    /// (`Lucene99FlatVectorsReader.java:340-353`).
+    /// (`Lucene99FlatVectorsReader.java:427-440`).
     #[test]
     fn gap_g109_vector_data_length_message() {
         let info = FieldInfo::new_full(

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test classes of Lucene 10.5.0 `lucene/analysis/common/src/test`
+//! Port of the test classes of Lucene 10.6.1 `lucene/analysis/common/src/test`
 //! that rmp task #457 lists, each run as a suite by the ported runner:
 //! `org.apache.lucene.analysis.charfilter.TestHTMLStripCharFilter`,
 //! `TestHTMLStripCharFilterFactory`, `TestMappingCharFilter` and

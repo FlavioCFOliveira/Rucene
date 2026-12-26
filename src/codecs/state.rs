@@ -230,7 +230,7 @@ impl<'a> SegmentWriteState<'a> {
     /// Panics if `segment_suffix` has exactly one `_`-separated part that is
     /// not a valid base-36 integer, mirroring the `NumberFormatException`
     /// Java's `Long.parseLong(segmentSuffix, Character.MAX_RADIX)` raises in
-    /// the same situation (`SegmentWriteState.java:133-146`).
+    /// the same situation (`SegmentWriteState.java:146-159`).
     fn assert_segment_suffix(segment_suffix: &str) -> bool {
         if segment_suffix.is_empty() {
             return true;

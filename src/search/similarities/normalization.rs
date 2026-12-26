@@ -31,7 +31,7 @@ pub trait Normalization: fmt::Display + Debug + Send + Sync {
     /// Returns the normalized term frequency.
     ///
     /// Equivalent to `Normalization.tfn(BasicStats, double, double)`
-    /// (`Normalization.java:35`). `len` is the field length.
+    /// (`Normalization.java:38`). `len` is the field length.
     fn tfn(&self, stats: &BasicStats, tf: f64, len: f64) -> f64;
 
     /// Returns an explanation for the normalized term frequency.
@@ -64,7 +64,7 @@ pub trait Normalization: fmt::Display + Debug + Send + Sync {
 /// Implementation used when there is no normalization.
 ///
 /// Equivalent to the nested `Normalization.NoNormalization`
-/// (`Normalization.java:56-74`).
+/// (`Normalization.java:58-74`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NoNormalization;
 

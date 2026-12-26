@@ -1,5 +1,5 @@
 //! The RAM the writer charges for buffered deletes and doc-values updates,
-//! compared with Apache Lucene Core 10.5.0.
+//! compared with Apache Lucene Core 10.6.1.
 //!
 //! `FlushByRamOrCountsPolicy.onChange` (`FlushByRamOrCountsPolicy.java:43-55`)
 //! reads `DocumentsWriterFlushControl.getDeleteBytesUsed()` both to force the

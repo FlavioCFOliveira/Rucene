@@ -401,7 +401,7 @@ fn test_get_search_strategy<C: VectorSimilarityCase>(
     // Custom strategy is propagated through to the getter.
     let custom_query =
         C::get_vector_query_with_strategy(field, vector, 0.4, 0.5, None, Some(strategy.clone()))?;
-    // **Divergence from Lucene 10.5.0.** Java: `assertSame(strategy,
+    // **Divergence from Lucene 10.6.1.** Java: `assertSame(strategy,
     // customQuery.getSearchStrategy())`. Rucene: `KnnSearchStrategy` is a
     // value type the query stores by value, so the strategy is compared by
     // value. Why: the query owns its strategy; no instance is shared.
@@ -420,7 +420,7 @@ fn test_null_search_strategy_defaults_to_default<C: VectorSimilarityCase>(
     let query = C::get_vector_query_with_strategy(
         field, vector, 0.4, 0.5, None, /* searchStrategy= */ None,
     )?;
-    // **Divergence from Lucene 10.5.0.** Java: `assertSame(
+    // **Divergence from Lucene 10.6.1.** Java: `assertSame(
     // AbstractVectorSimilarityQuery.DEFAULT_STRATEGY,
     // query.getSearchStrategy())`. Rucene: `DEFAULT_STRATEGY` is the value
     // `default_similarity_strategy()` builds, compared by value. Why:
@@ -445,7 +445,7 @@ fn test_search_strategy_reaches_collector<C: VectorSimilarityCase>(
         Some(strategy.clone()),
     )?;
 
-    // **Divergence from Lucene 10.5.0.** Java passes a `null` context to
+    // **Divergence from Lucene 10.6.1.** Java passes a `null` context to
     // `newCollector`; Rucene's `KnnCollectorManager::new_collector` takes a
     // context by reference, so the one leaf of a fixed single-document
     // index stands for it. The similarity collector manager ignores it.
@@ -457,7 +457,7 @@ fn test_search_strategy_reaches_collector<C: VectorSimilarityCase>(
     )?;
     let collector = collector.ok_or_else(LuceneError::null_pointer)?;
 
-    // **Divergence from Lucene 10.5.0.** Java: `assertSame(strategy,
+    // **Divergence from Lucene 10.6.1.** Java: `assertSame(strategy,
     // collector.getSearchStrategy())`. Rucene: the strategy is a value the
     // collector holds a copy of, compared by value (see
     // `test_get_search_strategy`).

@@ -38,6 +38,7 @@ use rucene::codecs::{
     PostingsReaderBase, PostingsWriterBase, SegmentReadState, SegmentWriteState,
 };
 use rucene::error::Result;
+use rucene::util::IOUtils;
 use rucene_codecs::blockterms::{
     BlockTermsReader, BlockTermsWriter, TermsIndexReaderBase, TermsIndexWriterBase,
 };
@@ -71,11 +72,11 @@ pub(crate) fn fields_consumer<'a>(
     index_writer: impl FnOnce(&SegmentWriteState<'a>) -> Result<Box<dyn TermsIndexWriterBase>>,
 ) -> Result<Box<dyn FieldsConsumer + 'a>> {
     let mut docs: Box<dyn PostingsWriterBase> = Box::new(Lucene104PostingsWriter::new(state)?);
-    let index_writer = match index_writer(state) {
+    let index_writer = match IOUtils::try_block(|| index_writer(state)) {
         Ok(w) => w,
         Err(e) => {
             docs.close()?;
-            return Err(e);
+            return Err(e.rethrow());
         }
     };
     // Must use BlockTermsWriter (not BlockTree) because
@@ -91,11 +92,11 @@ pub(crate) fn fields_producer(
     index_reader: impl FnOnce(&SegmentReadState<'_>) -> Result<Box<dyn TermsIndexReaderBase>>,
 ) -> Result<Box<dyn FieldsProducer>> {
     let postings: Box<dyn PostingsReaderBase> = Box::new(Lucene104PostingsReader::new(state)?);
-    let index_reader = match index_reader(state) {
+    let index_reader = match IOUtils::try_block(|| index_reader(state)) {
         Ok(r) => r,
         Err(e) => {
             postings.close()?;
-            return Err(e);
+            return Err(e.rethrow());
         }
     };
     Ok(Box::new(BlockTermsReader::new(

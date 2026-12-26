@@ -133,7 +133,7 @@ pub enum LuceneErrorKind {
     /// Equivalent to `java.lang.IllegalStateException`, whose optional cause —
     /// for example the tragedy of `new IllegalStateException("this writer hit
     /// an unrecoverable error; cannot commit", tragedy.get())`
-    /// (`IndexWriter.java:3760-3761`) — is `cause`, which
+    /// (`IndexWriter.java:3823-3824`) — is `cause`, which
     /// [`std::error::Error::source`] returns as Java's `getCause()` does.
     /// Build one with [`LuceneError::illegal_state`] or
     /// [`LuceneError::illegal_state_with_cause`].
@@ -324,7 +324,7 @@ pub enum LuceneErrorKind {
     ///
     /// Equivalent to `java.lang.AssertionError`. Java's `AssertionError` is an
     /// `Error`, which `IndexWriter` records as its tragic exception and closes
-    /// on (for example `IndexWriter.java:3858-3863`); the writer does the same
+    /// on (for example `IndexWriter.java:3921-3926`); the writer does the same
     /// with this variant. A release build never raises it, as Java without
     /// `-ea` never throws `AssertionError` from an `assert`.
     #[error("assertion failed: {0}")]
@@ -335,7 +335,7 @@ pub enum LuceneErrorKind {
     /// Equivalent to `org.apache.lucene.util.ThreadInterruptedException`, the
     /// `RuntimeException` Lucene's waits throw when the `Object.wait` they
     /// block in throws `InterruptedException` (for example
-    /// `IndexWriter.doWait()`, `IndexWriter.java:5647-5651`). It displays
+    /// `IndexWriter.doWait()`, `IndexWriter.java:5993-5997`). It displays
     /// exactly its message, Java's `getMessage()`; see
     /// [`InterruptHandle`](crate::util::InterruptHandle) for how a thread is
     /// interrupted.
@@ -632,6 +632,12 @@ impl LuceneError {
     }
 }
 
+/// `Class.getSimpleName()` of the class of binary name `class`: what follows
+/// the package and, for a nested class, its enclosing class.
+fn simple_class_name(class: &'static str) -> &'static str {
+    class.rsplit(['.', '$']).next().unwrap_or(class)
+}
+
 /// `Throwable.toString()` of an [`LuceneErrorKind::Unchecked`].
 fn unchecked_to_string(class: &str, message: &Option<String>) -> String {
     match message {
@@ -818,6 +824,10 @@ impl LuceneErrorKind {
     /// The simple name of the Java exception class this error stands for, what
     /// `getClass().getSimpleName()` prints.
     ///
+    /// For [`LuceneErrorKind::Io`] it is the simple name of the class
+    /// [`java_class_of`](crate::store::java_nio_file::java_class_of) answers
+    /// (`EOFException`, `NoSuchFileException`, …).
+    ///
     /// [`LuceneErrorKind::IndexFormatNotSupported`],
     /// [`LuceneErrorKind::ResourceLimit`],
     /// [`LuceneErrorKind::Cancelled`] and [`LuceneErrorKind::Other`] stand for
@@ -826,7 +836,9 @@ impl LuceneErrorKind {
     /// when no variant stands for it.
     pub fn java_simple_name(&self) -> &'static str {
         match self {
-            Self::Io(_) => "IOException",
+            Self::Io(error) => {
+                simple_class_name(crate::store::java_nio_file::java_static_class_of(error))
+            }
             Self::CorruptIndex {
                 segment_name: Some(_),
                 ..
@@ -859,11 +871,8 @@ impl LuceneErrorKind {
             Self::MaxBytesLengthExceeded(_) => "MaxBytesLengthExceededException",
             Self::Cancelled => "Cancelled",
             Self::Other(_) => "Other",
-            Self::Unchecked { class, .. } => class.rsplit('.').next().unwrap_or(class),
-            Self::Throwable(throwable) => {
-                let class = throwable.java_class();
-                class.rsplit('.').next().unwrap_or(class)
-            }
+            Self::Unchecked { class, .. } => simple_class_name(class),
+            Self::Throwable(throwable) => simple_class_name(throwable.java_class()),
         }
     }
 
@@ -916,7 +925,7 @@ impl LuceneErrorKind {
     /// same cause.
     ///
     /// Used where Java keeps a reference to a `Throwable` that is also thrown,
-    /// such as `IndexWriter.tragedy` (`IndexWriter.java:5847-5859`): a
+    /// such as `IndexWriter.tragedy` (`IndexWriter.java:6193-6205`): a
     /// [`LuceneError`] has a single owner, so the writer keeps this copy.
     /// [`LuceneErrorKind::Io`] and the lock variants' I/O sources keep their
     /// Java class, file fields, suppressed exceptions and cause (see
@@ -1790,5 +1799,30 @@ mod tests {
         assert_eq!(composed.original_message(), Some("whole"));
         assert_eq!(composed.resource_description(), None);
         assert_eq!(LuceneError::illegal_state("x").original_message(), None);
+    }
+
+    /// `getClass().getSimpleName()` of the exception an I/O error stands for:
+    /// the class it carries, `EOFException` for an unexpected end of file, and
+    /// `IOException` for any other.
+    #[test]
+    fn an_io_error_is_named_by_its_java_class() {
+        use crate::store::java_nio_file::JavaIoException;
+        let named = |class: &'static str| {
+            LuceneError::from(JavaIoException::new(class, None).into_io_error()).java_simple_name()
+        };
+        assert_eq!(named("java.io.EOFException"), "EOFException");
+        assert_eq!(
+            named("java.nio.file.NoSuchFileException"),
+            "NoSuchFileException"
+        );
+        assert_eq!(
+            named("java.nio.channels.ClosedChannelException"),
+            "ClosedChannelException"
+        );
+        assert_eq!(named("java.io.IOException"), "IOException");
+        let kind =
+            |kind| LuceneError::from(std::io::Error::new(kind, "read past EOF")).java_simple_name();
+        assert_eq!(kind(std::io::ErrorKind::UnexpectedEof), "EOFException");
+        assert_eq!(kind(std::io::ErrorKind::Other), "IOException");
     }
 }

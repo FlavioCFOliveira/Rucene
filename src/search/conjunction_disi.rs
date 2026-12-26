@@ -21,7 +21,7 @@
 //! The private `BitSetConjunctionDISI` is fused in too: the clauses whose
 //! approximation is a [`BitSetIterator`] costlier than the cheapest clause are
 //! not advanced but tested against their bit sets, and positioned with
-//! `setDocId` on a match (`ConjunctionDISI.java:113-137, 226-299`).
+//! `setDocId` on a match (`ConjunctionDISI.java:114-138, 227-345`).
 //!
 //! # Collapsing nested conjunctions
 //!
@@ -731,7 +731,7 @@ impl ConjunctionDISI {
             return Err(throw_sub_iterators_not_on_same_document());
         }
 
-        // `ConjunctionDISI.createConjunction` (`ConjunctionDISI.java:113-137`):
+        // `ConjunctionDISI.createConjunction` (`ConjunctionDISI.java:114-138`):
         // every bit set iterator goes to the bit set clauses, except when it
         // has the minimum cost, since it then has to lead the iteration.
         let min_cost = clauses
@@ -758,7 +758,7 @@ impl ConjunctionDISI {
             .min()
             .unwrap_or(i32::MAX);
 
-        two_phases.sort_by(|a, b| a.match_cost.total_cmp(&b.match_cost));
+        two_phases.sort_by(|a, b| crate::util::java_float_compare(a.match_cost, b.match_cost));
 
         // Compute the matchCost as the total matchCost of the sub iterators.
         let mut match_cost = 0.0f32;
@@ -817,7 +817,7 @@ impl ConjunctionDISI {
     ///
     /// `lead.nextDoc()` of `BitSetConjunctionDISI`, whose lead is the
     /// `ConjunctionDISI` of the other clauses, or the one clause when only one
-    /// is left (`ConjunctionDISI.java:126-133`).
+    /// is left (`ConjunctionDISI.java:127-134`).
     fn approximation_next_doc(&mut self) -> Result<i32> {
         let lead1 = self.approx_order[0];
         let clause = &self.clauses[lead1];
@@ -933,7 +933,7 @@ impl ConjunctionDISI {
     fn do_next(&mut self, mut doc: i32) -> Result<i32> {
         if self.approx_order.len() == 1 {
             // A single clause leads alone: Java uses it directly rather than
-            // building a `ConjunctionDISI` (`ConjunctionDISI.java:127-128`).
+            // building a `ConjunctionDISI` (`ConjunctionDISI.java:128-129`).
             return Ok(doc);
         }
         let lead1 = self.approx_order[0];

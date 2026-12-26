@@ -8,7 +8,7 @@
 //!
 //! At flush the chain hands the postings writer the segment's real norms, read
 //! back from the files it has just written, as Lucene does
-//! (`IndexingChain.java:358-370`).
+//! (`IndexingChain.java:361-370`).
 //!
 //! The chain turns a [`Document`](crate::document::Document) into buffered postings, a stored-fields
 //! stream and a term-vectors stream: it registers each field in the segment's
@@ -47,17 +47,20 @@
 //!   per field instance and reads their values per token.
 //! # Scope
 //!
-//! Lucene's `IndexingChain` also drives doc values, points, vectors and norms.
-//! Those consumers are separate ports; this chain implements the
-//! inverted-index, stored-fields and term-vectors paths, so a flushed segment
-//! currently contains its postings files, its stored-fields files and — when a
-//! field asked for them — its term-vectors files, and nothing else.
+//! The chain drives every consumer Lucene's `IndexingChain` drives. A flush
+//! writes, in Lucene's order (`IndexingChain.java:298-394`), the norms, the doc
+//! values, the points, the vectors, the stored fields, the term vectors, the
+//! postings and the field infos. Every segment has stored-fields files and a
+//! field-infos file; the files of each other format are written only when a
+//! field of the segment uses it. The segment info, the live docs and the
+//! compound file are written after the flush, by
+//! [`DwptGuard::seal_flushed_segment`](crate::index::DwptGuard::seal_flushed_segment).
 //!
 //! # Index sorting
 //!
 //! When the segment has an index sort, [`DefaultIndexingChain::bind_segment`]
 //! picks `SortingStoredFieldsConsumer` and `SortingTermVectorsConsumer`, as
-//! `IndexingChain.java:136-156` does, and the flush computes the sort map
+//! `IndexingChain.java:137-156` does, and the flush computes the sort map
 //! before any file is written and hands it to every consumer — norms, doc
 //! values, points, vectors, stored fields, term vectors and postings
 //! (`IndexingChain.java:298-370`) — so every file of the segment is written in
@@ -112,7 +115,7 @@ use crate::util::byte_block_pool::MAX_TERM_LENGTH;
 use crate::util::java_collections::JavaStringMap;
 use crate::util::NumericUtils;
 use crate::util::{
-    Accountable, ByteBlockPool, BytesRef, IOUtils, InfoStream, NullAccountable, Version,
+    Accountable, ByteBlockPool, BytesRef, IOUtils, InfoStream, NullAccountable, Thrown, Version,
 };
 
 /// Highest position a token may occupy.
@@ -142,7 +145,7 @@ fn java_string_hashcode(name: &str) -> i32 {
 ///
 /// `IndexingChain` starts with two buckets (`fieldHash = new PerField[2],
 /// hashMask = 1`), chains a new field at the *head* of its bucket
-/// (`IndexingChain.java:1466-1467`), doubles the table once
+/// (`IndexingChain.java:1475-1476`), doubles the table once
 /// `totalFieldCount >= fieldHash.length / 2` and rehashes by walking the old
 /// buckets in order, head to tail, re-inserting each field at the head of its
 /// new bucket — which reverses the within-bucket order
@@ -438,7 +441,7 @@ impl FieldInvertState {
     /// [`set_attribute_source`](Self::set_attribute_source) with the token
     /// stream's own source, which is copied only when it is not the source
     /// already set: `invertState.setAttributeSource(stream)`
-    /// (`IndexingChain.java:1911`) for a reused stream is a no-op in Java.
+    /// (`IndexingChain.java:1920`) for a reused stream is a no-op in Java.
     ///
     /// # Errors
     ///
@@ -684,7 +687,7 @@ struct PerField {
     /// creates it the first time a document of the segment carries the field.
     ///
     /// Equivalent to `PerField.fieldInfo`, which Java also leaves `null` until
-    /// `initializeFieldInfo` calls `setFieldInfo` (`IndexingChain.java:1344`).
+    /// `initializeFieldInfo` calls `setFieldInfo` (`IndexingChain.java:1353`).
     field_info: Option<FieldInfo>,
     /// The schema the current document declares for this field.
     ///
@@ -694,7 +697,7 @@ struct PerField {
     /// with, which lets a document using that very type skip the schema check.
     ///
     /// Equivalent to `PerField.validatedFrozenFieldType`
-    /// (`IndexingChain.java:1780-1784`); see
+    /// (`IndexingChain.java:1789-1793`); see
     /// [`IndexableFieldType::frozen_field_type_identity`] for why an identity
     /// stands for Java's reference.
     validated_frozen_field_type: Option<u64>,
@@ -742,21 +745,21 @@ struct PerField {
     /// not indexed.
     ///
     /// Lucene creates it in `PerField.setInvertState()`, guarded by
-    /// `fieldInfo.omitsNorms() == false` (`IndexingChain.java:1837-1841`), and
+    /// `fieldInfo.omitsNorms() == false` (`IndexingChain.java:1846-1850`), and
     /// keeps it for the whole segment.
     norms: Option<NormValuesWriter>,
     /// Buffered doc values of this field, or `None` when the field declares no
     /// doc-values type.
     ///
     /// Lucene creates it in `PerField.setFieldInfo()` — the `DocValuesType`
-    /// switch of `initializeFieldInfo` (`IndexingChain.java:1351-1369`) — and
+    /// switch of `initializeFieldInfo` (`IndexingChain.java:1360-1378`) — and
     /// keeps it for the whole segment.
     doc_values: Option<DocValuesWriter>,
     /// Buffered point values of this field, or `None` when the field declares
     /// no point dimensions.
     ///
     /// Lucene creates it in `initializeFieldInfo` when
-    /// `fi.getPointDimensionCount() != 0` (`IndexingChain.java:1372-1374`) and
+    /// `fi.getPointDimensionCount() != 0` (`IndexingChain.java:1381-1383`) and
     /// keeps it for the whole segment.
     point_values: Option<PointValuesWriter>,
     /// The codec's per-field vectors writer, or `None` when the field declares
@@ -764,7 +767,7 @@ struct PerField {
     ///
     /// Equivalent to `IndexingChain.PerField.knnFieldVectorsWriter`, which
     /// Lucene obtains from `vectorValuesConsumer.addField(fi)` in
-    /// `initializeFieldInfo` (`IndexingChain.java:1375-1382`). Unlike the norms,
+    /// `initializeFieldInfo` (`IndexingChain.java:1384-1391`). Unlike the norms,
     /// doc-values and point buffers beside it, this one is **not** a buffer this
     /// crate owns: it is a handle into the codec's vectors writer, which does
     /// the buffering itself.
@@ -780,8 +783,8 @@ struct PerField {
     /// instance's [`IndexableField::token_stream`] as `reuse`.
     ///
     /// Equivalent to `PerField.tokenStream` ("reused",
-    /// `IndexingChain.java:1774-1775`), which `invertTokenStream` assigns from
-    /// `field.tokenStream(analyzer, tokenStream)` (`IndexingChain.java:1908`).
+    /// `IndexingChain.java:1783-1784`), which `invertTokenStream` assigns from
+    /// `field.tokenStream(analyzer, tokenStream)` (`IndexingChain.java:1917`).
     token_stream: Option<Box<dyn TokenStream>>,
     /// The buffer every token's term is encoded into, kept across the field's
     /// instances.
@@ -803,7 +806,7 @@ impl PerField {
     /// Starts the field's first instance in a document.
     ///
     /// Equivalent to `PerField.reset(int, IndexableFieldType)`
-    /// (`IndexingChain.java:1803-1813`): a field whose type is the frozen
+    /// (`IndexingChain.java:1812-1822`): a field whose type is the frozen
     /// type it was validated with keeps its schema and only moves to the new
     /// document; any other type drops the validation shortcut and starts the
     /// schema afresh.
@@ -824,7 +827,7 @@ impl PerField {
     /// other than the frozen one validated, which forces the schema check.
     ///
     /// Equivalent to `PerField.multiValueForcesDeoptimize(IndexableFieldType)`
-    /// (`IndexingChain.java:1815-1817`).
+    /// (`IndexingChain.java:1824-1826`).
     fn multi_value_forces_deoptimize(&self, field_type: FieldTypeRef<'_>) -> bool {
         self.validated_frozen_field_type.is_some()
             && field_type.frozen_field_type_identity() != self.validated_frozen_field_type
@@ -834,7 +837,7 @@ impl PerField {
     /// `FieldType`, and clears the candidate.
     ///
     /// Equivalent to `PerField.trySetValidatedFrozenFieldType()`
-    /// (`IndexingChain.java:1819-1825`).
+    /// (`IndexingChain.java:1828-1834`).
     fn try_set_validated_frozen_field_type(&mut self) {
         debug_assert!(self.field_info.is_some());
         if let Some(identity) = self.candidate_field_type.take() {
@@ -955,7 +958,7 @@ fn initialized(field_info: &Option<FieldInfo>) -> &FieldInfo {
 
 /// The schema the instances of one field name declare in one document.
 ///
-/// Equivalent to `IndexingChain.FieldSchema` (`IndexingChain.java:2136-2287`).
+/// Equivalent to `IndexingChain.FieldSchema` (`IndexingChain.java:2145-2296`).
 /// The first pass of `processDocument` folds every instance of a field name
 /// into the field's schema; a field seen for the first time in the segment
 /// then gets its `FieldInfo` built from the schema, and any other is checked
@@ -1163,7 +1166,7 @@ impl FieldSchema {
     /// `FieldInfo`.
     ///
     /// Equivalent to `FieldSchema.assertSameSchema(FieldInfo)`
-    /// (`IndexingChain.java:2272-2286`), in Java's order.
+    /// (`IndexingChain.java:2281-2295`), in Java's order.
     fn assert_same_schema(&self, fi: &FieldInfo) -> Result<()> {
         self.assert_same("index options", fi.get_index_options(), self.index_options)?;
         self.assert_same("omit norms", fi.omits_norms(), self.omit_norms)?;
@@ -1291,18 +1294,26 @@ impl OwnedChainSlot {
 /// the fields `setAttributeSource` set (`FieldInvertState.java:107-111`); the
 /// position-increment, offset and term-frequency attributes were added to
 /// the stream there, so only the term and the payload may be absent.
-fn read_token(attributes: &InvertAttributes, term: &mut BytesRef) -> Result<RawToken> {
+///
+/// Java reads the term and the payload inside `termsHashPerField.add(...)` and
+/// its `catch (Throwable th)` (`IndexingChain.java:2010-2036`), so a panic of
+/// either aborts the segment; one of the other attributes does not.
+fn read_token(
+    attributes: &InvertAttributes,
+    term: &mut BytesRef,
+    aborting: &mut AbortingException,
+) -> Result<RawToken> {
     if attributes.packed {
-        return Ok(read_packed_token(attributes, term));
+        return Ok(read_packed_token(attributes, term, aborting));
     }
     // `termAttribute = attributeSource.getAttribute(...)` is `null` without
     // the attribute (`FieldInvertState.java:106`); the dereference happens in
     // `termsHashPerField.add(invertState.termAttribute.getBytesRef(), docID)`
-    // (`IndexingChain.java:2002`), which reads the attribute's own `BytesRef`.
+    // (`IndexingChain.java:2011`), which reads the attribute's own `BytesRef`.
     // The term is written into `term`, a buffer reused across tokens, instead
     // of into a new `BytesRef` per token.
     if let Some(term_attribute) = &attributes.term {
-        term_attribute.borrow().copy_bytes_ref_to(term);
+        aborting.guard(|| true, || term_attribute.borrow().copy_bytes_ref_to(term));
     }
 
     let position_increment = attributes.pos_incr.borrow().get_position_increment();
@@ -1312,10 +1323,9 @@ fn read_token(attributes: &InvertAttributes, term: &mut BytesRef) -> Result<RawT
         (attribute.start_offset(), attribute.end_offset())
     };
 
-    let payload = attributes
-        .payload
-        .as_ref()
-        .and_then(|attribute| attribute.borrow().get_payload().cloned());
+    let payload = attributes.payload.as_ref().and_then(|attribute| {
+        aborting.guard(|| true, || attribute.borrow().get_payload().cloned())
+    });
 
     let term_freq = attributes.term_freq.borrow().get_term_frequency();
 
@@ -1335,7 +1345,11 @@ fn read_token(attributes: &InvertAttributes, term: &mut BytesRef) -> Result<RawT
 
 /// [`read_token`] for attributes one implementation provides: the same reads,
 /// in the same order, under one borrow of that implementation.
-fn read_packed_token(attributes: &InvertAttributes, term: &mut BytesRef) -> RawToken {
+fn read_packed_token(
+    attributes: &InvertAttributes,
+    term: &mut BytesRef,
+    aborting: &mut AbortingException,
+) -> RawToken {
     fn cast<I: AttributeInterface + ?Sized>(att: &dyn AttributeImpl) -> &I {
         I::cast(att).expect("INVARIANT: an implementation answers the casts it is keyed by")
     }
@@ -1368,14 +1382,19 @@ fn read_packed_token(attributes: &InvertAttributes, term: &mut BytesRef) -> RawT
             has_term_freq_attribute: true,
         };
     }
-    cast::<dyn TermToBytesRefAttribute>(att).copy_bytes_ref_to(term);
+    aborting.guard(
+        || true,
+        || cast::<dyn TermToBytesRefAttribute>(att).copy_bytes_ref_to(term),
+    );
     let position_increment = cast::<dyn PositionIncrementAttribute>(att).get_position_increment();
     let offset = cast::<dyn OffsetAttribute>(att);
     let (start_offset, end_offset) = (offset.start_offset(), offset.end_offset());
-    let payload = attributes
-        .payload
-        .as_ref()
-        .and_then(|_| cast::<dyn PayloadAttribute>(att).get_payload().cloned());
+    let payload = attributes.payload.as_ref().and_then(|_| {
+        aborting.guard(
+            || true,
+            || cast::<dyn PayloadAttribute>(att).get_payload().cloned(),
+        )
+    });
     let term_freq = cast::<dyn TermFrequencyAttribute>(att).get_term_frequency();
     RawToken {
         has_term: true,
@@ -1396,17 +1415,98 @@ fn read_stream_end(attributes: &InvertAttributes) -> (i32, i32) {
     )
 }
 
-/// Keeps `error` as the chain's aborting exception unless one is already
-/// recorded.
+/// The aborting exception of the chain: what `catch (Throwable th) {
+/// onAbortingException(th); throw th; }` leaves behind.
 ///
-/// The body of `IndexingChain.onAbortingException(Throwable)`
-/// (`IndexingChain.java:173-177`), shared by the methods that take `&mut self`
-/// and by the associated inversion functions, which only borrow the slot. The
-/// first failure is kept because the consumer `DocumentsWriterPerThread`
-/// installs asserts it is called once (`DocumentsWriterPerThread.java:56-60`).
-fn record_aborting_error(slot: &mut Option<LuceneError>, error: LuceneError) {
-    if slot.is_none() {
-        *slot = Some(error);
+/// Equivalent to `IndexingChain.hasHitAbortingException` and the throwable
+/// `onAbortingException(Throwable)` hands to `abortingExceptionConsumer`
+/// (`IndexingChain.java:117, 173-177`).
+///
+/// Java catches at every place whose failure leaves the segment corrupt, one of
+/// them once per token. A panic is caught here only where a document, or a
+/// field, ends its own `try`; [`guard`](Self::guard) marks that it left one of
+/// those places, which costs the successful path nothing, and
+/// [`caught`](Self::caught) then records it.
+#[derive(Debug, Default)]
+struct AbortingException {
+    /// The first failure. It is kept because the consumer
+    /// `DocumentsWriterPerThread` installs asserts that it is called once
+    /// (`DocumentsWriterPerThread.java:56-60`).
+    error: Option<LuceneError>,
+    /// A panic left the body of a [`guard`](Self::guard) and was not recorded
+    /// yet.
+    panicked: bool,
+}
+
+impl AbortingException {
+    /// `hasHitAbortingException`.
+    fn is_hit(&self) -> bool {
+        self.error.is_some()
+    }
+
+    /// `onAbortingException(th)`.
+    fn record(&mut self, error: LuceneError) {
+        if self.error.is_none() {
+            self.error = Some(error);
+        }
+    }
+
+    /// Runs `body`; a panic that leaves it aborts the segment when `aborting`
+    /// answers `true`.
+    #[inline(always)]
+    fn guard<T>(&mut self, aborting: impl Fn() -> bool, body: impl FnOnce() -> T) -> T {
+        let on_panic = MarkOnPanic {
+            panicked: &mut self.panicked,
+            aborting,
+        };
+        let value = body();
+        std::mem::forget(on_panic);
+        value
+    }
+
+    /// `try { body } catch (Throwable th) { onAbortingException(th); throw th; }`
+    /// for an error; a panic is recorded by [`caught`](Self::caught).
+    #[inline(always)]
+    fn catch<T>(&mut self, body: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.catch_if(|| true, body)
+    }
+
+    /// [`catch`](Self::catch), when `aborting` answers `true` for the failure.
+    #[inline(always)]
+    fn catch_if<T>(
+        &mut self,
+        aborting: impl Fn() -> bool,
+        body: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        self.guard(&aborting, body).inspect_err(|error| {
+            if aborting() {
+                // Java hands the throwable itself to `onAbortingException`.
+                self.record(error.duplicate());
+            }
+        })
+    }
+
+    /// Records `thrown` when it is a panic that left a [`guard`](Self::guard).
+    #[cold]
+    fn caught(&mut self, thrown: &Thrown) {
+        if std::mem::take(&mut self.panicked) {
+            self.record(thrown.to_error());
+        }
+    }
+}
+
+/// Dropped only by a panic: [`AbortingException::guard`] forgets it when its
+/// body returns.
+struct MarkOnPanic<'a, F: Fn() -> bool> {
+    panicked: &'a mut bool,
+    aborting: F,
+}
+
+impl<F: Fn() -> bool> Drop for MarkOnPanic<'_, F> {
+    fn drop(&mut self) {
+        if (self.aborting)() {
+            *self.panicked = true;
+        }
     }
 }
 
@@ -1469,7 +1569,7 @@ pub struct DefaultIndexingChain {
     /// document, in document order; kept across documents, as Java keeps the
     /// array.
     doc_fields: Vec<usize>,
-    aborting_error: Option<LuceneError>,
+    aborting: AbortingException,
     /// The chain's own `StandardAnalyzer` token stream (rmp #679 ownership
     /// prototype), built on first use.
     owned_standard: OwnedChainSlot,
@@ -1505,10 +1605,20 @@ pub struct DefaultIndexingChain {
     /// Equivalent to `IndexingChain.infoStream` (`IndexingChain.java:132`)
     /// and to the `similarity`, `infoStream` and `analyzer` each `PerField`
     /// takes from the configuration when it is created
-    /// (`IndexingChain.java:1460-1465`); the configuration's values are fixed
+    /// (`IndexingChain.java:1469-1474`); the configuration's values are fixed
     /// for the life of the chain, so one read serves every field. Taken out
     /// of the chain for the duration of a document (`None` meanwhile).
     doc_services: Option<DocServices>,
+}
+
+/// Reports on `info_stream` how long a step of the flush took, as
+/// `IndexingChain.flush` does after each one (`IndexingChain.java:304-391`).
+fn report_elapsed(info_stream: &dyn InfoStream, start_ns: i64, step: &str) {
+    if info_stream.is_enabled("IW") {
+        // `TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)`.
+        let millis = (crate::index::merge_scheduler::now_ns() - start_ns) / 1_000_000;
+        info_stream.message("IW", &format!("{millis} ms to {step}"));
+    }
 }
 
 /// See [`DefaultIndexingChain::doc_services`].
@@ -1561,7 +1671,7 @@ impl DefaultIndexingChain {
             next_field_gen: 0,
             fields: Vec::new(),
             doc_fields: Vec::new(),
-            aborting_error: None,
+            aborting: AbortingException::default(),
             stored_fields_consumer: None,
             term_vectors_consumer: None,
             vector_values_consumer: None,
@@ -1606,10 +1716,7 @@ impl DefaultIndexingChain {
         let Some(consumer) = self.stored_fields_consumer.as_mut() else {
             return Ok(());
         };
-        consumer.start_document(doc_id).inspect_err(|error| {
-            // Java hands the throwable itself to `onAbortingException`.
-            self.on_aborting_exception(error.duplicate());
-        })
+        self.aborting.catch(|| consumer.start_document(doc_id))
     }
 
     /// Closes the stored-fields frame of the current document.
@@ -1619,10 +1726,7 @@ impl DefaultIndexingChain {
         let Some(consumer) = self.stored_fields_consumer.as_mut() else {
             return Ok(());
         };
-        consumer.finish_document().inspect_err(|error| {
-            // Java hands the throwable itself to `onAbortingException`.
-            self.on_aborting_exception(error.duplicate());
-        })
+        self.aborting.catch(|| consumer.finish_document())
     }
 
     /// Validates and writes the stored value of one field instance.
@@ -1633,22 +1737,19 @@ impl DefaultIndexingChain {
     /// a failure inside the consumer is aborting, because it may have left the
     /// stored-fields stream half written.
     fn store_field(&mut self, per_field: usize, field: &dyn IndexableField) -> Result<()> {
-        // Aborting is deliberate, and it is where Lucene ends up too, one step
-        // later. `IndexableField.storedValue()` declares no `IOException`
-        // (`IndexableField.java:77`) and `IndexingChain.java:1422` calls it
-        // *outside* the try/catch that reaches `onAbortingException`
-        // (`:1434-1437`) — because at that point Java has read nothing: its
-        // `StoredFieldDataInput` is still a live cursor, drained later inside
-        // `StoredFieldsWriter.writeField`, which *is* inside that try/catch.
-        // This port drains the cursor eagerly in `stored_value()`, so the same
-        // read failure surfaces one call earlier and must be routed to the same
-        // place: a half-read stored value leaves the segment untrustworthy.
+        // `IndexableField.storedValue()` runs outside the `try` that reaches
+        // `onAbortingException` (`IndexingChain.java:1431, 1443-1446`), so what
+        // it throws is a document-level failure. The one exception is a field
+        // that holds a `StoredFieldDataInput`: Java returns its live cursor,
+        // which `StoredFieldsWriter.writeField` reads inside that `try`, while
+        // this port reads it here. A half-read stored value aborts the segment
+        // in both.
         // PERF: the value is read through `stored_value_ref`, so a string or
         // binary value is written from the field without a copy.
-        let value = field.stored_value_ref().inspect_err(|error| {
-            // Java hands the throwable itself to `onAbortingException`.
-            self.on_aborting_exception(error.duplicate());
-        })?;
+        let value = self.aborting.catch_if(
+            || crate::document::holds_stored_input(field),
+            || field.stored_value_ref(),
+        )?;
         let Some(value) = value else {
             // Lucene reaches this when `Field.storedValue()` returns null.
             return Err(LuceneError::illegal_argument(
@@ -1674,7 +1775,7 @@ impl DefaultIndexingChain {
             }
         }
         // `storedFieldsConsumer.writeField(pf.fieldInfo, storedValue)`
-        // (`IndexingChain.java:1435`): the consumer reads the per-field
+        // (`IndexingChain.java:1444`): the consumer reads the per-field
         // `FieldInfo` in place, so it is borrowed, not copied. The borrows of
         // `per_fields` and `stored_fields_consumer` are disjoint, and both end
         // before the error path needs `&mut self`.
@@ -1686,12 +1787,7 @@ impl DefaultIndexingChain {
                 field.name()
             )));
         };
-        let written = consumer.write_field(info, &value);
-        if let Err(error) = &written {
-            // Java hands the throwable itself to `onAbortingException`.
-            self.on_aborting_exception(error.duplicate());
-        }
-        written
+        self.aborting.catch(|| consumer.write_field(info, &value))
     }
 
     /// Returns the shared scratch buffers of this chain.
@@ -1713,33 +1809,6 @@ impl DefaultIndexingChain {
         self.terms_writer
             .field_by_name(field)
             .map_or(0, |writer| writer.num_terms())
-    }
-
-    /// Registers `field_info` and returns the index of its [`PerField`].
-    ///
-    /// This is the body of `IndexingChain.initializeFieldInfo`
-    /// (`IndexingChain.java:1302-1384`) that runs once per field per segment:
-    /// Lucene reaches it from the first pass of `processDocument`, for every
-    /// field it has not seen in this segment yet, in **document field order**.
-    ///
-    /// # Errors
-    ///
-    /// Returns whatever
-    /// [`VectorValuesConsumer::add_field`](crate::index::vector_values_consumer::VectorValuesConsumer::add_field)
-    /// raises for a field that declares vector dimensions. Java wraps exactly
-    /// that one call in `try { .. } catch (Throwable th) { onAbortingException(th); throw th; }`
-    /// (`IndexingChain.java:1375-1381`): it is the only part of
-    /// `initializeFieldInfo` that can leave a half-written file behind, because
-    /// it is the only part that opens one.
-    /// Records the failure that makes the whole segment untrustworthy.
-    ///
-    /// Equivalent to `IndexingChain.onAbortingException(Throwable)`, which sets
-    /// `hasHitAbortingException` and hands the cause to the consumer the
-    /// `DocumentsWriterPerThread` installed. This port keeps the first such
-    /// failure and reports it at the end of the document, which is where the
-    /// caller can act on it.
-    fn on_aborting_exception(&mut self, error: LuceneError) {
-        record_aborting_error(&mut self.aborting_error, error);
     }
 
     /// Fails when a field the index sort names is indexed with the wrong
@@ -1778,7 +1847,7 @@ impl DefaultIndexingChain {
                 // `SortedSetSortField` reads `DocValues.getSortedSet` and
                 // `SortedNumericSortField` `DocValues.getSortedNumeric`, whose
                 // first call is the reader's `getSortedSetDocValues` /
-                // `getSortedNumericDocValues` (`IndexingChain.java:1620-1648`).
+                // `getSortedNumericDocValues` (`IndexingChain.java:1629-1657`).
                 (crate::search::SortFieldKind::SortedSet { .. }, _) => DocValuesType::SORTED_SET,
                 (crate::search::SortFieldKind::SortedNumeric { .. }, _) => {
                     DocValuesType::SORTED_NUMERIC
@@ -1844,7 +1913,7 @@ impl DefaultIndexingChain {
     /// and the flush state was built from that same builder's `finish()`
     /// (`DocumentsWriterPerThread.java:452`), with no field added since.
     /// `DocValues.checkField` reads them, so a sort over a field indexed
-    /// without doc values fails the flush (`DocValues.java:206-222`).
+    /// without doc values fails the flush (`DocValues.java:214-230`).
     fn get_doc_values_leaf_reader(
         &mut self,
         max_doc: i32,
@@ -1855,7 +1924,7 @@ impl DefaultIndexingChain {
             if per_field.field_info.is_none() {
                 // A field whose only document failed validation keeps its
                 // `PerField`, without a `FieldInfo` (`IndexingChain.java:
-                // 1449-1481`). Java's getters answer `null` for it
+                // 1458-1490`). Java's getters answer `null` for it
                 // (`pf == null || pf.fieldInfo == null`), as this reader does
                 // for a field that is not among its writers.
                 continue;
@@ -2002,7 +2071,7 @@ impl DefaultIndexingChain {
     /// `FieldInfo` — the first time the segment sees the name.
     ///
     /// Equivalent to `IndexingChain.getOrAddPerField(String)`
-    /// (`IndexingChain.java:1449-1481`). The `FieldInfo` and the per-field
+    /// (`IndexingChain.java:1458-1490`). The `FieldInfo` and the per-field
     /// writers are created later, by
     /// [`initialize_field_info`](Self::initialize_field_info), once the whole
     /// document has declared the field's schema.
@@ -2058,7 +2127,7 @@ impl DefaultIndexingChain {
     /// not seen the name.
     ///
     /// Equivalent to `IndexingChain.getPerField(String)`
-    /// (`IndexingChain.java:1709-1716`).
+    /// (`IndexingChain.java:1718-1725`).
     fn get_per_field(&self, name: &str) -> Option<usize> {
         let hash_pos = java_string_hashcode(name) as u32 as usize & (self.field_hash.len() - 1);
         let mut fp = self.field_hash[hash_pos];
@@ -2101,7 +2170,7 @@ impl DefaultIndexingChain {
     /// against its `FieldInfo`.
     ///
     /// Equivalent to `IndexingChain.initAndValidateFields(int)`
-    /// (`IndexingChain.java:688-702`).
+    /// (`IndexingChain.java:691-705`).
     ///
     /// # Errors
     ///
@@ -2127,7 +2196,7 @@ impl DefaultIndexingChain {
         Ok(())
     }
 
-    /// Equivalent to `PerField.setInvertState()` (`IndexingChain.java:1832-1846`),
+    /// Equivalent to `PerField.setInvertState()` (`IndexingChain.java:1841-1855`),
     /// called for an indexed field once its `FieldInfo` is set. It is a method
     /// of the chain because the consumers it registers the field with
     /// (`termsHash.addField`) and the RAM counter belong to the chain, which
@@ -2136,7 +2205,7 @@ impl DefaultIndexingChain {
         // `PerField.setInvertState()` builds *both* per-field consumers
         // through `TermsHash.addField`, and tells the term-vectors consumer
         // that the segment has vectors as soon as a field says so
-        // (`IndexingChain.java:1836-1845`).
+        // (`IndexingChain.java:1845-1854`).
         let writer_index = self.terms_writer.add_field(field_info);
         let vectors_index = match self.term_vectors_consumer.as_mut() {
             Some(consumer) => {
@@ -2160,7 +2229,7 @@ impl DefaultIndexingChain {
         // indexed field that does not omit norms, *before* any document is
         // seen: "Even if no documents actually succeed in setting a norm,
         // we still write norms for this segment"
-        // (`IndexingChain.java:1837-1841`). `has_norms()` is exactly Java's
+        // (`IndexingChain.java:1846-1850`). `has_norms()` is exactly Java's
         // `indexOptions != NONE && omitNorms == false`.
         debug_assert!(per_field.norms.is_none());
         per_field.norms = field_info
@@ -2172,7 +2241,7 @@ impl DefaultIndexingChain {
     /// it with the segment, and builds the per-field writers it calls for.
     ///
     /// Equivalent to `IndexingChain.initializeFieldInfo(PerField)`
-    /// (`IndexingChain.java:1302-1383`): the index-sort and vector-dimension
+    /// (`IndexingChain.java:1311-1392`): the index-sort and vector-dimension
     /// checks run before the `FieldInfo` is registered, so a refused field
     /// takes no field number.
     ///
@@ -2193,7 +2262,7 @@ impl DefaultIndexingChain {
             // time it is seen with a doc-values type: a sort that names a field
             // indexed with the wrong kind cannot order the segment, and finding
             // that out at flush would waste the whole segment
-            // (`IndexingChain.java:1312-1315`).
+            // (`IndexingChain.java:1321-1324`).
             if s.doc_values_type != DocValuesType::NONE {
                 if let Some(index_sort) = self.config.index_sort() {
                     Self::validate_index_sort_dv_type(&index_sort, &field_name, s.doc_values_type)?;
@@ -2202,7 +2271,7 @@ impl DefaultIndexingChain {
             // `initializeFieldInfo` asks the codec how many dimensions it can
             // take for this field name and rejects anything larger, *before*
             // the `FieldInfo` is built and registered
-            // (`IndexingChain.java:1316-1321`).
+            // (`IndexingChain.java:1325-1330`).
             if s.vector_dimension != 0 {
                 Self::validate_max_vector_dimension(
                     &field_name,
@@ -2239,7 +2308,7 @@ impl DefaultIndexingChain {
         };
         // The *live* entry of the builder, not a copy of it. Java's
         // `initializeFieldInfo` hands `pf.setFieldInfo` the very object
-        // `fieldInfos.add` returned (`IndexingChain.java:1324-1345`), and the
+        // `fieldInfos.add` returned (`IndexingChain.java:1333-1354`), and the
         // codec writes into it: `PerFieldKnnVectorsFormat.FieldsWriter` stamps
         // `PerFieldKnnVectorsFormat.format` and `.suffix` onto the field info
         // it is given, and the reader refuses a segment whose `.fnm` lacks
@@ -2251,12 +2320,12 @@ impl DefaultIndexingChain {
         self.per_fields[pf].field_info = Some(field_info.clone());
         let indexed = field_info.index_options != IndexOptions::NONE;
         if indexed {
-            // `pf.setInvertState()` (`IndexingChain.java:1345-1347`).
+            // `pf.setInvertState()` (`IndexingChain.java:1354-1356`).
             self.set_invert_state(pf, field_info);
         }
         // `initializeFieldInfo`'s `DocValuesType` switch creates the doc-values
         // writer of every field that declares one, indexed or not
-        // (`IndexingChain.java:1351-1369`); the `NONE` arm creates nothing and
+        // (`IndexingChain.java:1360-1378`); the `NONE` arm creates nothing and
         // the `default` arm is unreachable for a valid [`DocValuesType`].
         self.per_fields[pf].doc_values = match field_info.doc_values_type {
             DocValuesType::NONE => None,
@@ -2267,7 +2336,7 @@ impl DefaultIndexingChain {
         };
         // `initializeFieldInfo` creates the point-values writer for every field
         // that declares point dimensions, indexed or not
-        // (`IndexingChain.java:1372-1374`).
+        // (`IndexingChain.java:1381-1383`).
         if field_info.point_dimension_count != 0 {
             self.per_fields[pf].point_values = Some(PointValuesWriter::new(
                 field_info.clone(),
@@ -2277,7 +2346,7 @@ impl DefaultIndexingChain {
         // `initializeFieldInfo` ends by asking the vectors consumer for this
         // field's writer, which creates the codec's vectors writer — and with
         // it the segment's vector files — the first time any field asks
-        // (`IndexingChain.java:1375-1382`). A failure here is aborting: the
+        // (`IndexingChain.java:1384-1391`). A failure here is aborting: the
         // consumer may have created and half-written a `.vec`, `.vemf`, `.vex`
         // or `.vem` that only `abort()` can remove.
         if field_info.vector_dimension != 0 {
@@ -2290,14 +2359,8 @@ impl DefaultIndexingChain {
                     field_info.name
                 )));
             };
-            match consumer.add_field(field_info) {
-                Ok(writer) => self.per_fields[pf].knn_field_vectors_writer = Some(writer),
-                Err(error) => {
-                    // Java hands the throwable itself to `onAbortingException`.
-                    self.on_aborting_exception(error.duplicate());
-                    return Err(error);
-                }
-            }
+            let writer = self.aborting.catch(|| consumer.add_field(field_info))?;
+            self.per_fields[pf].knn_field_vectors_writer = Some(writer);
         }
         Ok(())
     }
@@ -2352,7 +2415,7 @@ impl DefaultIndexingChain {
     /// Folds one field instance's type into the schema of its field.
     ///
     /// Equivalent to `IndexingChain.updateDocFieldSchema(String, FieldSchema,
-    /// IndexableFieldType)` (`IndexingChain.java:1484-1519`); the messages are
+    /// IndexableFieldType)` (`IndexingChain.java:1493-1528`); the messages are
     /// Java's.
     ///
     /// # Errors
@@ -2414,7 +2477,7 @@ impl DefaultIndexingChain {
     ///
     /// Equivalent to the `pf == parentPf` check of
     /// `IndexingChain.processDocument` (`IndexingChain.java:622-626`) and
-    /// `IndexingChain.processBatch` (`IndexingChain.java:750-753`). Java
+    /// `IndexingChain.processBatch` (`IndexingChain.java:753-756`). Java
     /// compares the `PerField` returned for the name against `parentPf`, which
     /// it created up front; this port compares the names, which selects exactly
     /// the same fields and — unlike the identity test — does not force the
@@ -2443,12 +2506,7 @@ impl DefaultIndexingChain {
     /// PerField)`.
     ///
     /// The per-field loop of [`process_document`](IndexingChain::process_document)
-    /// keeps the same four steps written out rather than calling this method,
-    /// because it also has to decide, for each of them, whether a failure is a
-    /// document-level problem or one that leaves the segment's buffers corrupt;
-    /// Java makes that decision inside the chain, through the
-    /// `abortingExceptionConsumer` its collaborators call. This method is the
-    /// plain form, used where no such classification applies.
+    /// keeps the same four steps written out rather than calling this method.
     ///
     /// # Errors
     ///
@@ -2544,7 +2602,7 @@ impl DefaultIndexingChain {
     /// Rejects a vector field whose dimension count the codec cannot store.
     ///
     /// Equivalent to `IndexingChain.validateMaxVectorDimension`
-    /// (`IndexingChain.java:1552-1562`); the message is Java's, verbatim.
+    /// (`IndexingChain.java:1561-1571`); the message is Java's, verbatim.
     ///
     /// # Errors
     ///
@@ -2610,7 +2668,7 @@ impl DefaultIndexingChain {
         doc_id: i32,
         field: &dyn IndexableField,
         first: bool,
-        aborting_error: &mut Option<LuceneError>,
+        aborting: &mut AbortingException,
         (owned, field_index): (&mut OwnedChainSlot, usize),
     ) -> Result<()> {
         debug_assert!(field
@@ -2631,62 +2689,88 @@ impl DefaultIndexingChain {
                 first,
             ),
             Some(InvertableType::TOKEN_STREAM) => {
-                // rmp #679 owned chain: the analyzer's stages, owned by this
-                // indexing chain, for a field whose `tokenStream` would be
-                // `analyzer.tokenStream(name, value)` (`Field.java:465-498`).
-                if let Some(analyzer) =
-                    analyzer.filter(|analyzer| !analyzer.analyzer_state().is_closed())
-                {
-                    if let Some(text) = analyzed_text(field) {
-                        if let Some(chain) =
-                            owned.chain(field_index, analyzer, &per_field.field_name)
-                        {
-                            // The analyzer's reusable components, created as
-                            // `tokenStream` creates them; a failure is
-                            // `field.tokenStream`'s, logged as the shared
-                            // path logs it.
-                            let bound = chain
-                                .bind(analyzer, Some(&per_field.field_name))
-                                .inspect_err(|_| {
-                                    if info_stream.is_enabled("DW") {
-                                        info_stream.message(
-                                            "DW",
-                                            &format!(
-                                                "An exception was thrown while processing field {}",
-                                                per_field.field_name
-                                            ),
-                                        );
-                                    }
-                                })?;
-                            if bound {
-                                return Self::invert_owned(
-                                    analyzer,
-                                    &text,
-                                    chain,
-                                    info_stream,
-                                    terms_writer,
-                                    term_vectors,
-                                    per_field,
-                                    doc_id,
-                                    field,
-                                    first,
-                                    aborting_error,
-                                );
+                // `field.fieldType().tokenized() && analyzer != null`
+                // (`IndexingChain.java:1908`).
+                let analyzed = field.field_type().tokenized() && analyzer.is_some();
+                // `try (TokenStream stream = tokenStream =
+                // field.tokenStream(analyzer, tokenStream)) { ... } finally {
+                // ... }` (`IndexingChain.java:1916-2057`): the failure of the
+                // call itself, of the body and of the close are all logged.
+                let mut succeeded_in_processing_field = false;
+                let mut stream = None;
+                let inverted = IOUtils::try_block(|| {
+                    // rmp #679 owned chain: the analyzer's stages, owned by this
+                    // indexing chain, for a field whose `tokenStream` would be
+                    // `analyzer.tokenStream(name, value)` (`Field.java:465-498`).
+                    if let Some(analyzer) =
+                        analyzer.filter(|analyzer| !analyzer.analyzer_state().is_closed())
+                    {
+                        if let Some(text) = analyzed_text(field) {
+                            if let Some(chain) =
+                                owned.chain(field_index, analyzer, &per_field.field_name)
+                            {
+                                // The analyzer's reusable components, created as
+                                // `tokenStream` creates them; a failure is
+                                // `field.tokenStream`'s.
+                                if chain.bind(analyzer, Some(&per_field.field_name))? {
+                                    return Self::invert_owned(
+                                        &text,
+                                        chain,
+                                        info_stream,
+                                        terms_writer,
+                                        term_vectors,
+                                        per_field,
+                                        doc_id,
+                                        field,
+                                        first,
+                                        aborting,
+                                        &mut succeeded_in_processing_field,
+                                    );
+                                }
                             }
                         }
                     }
+                    Self::invert_token_stream(
+                        analyzer,
+                        &mut stream,
+                        info_stream,
+                        terms_writer,
+                        term_vectors,
+                        per_field,
+                        doc_id,
+                        field,
+                        first,
+                        aborting,
+                        &mut succeeded_in_processing_field,
+                    )
+                });
+                // `tokenStream = field.tokenStream(...)`: the stream is kept,
+                // closed, for the next instance of the field
+                // (`IndexingChain.java:1917`). A call that failed leaves the
+                // previous stream there, as Java's assignment never happens.
+                if stream.is_some() {
+                    per_field.token_stream = stream;
                 }
-                Self::invert_token_stream(
-                    analyzer,
-                    info_stream,
-                    terms_writer,
-                    term_vectors,
-                    per_field,
-                    doc_id,
-                    field,
-                    first,
-                    aborting_error,
-                )
+                if let Err(thrown) = &inverted {
+                    aborting.caught(thrown);
+                }
+                if !succeeded_in_processing_field && info_stream.is_enabled("DW") {
+                    info_stream.message(
+                        "DW",
+                        &format!(
+                            "An exception was thrown while processing field {}",
+                            per_field.field_name
+                        ),
+                    );
+                }
+                inverted.map_err(Thrown::rethrow)?;
+                if let (true, Some(analyzer)) = (analyzed, analyzer) {
+                    per_field.invert_state.position +=
+                        analyzer.get_position_increment_gap(Some(&per_field.field_name));
+                    per_field.invert_state.offset +=
+                        analyzer.get_offset_gap(Some(&per_field.field_name));
+                }
+                Ok(())
             }
             None => Err(LuceneError::illegal_argument(format!(
                 "field \"{}\" is not indexed but reached the inverter",
@@ -2708,7 +2792,7 @@ impl DefaultIndexingChain {
         field: &dyn IndexableField,
         first: bool,
     ) -> Result<()> {
-        // `field.binaryValue()` (`IndexingChain.java:2055`), lent by the
+        // `field.binaryValue()` (`IndexingChain.java:2064`), lent by the
         // field when it holds the value, as Java's reference is.
         let binary_value = field.binary_value_ref().ok_or_else(|| {
             LuceneError::illegal_argument(format!(
@@ -2731,7 +2815,7 @@ impl DefaultIndexingChain {
             )));
         }
 
-        // `invertState.setAttributeSource(null)` (`IndexingChain.java:2073`).
+        // `invertState.setAttributeSource(null)` (`IndexingChain.java:2082`).
         per_field.invert_state.set_attribute_source(None)?;
         per_field.invert_state.position += 1;
         // Lucene 10.6.1 increments `length` twice here — once before and once
@@ -2756,7 +2840,7 @@ impl DefaultIndexingChain {
         Self::start_vectors(term_vectors.as_deref_mut(), per_field, field, first)?;
         let (pool, int_pool, writer) = terms_writer.pool_and_field(writer_index);
         // `invertTerm` catches only `MaxBytesLengthExceededException`
-        // (`IndexingChain.java:2077-2096`): a duplicate term or any other
+        // (`IndexingChain.java:2086-2105`): a duplicate term or any other
         // failure of `termsHashPerField.add` leaves with its own class, and is
         // a document-level failure, not an aborting one.
         writer
@@ -2786,9 +2870,9 @@ impl DefaultIndexingChain {
     /// readable prefix of the offending bytes.
     ///
     /// Equivalent to the two `catch (MaxBytesLengthExceededException e)` blocks
-    /// of `IndexingChain`: `invertTokenStream` (`:2003-2021`), whose message
+    /// of `IndexingChain`: `invertTokenStream` (`:2012-2030`), whose message
     /// names the UTF-8 encoding and asks the operator to correct the analyzer,
-    /// and `invertTerm` (`:2079-2095`), whose message names the length. Both
+    /// and `invertTerm` (`:2088-2104`), whose message names the length. Both
     /// render the first thirty bytes with `Arrays.toString`, i.e. as signed
     /// decimals, and both log the message to the `IW` info stream before
     /// throwing. Without the wrapping the operator sees only
@@ -2835,7 +2919,7 @@ impl DefaultIndexingChain {
             info_stream.message("IW", &format!("ERROR: {message}"));
         }
         // `throw new IllegalArgumentException(msg, e)`
-        // (`IndexingChain.java:2021, 2095`): the `MaxBytesLengthExceededException`
+        // (`IndexingChain.java:2030, 2104`): the `MaxBytesLengthExceededException`
         // is the cause.
         LuceneError::illegal_argument_with_cause(message, Arc::new(original))
     }
@@ -2861,7 +2945,7 @@ impl DefaultIndexingChain {
 
     /// Routes a failure of `termsHashPerField.add` in a token-stream field the
     /// way the `catch` clauses of `invertTokenStream` do
-    /// (`IndexingChain.java:2001-2027`), and returns the error to throw.
+    /// (`IndexingChain.java:2010-2036`), and returns the error to throw.
     ///
     /// * `MaxBytesLengthExceededException` — an over-long term — is rethrown as
     ///   the document-level [`Self::immense_term_error`].
@@ -2876,7 +2960,7 @@ impl DefaultIndexingChain {
     #[inline(never)]
     fn catch_terms_hash_add_error(
         info_stream: &dyn InfoStream,
-        aborting_error: &mut Option<LuceneError>,
+        aborting: &mut AbortingException,
         field_name: &str,
         term: &[u8],
         error: TermsHashAddError,
@@ -2893,7 +2977,7 @@ impl DefaultIndexingChain {
                 Arc::new(error),
             ),
             TermsHashAddError::Other(error) => {
-                record_aborting_error(aborting_error, error.duplicate());
+                aborting.record(error.duplicate());
                 error
             }
         }
@@ -2964,11 +3048,10 @@ impl DefaultIndexingChain {
     /// — `field.tokenStream` (the chain takes the text), `stream.reset()`,
     /// `invertState.setAttributeSource(stream)` (the chain's attribute
     /// source, the shared stream's own), `termsHashPerField.start`, the token
-    /// loop, `end` and the end position and offset, `close`, then the
-    /// analyzer's gaps — with the attributes read in place.
+    /// loop, `end` and the end position and offset, `close` — with the
+    /// attributes read in place.
     #[allow(clippy::too_many_arguments)]
     fn invert_owned(
-        analyzer: &dyn Analyzer,
         text: &str,
         chain: &mut OwnedTokenChain,
         info_stream: &dyn InfoStream,
@@ -2978,87 +3061,68 @@ impl DefaultIndexingChain {
         doc_id: i32,
         field: &dyn IndexableField,
         first: bool,
-        aborting_error: &mut Option<LuceneError>,
+        aborting: &mut AbortingException,
+        succeeded_in_processing_field: &mut bool,
     ) -> Result<()> {
         let is_term_doc = per_field.field_info().is_term_doc_field();
-        // `field.tokenStream(analyzer, tokenStream)`, logged on failure as the
-        // shared path logs it.
-        if let Err(error) = chain.set_text(text) {
-            if info_stream.is_enabled("DW") {
-                info_stream.message(
-                    "DW",
-                    &format!(
-                        "An exception was thrown while processing field {}",
-                        per_field.field_name
-                    ),
-                );
-            }
-            return Err(error);
-        }
+        // `field.tokenStream(analyzer, tokenStream)`.
+        chain.set_text(text)?;
         let mut term_vectors = term_vectors;
         let mut term_bytes = std::mem::take(&mut per_field.term_bytes);
-        let outcome = (|| -> Result<()> {
-            chain.reset()?;
-            per_field
-                .invert_state
-                .set_stream_attribute_source(chain.attribute_source())?;
-            Self::start_vectors(term_vectors.as_deref_mut(), per_field, field, first)?;
-            let (end_position_increment, end_offset) = chain.for_each_token(|att| {
-                att.copy_bytes_ref_to(&mut term_bytes);
-                // The chain's source holds no `PayloadAttribute`
-                // (`OwnedTokenChain::build`): Java's `getAttribute` is `null`.
-                let token = RawToken {
-                    has_term: true,
-                    position_increment: att.get_position_increment(),
-                    start_offset: att.start_offset(),
-                    end_offset: att.end_offset(),
-                    payload: None,
-                    term_freq: att.get_term_frequency(),
-                    has_term_freq_attribute: true,
-                };
-                Self::invert_one_token(
-                    info_stream,
-                    terms_writer,
-                    term_vectors.as_deref_mut(),
-                    per_field,
-                    doc_id,
-                    field,
-                    is_term_doc,
-                    &token,
-                    &term_bytes,
-                    aborting_error,
-                )
-            })?;
-            per_field.invert_state.position += end_position_increment;
-            per_field.invert_state.offset += end_offset;
-            Ok(())
-        })();
+        // `try (TokenStream stream = ...) { ... }`: the stream is closed on
+        // every exit.
+        let inverted = IOUtils::try_with_resource(
+            &mut *chain,
+            |chain| {
+                chain.reset()?;
+                per_field
+                    .invert_state
+                    .set_stream_attribute_source(chain.attribute_source())?;
+                Self::start_vectors(term_vectors.as_deref_mut(), per_field, field, first)?;
+                let (end_position_increment, end_offset) = chain.for_each_token(|att| {
+                    att.copy_bytes_ref_to(&mut term_bytes);
+                    // The chain's source holds no `PayloadAttribute`
+                    // (`OwnedTokenChain::build`): Java's `getAttribute` is `null`.
+                    let token = RawToken {
+                        has_term: true,
+                        position_increment: att.get_position_increment(),
+                        start_offset: att.start_offset(),
+                        end_offset: att.end_offset(),
+                        payload: None,
+                        term_freq: att.get_term_frequency(),
+                        has_term_freq_attribute: true,
+                    };
+                    Self::invert_one_token(
+                        info_stream,
+                        terms_writer,
+                        term_vectors.as_deref_mut(),
+                        per_field,
+                        doc_id,
+                        field,
+                        is_term_doc,
+                        &token,
+                        &term_bytes,
+                        aborting,
+                    )
+                })?;
+                per_field.invert_state.position += end_position_increment;
+                per_field.invert_state.offset += end_offset;
+                *succeeded_in_processing_field = true;
+                Ok(())
+            },
+            |chain| chain.close(),
+        );
         per_field.term_bytes = term_bytes;
-        let close_outcome = chain.close();
-        if outcome.is_err() && info_stream.is_enabled("DW") {
-            info_stream.message(
-                "DW",
-                &format!(
-                    "An exception was thrown while processing field {}",
-                    per_field.field_name
-                ),
-            );
-        }
-        outcome?;
-        close_outcome?;
-        per_field.invert_state.position +=
-            analyzer.get_position_increment_gap(Some(&per_field.field_name));
-        per_field.invert_state.offset += analyzer.get_offset_gap(Some(&per_field.field_name));
-        Ok(())
+        inverted
     }
 
-    /// One token of `invertTokenStream`'s loop (`IndexingChain.java:1913-2032`),
+    /// One token of `invertTokenStream`'s loop (`IndexingChain.java:1923-2041`),
     /// after the token was read: position, offset and length accounting, then
     /// the postings and term vectors. Shared by the shared-chain loop and the
     /// owned chain ([`OwnedTokenChain`]).
     #[allow(clippy::too_many_arguments)]
     // PERF (rmp #691, F22-4-2): forced into the token loop, as Java runs this
-    // body inline in `invertTokenStream` (`IndexingChain.java:1914-2002`); the
+    // body inline in `invertTokenStream` (`IndexingChain.java:1923-2011`); the
     // `#[inline]` hint was not taken, so every token paid a call that saved
     // six registers. The errors are built in cold functions.
     #[inline(always)]
@@ -3072,13 +3136,13 @@ impl DefaultIndexingChain {
         is_term_doc: bool,
         token: &RawToken,
         term_bytes: &BytesRef,
-        aborting_error: &mut Option<LuceneError>,
+        aborting: &mut AbortingException,
     ) -> Result<()> {
         let state = &mut per_field.invert_state;
 
         let position_increment = token.position_increment;
         // Java `int` arithmetic wraps; the overflow is what the
-        // "position overflowed" branch reports (`IndexingChain.java:1924-1946`).
+        // "position overflowed" branch reports (`IndexingChain.java:1933-1955`).
         state.position = state.position.wrapping_add(position_increment);
         if state.position < state.last_position {
             return Err(Self::position_increment_error(
@@ -3111,7 +3175,7 @@ impl DefaultIndexingChain {
         let counted = if is_term_doc { 1 } else { token.term_freq };
         // `Math.addExact` throws `ArithmeticException("integer
         // overflow")`, rethrown with that cause
-        // (`IndexingChain.java:1980-1991`).
+        // (`IndexingChain.java:1989-2000`).
         let Some(length) = state.length.checked_add(counted) else {
             return Err(Self::too_many_tokens_error(field));
         };
@@ -3125,14 +3189,14 @@ impl DefaultIndexingChain {
             has_term_freq_attribute: token.has_term_freq_attribute,
         };
         // `pf.termsHashPerField` is set for every field that inverts
-        // (`IndexingChain.java:1155-1168`).
+        // (`IndexingChain.java:1845`).
         let writer_index = per_field
             .writer_index
             .expect("INVARIANT: an inverted field has a postings writer");
         let (pool, int_pool, writer) = terms_writer.pool_and_field(writer_index);
         // `termsHashPerField.add(...)` — the postings and, through
         // `nextPerField.add`, the term vectors — inside one `try`
-        // (`IndexingChain.java:2001-2027`).
+        // (`IndexingChain.java:2010-2036`).
         // `invertState.termAttribute.getBytesRef()` on a `null`
         // attribute throws `NullPointerException` inside the `try`,
         // whose `catch (Throwable th)` aborts.
@@ -3141,27 +3205,31 @@ impl DefaultIndexingChain {
         } else {
             &[]
         };
-        let added = if token.has_term {
-            writer
-                .add_classified(
-                    pool,
-                    int_pool,
-                    &mut per_field.invert_state,
-                    term,
-                    doc_id,
-                    &inverted,
-                )
-                .and_then(|text_start| {
-                    Self::add_to_vectors(term_vectors, per_field, text_start, &inverted)
-                        .map_err(TermsHashAddError::Other)
-                })
-        } else {
-            Err(TermsHashAddError::Other(LuceneError::null_pointer()))
-        };
+        let added = aborting.guard(
+            || true,
+            || {
+                if !token.has_term {
+                    return Err(TermsHashAddError::Other(LuceneError::null_pointer()));
+                }
+                writer
+                    .add_classified(
+                        pool,
+                        int_pool,
+                        &mut per_field.invert_state,
+                        term,
+                        doc_id,
+                        &inverted,
+                    )
+                    .and_then(|text_start| {
+                        Self::add_to_vectors(term_vectors, per_field, text_start, &inverted)
+                            .map_err(TermsHashAddError::Other)
+                    })
+            },
+        );
         if let Err(error) = added {
             return Err(Self::catch_terms_hash_add_error(
                 info_stream,
-                aborting_error,
+                aborting,
                 field.name(),
                 term,
                 error,
@@ -3171,7 +3239,7 @@ impl DefaultIndexingChain {
     }
 
     /// The position-increment failures of `invertTokenStream`
-    /// (`IndexingChain.java:1924-1946`).
+    /// (`IndexingChain.java:1933-1955`).
     #[cold]
     #[inline(never)]
     fn position_increment_error(
@@ -3199,7 +3267,7 @@ impl DefaultIndexingChain {
     }
 
     /// The `position > IndexWriter.MAX_POSITION` failure of
-    /// `invertTokenStream` (`IndexingChain.java:1948-1956`).
+    /// `invertTokenStream` (`IndexingChain.java:1957-1965`).
     #[cold]
     #[inline(never)]
     fn position_too_large_error(field: &dyn IndexableField, position: i32) -> LuceneError {
@@ -3210,7 +3278,7 @@ impl DefaultIndexingChain {
     }
 
     /// The offsets failure of `invertTokenStream`
-    /// (`IndexingChain.java:1964-1977`).
+    /// (`IndexingChain.java:1973-1986`).
     #[cold]
     #[inline(never)]
     fn offsets_error(
@@ -3226,7 +3294,7 @@ impl DefaultIndexingChain {
     }
 
     /// The `Math.addExact` overflow of `invertTokenStream`
-    /// (`IndexingChain.java:1980-1991`).
+    /// (`IndexingChain.java:1989-2000`).
     #[cold]
     #[inline(never)]
     fn too_many_tokens_error(field: &dyn IndexableField) -> LuceneError {
@@ -3242,6 +3310,7 @@ impl DefaultIndexingChain {
     #[allow(clippy::too_many_arguments)]
     fn invert_token_stream(
         analyzer: Option<&dyn Analyzer>,
+        stream: &mut Option<Box<dyn TokenStream>>,
         info_stream: &dyn InfoStream,
         terms_writer: &mut FreqProxTermsWriter,
         term_vectors: Option<&mut TermVectorsConsumer>,
@@ -3249,116 +3318,85 @@ impl DefaultIndexingChain {
         doc_id: i32,
         field: &dyn IndexableField,
         first: bool,
-        aborting_error: &mut Option<LuceneError>,
+        aborting: &mut AbortingException,
+        succeeded_in_processing_field: &mut bool,
     ) -> Result<()> {
-        // `field.fieldType().tokenized() && analyzer != null`
-        // (`IndexingChain.java:1899`).
-        let analyzed = field.field_type().tokenized() && analyzer.is_some();
         let is_term_doc = per_field.field_info().is_term_doc_field();
-        // `field.tokenStream(analyzer, tokenStream)` opens the
-        // try-with-resources whose `finally` logs the failure
-        // (`IndexingChain.java:1907-1908, 2039-2044`), so an exception raised
-        // by the call itself is logged as well. A call that fails leaves the
-        // previous stream in `per_field.token_stream`, as Java's assignment
-        // never happens.
-        let mut stream = match field.token_stream(analyzer, &mut per_field.token_stream) {
-            Ok(stream) => stream,
-            Err(error) => {
-                if info_stream.is_enabled("DW") {
-                    info_stream.message(
-                        "DW",
-                        &format!(
-                            "An exception was thrown while processing field {}",
-                            per_field.field_name
-                        ),
-                    );
-                }
-                return Err(error);
-            }
-        };
+        // `tokenStream = field.tokenStream(analyzer, tokenStream)`.
+        let stream = stream.insert(field.token_stream(analyzer, &mut per_field.token_stream)?);
         let mut term_vectors = term_vectors;
         // PERF: the buffer of the previous instance, as Java's term attribute
         // keeps its builder (see `PerField::term_bytes`); a new one per
         // field value grew on its first token.
         let mut term_bytes = std::mem::take(&mut per_field.term_bytes);
 
-        let outcome = (|| -> Result<()> {
-            stream.reset()?;
-            // `invertState.setAttributeSource(stream)` (`IndexingChain.java:1911`);
-            // the tokens are then read through the attributes it caches.
-            per_field
-                .invert_state
-                .set_stream_attribute_source(stream.attribute_source())?;
-            // Lucene calls `termsHashPerField.start(field, first)` here, right
-            // after `stream.reset()` and `invertState.setAttributeSource`
-            // (`IndexingChain.java:1908-1912`).
-            Self::start_vectors(term_vectors.as_deref_mut(), per_field, field, first)?;
+        // `try (TokenStream stream = ...) { ... }`: the stream is closed on
+        // every exit.
+        let inverted = IOUtils::try_with_resource(
+            stream,
+            |stream| {
+                stream.reset()?;
+                // `invertState.setAttributeSource(stream)` (`IndexingChain.java:1920`);
+                // the tokens are then read through the attributes it caches.
+                per_field
+                    .invert_state
+                    .set_stream_attribute_source(stream.attribute_source())?;
+                // Lucene calls `termsHashPerField.start(field, first)` here, right
+                // after `stream.reset()` and `invertState.setAttributeSource`
+                // (`IndexingChain.java:1917-1921`).
+                Self::start_vectors(term_vectors.as_deref_mut(), per_field, field, first)?;
 
-            // PERF: the stream of the reused components is borrowed once for
-            // the token loop instead of once per `increment_token` (rmp #679);
-            // the attributes are separate cells, read between calls.
-            let mut hoisted = None;
-            let tokens: &mut dyn TokenStream = if stream
-                .as_any()
-                .is_some_and(|stream| stream.is::<SharedTokenStream>())
-            {
-                let shared = stream
-                    .as_any_mut()
-                    .and_then(|stream| stream.downcast_mut::<SharedTokenStream>())
-                    .expect("INVARIANT: the stream was checked to be a SharedTokenStream");
-                &mut **hoisted.insert(shared.borrow_inner_mut())
-            } else {
-                &mut *stream
-            };
-            while tokens.increment_token()? {
-                let token = read_token(per_field.invert_state.attributes()?, &mut term_bytes)?;
-                Self::invert_one_token(
-                    info_stream,
-                    terms_writer,
-                    term_vectors.as_deref_mut(),
-                    per_field,
-                    doc_id,
-                    field,
-                    is_term_doc,
-                    &token,
-                    &term_bytes,
-                    aborting_error,
-                )?;
-            }
-            drop(hoisted);
+                // PERF: the stream of the reused components is borrowed once for
+                // the token loop instead of once per `increment_token` (rmp #679);
+                // the attributes are separate cells, read between calls.
+                let mut hoisted = None;
+                let tokens: &mut dyn TokenStream = if stream
+                    .as_any()
+                    .is_some_and(|stream| stream.is::<SharedTokenStream>())
+                {
+                    let shared = stream
+                        .as_any_mut()
+                        .and_then(|stream| stream.downcast_mut::<SharedTokenStream>())
+                        .expect("INVARIANT: the stream was checked to be a SharedTokenStream");
+                    &mut **hoisted.insert(shared.borrow_inner_mut())
+                } else {
+                    &mut **stream
+                };
+                while tokens.increment_token()? {
+                    let token = read_token(
+                        per_field.invert_state.attributes()?,
+                        &mut term_bytes,
+                        aborting,
+                    )?;
+                    Self::invert_one_token(
+                        info_stream,
+                        terms_writer,
+                        term_vectors.as_deref_mut(),
+                        per_field,
+                        doc_id,
+                        field,
+                        is_term_doc,
+                        &token,
+                        &term_bytes,
+                        aborting,
+                    )?;
+                }
+                drop(hoisted);
 
-            stream.end()?;
-            let (end_position_increment, end_offset) =
-                read_stream_end(per_field.invert_state.attributes()?);
-            per_field.invert_state.position += end_position_increment;
-            per_field.invert_state.offset += end_offset;
-            Ok(())
-        })();
+                stream.end()?;
+                let (end_position_increment, end_offset) =
+                    read_stream_end(per_field.invert_state.attributes()?);
+                per_field.invert_state.position += end_position_increment;
+                per_field.invert_state.offset += end_offset;
+                *succeeded_in_processing_field = true;
+                Ok(())
+            },
+            |stream| stream.close(),
+        );
         per_field.term_bytes = term_bytes;
-
-        let close_outcome = stream.close();
-        // `tokenStream = field.tokenStream(...)`: the stream is kept, closed,
-        // for the next instance of the field (`IndexingChain.java:1908`).
-        per_field.token_stream = Some(stream);
-        if outcome.is_err() && info_stream.is_enabled("DW") {
-            info_stream.message(
-                "DW",
-                &format!(
-                    "An exception was thrown while processing field {}",
-                    per_field.field_name
-                ),
-            );
-        }
-        outcome?;
-        close_outcome?;
-
-        if let (true, Some(analyzer)) = (analyzed, analyzer) {
-            per_field.invert_state.position +=
-                analyzer.get_position_increment_gap(Some(&per_field.field_name));
-            per_field.invert_state.offset += analyzer.get_offset_gap(Some(&per_field.field_name));
-        }
-        Ok(())
+        inverted
     }
+
     /// Writes the buffered norms of every field of the segment.
     ///
     /// Equivalent to `IndexingChain.writeNorms(SegmentWriteState,
@@ -3387,7 +3425,7 @@ impl DefaultIndexingChain {
         // Java's `finally` closes the consumer whether or not a field threw, so
         // that the two files never leak. The write outcome is held and the
         // close runs either way.
-        let outcome = (|| -> Result<()> {
+        let outcome = IOUtils::try_block(|| {
             for info in state.field_infos.iter() {
                 debug_assert!(self.get_per_field(&info.name).is_some());
                 // Java re-reads `omitsNorms()` and `getIndexOptions()` from the
@@ -3414,7 +3452,7 @@ impl DefaultIndexingChain {
                 norms.flush(consumer.as_mut(), sort_map)?;
             }
             Ok(())
-        })();
+        });
         // `finally { if (success) IOUtils.close(normsConsumer); else
         // IOUtils.closeWhileHandlingException(normsConsumer); }`
         // (`IndexingChain.java:526-532`).
@@ -3423,7 +3461,7 @@ impl DefaultIndexingChain {
             Ok(()) => IOUtils::close(closeable),
             Err(error) => {
                 IOUtils::close_while_handling_exception(closeable)?;
-                Err(error)
+                Err(error.rethrow())
             }
         }
     }
@@ -3462,7 +3500,7 @@ impl DefaultIndexingChain {
         // once the table is half full, reversing every chain it moves; the
         // flush walks buckets in order and each chain head to tail.
         let mut consumer: Option<Box<dyn DocValuesConsumer + '_>> = None;
-        let outcome: Result<()> = (|| {
+        let outcome = IOUtils::try_block(|| {
             for index in field_hash_flush_order(
                 &self.per_fields,
                 self.parent_field.as_ref().map(|field| field.name()),
@@ -3511,7 +3549,7 @@ impl DefaultIndexingChain {
                 // the whole per-field table at the end of `flush` instead.
             }
             Ok(())
-        })();
+        });
         // `finally { if (success) IOUtils.close(dvConsumer); else
         // IOUtils.closeWhileHandlingException(dvConsumer); }`
         // (`IndexingChain.java:482-488`): a failure leaves before the checks
@@ -3521,7 +3559,7 @@ impl DefaultIndexingChain {
             Ok(()) => IOUtils::close(closeable)?,
             Err(error) => {
                 IOUtils::close_while_handling_exception(closeable)?;
-                return Err(error);
+                return Err(error.rethrow());
             }
         }
         // Lucene re-checks the field infos after the `finally` that closes the
@@ -3530,7 +3568,7 @@ impl DefaultIndexingChain {
         let wrote_values = consumer.is_some();
         if !state.field_infos.has_doc_values() {
             // `throw new AssertionError("segment=" + state.segmentInfo + ...)`,
-            // unconditionally (`IndexingChain.java:489-499`), typo included.
+            // unconditionally (`IndexingChain.java:490-499`), typo included.
             if wrote_values {
                 return Err(LuceneError::from(LuceneErrorKind::AssertionError(format!(
                     "segment={}: fieldInfos has no docValues but wrote them",
@@ -3583,7 +3621,7 @@ impl DefaultIndexingChain {
         sort_map: Option<&SorterDocMap>,
     ) -> Result<()> {
         let mut writer: Option<Box<dyn PointsWriter>> = None;
-        let outcome: Result<()> = (|| {
+        let outcome = IOUtils::try_block(|| {
             for index in field_hash_flush_order(
                 &self.per_fields,
                 self.parent_field.as_ref().map(|field| field.name()),
@@ -3612,7 +3650,7 @@ impl DefaultIndexingChain {
                 writer.finish()?;
             }
             Ok(())
-        })();
+        });
         // `finally { if (success) IOUtils.close(pointsWriter); else
         // IOUtils.closeWhileHandlingException(pointsWriter); }`
         // (`IndexingChain.java:429-435`).
@@ -3621,7 +3659,7 @@ impl DefaultIndexingChain {
             Ok(()) => IOUtils::close(closeable),
             Err(error) => {
                 IOUtils::close_while_handling_exception(closeable)?;
-                Err(error)
+                Err(error.rethrow())
             }
         }
     }
@@ -3629,7 +3667,7 @@ impl DefaultIndexingChain {
     /// Hands one field instance's vector to the codec's per-field writer.
     ///
     /// Equivalent to `IndexingChain.indexVectorValue`
-    /// (`IndexingChain.java:1694-1707`).
+    /// (`IndexingChain.java:1703-1716`).
     ///
     /// # Errors
     ///
@@ -3680,7 +3718,7 @@ impl DefaultIndexingChain {
     /// Buffers the norm of one field of one document.
     ///
     /// Equivalent to the norms half of `IndexingChain.PerField.finish(int)`
-    /// (`IndexingChain.java:1853-1869`).
+    /// (`IndexingChain.java:1862-1878`).
     ///
     /// A field that appeared in the document but produced no tokens gets a norm
     /// of `0` without consulting the similarity — that is how the reader tells
@@ -3796,109 +3834,48 @@ impl DefaultIndexingChain {
                 self.start_stored_fields(seg_doc_id)?;
             }
 
-            let mut outcome: Result<()> = Ok(());
-            'columns: for i in 0..num_row_cols {
-                let mut head = heads[i];
-                if head < batch_doc_id {
-                    outcome = Err(LuceneError::illegal_argument(format!(
-                        "Row column \"{}\" returned out-of-order batch doc-id {head}",
-                        adapters[i].name()
-                    )));
-                    break 'columns;
-                }
-                while head == batch_doc_id {
-                    let pf = doc_fields[row_pf_indices[i]];
-                    if self.per_fields[pf].field_gen != field_gen {
-                        self.per_fields[pf].field_gen = field_gen;
-                        self.per_fields[pf].first = true;
+            // `try { ... } finally { if (hasHitAbortingException == false) {
+            // ... } }` (`IndexingChain.java:900-951`).
+            let inverted = IOUtils::try_block(|| {
+                for i in 0..num_row_cols {
+                    let mut head = heads[i];
+                    if head < batch_doc_id {
+                        return Err(LuceneError::illegal_argument(format!(
+                            "Row column \"{}\" returned out-of-order batch doc-id {head}",
+                            adapters[i].name()
+                        )));
                     }
-                    match self.invert_and_store(
-                        seg_doc_id,
-                        adapters[i].as_ref(),
-                        pf,
-                        analyzer.as_deref(),
-                        info_stream.as_ref(),
-                        field_infos,
-                    ) {
-                        Ok(true) => indexed.push(pf),
-                        Ok(false) => {}
-                        Err(e) => {
-                            outcome = Err(e);
-                            break 'columns;
+                    while head == batch_doc_id {
+                        let pf = doc_fields[row_pf_indices[i]];
+                        if self.per_fields[pf].field_gen != field_gen {
+                            self.per_fields[pf].field_gen = field_gen;
+                            self.per_fields[pf].first = true;
                         }
-                    }
-                    head = match adapters[i].next_doc() {
-                        Ok(head) => head,
-                        Err(e) => {
-                            outcome = Err(e);
-                            break 'columns;
+                        if self.invert_and_store(
+                            seg_doc_id,
+                            adapters[i].as_ref(),
+                            pf,
+                            analyzer.as_deref(),
+                            info_stream.as_ref(),
+                            field_infos,
+                        )? {
+                            indexed.push(pf);
                         }
-                    };
-                }
-                heads[i] = head;
-            }
-
-            // Lucene's `finally` runs the whole tail only when no aborting
-            // exception was recorded, because in that case the segment is
-            // discarded and none of it matters.
-            if self.aborting_error.is_none() {
-                let mut finished = Ok(());
-                for pf in indexed {
-                    if let Err(e) = Self::finish_norms(
-                        similarity.as_ref(),
-                        &mut self.per_fields[pf],
-                        seg_doc_id,
-                    ) {
-                        finished = Err(e);
-                        break;
+                        head = adapters[i].next_doc()?;
                     }
-                    let per_field = &self.per_fields[pf];
-                    if let Some(writer_index) = per_field.writer_index {
-                        if self.terms_writer.field(writer_index).saw_payloads() {
-                            if let Some(info) = field_infos.field_info_mut(&per_field.field_name) {
-                                info.set_store_payloads();
-                            }
-                        }
-                    }
-                    if let (Some(consumer), Some(vectors_index)) = (
-                        self.term_vectors_consumer.as_deref_mut(),
-                        per_field.vectors_index,
-                    ) {
-                        consumer.finish_field(vectors_index);
-                    }
+                    heads[i] = head;
                 }
-                // `finally { if (hasStored) finishStoredFields(); }`: a failure
-                // here replaces the one of a field, and that one replaces what
-                // the columns raised; either skips `termsHash.finishDocument`.
-                if has_stored {
-                    self.finish_stored_fields()?;
-                }
-                finished?;
-                if has_inverted {
-                    if let Some(consumer) = self.term_vectors_consumer.as_mut() {
-                        if let Err(e) =
-                            consumer.finish_document(seg_doc_id, self.terms_writer.pool())
-                        {
-                            // Java hands the throwable itself to `onAbortingException`.
-                            self.on_aborting_exception(e.duplicate());
-                            return Err(e);
-                        }
-                        for per_field in &self.per_fields {
-                            let Some(vectors_index) = per_field.vectors_index else {
-                                continue;
-                            };
-                            if consumer.field(vectors_index).wrote_vectors() {
-                                if let Some(info) =
-                                    field_infos.field_info_mut(&per_field.field_name)
-                                {
-                                    info.set_store_term_vectors()?;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            outcome?;
+                Ok(())
+            });
+            self.finish_row(
+                inverted,
+                seg_doc_id,
+                &indexed,
+                has_stored,
+                has_inverted,
+                similarity.as_ref(),
+                field_infos,
+            )?;
         }
 
         // Any cursor head left after the outer loop names a document at or past
@@ -3914,6 +3891,128 @@ impl DefaultIndexingChain {
             }
         }
         Ok(())
+    }
+
+    /// The `finally` of the passes over the fields of one document
+    /// (`IndexingChain.java:668-688, 930-950`): unless the segment is aborted,
+    /// every field of `indexed` is finished, the stored-fields frame is closed,
+    /// even when finishing a field failed, and the term vectors are written.
+    /// A failure here replaces what `passes` ended with, which is thrown again
+    /// when there is none.
+    ///
+    /// # Errors
+    ///
+    /// The failure of the tail, or else the one of `passes`.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_row(
+        &mut self,
+        passes: std::result::Result<(), Thrown>,
+        doc_id: i32,
+        indexed: &[usize],
+        has_stored: bool,
+        has_inverted: bool,
+        similarity: &dyn Similarity,
+        field_infos: &mut FieldInfosBuilder,
+    ) -> Result<()> {
+        if let Err(thrown) = &passes {
+            self.aborting.caught(thrown);
+        }
+        // Once an aborting exception was recorded the whole segment is
+        // discarded, and none of the tail matters.
+        if !self.aborting.is_hit() {
+            // The stored-fields stream stays aligned with the doc ids whatever
+            // happens to a field, the similarity of the user among it.
+            IOUtils::try_finally(
+                self,
+                |chain| {
+                    for &pf in indexed {
+                        chain.finish_field(similarity, pf, doc_id, field_infos)?;
+                    }
+                    Ok(())
+                },
+                |chain| {
+                    if has_stored {
+                        chain.finish_stored_fields()?;
+                    }
+                    Ok(())
+                },
+            )?;
+            if has_inverted {
+                self.finish_term_vectors(doc_id, field_infos)?;
+            }
+        }
+        passes.map_err(Thrown::rethrow)
+    }
+
+    /// Ends one indexed field of one document.
+    ///
+    /// Equivalent to `IndexingChain.PerField.finish(int)`
+    /// (`IndexingChain.java:1862-1879`), which computes the norm *before*
+    /// `termsHashPerField.finish()`: `FreqProxTermsWriterPerField.finish`
+    /// records that the field stores payloads, which the field infos must carry
+    /// into the segment, and `TermVectorsConsumerPerField.finish` queues the
+    /// field's vector.
+    ///
+    /// # Errors
+    ///
+    /// As [`finish_norms`](Self::finish_norms).
+    fn finish_field(
+        &mut self,
+        similarity: &dyn Similarity,
+        pf: usize,
+        doc_id: i32,
+        field_infos: &mut FieldInfosBuilder,
+    ) -> Result<()> {
+        Self::finish_norms(similarity, &mut self.per_fields[pf], doc_id)?;
+        let per_field = &self.per_fields[pf];
+        if let Some(writer_index) = per_field.writer_index {
+            if self.terms_writer.field(writer_index).saw_payloads() {
+                if let Some(info) = field_infos.field_info_mut(&per_field.field_name) {
+                    info.set_store_payloads();
+                }
+            }
+        }
+        if let (Some(consumer), Some(vectors_index)) = (
+            self.term_vectors_consumer.as_deref_mut(),
+            per_field.vectors_index,
+        ) {
+            consumer.finish_field(vectors_index);
+        }
+        Ok(())
+    }
+
+    /// `termsHash.finishDocument(docID)`: a failure may have left the on-disk
+    /// term vectors corrupt, so it aborts the segment
+    /// (`IndexingChain.java:679-686, 942-949`).
+    ///
+    /// # Errors
+    ///
+    /// Propagates whatever writing the term vectors raises.
+    fn finish_term_vectors(
+        &mut self,
+        doc_id: i32,
+        field_infos: &mut FieldInfosBuilder,
+    ) -> Result<()> {
+        let Some(consumer) = self.term_vectors_consumer.as_mut() else {
+            return Ok(());
+        };
+        self.aborting.catch(|| {
+            consumer.finish_document(doc_id, self.terms_writer.pool())?;
+            // `TermVectorsConsumerPerField.finishDocument` ends with
+            // `fieldInfo.setStoreTermVectors()`; the field infos this port
+            // writes live in the builder, so the flag is set here instead.
+            for per_field in &self.per_fields {
+                let Some(vectors_index) = per_field.vectors_index else {
+                    continue;
+                };
+                if consumer.field(vectors_index).wrote_vectors() {
+                    if let Some(info) = field_infos.field_info_mut(&per_field.field_name) {
+                        info.set_store_term_vectors()?;
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Inverts one field instance and stores it, returning whether it was
@@ -3947,7 +4046,7 @@ impl DefaultIndexingChain {
                 doc_id,
                 field,
                 first,
-                &mut self.aborting_error,
+                &mut self.aborting,
                 (&mut self.owned_standard, pf),
             )?;
             if first {
@@ -4396,7 +4495,7 @@ impl DefaultIndexingChain {
                 prev_batch_doc_id,
             )?;
             // Java casts the value to the array the field type's encoding
-            // writes (`IndexingChain.java:1276,1289`): a column of the other
+            // writes (`IndexingChain.java:1283,1297`): a column of the other
             // element type fails there, before the dimension check.
             if let Some(FieldVectorWriter::Byte(_)) =
                 self.per_fields[pf].knn_field_vectors_writer.as_ref()
@@ -4470,7 +4569,7 @@ impl DefaultIndexingChain {
                 prev_batch_doc_id,
             )?;
             // Java casts the value to the array the field type's encoding
-            // writes (`IndexingChain.java:1276,1289`): a column of the other
+            // writes (`IndexingChain.java:1283,1297`): a column of the other
             // element type fails there, before the dimension check.
             if let Some(FieldVectorWriter::Float(_)) =
                 self.per_fields[pf].knn_field_vectors_writer.as_ref()
@@ -4518,7 +4617,7 @@ fn is_index_sorted(index_sort: Option<&crate::search::Sort>) -> bool {
 
 /// The stored-fields consumer of the chain: Lucene's `StoredFieldsConsumer`,
 /// or its `SortingStoredFieldsConsumer` subclass when the segment has an index
-/// sort (`IndexingChain.java:136-156`).
+/// sort (`IndexingChain.java:137-156`).
 ///
 /// **Divergence from Lucene 10.6.1.** Java holds the subclass through a
 /// `StoredFieldsConsumer` reference and dispatches the three methods it
@@ -4605,7 +4704,7 @@ impl ChainStoredFields {
 
 /// The term-vectors consumer of the chain: Lucene's `TermVectorsConsumer`, or
 /// its `SortingTermVectorsConsumer` subclass when the segment has an index sort
-/// (`IndexingChain.java:136-156`). Dispatched as [`ChainStoredFields`] is; the
+/// (`IndexingChain.java:137-156`). Dispatched as [`ChainStoredFields`] is; the
 /// subclass overrides `flush` and `abort`.
 #[derive(Debug)]
 enum ChainTermVectors {
@@ -4691,7 +4790,7 @@ impl Accountable for DefaultIndexingChain {
                 .map_or(0, ChainTermVectors::accountable_ram_bytes_used)
             // `IndexingChain.ramBytesUsed` ends with
             // `vectorValuesConsumer.getAccountable().ramBytesUsed()`
-            // (`IndexingChain.java:1720-1724`).
+            // (`IndexingChain.java:1729-1733`).
             + self
                 .vector_values_consumer
                 .as_ref()
@@ -4728,491 +4827,21 @@ fn null_accountable<'a>() -> Box<dyn Accountable + 'a> {
 }
 
 impl DefaultIndexingChain {
-    /// The body of [`process_document`](IndexingChain::process_document);
-    /// `panicked` receives the payload of a panic raised by `invert`.
-    /// `fields` and `doc_fields` are the chain's
-    /// [`fields`](Self::fields) and [`doc_fields`](Self::doc_fields), empty,
-    /// lent for the document.
-    #[allow(clippy::too_many_arguments)]
-    fn process_document_body(
-        &mut self,
-        doc_id: i32,
-        doc: Option<&dyn IndexableFieldIterable>,
-        is_last_doc: bool,
-        field_infos: &mut FieldInfosBuilder,
-        panicked: &mut Option<Box<dyn std::any::Any + Send>>,
-        fields: &mut Vec<usize>,
-        doc_fields: &mut Vec<usize>,
-        services: &DocServices,
-    ) -> Result<()> {
-        // PERF: the chain's cached services (see `doc_services`), where every
-        // document read three `RwLock`-guarded settings and cloned three
-        // shared `Arc`s.
-        let analyzer = &services.analyzer;
-        let info_stream = &services.info_stream;
-        let field_gen = self.next_field_gen;
-        self.next_field_gen += 1;
-        // `fields` first holds the unique fields of the document whose
-        // `FieldInfo` must be initialized or whose schema must be validated
-        // (`IndexingChain.java:592-593`), then the fields indexed with
-        // postings (`IndexingChain.java:594`), as Java's `fields` array does.
-
-        // Handle the parent field first, before the document's own fields: only
-        // the last document of a block carries it. Its schema was set up when
-        // its per-field state was created, so only the doc id moves on, and its
-        // `FieldInfo` is initialized the first time the segment needs it
-        // (`IndexingChain.java:607-614`).
-        let parent_pf = if is_last_doc {
-            self.get_or_add_parent_per_field()?
-        } else {
-            None
-        };
-        if let Some(parent_pf) = parent_pf {
-            self.per_fields[parent_pf].schema.reset_just_doc_id(doc_id);
-            if self.per_fields[parent_pf].field_info.is_none() {
-                fields.push(parent_pf);
-            }
-        }
-
-        // `termsHash.startDocument()` and `startStoredFields(docID)` run before
-        // the `try` block that holds both passes (`IndexingChain.java:604-605`):
-        // the stored-fields writer of a segment is created by its first
-        // document before any field of that document initializes its own
-        // writer, which fixes the order in which a segment's files are created
-        // and so the iteration order of the file set its `.si` records. For the
-        // term-vectors half it only drops whatever the previous document left
-        // pending.
-        if let Some(consumer) = self.term_vectors_consumer.as_mut() {
-            consumer.start_document();
-        }
-
-        // Lucene opens a stored-fields frame for every document, before any
-        // field is processed, and closes it in a `finally` block: a document
-        // that stores nothing still occupies its own frame, so the stream stays
-        // aligned with the doc ids.
-        self.start_stored_fields(doc_id)?;
-
-        let mut outcome: Result<()> = Ok(());
-
-        // Two passes, as in Lucene: every instance of a multi-valued field must
-        // be inverted together, because the analyzer may reuse one TokenStream
-        // across fields.
-        //
-        // 1st pass over doc fields – verify that doc schema matches the index
-        // schema; build schema for each unique doc field
-        // (`IndexingChain.java:617-644`). It runs inside Java's `try`, so a
-        // failure is recorded as the outcome and the `finally` tail below
-        // still closes the stored-fields frame.
-        //
-        // `for (IndexableField field : document)` dereferences a `null`
-        // document, and an exception the iterator throws leaves the pass
-        // there.
-        'first_pass: for item in doc
-            .map(IndexableFieldIterable::fields_iter)
-            .unwrap_or_else(|| {
-                FieldsIter::Boxed(Box::new(std::iter::once(Err(LuceneError::null_pointer()))))
-            })
-        {
-            let field = match item {
-                Ok(field) => field,
-                Err(error) => {
-                    outcome = Err(error);
-                    break 'first_pass;
-                }
-            };
-            let field_name = field.name();
-            let field_type = FieldTypeRef::of(field);
-            if let Err(error) = self.reject_reserved_parent_field(field_name) {
-                outcome = Err(error);
-                break 'first_pass;
-            }
-            let position = doc_fields.len();
-            let pf = match self.field_position_hints.get(position) {
-                Some(&hint)
-                    if self
-                        .per_fields
-                        .get(hint)
-                        .is_some_and(|per_field| per_field.field_name == field_name) =>
-                {
-                    hint
-                }
-                _ => {
-                    let pf = self.get_or_add_per_field(field_name);
-                    if position < self.field_position_hints.len() {
-                        self.field_position_hints[position] = pf;
-                    } else {
-                        self.field_position_hints.push(pf);
-                    }
-                    pf
-                }
-            };
-            let per_field = &mut self.per_fields[pf];
-            if per_field.field_gen != field_gen {
-                // first time we see this field in this document
-                per_field.field_gen = field_gen;
-                per_field.reset(doc_id, field_type);
-                if per_field.validated_frozen_field_type.is_none() {
-                    fields.push(pf);
-                }
-            } else if per_field.multi_value_forces_deoptimize(field_type) {
-                // Multi-valued field with a different field type than the
-                // cached frozen type. Drop the validated frozen field type to
-                // force the validation path.
-                per_field.validated_frozen_field_type = None;
-                fields.push(pf);
-            }
-            doc_fields.push(pf);
-            if per_field.validated_frozen_field_type.is_none() {
-                if let Err(error) = Self::update_doc_field_schema(
-                    field_name,
-                    &mut per_field.schema,
-                    field_type.as_dyn(),
-                ) {
-                    outcome = Err(error);
-                    break 'first_pass;
-                }
-            }
-        }
-
-        if outcome.is_ok() && !fields.is_empty() {
-            if let Err(error) = self.init_and_validate_fields(fields, field_infos) {
-                outcome = Err(error);
-            }
-        }
-        // From here on `fields` holds the fields indexed with postings
-        // (`fields[indexedFieldCount] = ...`, `IndexingChain.java:655, 663`).
-        fields.clear();
-
-        // 2nd pass — index the parent field first (`IndexingChain.java:650-657`).
-        // `parent_field` is currently a `NumericDocValuesField`, so
-        // `process_field` always returns `false` here, but the result is checked
-        // defensively in case the parent field's representation changes.
-        if let Some(parent_pf) = parent_pf.filter(|_| outcome.is_ok()) {
-            let parent_field = self
-                .parent_field
-                .take()
-                .expect("INVARIANT: the per-field only exists when the parent field does");
-            let result = self.process_field(
-                doc_id,
-                &parent_field,
-                parent_pf,
-                analyzer.as_deref(),
-                info_stream.as_ref(),
-                field_infos,
-            );
-            self.parent_field = Some(parent_field);
-            match result {
-                Ok(true) => fields.push(parent_pf),
-                Ok(false) => {}
-                // Java lets the exception leave the `try` block, so the
-                // `finally` tail below still closes the stored-fields frame this
-                // document opened; recording it as the outcome does the same.
-                Err(error) => outcome = Err(error),
-            }
-        }
-
-        // 2nd pass – document fields (`IndexingChain.java:659-667`): a new
-        // iteration over the document, whose failure leaves the pass too.
-        let mut second_pass = match (&outcome, doc) {
-            (Ok(()), Some(doc)) => Some(doc.fields_iter()),
-            _ => None,
-        };
-        // PERF: a plain `while let` over the optional iterator, not
-        // `Option::into_iter().flatten().enumerate()`: the `Flatten` adapter
-        // kept its `next` out of line and returned each item through the
-        // stack, a store-forwarding stall per field (rmp #689 round 5). Same
-        // items, same order.
-        let mut doc_field_idx = 0usize;
-        while let Some(item) = second_pass.as_mut().and_then(Iterator::next) {
-            let field_position = doc_field_idx;
-            doc_field_idx += 1;
-            if outcome.is_err() {
-                break;
-            }
-            let field = match item {
-                Ok(field) => field,
-                Err(error) => {
-                    outcome = Err(error);
-                    break;
-                }
-            };
-            let index = doc_fields[field_position];
-            // `IndexingChain.invertAndStore` inverts first and stores second,
-            // for every field instance, in document order, reading
-            // `field.fieldType()` once for both (`IndexingChain.java:1408`).
-            let field_type = FieldTypeRef::of(field);
-            if field_type.index_options() != IndexOptions::NONE {
-                let first = self.per_fields[index].first;
-                let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    Self::invert(
-                        analyzer.as_deref(),
-                        info_stream.as_ref(),
-                        &mut self.terms_writer,
-                        self.term_vectors_consumer.as_deref_mut(),
-                        &mut self.per_fields[index],
-                        doc_id,
-                        field,
-                        first,
-                        &mut self.aborting_error,
-                        (&mut self.owned_standard, index),
-                    )
-                })) {
-                    Ok(result) => result,
-                    Err(payload) => {
-                        // Stands in for the thrown panic in the control flow
-                        // below; the panic itself is rethrown by
-                        // `process_document`.
-                        *panicked = Some(payload);
-                        Err(LuceneError::null_pointer())
-                    }
-                };
-                // `pf.first = false` and `indexedField = true` run *after*
-                // `pf.invert(...)` returns normally
-                // (`IndexingChain.java:1411-1418`), so a field that threw is
-                // never finished: its partial term vector is not queued and its
-                // `sawPayloads` flag never reaches the field infos. Marking it
-                // first would put bytes on disk for a document both engines
-                // then delete.
-                if result.is_ok() && first {
-                    self.per_fields[index].first = false;
-                    fields.push(index);
-                }
-                if let Err(error) = result {
-                    // Lucene distinguishes a document-level problem (the
-                    // document is dropped, indexing continues) from a corrupt
-                    // terms hash (the whole DWPT must be aborted). The only
-                    // aborting failures of `invert` are the ones the `catch
-                    // (Throwable th)` around `termsHashPerField.add` hands to
-                    // `onAbortingException` (`IndexingChain.java:2025-2027`),
-                    // which `invert` has already recorded.
-                    outcome = Err(error);
-                    break;
-                }
-            }
-
-            if field_type.stored() {
-                if let Err(error) = self.store_field(index, field) {
-                    outcome = Err(error);
-                    break;
-                }
-            }
-
-            // `processField` reads `field.fieldType()` once more, after the
-            // invert-and-store half, for the doc values, the points and the
-            // vectors (`IndexingChain.java:1388`).
-            let field_type = FieldTypeRef::of(field);
-            // `processField` runs `indexDocValue` for every instance of a
-            // field that declares doc values, after the invert-and-store half
-            // (`IndexingChain.java:1386-1391`); a validation failure is a
-            // document-level problem exactly like the ones `invert` raises.
-            if field_type.doc_values_type() != DocValuesType::NONE {
-                let result = self.per_fields[index].doc_values.as_mut().expect(
-                    "INVARIANT: every field with a doc-values type gets a writer in get_or_add_per_field",
-                ).add_value(doc_id, field, &mut self.doc_values_byte_pool);
-                // `indexDocValue` runs outside any `catch`
-                // (`IndexingChain.java:1386-1391, 1660-1693`): whatever it
-                // throws is a document-level failure, never an aborting one.
-                if let Err(error) = result {
-                    outcome = Err(error);
-                    break;
-                }
-            }
-
-            // `processField` then buffers the packed point value of every
-            // instance of a field that declares point dimensions
-            // (`IndexingChain.java:1393-1395`). Java reads
-            // `field.binaryValue()` and lets `addPackedValue` reject a null
-            // with "point value must not be null"; here the absent value is an
-            // `Option`, and the same message is raised for it.
-            if field_type.point_dimension_count() != 0 {
-                let result = match field.binary_value_ref() {
-                    Some(value) => self.per_fields[index]
-                        .point_values
-                        .as_mut()
-                        .expect(
-                            "INVARIANT: every field with point dimensions gets a writer in get_or_add_per_field",
-                        )
-                        .add_packed_value(doc_id, &value),
-                    None => Err(LuceneError::illegal_argument(format!(
-                        "field={}: point value must not be null",
-                        field.name()
-                    ))),
-                };
-                // `pf.pointValuesWriter.addPackedValue(...)` runs outside any
-                // `catch` (`IndexingChain.java:1393-1395`): a failure is a
-                // document-level one, never an aborting one.
-                if let Err(error) = result {
-                    outcome = Err(error);
-                    break;
-                }
-            }
-
-            // `processField` ends with `indexVectorValue` for every instance of
-            // a field that declares vector dimensions
-            // (`IndexingChain.java:1396-1398`). Java switches on the encoding
-            // and downcasts the field to `KnnByteVectorField` or
-            // `KnnFloatVectorField` to read its array
-            // (`IndexingChain.java:1695-1707`); this reads the matching sibling
-            // accessor, and an absent value is the `ClassCastException` Java
-            // would raise for a field whose type promises a vector its class
-            // cannot produce.
-            if field_type.vector_dimension() != 0 {
-                let result = Self::index_vector_value(doc_id, &mut self.per_fields[index], field);
-                // `indexVectorValue` runs outside any `catch`
-                // (`IndexingChain.java:1396-1398, 1695-1707`): a failure is a
-                // document-level one, never an aborting one.
-                if let Err(error) = result {
-                    outcome = Err(error);
-                    break;
-                }
-            }
-        }
-
-        // Lucene's `finally` runs the whole tail — finishing every indexed
-        // field, closing the stored-fields frame and finishing the term
-        // vectors — only when no aborting exception was recorded, because in
-        // that case the whole segment is discarded and none of it matters
-        // (`IndexingChain.java:669-686`).
-        if self.aborting_error.is_none() {
-            // `PerField.finish(docID)`: `FreqProxTermsWriterPerField.finish`
-            // records that the field stores payloads, which the field infos
-            // must carry into the segment, and
-            // `TermVectorsConsumerPerField.finish` queues the field's vector.
-            let similarity = &services.similarity;
-            let mut finished = Ok(());
-            for &index in fields.iter() {
-                // `PerField.finish(docID)` computes the norm *before*
-                // `termsHashPerField.finish()` (`IndexingChain.java:1853-1870`).
-                if let Err(error) =
-                    Self::finish_norms(similarity.as_ref(), &mut self.per_fields[index], doc_id)
-                {
-                    finished = Err(error);
-                    break;
-                }
-                let per_field = &self.per_fields[index];
-                if let Some(writer_index) = per_field.writer_index {
-                    if self.terms_writer.field(writer_index).saw_payloads() {
-                        if let Some(info) = field_infos.field_info_mut(&per_field.field_name) {
-                            info.set_store_payloads();
-                        }
-                    }
-                }
-                if let (Some(consumer), Some(vectors_index)) = (
-                    self.term_vectors_consumer.as_deref_mut(),
-                    per_field.vectors_index,
-                ) {
-                    consumer.finish_field(vectors_index);
-                }
-            }
-
-            // `finally { finishStoredFields(); }`: the frame is closed even when
-            // finishing a field failed, so the stored-fields stream stays aligned
-            // with the doc ids; a failure here replaces that one. The first field
-            // that failed ends the loop, skips `termsHash.finishDocument`, and
-            // its error replaces whatever the passes above raised. The document
-            // is dropped, and indexing continues.
-            self.finish_stored_fields()?;
-            finished?;
-
-            // `termsHash.finishDocument(docID)`: a failure here may have left
-            // the on-disk term vectors corrupt, so Lucene routes it straight to
-            // the aborting-exception consumer.
-            if let Some(consumer) = self.term_vectors_consumer.as_mut() {
-                if let Err(error) = consumer.finish_document(doc_id, self.terms_writer.pool()) {
-                    // Java hands the throwable itself to `onAbortingException`.
-                    self.on_aborting_exception(error.duplicate());
-                    return Err(error);
-                }
-                // `TermVectorsConsumerPerField.finishDocument` ends with
-                // `fieldInfo.setStoreTermVectors()`; the field infos this port
-                // writes live in the builder, so the flag is set here instead.
-                for per_field in &self.per_fields {
-                    let Some(vectors_index) = per_field.vectors_index else {
-                        continue;
-                    };
-                    if consumer.field(vectors_index).wrote_vectors() {
-                        if let Some(info) = field_infos.field_info_mut(&per_field.field_name) {
-                            info.set_store_term_vectors()?;
-                        }
-                    }
-                }
-            }
-        }
-        outcome
-    }
-}
-
-impl IndexingChain for DefaultIndexingChain {
-    /// Returns an iterator over the documents of this segment that have a
-    /// doc-values value for `field`, or `None` when the field has no doc values
-    /// buffered.
-    ///
-    /// Equivalent to `IndexingChain.getHasDocValues(String)`, which
-    /// `DocumentsWriterPerThread.flush` calls **before** flushing so it can
-    /// count how many documents the soft-deletes field marks
-    /// (`DocumentsWriterPerThread.java:486-499`).
+    /// Throws again what indexing a document or a batch ended with, after
+    /// recording a panic of one of its aborting parts.
     ///
     /// # Errors
     ///
-    /// Propagates whatever opening the buffered doc-values view raises.
-    fn get_has_doc_values(&mut self, field: &str) -> Result<Option<Box<dyn DocIdSetIterator>>> {
-        let Some(index) = self.get_per_field(field) else {
-            return Ok(None);
-        };
-        let per_field = &mut self.per_fields[index];
-        let Some(writer) = per_field.doc_values.as_mut() else {
-            return Ok(None);
-        };
-        let info = initialized(&per_field.field_info);
-        if info.doc_values_type == DocValuesType::NONE {
-            return Ok(None);
-        }
-        // `perField.docValuesWriter.getDocValues()` finishes the writer, as
-        // in Java (`IndexingChain.java:2077-2093`).
-        let producer = writer.get_doc_values(&self.doc_values_byte_pool)?;
-        Ok(Some(match info.doc_values_type {
-            DocValuesType::NONE => return Ok(None),
-            DocValuesType::NUMERIC => {
-                (crate::codecs::doc_values::non_null(producer.get_numeric(info)?, info)?)
-                    as Box<dyn DocIdSetIterator>
-            }
-            DocValuesType::BINARY => {
-                (crate::codecs::doc_values::non_null(producer.get_binary(info)?, info)?)
-                    as Box<dyn DocIdSetIterator>
-            }
-            DocValuesType::SORTED => {
-                (crate::codecs::doc_values::non_null(producer.get_sorted(info)?, info)?)
-                    as Box<dyn DocIdSetIterator>
-            }
-            DocValuesType::SORTED_NUMERIC => {
-                (crate::codecs::doc_values::non_null(producer.get_sorted_numeric(info)?, info)?)
-                    as Box<dyn DocIdSetIterator>
-            }
-            DocValuesType::SORTED_SET => {
-                (crate::codecs::doc_values::non_null(producer.get_sorted_set(info)?, info)?)
-                    as Box<dyn DocIdSetIterator>
-            }
-        }))
+    /// The error `processed` holds.
+    fn rethrow(&mut self, processed: std::result::Result<(), Thrown>) -> Result<()> {
+        processed.map_err(|thrown| {
+            self.aborting.caught(&thrown);
+            thrown.rethrow()
+        })
     }
 
-    /// Indexes a column-oriented batch of documents.
-    ///
-    /// Equivalent to `IndexingChain.processBatch(int, ColumnBatch)`: the
-    /// columns are validated and their fields initialised first, then the
-    /// row-oriented features — stored fields and term inversion — are fed
-    /// document by document, and finally the column-oriented ones — doc values,
-    /// points and vectors — are fed column by column.
-    ///
-    /// `base_doc_id` is the segment-level document id of the batch's first
-    /// document: batch-local document 0 maps to it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LuceneErrorKind::IllegalArgument`] when a column is invalid, when
-    /// two columns of one field claim the same indexing feature, or when a
-    /// cursor names a document outside the batch; and propagates whatever
-    /// reading a column or writing a buffer raises.
-    fn process_batch(
+    /// The body of [`process_batch`](IndexingChain::process_batch).
+    fn process_batch_body(
         &mut self,
         base_doc_id: i32,
         column_batch: &dyn ColumnBatch,
@@ -5270,7 +4899,7 @@ impl IndexingChain for DefaultIndexingChain {
                 has_row_columns = true;
             }
 
-            // `pf == parentPf` (`IndexingChain.java:750-754`), after the
+            // `pf == parentPf` (`IndexingChain.java:753-757`), after the
             // column's own validation, as Java orders it. The name is checked
             // before the lookup, because this port creates the parent's
             // `PerField` lazily (see `get_or_add_parent_per_field`); in Java
@@ -5311,14 +4940,14 @@ impl IndexingChain for DefaultIndexingChain {
         }
 
         // Initialize field infos / validate schemas once per unique field name
-        // in the batch (`IndexingChain.java:785-788`).
+        // in the batch (`IndexingChain.java:788-791`).
         if !unique_fields.is_empty() {
             self.init_and_validate_fields(&unique_fields, field_infos)?;
         }
 
         // Every document of a batch is an individual document rather than part
         // of a block, so each one is its own parent
-        // (`IndexingChain.java:790-792`).
+        // (`IndexingChain.java:793-795`).
         self.process_parent_field_for_column_batch(base_doc_id, num_docs, field_infos)?;
 
         // Row-oriented pass: stored fields and term inversion only.
@@ -5396,6 +5025,409 @@ impl IndexingChain for DefaultIndexingChain {
         Ok(())
     }
 
+    /// The body of [`process_document`](IndexingChain::process_document).
+    /// `fields` and `doc_fields` are the chain's
+    /// [`fields`](Self::fields) and [`doc_fields`](Self::doc_fields), empty,
+    /// lent for the document.
+    #[allow(clippy::too_many_arguments)]
+    fn process_document_body(
+        &mut self,
+        doc_id: i32,
+        doc: Option<&dyn IndexableFieldIterable>,
+        is_last_doc: bool,
+        field_infos: &mut FieldInfosBuilder,
+        fields: &mut Vec<usize>,
+        doc_fields: &mut Vec<usize>,
+        services: &DocServices,
+    ) -> Result<()> {
+        let field_gen = self.next_field_gen;
+        self.next_field_gen += 1;
+        // `fields` first holds the unique fields of the document whose
+        // `FieldInfo` must be initialized or whose schema must be validated
+        // (`IndexingChain.java:592-593`), then the fields indexed with
+        // postings (`IndexingChain.java:594`), as Java's `fields` array does.
+
+        // Handle the parent field first, before the document's own fields: only
+        // the last document of a block carries it. Its schema was set up when
+        // its per-field state was created, so only the doc id moves on, and its
+        // `FieldInfo` is initialized the first time the segment needs it
+        // (`IndexingChain.java:607-614`).
+        let parent_pf = if is_last_doc {
+            self.get_or_add_parent_per_field()?
+        } else {
+            None
+        };
+        if let Some(parent_pf) = parent_pf {
+            self.per_fields[parent_pf].schema.reset_just_doc_id(doc_id);
+            if self.per_fields[parent_pf].field_info.is_none() {
+                fields.push(parent_pf);
+            }
+        }
+
+        // `termsHash.startDocument()` and `startStoredFields(docID)` run before
+        // the `try` block that holds both passes (`IndexingChain.java:604-605`):
+        // the stored-fields writer of a segment is created by its first
+        // document before any field of that document initializes its own
+        // writer, which fixes the order in which a segment's files are created
+        // and so the iteration order of the file set its `.si` records. For the
+        // term-vectors half it only drops whatever the previous document left
+        // pending.
+        if let Some(consumer) = self.term_vectors_consumer.as_mut() {
+            consumer.start_document();
+        }
+
+        // Lucene opens a stored-fields frame for every document, before any
+        // field is processed, and closes it in a `finally` block: a document
+        // that stores nothing still occupies its own frame, so the stream stays
+        // aligned with the doc ids.
+        self.start_stored_fields(doc_id)?;
+
+        // One `try` holds both passes (`IndexingChain.java:606-667`).
+        let mut second_pass = false;
+        let passes = IOUtils::try_block(|| {
+            self.index_doc_fields(
+                doc_id,
+                doc,
+                parent_pf,
+                field_gen,
+                field_infos,
+                fields,
+                doc_fields,
+                services,
+                &mut second_pass,
+            )
+        });
+        if !second_pass {
+            // `indexedFieldCount` is still 0.
+            fields.clear();
+        }
+        self.finish_row(
+            passes,
+            doc_id,
+            fields,
+            true,
+            true,
+            services.similarity.as_ref(),
+            field_infos,
+        )
+    }
+
+    /// Both passes over the fields of a document: the `try` block of
+    /// `IndexingChain.processDocument` (`IndexingChain.java:606-667`).
+    /// `second_pass` is set when the first one ended; `fields` then holds the
+    /// fields indexed with postings so far.
+    ///
+    /// # Errors
+    ///
+    /// The first failure of a field or of the document's iterator.
+    #[allow(clippy::too_many_arguments)]
+    fn index_doc_fields(
+        &mut self,
+        doc_id: i32,
+        doc: Option<&dyn IndexableFieldIterable>,
+        parent_pf: Option<usize>,
+        field_gen: i64,
+        field_infos: &mut FieldInfosBuilder,
+        fields: &mut Vec<usize>,
+        doc_fields: &mut Vec<usize>,
+        services: &DocServices,
+        second_pass: &mut bool,
+    ) -> Result<()> {
+        // PERF: the chain's cached services (see `doc_services`), where every
+        // document read three `RwLock`-guarded settings and cloned three
+        // shared `Arc`s.
+        let analyzer = &services.analyzer;
+        let info_stream = &services.info_stream;
+        // Two passes, as in Lucene: every instance of a multi-valued field must
+        // be inverted together, because the analyzer may reuse one TokenStream
+        // across fields.
+        //
+        // 1st pass over doc fields – verify that doc schema matches the index
+        // schema; build schema for each unique doc field
+        // (`IndexingChain.java:617-644`).
+        //
+        // `for (IndexableField field : document)` dereferences a `null`
+        // document, and an exception the iterator throws leaves the pass
+        // there.
+        for item in doc
+            .map(IndexableFieldIterable::fields_iter)
+            .unwrap_or_else(|| {
+                FieldsIter::Boxed(Box::new(std::iter::once(Err(LuceneError::null_pointer()))))
+            })
+        {
+            let field = item?;
+            let field_name = field.name();
+            let field_type = FieldTypeRef::of(field);
+            self.reject_reserved_parent_field(field_name)?;
+            let position = doc_fields.len();
+            let pf = match self.field_position_hints.get(position) {
+                Some(&hint)
+                    if self
+                        .per_fields
+                        .get(hint)
+                        .is_some_and(|per_field| per_field.field_name == field_name) =>
+                {
+                    hint
+                }
+                _ => {
+                    let pf = self.get_or_add_per_field(field_name);
+                    if position < self.field_position_hints.len() {
+                        self.field_position_hints[position] = pf;
+                    } else {
+                        self.field_position_hints.push(pf);
+                    }
+                    pf
+                }
+            };
+            let per_field = &mut self.per_fields[pf];
+            if per_field.field_gen != field_gen {
+                // first time we see this field in this document
+                per_field.field_gen = field_gen;
+                per_field.reset(doc_id, field_type);
+                if per_field.validated_frozen_field_type.is_none() {
+                    fields.push(pf);
+                }
+            } else if per_field.multi_value_forces_deoptimize(field_type) {
+                // Multi-valued field with a different field type than the
+                // cached frozen type. Drop the validated frozen field type to
+                // force the validation path.
+                per_field.validated_frozen_field_type = None;
+                fields.push(pf);
+            }
+            doc_fields.push(pf);
+            if per_field.validated_frozen_field_type.is_none() {
+                Self::update_doc_field_schema(
+                    field_name,
+                    &mut per_field.schema,
+                    field_type.as_dyn(),
+                )?;
+            }
+        }
+
+        if !fields.is_empty() {
+            self.init_and_validate_fields(fields, field_infos)?;
+        }
+        // From here on `fields` holds the fields indexed with postings
+        // (`fields[indexedFieldCount] = ...`, `IndexingChain.java:655, 663`).
+        fields.clear();
+        *second_pass = true;
+
+        // 2nd pass — index the parent field first (`IndexingChain.java:650-657`).
+        // `parent_field` is currently a `NumericDocValuesField`, so
+        // `process_field` always returns `false` here, but the result is checked
+        // defensively in case the parent field's representation changes.
+        if let Some(parent_pf) = parent_pf {
+            let parent_field = self
+                .parent_field
+                .take()
+                .expect("INVARIANT: the per-field only exists when the parent field does");
+            let result = self.process_field(
+                doc_id,
+                &parent_field,
+                parent_pf,
+                analyzer.as_deref(),
+                info_stream.as_ref(),
+                field_infos,
+            );
+            self.parent_field = Some(parent_field);
+            if result? {
+                fields.push(parent_pf);
+            }
+        }
+
+        // 2nd pass – document fields (`IndexingChain.java:659-667`): a new
+        // iteration over the document, whose failure leaves the pass too.
+        let mut instances = doc.map(IndexableFieldIterable::fields_iter);
+        // PERF: a plain `while let` over the optional iterator, not
+        // `Option::into_iter().flatten().enumerate()`: the `Flatten` adapter
+        // kept its `next` out of line and returned each item through the
+        // stack, a store-forwarding stall per field (rmp #689 round 5). Same
+        // items, same order.
+        let mut doc_field_idx = 0usize;
+        while let Some(item) = instances.as_mut().and_then(Iterator::next) {
+            let field_position = doc_field_idx;
+            doc_field_idx += 1;
+            let field = item?;
+            let index = doc_fields[field_position];
+            // `IndexingChain.invertAndStore` inverts first and stores second,
+            // for every field instance, in document order, reading
+            // `field.fieldType()` once for both (`IndexingChain.java:1417`).
+            let field_type = FieldTypeRef::of(field);
+            if field_type.index_options() != IndexOptions::NONE {
+                let first = self.per_fields[index].first;
+                Self::invert(
+                    analyzer.as_deref(),
+                    info_stream.as_ref(),
+                    &mut self.terms_writer,
+                    self.term_vectors_consumer.as_deref_mut(),
+                    &mut self.per_fields[index],
+                    doc_id,
+                    field,
+                    first,
+                    &mut self.aborting,
+                    (&mut self.owned_standard, index),
+                )?;
+                // `pf.first = false` and `indexedField = true` run *after*
+                // `pf.invert(...)` returns normally
+                // (`IndexingChain.java:1420-1427`), so a field that threw is
+                // never finished: its partial term vector is not queued and its
+                // `sawPayloads` flag never reaches the field infos. Marking it
+                // first would put bytes on disk for a document both engines
+                // then delete.
+                if first {
+                    self.per_fields[index].first = false;
+                    fields.push(index);
+                }
+            }
+
+            if field_type.stored() {
+                self.store_field(index, field)?;
+            }
+
+            // `processField` reads `field.fieldType()` once more, after the
+            // invert-and-store half, for the doc values, the points and the
+            // vectors (`IndexingChain.java:1397`).
+            let field_type = FieldTypeRef::of(field);
+            // `processField` runs `indexDocValue` for every instance of a
+            // field that declares doc values, after the invert-and-store half
+            // (`IndexingChain.java:1395-1400`); a validation failure is a
+            // document-level problem exactly like the ones `invert` raises.
+            if field_type.doc_values_type() != DocValuesType::NONE {
+                // `indexDocValue` runs outside any `catch`
+                // (`IndexingChain.java:1395-1400, 1669-1702`): whatever it
+                // throws is a document-level failure, never an aborting one.
+                self.per_fields[index].doc_values.as_mut().expect(
+                    "INVARIANT: every field with a doc-values type gets a writer in get_or_add_per_field",
+                ).add_value(doc_id, field, &mut self.doc_values_byte_pool)?;
+            }
+
+            // `processField` then buffers the packed point value of every
+            // instance of a field that declares point dimensions
+            // (`IndexingChain.java:1402-1404`). Java reads
+            // `field.binaryValue()` and lets `addPackedValue` reject a null
+            // with "point value must not be null"; here the absent value is an
+            // `Option`, and the same message is raised for it.
+            if field_type.point_dimension_count() != 0 {
+                // `pf.pointValuesWriter.addPackedValue(...)` runs outside any
+                // `catch` (`IndexingChain.java:1402-1404`): a failure is a
+                // document-level one, never an aborting one.
+                match field.binary_value_ref() {
+                    Some(value) => self.per_fields[index]
+                        .point_values
+                        .as_mut()
+                        .expect(
+                            "INVARIANT: every field with point dimensions gets a writer in get_or_add_per_field",
+                        )
+                        .add_packed_value(doc_id, &value),
+                    None => Err(LuceneError::illegal_argument(format!(
+                        "field={}: point value must not be null",
+                        field.name()
+                    ))),
+                }?;
+            }
+
+            // `processField` ends with `indexVectorValue` for every instance of
+            // a field that declares vector dimensions
+            // (`IndexingChain.java:1405-1407`). Java switches on the encoding
+            // and downcasts the field to `KnnByteVectorField` or
+            // `KnnFloatVectorField` to read its array
+            // (`IndexingChain.java:1704-1716`); this reads the matching sibling
+            // accessor, and an absent value is the `ClassCastException` Java
+            // would raise for a field whose type promises a vector its class
+            // cannot produce.
+            if field_type.vector_dimension() != 0 {
+                // `indexVectorValue` runs outside any `catch`
+                // (`IndexingChain.java:1405-1407, 1704-1716`): a failure is a
+                // document-level one, never an aborting one.
+                Self::index_vector_value(doc_id, &mut self.per_fields[index], field)?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl IndexingChain for DefaultIndexingChain {
+    /// Returns an iterator over the documents of this segment that have a
+    /// doc-values value for `field`, or `None` when the field has no doc values
+    /// buffered.
+    ///
+    /// Equivalent to `IndexingChain.getHasDocValues(String)`, which
+    /// `DocumentsWriterPerThread.flush` calls **before** flushing so it can
+    /// count how many documents the soft-deletes field marks
+    /// (`DocumentsWriterPerThread.java:486-499`).
+    ///
+    /// # Errors
+    ///
+    /// Propagates whatever opening the buffered doc-values view raises.
+    fn get_has_doc_values(&mut self, field: &str) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+        let Some(index) = self.get_per_field(field) else {
+            return Ok(None);
+        };
+        let per_field = &mut self.per_fields[index];
+        let Some(writer) = per_field.doc_values.as_mut() else {
+            return Ok(None);
+        };
+        let info = initialized(&per_field.field_info);
+        if info.doc_values_type == DocValuesType::NONE {
+            return Ok(None);
+        }
+        // `perField.docValuesWriter.getDocValues()` finishes the writer, as
+        // in Java (`IndexingChain.java:2109-2121`).
+        let producer = writer.get_doc_values(&self.doc_values_byte_pool)?;
+        Ok(Some(match info.doc_values_type {
+            DocValuesType::NONE => return Ok(None),
+            DocValuesType::NUMERIC => {
+                (crate::codecs::doc_values::non_null(producer.get_numeric(info)?, info)?)
+                    as Box<dyn DocIdSetIterator>
+            }
+            DocValuesType::BINARY => {
+                (crate::codecs::doc_values::non_null(producer.get_binary(info)?, info)?)
+                    as Box<dyn DocIdSetIterator>
+            }
+            DocValuesType::SORTED => {
+                (crate::codecs::doc_values::non_null(producer.get_sorted(info)?, info)?)
+                    as Box<dyn DocIdSetIterator>
+            }
+            DocValuesType::SORTED_NUMERIC => {
+                (crate::codecs::doc_values::non_null(producer.get_sorted_numeric(info)?, info)?)
+                    as Box<dyn DocIdSetIterator>
+            }
+            DocValuesType::SORTED_SET => {
+                (crate::codecs::doc_values::non_null(producer.get_sorted_set(info)?, info)?)
+                    as Box<dyn DocIdSetIterator>
+            }
+        }))
+    }
+
+    /// Indexes a column-oriented batch of documents.
+    ///
+    /// Equivalent to `IndexingChain.processBatch(int, ColumnBatch)`: the
+    /// columns are validated and their fields initialised first, then the
+    /// row-oriented features — stored fields and term inversion — are fed
+    /// document by document, and finally the column-oriented ones — doc values,
+    /// points and vectors — are fed column by column.
+    ///
+    /// `base_doc_id` is the segment-level document id of the batch's first
+    /// document: batch-local document 0 maps to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::IllegalArgument`] when a column is invalid, when
+    /// two columns of one field claim the same indexing feature, or when a
+    /// cursor names a document outside the batch; and propagates whatever
+    /// reading a column or writing a buffer raises.
+    fn process_batch(
+        &mut self,
+        base_doc_id: i32,
+        column_batch: &dyn ColumnBatch,
+        field_infos: &mut FieldInfosBuilder,
+    ) -> Result<()> {
+        let processed =
+            IOUtils::try_block(|| self.process_batch_body(base_doc_id, column_batch, field_infos));
+        self.rethrow(processed)
+    }
+
     fn process_document(
         &mut self,
         doc_id: i32,
@@ -5403,12 +5435,6 @@ impl IndexingChain for DefaultIndexingChain {
         is_last_doc: bool,
         field_infos: &mut FieldInfosBuilder,
     ) -> Result<()> {
-        // A panic raised while a field is inverted — this port's carrier of
-        // Java's unchecked throwables, an `IndexOutOfBoundsException` of a
-        // token stream for one — leaves the field as Java's exception leaves
-        // `invert`: the `finally` tail still runs (`IndexingChain.java:
-        // 669-686`), and the panic is rethrown afterwards.
-        let mut panicked: Option<Box<dyn std::any::Any + Send>> = None;
         // PERF: the member arrays `fields` and `docFields` are reused across
         // documents, as Java reuses them (`IndexingChain.java:108-109`), where
         // three new `Vec`s per document were allocated before (task #546).
@@ -5420,23 +5446,21 @@ impl IndexingChain for DefaultIndexingChain {
             .doc_services
             .take()
             .unwrap_or_else(|| DocServices::of(&self.config));
-        let outcome = self.process_document_body(
-            doc_id,
-            doc,
-            is_last_doc,
-            field_infos,
-            &mut panicked,
-            &mut fields,
-            &mut doc_fields,
-            &services,
-        );
+        let processed = IOUtils::try_block(|| {
+            self.process_document_body(
+                doc_id,
+                doc,
+                is_last_doc,
+                field_infos,
+                &mut fields,
+                &mut doc_fields,
+                &services,
+            )
+        });
         self.doc_services = Some(services);
         self.fields = fields;
         self.doc_fields = doc_fields;
-        if let Some(payload) = panicked {
-            std::panic::resume_unwind(payload);
-        }
-        outcome
+        self.rethrow(processed)
     }
 
     fn bind_segment(
@@ -5450,7 +5474,7 @@ impl IndexingChain for DefaultIndexingChain {
                 segment_info.name
             )));
         }
-        // `IndexingChain.java:136-156`: a segment with an index sort gets the
+        // `IndexingChain.java:137-156`: a segment with an index sort gets the
         // sorting consumers, which buffer in arrival order and write the
         // segment's files in the sorted order at flush.
         let segment_directory = Arc::clone(&directory) as Arc<dyn crate::store::Directory>;
@@ -5506,29 +5530,41 @@ impl IndexingChain for DefaultIndexingChain {
     /// the per-field state is dropped last. The body's error wins, the
     /// finalizer's then being suppressed.
     fn abort(&mut self) -> Result<()> {
-        let body = (|| -> Result<()> {
-            if let Some(consumer) = self.stored_fields_consumer.as_mut() {
-                consumer.abort()?;
-            }
-            if let Some(consumer) = self.vector_values_consumer.as_mut() {
-                consumer.abort()?;
-            }
-            Ok(())
-        })();
-        // The finalizer, `TermsHash.abort()`: `try { reset(); } finally {
-        // nextTermsHash.abort(); }`.
-        self.terms_writer.abort();
-        let finalized = match self.term_vectors_consumer.as_mut() {
-            Some(consumer) => consumer.abort(),
-            None => Ok(()),
-        };
+        let aborted = IOUtils::try_block(|| {
+            IOUtils::try_with_resource(
+                &mut *self,
+                |chain| {
+                    if let Some(consumer) = chain.stored_fields_consumer.as_mut() {
+                        consumer.abort()?;
+                    }
+                    if let Some(consumer) = chain.vector_values_consumer.as_mut() {
+                        consumer.abort()?;
+                    }
+                    Ok(())
+                },
+                |chain| {
+                    // The finalizer, `TermsHash.abort()`: `try { reset(); } finally {
+                    // nextTermsHash.abort(); }`.
+                    IOUtils::try_finally(
+                        chain,
+                        |chain| {
+                            chain.terms_writer.abort();
+                            Ok(())
+                        },
+                        |chain| match chain.term_vectors_consumer.as_mut() {
+                            Some(consumer) => consumer.abort(),
+                            None => Ok(()),
+                        },
+                    )
+                },
+            )
+        });
         // The `finally`, `Arrays.fill(fieldHash, null)`.
         self.per_fields.clear();
         self.field_hash.fill(None);
         self.reset_doc_values_byte_pool();
         self.bytes_used.store(0, Ordering::Release);
-        body?;
-        finalized
+        aborted.map_err(Thrown::rethrow)
     }
 
     /// Equivalent to `IndexingChain.flush(SegmentWriteState)`
@@ -5547,19 +5583,30 @@ impl IndexingChain for DefaultIndexingChain {
         // then the vectors, then the stored fields, then `termsHash.flush`,
         // whose `super.flush` finishes the term vectors before the postings
         // format runs (`IndexingChain.java:305`, `:319`, `:326`, `:333`,
-        // `:340-370`, `FreqProxTermsWriter.java:118`).
+        // `:340-370`, `FreqProxTermsWriter.java:89`).
+        let t0 = crate::index::merge_scheduler::now_ns();
         self.write_norms(state, max_doc, sort_map.as_ref())?;
+        report_elapsed(state.info_stream, t0, "write norms");
+
+        let t0 = crate::index::merge_scheduler::now_ns();
         self.write_doc_values(state, sort_map.as_ref())?;
+        report_elapsed(state.info_stream, t0, "write docValues");
+
+        let t0 = crate::index::merge_scheduler::now_ns();
         self.write_points(state, sort_map.as_ref())?;
+        report_elapsed(state.info_stream, t0, "write points");
 
         // `vectorValuesConsumer.flush(state, sortMap)` runs between the points
         // and the stored fields (`IndexingChain.java:333`).
+        let t0 = crate::index::merge_scheduler::now_ns();
         if let Some(consumer) = self.vector_values_consumer.as_mut() {
             consumer.flush(max_doc, sort_map.as_ref())?;
         }
+        report_elapsed(state.info_stream, t0, "write vectors");
 
         // `storedFieldsConsumer.finish(maxDoc); storedFieldsConsumer.flush(state,
         // sortMap)` (`IndexingChain.java:340-341`).
+        let t0 = crate::index::merge_scheduler::now_ns();
         if let Some(consumer) = self.stored_fields_consumer.as_mut() {
             consumer.finish(max_doc)?;
             consumer.flush_segment(
@@ -5569,6 +5616,7 @@ impl IndexingChain for DefaultIndexingChain {
                 sort_map.as_ref(),
             )?;
         }
+        report_elapsed(state.info_stream, t0, "finish stored fields");
 
         // `try (NormsProducer norms = ...) { termsHash.flush(fieldsToFlush,
         // state, sortMap, normsMergeInstance); }` (`IndexingChain.java:361-370`):
@@ -5579,6 +5627,7 @@ impl IndexingChain for DefaultIndexingChain {
         // first, through its `nextTermsHash` (`TermsHash.java:63-69`), and the
         // postings after them, in the sorted order through
         // `FreqProxTermsWriter.SortingTerms`.
+        let t0 = crate::index::merge_scheduler::now_ns();
         let mut norms = if state.field_infos.has_norms() {
             let read_state = crate::codecs::state::SegmentReadState::new(
                 state.directory.clone(),
@@ -5595,7 +5644,7 @@ impl IndexingChain for DefaultIndexingChain {
         } else {
             None
         };
-        let flushed = (|| -> Result<()> {
+        let flush = |norms: &mut Option<Box<dyn crate::codecs::NormsProducer>>| -> Result<()> {
             // Use the merge instance in order to reuse the same IndexInput for
             // all terms.
             let norms_merge_instance = norms
@@ -5615,17 +5664,19 @@ impl IndexingChain for DefaultIndexingChain {
             // 53-56`).
             self.terms_writer
                 .flush(state, sort_map.as_ref(), norms_merge_instance.as_deref())
-        })();
-        let closed = norms.as_mut().map_or(Ok(()), |norms| norms.close());
-        flushed?;
-        closed?;
+        };
+        IOUtils::try_with_resource(&mut norms, flush, |norms| {
+            norms.as_mut().map_or(Ok(()), |norms| norms.close())
+        })?;
+        report_elapsed(state.info_stream, t0, "write postings and finish vectors");
 
         // Important to save after asking the consumers to flush, so that a
         // consumer can still alter a `FieldInfo` on its way out — Lucene's
         // `FreqProxTermsWriter` does exactly that with `FieldInfo.storePayloads`
-        // (`IndexingChain.java:377-387`). Java takes the codec off the
+        // (`IndexingChain.java:379-387`). Java takes the codec off the
         // `IndexWriterConfig` and passes `IOContext.DEFAULT` rather than the
         // flush context, and both are reproduced here.
+        let t0 = crate::index::merge_scheduler::now_ns();
         self.config.codec().field_infos_format().write(
             state.directory.as_ref(),
             state.segment_info,
@@ -5633,18 +5684,7 @@ impl IndexingChain for DefaultIndexingChain {
             state.field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
         )?;
-
-        if state.info_stream.is_enabled("DWPT") {
-            state.info_stream.message(
-                "DWPT",
-                &format!(
-                    "flushed postings and stored fields for segment {} ({} fields, {} deleted docs)",
-                    state.segment_info.name,
-                    state.field_infos.size(),
-                    state.del_count_on_flush
-                ),
-            );
-        }
+        report_elapsed(state.info_stream, t0, "write fieldInfos");
 
         self.per_fields.clear();
         self.field_hash.fill(None);
@@ -5655,7 +5695,7 @@ impl IndexingChain for DefaultIndexingChain {
     }
 
     fn take_aborting_error(&mut self) -> Option<LuceneError> {
-        self.aborting_error.take()
+        self.aborting.error.take()
     }
 }
 
@@ -5960,6 +6000,42 @@ mod tests {
     };
     use crate::util::attribute::AttributeSource;
     use crate::util::{NoOutputInfoStream, Version};
+
+    /// `catch (Throwable th) { onAbortingException(th); throw th; }`: the first
+    /// failure of a guarded body is kept, error or panic, and one that left no
+    /// guarded body, or a guarded body the predicate exempts, is not.
+    #[test]
+    fn an_aborting_exception_is_the_first_failure_of_a_guarded_body() {
+        fn panics<T>() -> T {
+            panic!("java.lang.RuntimeException: first")
+        }
+
+        let mut aborting = AbortingException::default();
+        let thrown = IOUtils::try_block(panics::<Result<()>>).unwrap_err();
+        aborting.caught(&thrown);
+        assert!(!aborting.is_hit(), "the panic left no guarded body");
+
+        let thrown = IOUtils::try_block(|| aborting.catch_if(|| false, panics::<Result<()>>));
+        aborting.caught(&thrown.unwrap_err());
+        assert!(!aborting.is_hit(), "the predicate exempts the panic");
+        assert!(aborting
+            .catch_if(|| false, || Err::<(), _>(LuceneError::null_pointer()))
+            .is_err());
+        assert!(!aborting.is_hit(), "the predicate exempts the error");
+
+        let thrown = IOUtils::try_block(|| aborting.catch(panics::<Result<()>>));
+        aborting.caught(&thrown.unwrap_err());
+        assert!(aborting
+            .catch(|| Err::<(), _>(LuceneError::null_pointer()))
+            .is_err());
+        let error = aborting.error.take().expect("the panic was recorded");
+        assert!(error.to_string().contains("first"), "{error}");
+
+        assert!(aborting
+            .catch(|| Err::<(), _>(LuceneError::null_pointer()))
+            .is_err());
+        assert!(aborting.is_hit(), "a returned error is recorded");
+    }
 
     // -- Scripted token stream --------------------------------------------
 
@@ -6419,7 +6495,7 @@ mod tests {
     /// A field length past an `int`: `Math.addExact` throws
     /// `ArithmeticException("integer overflow")`, which `invertTokenStream`
     /// rethrows as `IllegalArgumentException("too many tokens for field \"" +
-    /// field.name() + "\"", ae)` (`IndexingChain.java:1980-1991`) — a
+    /// field.name() + "\"", ae)` (`IndexingChain.java:1989-2000`) — a
     /// document-level failure, which aborts nothing.
     #[test]
     fn a_field_length_past_an_int_keeps_the_overflow_as_its_cause() {
@@ -6460,7 +6536,7 @@ mod tests {
 
     /// An immense term: `invertTokenStream` catches the
     /// `MaxBytesLengthExceededException` and rethrows it as the cause of
-    /// `IllegalArgumentException(msg, e)` (`IndexingChain.java:2003-2021`) — a
+    /// `IllegalArgumentException(msg, e)` (`IndexingChain.java:2012-2030`) — a
     /// document-level failure, which aborts nothing.
     #[test]
     fn an_immense_term_keeps_the_length_failure_as_its_cause() {
@@ -6842,7 +6918,7 @@ mod tests {
     /// A field whose type promises a vector but whose value is absent is the
     /// state Java reaches as a `ClassCastException`: `processField` casts the
     /// field to `KnnByteVectorField` or `KnnFloatVectorField`
-    /// (`IndexingChain.java:1697-1705`).
+    /// (`IndexingChain.java:1706-1714`).
     #[test]
     fn a_vector_field_without_a_vector_value_is_rejected() {
         for (encoding, class) in [
@@ -6889,7 +6965,7 @@ mod tests {
 
     /// `IndexingChain.ramBytesUsed()` ends with
     /// `vectorValuesConsumer.getAccountable().ramBytesUsed()`
-    /// (`IndexingChain.java:1719-1724`): once a vector field is buffered, the
+    /// (`IndexingChain.java:1728-1733`): once a vector field is buffered, the
     /// codec writer's bytes are part of the chain's total.
     #[test]
     fn the_chain_counts_the_vector_writer_through_get_accountable() {
@@ -8113,7 +8189,7 @@ mod tests {
         extensions.sort();
         // The `.fnm` is unconditional: `IndexingChain.flush` writes the field
         // infos on its way out whatever the fields hold
-        // (`IndexingChain.java:377-387`), and without it no reader could open
+        // (`IndexingChain.java:379-387`), and without it no reader could open
         // the segment. Everything else here is postings, and there are none.
         assert_eq!(
             extensions,
@@ -8559,7 +8635,7 @@ mod tests {
 
     /// Regression (rmp #351): `IndexingChain.flush` opens the norms producer
     /// before `termsHash.flush` finishes the term vectors
-    /// (`IndexingChain.java:361-370`, `TermsHash.java:63-69`), so the norms
+    /// (`IndexingChain.java:361-370`, `TermsHash.java:76-89`), so the norms
     /// metadata is read back, and its input closed, before the term-vectors
     /// files are closed; the order of the file operations is what
     /// `MockDirectoryWrapper`'s random draws follow.
@@ -9329,7 +9405,7 @@ mod tests {
     }
 
     /// `getOrAddPerField` and `getPerField` walk `fieldHash` chains bucketed by
-    /// Java's `String.hashCode()` (`IndexingChain.java:1449-1481, 1709-1716`):
+    /// Java's `String.hashCode()` (`IndexingChain.java:1458-1490, 1718-1725`):
     /// names whose Java hashes collide share a bucket, every name keeps its
     /// own state through the doublings of the table (`rehash`,
     /// `IndexingChain.java:546-566`), and the load factor stays below 50%.

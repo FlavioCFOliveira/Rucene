@@ -27,7 +27,7 @@ use super::{SimScorer, Similarity, SimilarityBase, TermStatistics};
 /// Stores the collection distribution of the current term.
 ///
 /// Equivalent to the nested `LMSimilarity.LMStats`
-/// (`LMSimilarity.java:107-121`), which extends `BasicStats`. Rust has no
+/// (`LMSimilarity.java:109-127`), which extends `BasicStats`. Rust has no
 /// inheritance, so the base statistics are held as a field and reached through
 /// [`Deref`]; that is what lets the formulas below read `stats.boost()` exactly
 /// as their Java counterparts do, and what replaces the
@@ -42,7 +42,7 @@ impl LMStats {
     /// Creates `LMStats` for the provided field and query-time boost.
     ///
     /// Equivalent to `new LMSimilarity.LMStats(String, double)`
-    /// (`LMSimilarity.java:112-114`).
+    /// (`LMSimilarity.java:114-116`).
     pub fn new(field: impl Into<String>, boost: f64) -> Self {
         Self {
             base: BasicStats::new(field, boost),
@@ -103,7 +103,7 @@ impl BorrowMut<BasicStats> for LMStats {
 /// A strategy for computing the collection language model.
 ///
 /// Equivalent to the nested interface `LMSimilarity.CollectionModel`
-/// (`LMSimilarity.java:124-133`).
+/// (`LMSimilarity.java:130-139`).
 pub trait CollectionModel: Debug + Send + Sync {
     /// Computes the probability `p(w|C)` for the current term.
     ///
@@ -122,7 +122,7 @@ pub trait CollectionModel: Debug + Send + Sync {
 /// divided by the total number of tokens `+ 1`.
 ///
 /// Equivalent to the nested `LMSimilarity.DefaultCollectionModel`
-/// (`LMSimilarity.java:139-153`).
+/// (`LMSimilarity.java:145-159`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DefaultCollectionModel;
 
@@ -161,19 +161,19 @@ pub trait LMSimilarity: SimilarityBase<Stats = LMStats> {
     /// Returns the collection model this similarity smooths with.
     ///
     /// Java holds it in the `protected final collectionModel` field
-    /// (`LMSimilarity.java:38`).
+    /// (`LMSimilarity.java:42`).
     fn collection_model(&self) -> &dyn CollectionModel;
 
     /// Returns the name of the LM method, parameter values included.
     ///
     /// Equivalent to the abstract `LMSimilarity.getName()`
-    /// (`LMSimilarity.java:79`). Used by [`lm_to_string`].
+    /// (`LMSimilarity.java:88`). Used by [`lm_to_string`].
     fn name(&self) -> String;
 }
 
 /// Creates the statistics object the language-modelling family scores from.
 ///
-/// This is the body of `LMSimilarity.newStats` (`LMSimilarity.java:47-49`).
+/// This is the body of `LMSimilarity.newStats` (`LMSimilarity.java:61-63`).
 pub fn lm_new_stats(field: &str, boost: f64) -> LMStats {
     LMStats::new(field, boost)
 }
@@ -182,7 +182,7 @@ pub fn lm_new_stats(field: &str, boost: f64) -> LMStats {
 /// usual statistics.
 ///
 /// This is the body of `LMSimilarity.fillBasicStats`
-/// (`LMSimilarity.java:55-61`), including its `super.fillBasicStats` call.
+/// (`LMSimilarity.java:69-74`), including its `super.fillBasicStats` call.
 pub fn lm_fill_basic_stats(
     collection_model: &dyn CollectionModel,
     stats: &mut LMStats,
@@ -197,7 +197,7 @@ pub fn lm_fill_basic_stats(
 /// Adds the collection-probability node every language model reports.
 ///
 /// This is the body of `LMSimilarity.explain(List, BasicStats, double, double)`
-/// (`LMSimilarity.java:64-69`), which the three concrete models reach through
+/// (`LMSimilarity.java:76-81`), which the three concrete models reach through
 /// `super.explain` at the *end* of their own `explain`.
 pub fn lm_explain_details(
     collection_model: &dyn CollectionModel,
@@ -214,7 +214,7 @@ pub fn lm_explain_details(
 /// Renders a language-modelling similarity.
 ///
 /// This is the body of `LMSimilarity.toString()`
-/// (`LMSimilarity.java:88-95`): the LM method's name, plus the collection
+/// (`LMSimilarity.java:99-106`): the LM method's name, plus the collection
 /// model's name when it has one.
 pub fn lm_to_string(similarity: &dyn LMSimilarity) -> String {
     match similarity.collection_model().name() {
@@ -322,7 +322,7 @@ impl LMDirichletSimilarity {
     ///
     /// Equivalent to
     /// `new LMDirichletSimilarity(CollectionModel, boolean, float)`
-    /// (`LMDirichletSimilarity.java:39-47`).
+    /// (`LMDirichletSimilarity.java:40-47`).
     ///
     /// # Errors
     ///
@@ -482,7 +482,7 @@ impl SimilarityBase for LMDirichletSimilarity {
 
     /// Overrides the base explanation, as
     /// `LMDirichletSimilarity.explain(BasicStats, Explanation, double)` does
-    /// (`LMDirichletSimilarity.java:110-124`), taking the frequency as a
+    /// (`LMDirichletSimilarity.java:112-124`), taking the frequency as a
     /// `double`.
     fn explain(&self, stats: &LMStats, freq: &Explanation, doc_len: f64) -> Explanation {
         let mut subs = Vec::new();
@@ -543,7 +543,7 @@ pub struct LMJelinekMercerSimilarity {
 
 impl LMJelinekMercerSimilarity {
     /// Rejects a `lambda` Java's constructors reject
-    /// (`LMJelinekMercerSimilarity.java:47-49`).
+    /// (`LMJelinekMercerSimilarity.java:53-55`).
     fn check_lambda(lambda: f32) -> Result<()> {
         if lambda.is_nan() || lambda <= 0.0 || lambda > 1.0 {
             return Err(LuceneError::illegal_argument(
@@ -575,7 +575,7 @@ impl LMJelinekMercerSimilarity {
     /// Creates the similarity with the specified collection model and *λ*.
     ///
     /// Equivalent to `new LMJelinekMercerSimilarity(CollectionModel, float)`
-    /// (`LMJelinekMercerSimilarity.java:47-49`).
+    /// (`LMJelinekMercerSimilarity.java:45-47`).
     ///
     /// # Errors
     ///
@@ -727,7 +727,7 @@ impl SimilarityBase for LMJelinekMercerSimilarity {
 
     /// Overrides the base explanation, as
     /// `LMJelinekMercerSimilarity.explain(BasicStats, Explanation, double)`
-    /// does (`LMJelinekMercerSimilarity.java:92-106`).
+    /// does (`LMJelinekMercerSimilarity.java:94-106`).
     fn explain(&self, stats: &LMStats, freq: &Explanation, doc_len: f64) -> Explanation {
         let mut subs = Vec::new();
         let freq_value = freq.value().double_value();

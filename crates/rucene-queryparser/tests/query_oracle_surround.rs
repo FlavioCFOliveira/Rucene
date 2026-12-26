@@ -16,7 +16,7 @@
  */
 
 //! The parity of the surround query parser (rmp #475, #492) against Lucene
-//! 10.5.0:
+//! 10.6.1:
 //!
 //! * **Search parity** (`surround_queries_search_like_lucene_<n>`): each
 //!   query string of a seeded corpus (valid and invalid: terms,
@@ -245,7 +245,7 @@ fn search_shard(shard: i64) {
     );
     assert!(hits > 0, "the queries must match documents");
     if let Err(diff) = compare(&java, &rust) {
-        panic!("surround search parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("surround search parity with Lucene 10.6.1 fails:\n{diff}");
     }
 }
 
@@ -315,7 +315,7 @@ fn surround_distance_cast_failures_match_lucene() {
         .count();
     assert_eq!(casts, 3, "each tree must throw the cast exception:\n{java}");
     if let Err(diff) = compare(&java, &rust) {
-        panic!("surround cast-failure parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("surround cast-failure parity with Lucene 10.6.1 fails:\n{diff}");
     }
 }
 
@@ -347,6 +347,6 @@ fn surround_parser_matches_lucene() {
         "the corpus must parse and fail"
     );
     if let Err(diff) = compare(&java, &rust) {
-        panic!("surround parse parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("surround parse parity with Lucene 10.6.1 fails:\n{diff}");
     }
 }

@@ -1,6 +1,6 @@
 //! `segments_N` lists a segment's doc-values update files in the iteration
 //! order of `SegmentCommitInfo.dvUpdatesFiles`, a `java.util.HashMap<Integer,
-//! Set<String>>` (`SegmentCommitInfo.java:72`, `SegmentInfos.java:696-702`).
+//! Set<String>>` (`SegmentCommitInfo.java:72`, `SegmentInfos.java:733-753`).
 //! The port kept a Rust `HashMap`, whose order is randomised per process, so
 //! with two or more updated fields its `segments_N` differed from Lucene's.
 //!
@@ -165,8 +165,8 @@ fn segments_n_lists_doc_values_update_files_in_lucenes_order() {
         );
     }
     // `SegmentInfos.version` counts every change the writer records
-    // (`IndexWriter.java:1024, 2139, 2876, 3812`); it sits right after the
-    // header and the four version vInts (`SegmentInfos.java:606-616`) and is
+    // (`IndexWriter.java:1024, 2191, 2928, 3875`); it sits right after the
+    // header and the four version vInts (`SegmentInfos.java:643-653`) and is
     // compared like every other byte.
     let suffix = segments.strip_prefix("segments_").unwrap();
     let version_at = 4 + 1 + "segments".len() + 4 + 16 + 1 + suffix.len() + 4;

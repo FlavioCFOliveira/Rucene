@@ -3,6 +3,7 @@
 
 #![deny(unsafe_code)]
 
+use crate::util::java_math;
 use std::any::Any;
 use std::sync::Arc;
 
@@ -224,12 +225,15 @@ impl Query for BayesianScoreQuery {
     }
 
     fn query_eq(&self, other: &dyn Query) -> bool {
+        // `Float.floatToIntBits` of the three floats
+        // (`BayesianScoreQuery.java:165-167`).
+        use crate::util::java_collections::java_float_hash_code;
         match other.as_any().downcast_ref::<BayesianScoreQuery>() {
             Some(other) => {
                 self.query.query_eq(other.query.as_ref())
-                    && self.alpha.to_bits() == other.alpha.to_bits()
-                    && self.beta.to_bits() == other.beta.to_bits()
-                    && self.base_rate.to_bits() == other.base_rate.to_bits()
+                    && java_float_hash_code(self.alpha) == java_float_hash_code(other.alpha)
+                    && java_float_hash_code(self.beta) == java_float_hash_code(other.beta)
+                    && java_float_hash_code(self.base_rate) == java_float_hash_code(other.base_rate)
             }
             None => false,
         }
@@ -402,12 +406,14 @@ impl Scorable for BayesianScoreScorer {
         //   => innerScore = (logit(minScore) - logitBaseRate) / alpha + beta
         if min_score > 0.0 && min_score < 1.0 {
             let clamped = 1e-7f32.max((1.0f32 - 1e-7).min(min_score));
-            let logit_min = ((clamped as f64) / (1.0 - clamped as f64)).ln() as f32;
+            // `clamped / (1f - clamped)` is a `float` that `Math.log` widens
+            // (`BayesianScoreQuery.java:288`).
+            let logit_min = f64::from(clamped / (1.0 - clamped)).ln() as f32;
             let inner_min =
                 (logit_min - self.query.logit_base_rate) / self.query.alpha + self.query.beta;
             self.inner
                 .inner_mut()
-                .set_min_competitive_score(0.0f32.max(inner_min))?;
+                .set_min_competitive_score(java_math::max_f32(0.0, inner_min))?;
         }
         Ok(())
     }

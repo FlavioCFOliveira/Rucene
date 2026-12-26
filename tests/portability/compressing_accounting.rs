@@ -4,7 +4,7 @@
 //! Nothing here writes an index file, so nothing here is a byte comparison.
 //! What it pins is the other half of a port's fidelity: the numbers a Lucene
 //! object answers about itself, and the errors it raises once it is closed.
-//! Every expected number is **measured from `lucene-core-10.5.0.jar`** by the
+//! Every expected number is **measured from `lucene-core-10.6.1.jar`** by the
 //! `CompressingAccountingFixture` harness in the same run, never derived from
 //! this crate's own arithmetic — asserting an implementation against itself is
 //! exactly what lets a dropped term go unnoticed.

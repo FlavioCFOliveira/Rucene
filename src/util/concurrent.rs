@@ -528,7 +528,7 @@ fn is_java_class_name(s: &str) -> bool {
 
 /// A class name with a `'static` lifetime, as [`LuceneErrorKind::Unchecked`]
 /// holds one: each distinct name is leaked once and reused.
-fn intern_class_name(class: &str) -> &'static str {
+pub(crate) fn intern_class_name(class: &str) -> &'static str {
     static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(name) = names.iter().find(|name| **name == class) {

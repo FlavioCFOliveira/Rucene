@@ -1,6 +1,6 @@
 //! `IndexWriter` opened with `OpenMode::CREATE` over an existing index.
 //!
-//! Pins rmp #265 against Apache Lucene Core 10.5.0: Java's constructor reads
+//! Pins rmp #265 against Apache Lucene Core 10.6.1: Java's constructor reads
 //! the latest commit of an existing index and continues its generation,
 //! version and segment counter (`sis.updateGenerationVersionAndCounter(previous)`,
 //! `IndexWriter.java:1013-1016`), so the new commit neither overwrites
@@ -11,7 +11,7 @@
 //! # Where the expected values come from
 //!
 //! `CreateOverFixture` from `tests/fixtures/java-codec-harness`
-//! (`java -cp lucene-core-10.5.0.jar CreateOverFixture.java <dir>`) writes two
+//! (`java -cp lucene-core-10.6.1.jar CreateOverFixture.java <dir>`) writes two
 //! one-document commits, reopens the index with `OpenMode.CREATE`, adds one
 //! document and commits, and prints the generation, version, counter and
 //! segments of the commit before and after, and the files left behind.

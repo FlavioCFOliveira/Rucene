@@ -33,7 +33,7 @@ pub const DEFAULT_RAND_SEED: u64 = 42;
 /// Random seed for level generation; public to expose for testing.
 ///
 /// Equivalent to the mutable `public static long randSeed =
-/// DEFAULT_RAND_SEED` of `HnswGraphBuilder` (`HnswGraphBuilder.java:63-65`),
+/// DEFAULT_RAND_SEED` of `HnswGraphBuilder` (`HnswGraphBuilder.java:65-67`),
 /// which `Lucene99HnswVectorsWriter`, `HnswConcurrentMergeBuilder`,
 /// `IncrementalHnswGraphMerger` and `InitializedHnswGraphBuilder.initGraph`
 /// read and `HnswGraphTestCase` assigns. Java's `long` is kept as its bits
@@ -74,7 +74,7 @@ pub trait HnswBuilder {
     /// Sets where the builder reports its progress.
     ///
     /// Equivalent to `org.apache.lucene.util.hnsw.HnswBuilder#setInfoStream`
-    /// (`HnswBuilder.java:47`), which every implementation supplies.
+    /// (`HnswBuilder.java:48`), which every implementation supplies.
     fn set_info_stream(&mut self, info_stream: Arc<dyn InfoStream>);
 
     /// Sets a check that is invoked before every node insertion during graph
@@ -233,7 +233,7 @@ impl HnswGraphBuilder {
     ///
     /// Equivalent to the `HnswGraphBuilder` constructor that
     /// `HnswConcurrentMergeBuilder.ConcurrentMergeWorker` calls with the
-    /// shared `hnsw` and `hnswLock` (`HnswGraphBuilder.java:176-216`); the
+    /// shared `hnsw` and `hnswLock` (`HnswGraphBuilder.java:179-219`); the
     /// worker's `MergeSearcher` is this builder's searcher reading through
     /// [`OnHeapGraphReader`] with the same lock.
     pub(crate) fn with_shared_graph(
@@ -263,7 +263,7 @@ impl HnswGraphBuilder {
             entry_candidates: GraphBuilderKnnCollector::new(1)?,
             beam_candidates: GraphBuilderKnnCollector::new(beam_width)?,
             // With a beam width of 1 this is a collector of 0, which Java's
-            // constructor rejects too (`HnswGraphBuilder.java:211-213`).
+            // constructor rejects too (`HnswGraphBuilder.java:214-216`).
             beam_candidates0: GraphBuilderKnnCollector::new((beam_width / 2).min(m * 3))?,
             hnsw,
             hnsw_lock,
@@ -345,7 +345,7 @@ impl HnswGraphBuilder {
     /// time since the merge began rather than since this chunk began.
     ///
     /// Equivalent to `HnswGraphBuilder#setMergeStartTimeNs`
-    /// (`HnswGraphBuilder.java:102-104`). `merge_start_time_ns` is a
+    /// (`HnswGraphBuilder.java:105-107`). `merge_start_time_ns` is a
     /// [`now_ns`] reading, the port's `System.nanoTime()`.
     pub fn set_merge_start_time_ns(&mut self, merge_start_time_ns: i64) {
         self.merge_start_time_ns = merge_start_time_ns;
@@ -355,7 +355,7 @@ impl HnswGraphBuilder {
     /// across concurrent chunks.
     ///
     /// Equivalent to `HnswGraphBuilder#setCumulativeWorkTimeNs`
-    /// (`HnswGraphBuilder.java:107-109`); `None` is Java's `null`.
+    /// (`HnswGraphBuilder.java:110-112`); `None` is Java's `null`.
     pub fn set_cumulative_work_time_ns(&mut self, cumulative_work_time_ns: Option<Arc<AtomicI64>>) {
         self.cumulative_work_time_ns = cumulative_work_time_ns;
     }
@@ -610,7 +610,7 @@ impl HnswGraphBuilder {
     /// Adds every node in `[0, max_ord)` that `skip` does not hold, then
     /// freezes the builder and returns the graph.
     ///
-    /// Equivalent to `HnswGraphBuilder.build(int)` (`HnswGraphBuilder.java:217-226`)
+    /// Equivalent to `HnswGraphBuilder.build(int)` (`HnswGraphBuilder.java:220-229`)
     /// as a subclass that overrides `addGraphNode(int)` runs it: `skip` is that
     /// override, as in [`add_vectors_skipping`](Self::add_vectors_skipping),
     /// and `None` is the base class's own `build`.
@@ -653,7 +653,7 @@ impl HnswGraphBuilder {
     /// `HnswConcurrentMergeBuilder.ConcurrentMergeWorker` calls the *inherited*
     /// `addVectors` and overrides `addGraphNode(int)` to return early for a
     /// node the initializer graph already placed
-    /// (`HnswConcurrentMergeBuilder.java:216-222`). Rust has no implementation
+    /// (`HnswConcurrentMergeBuilder.java:310-316`). Rust has no implementation
     /// inheritance, so the override becomes this parameter — which keeps the
     /// progress reporting and the elapsed-time message on the shared path,
     /// where Java's inheritance puts them, instead of duplicating the loop.
@@ -814,7 +814,7 @@ impl HnswGraphBuilder {
                 return Ok(());
             }
             if self.hnsw.num_levels()? == cur_max_level + 1 {
-                // HnswGraphBuilder.java:373-384.
+                // HnswGraphBuilder.java:398-409.
                 return Err(LuceneError::illegal_state(format!(
                     "We're not able to promote node {} at level {} as entry node. But the max \
                      graph level {} has not changed while we are inserting the node.",
@@ -1267,7 +1267,7 @@ impl KnnCollector for GraphBuilderKnnCollector {
     /// Equivalent to `HnswGraphBuilder.GraphBuilderKnnCollector.topDocs()`,
     /// which throws `IllegalArgumentException`: this collector feeds graph
     /// construction and never produces search results
-    /// (`HnswGraphBuilder.java:742-745`). Java's exception has no message
+    /// (`HnswGraphBuilder.java:906-909`). Java's exception has no message
     /// (`getMessage()` is `null`); the empty message stands for it.
     fn top_docs(&mut self) -> crate::error::Result<crate::search::knn::TopDocs> {
         Err(LuceneError::illegal_argument(String::new()))

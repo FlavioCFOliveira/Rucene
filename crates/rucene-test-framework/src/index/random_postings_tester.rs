@@ -2710,7 +2710,7 @@ mod tests {
     /// `expectThrows(NoSuchElementException.class, iterator::next)` fails
     /// with `AssertionFailedError("Expected exception NoSuchElementException
     /// but no exception was thrown")` (`RandomPostingsTester.java:1789`,
-    /// `LuceneTestCase.java:2912-2918`).
+    /// `LuceneTestCase.java:2923-2929`).
     #[test]
     fn test_fields_reports_an_iterator_past_its_end_as_expect_throws() {
         let tester = RandomPostingsTester::new(Arc::new(JdkRandom::new(3))).unwrap();

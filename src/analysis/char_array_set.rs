@@ -141,7 +141,7 @@ impl CharArraySet {
     /// # Panics
     ///
     /// Panics with Java's `NullPointerException` for `None`, which
-    /// `CharArrayMap.getSlot(CharSequence)` throws (`CharArrayMap.java:282`).
+    /// `CharArrayMap.getSlot(CharSequence)` throws (`CharArrayMap.java:283`).
     pub fn contains(&self, key: Option<impl AsRef<str>>) -> bool {
         let Some(key) = key else {
             crate::store::java_nio_file::throw_unchecked("java.lang.NullPointerException", None);
@@ -158,7 +158,7 @@ impl CharArraySet {
     ///
     /// Panics with Java's `NullPointerException` for `None`, which
     /// `CharArrayMap.getSlot(char[], int, int)` throws
-    /// (`CharArrayMap.java:267`).
+    /// (`CharArrayMap.java:268`).
     pub fn contains_chars(&self, text: Option<&[u16]>, off: usize, len: usize) -> bool {
         let Some(text) = text else {
             crate::store::java_nio_file::throw_unchecked("java.lang.NullPointerException", None);
@@ -238,12 +238,12 @@ impl CharArraySet {
     /// calls `remove(e)` for each element of `c`: `AbstractCollection.remove`
     /// compares each key of this set with `e` by `char[].equals`, which is
     /// identity, and both iterators hand out clones of the keys
-    /// (`MapEntry.getKey()`, `CharArrayMap.java:442-446`), so no key ever
+    /// (`MapEntry.getKey()`, `CharArrayMap.java:443-447`), so no key ever
     /// matches and nothing is removed. Otherwise it walks this set and calls
     /// `Iterator.remove()` on
     /// the first key `c` contains; the iterator of a `CharArraySet` is the
     /// map's `EntryIterator`, whose `remove()` throws
-    /// `UnsupportedOperationException` (`CharArrayMap.java:427-430`).
+    /// `UnsupportedOperationException` (`CharArrayMap.java:428-431`).
     ///
     /// # Errors
     ///
@@ -295,7 +295,7 @@ impl CharArraySet {
 
 /// The `UnsupportedOperationException` the iterator of a `CharArraySet`
 /// throws from `remove()`, which is the map's `EntryIterator.remove()`
-/// (`CharArrayMap.java:427-430`).
+/// (`CharArrayMap.java:428-431`).
 fn unsupported_remove() -> crate::error::LuceneError {
     crate::error::LuceneError::unsupported_operation(String::new())
 }

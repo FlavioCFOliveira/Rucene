@@ -1,7 +1,7 @@
 //! Port of
 //! `lucene/core/src/test/org/apache/lucene/search/TestBooleanScorerSupplier.java`.
 //!
-//! **Divergence from Lucene 10.5.0.** Java fills one
+//! **Divergence from Lucene 10.6.1.** Java fills one
 //! `Map<Occur, Collection<ScorerSupplier>>` and hands it to several
 //! `BooleanScorerSupplier`s, which share the clause suppliers. Rucene's
 //! `BooleanScorerSupplier::new` takes ownership of its clauses

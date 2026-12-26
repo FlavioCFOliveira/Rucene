@@ -1,5 +1,5 @@
 //! Portability tests for the inherited `Object` contracts — `toString()`,
-//! `equals()`, `hashCode()` — that Apache Lucene Core 10.5.0 declares on the
+//! `equals()`, `hashCode()` — that Apache Lucene Core 10.6.1 declares on the
 //! types this crate ports.
 //!
 //! Nothing here writes an index file, so nothing here is a byte comparison.
@@ -9,7 +9,7 @@
 //! exception text, Luke — so reproducing the *format* matters, not merely
 //! producing some string.
 //!
-//! Every expected value is **measured from `lucene-core-10.5.0.jar`** by the
+//! Every expected value is **measured from `lucene-core-10.6.1.jar`** by the
 //! `ObjectContractsFixture` harness in the same run, never derived from this
 //! crate's own formatting: asserting an implementation against itself is
 //! exactly what lets a dropped field, a `, ` that should be `,`, or a
@@ -1720,10 +1720,10 @@ fn buffered_updates(m: &Measured, index_dir: &std::path::Path) {
 
     // `FrozenBufferedUpdates` freezes its delete terms into `PrefixCodedTerms`
     // and reports their RAM, the queries' fixed charge and the finished field
-    // updates as `bytesUsed=` (`FrozenBufferedUpdates.java:87-111`), so the
+    // updates as `bytesUsed=` (`FrozenBufferedUpdates.java:88-111`), so the
     // whole rendering is compared — an empty packet already reports
     // `bytesUsed=16` for its empty `PrefixCodedTerms`.
-    let frozen_empty = FrozenBufferedUpdates::new(BufferedUpdates::new("_0"), None);
+    let frozen_empty = FrozenBufferedUpdates::new(None, BufferedUpdates::new("_0"), None);
     assert_eq!(
         frozen_empty.to_string(),
         m.get("FrozenBufferedUpdates.toString/empty"),
@@ -1749,7 +1749,7 @@ fn buffered_updates(m: &Measured, index_dir: &std::path::Path) {
             4,
         )
         .expect("buffer a numeric update");
-    let frozen = FrozenBufferedUpdates::new(source, None);
+    let frozen = FrozenBufferedUpdates::new(None, source, None);
     frozen.set_del_gen(7);
     assert_eq!(
         frozen.to_string(),
@@ -1764,7 +1764,8 @@ fn buffered_updates(m: &Measured, index_dir: &std::path::Path) {
         Arc::new(rucene::store::FSDirectory::open(index_dir).expect("open the Java index"));
     let infos = rucene::index::SegmentInfos::read_latest_commit(directory)
         .expect("read the commit Lucene wrote");
-    let private_frozen = FrozenBufferedUpdates::new(private_source, Some(infos.info(0).clone()));
+    let private_frozen =
+        FrozenBufferedUpdates::new(None, private_source, Some(infos.info(0).clone()));
     assert_eq!(
         private_frozen.to_string(),
         m.get("FrozenBufferedUpdates.toString/private-segment"),

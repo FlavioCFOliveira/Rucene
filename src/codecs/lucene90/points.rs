@@ -40,7 +40,7 @@ use crate::codecs::stub::FieldInfo;
 use crate::error::{LuceneError, Result};
 use crate::index::{segment_file_name, FieldInfos};
 use crate::store::SharedIndexInput;
-use crate::store::{DataInput, Directory, IndexOutput};
+use crate::store::{DataInput, Directory, IndexInput, IndexOutput};
 use crate::util::bkd::{BKDConfig, BKDFinalizer, BKDReader, BKDSplitOverride, BKDWriter};
 use crate::util::IOUtils;
 
@@ -390,43 +390,46 @@ impl PointsWriter for Lucene90PointsWriter {
 
         // The body of `try (BKDWriter writer = ...)`
         // (`Lucene90PointsWriter.java:149-194`).
-        let result = (|| -> Result<()> {
-            // `RandomCodec`'s override (`RandomCodec.java:83-134`) always adds
-            // the points one by one to a randomly splitting writer.
-            if let Some(make) = &self.split_override_for_field {
-                writer.set_split_override(make(field_info));
+        IOUtils::try_with_resource(
+            &mut writer,
+            |writer| {
+                // `RandomCodec`'s override (`RandomCodec.java:83-134`) always adds
+                // the points one by one to a randomly splitting writer.
+                if let Some(make) = &self.split_override_for_field {
+                    writer.set_split_override(make(field_info));
+                    tree.visit_doc_values(&mut AddToBkdWriter {
+                        writer: &mut *writer,
+                    })?;
+                    let data_out = self.data_out.as_mut().expect("INVARIANT: open until close");
+                    let finalizer = writer.finish(data_out.as_mut())?;
+                    return self.write_finalizer(field_info.number, finalizer);
+                }
+
+                // Java tests `values instanceof MutablePointTree` and, when it
+                // holds, hands the tree straight to `BKDWriter.writeField`, which
+                // sorts and partitions the points in place rather than buffering
+                // them through `BKDWriter.add` and re-sorting them offline
+                // (`Lucene90PointsWriter.java:159-168`). `PointTree::as_mutable` is
+                // this port's `instanceof`: it answers `Some` for the indexing
+                // buffer's tree and `None` for every other tree.
+                if let Some(mutable) = tree.as_mutable() {
+                    let data_out = self.data_out.as_mut().expect("INVARIANT: open until close");
+                    let finalizer = writer.write_field(data_out.as_mut(), mutable)?;
+                    return self.write_finalizer(field_info.number, finalizer);
+                }
+
                 tree.visit_doc_values(&mut AddToBkdWriter {
-                    writer: &mut writer,
+                    writer: &mut *writer,
                 })?;
+
+                // We could have 0 points on merge since all docs with dimensional
+                // fields may be deleted.
                 let data_out = self.data_out.as_mut().expect("INVARIANT: open until close");
                 let finalizer = writer.finish(data_out.as_mut())?;
-                return self.write_finalizer(field_info.number, finalizer);
-            }
-
-            // Java tests `values instanceof MutablePointTree` and, when it
-            // holds, hands the tree straight to `BKDWriter.writeField`, which
-            // sorts and partitions the points in place rather than buffering
-            // them through `BKDWriter.add` and re-sorting them offline
-            // (`Lucene90PointsWriter.java:159-168`). `PointTree::as_mutable` is
-            // this port's `instanceof`: it answers `Some` for the indexing
-            // buffer's tree and `None` for every other tree.
-            if let Some(mutable) = tree.as_mutable() {
-                let data_out = self.data_out.as_mut().expect("INVARIANT: open until close");
-                let finalizer = writer.write_field(data_out.as_mut(), mutable)?;
-                return self.write_finalizer(field_info.number, finalizer);
-            }
-
-            tree.visit_doc_values(&mut AddToBkdWriter {
-                writer: &mut writer,
-            })?;
-
-            // We could have 0 points on merge since all docs with dimensional
-            // fields may be deleted.
-            let data_out = self.data_out.as_mut().expect("INVARIANT: open until close");
-            let finalizer = writer.finish(data_out.as_mut())?;
-            self.write_finalizer(field_info.number, finalizer)
-        })();
-        close_bkd_writer(&mut writer, result)
+                self.write_finalizer(field_info.number, finalizer)
+            },
+            BKDWriter::close,
+        )
     }
 
     /// Equivalent to `Lucene90PointsWriter.merge(MergeState)`
@@ -499,39 +502,42 @@ impl PointsWriter for Lucene90PointsWriter {
             let mut writer = self.bkd_writer(field_info, tot_max_size)?;
             // The body of `try (BKDWriter writer = ...)`
             // (`Lucene90PointsWriter.java:249-291`).
-            let result = (|| -> Result<()> {
-                let mut point_values: Vec<Box<dyn PointValues>> = Vec::new();
-                let mut doc_maps: Vec<crate::index::merge::DocMap> = Vec::new();
-                for (i, reader) in merge_state.points_readers.iter().enumerate() {
-                    let Some(reader) = reader else {
-                        continue;
-                    };
-                    // NOTE: we cannot just use the merged field number (instead of
-                    // resolving to this reader's field info as we do below)
-                    // because field numbers can easily be different when
-                    // `addIndexes(Directory...)` copies over segments from
-                    // another index.
-                    let Some(reader_field_info) =
-                        merge_state.field_infos[i].field_info(&field_info.name)
-                    else {
-                        continue;
-                    };
-                    if reader_field_info.point_dimension_count > 0 {
-                        if let Some(values) = reader.get_values(&reader_field_info.name)? {
-                            point_values.push(values);
-                            doc_maps.push(Arc::clone(&merge_state.doc_maps[i]));
+            IOUtils::try_with_resource(
+                &mut writer,
+                |writer| {
+                    let mut point_values: Vec<Box<dyn PointValues>> = Vec::new();
+                    let mut doc_maps: Vec<crate::index::merge::DocMap> = Vec::new();
+                    for (i, reader) in merge_state.points_readers.iter().enumerate() {
+                        let Some(reader) = reader else {
+                            continue;
+                        };
+                        // NOTE: we cannot just use the merged field number (instead of
+                        // resolving to this reader's field info as we do below)
+                        // because field numbers can easily be different when
+                        // `addIndexes(Directory...)` copies over segments from
+                        // another index.
+                        let Some(reader_field_info) =
+                            merge_state.field_infos[i].field_info(&field_info.name)
+                        else {
+                            continue;
+                        };
+                        if reader_field_info.point_dimension_count > 0 {
+                            if let Some(values) = reader.get_values(&reader_field_info.name)? {
+                                point_values.push(values);
+                                doc_maps.push(Arc::clone(&merge_state.doc_maps[i]));
+                            }
                         }
                     }
-                }
-                let readers: Vec<&dyn PointValues> =
-                    point_values.iter().map(|v| v.as_ref()).collect();
-                let data_out = self.data_out.as_mut().expect("INVARIANT: open until close");
-                #[cfg(test)]
-                merge_path_probe::record(&field_info.name, merge_path_probe::BKD_MERGE);
-                let finalizer = writer.merge(data_out.as_mut(), Some(&doc_maps), &readers)?;
-                self.write_finalizer(field_info.number, finalizer)
-            })();
-            close_bkd_writer(&mut writer, result)?;
+                    let readers: Vec<&dyn PointValues> =
+                        point_values.iter().map(|v| v.as_ref()).collect();
+                    let data_out = self.data_out.as_mut().expect("INVARIANT: open until close");
+                    #[cfg(test)]
+                    merge_path_probe::record(&field_info.name, merge_path_probe::BKD_MERGE);
+                    let finalizer = writer.merge(data_out.as_mut(), Some(&doc_maps), &readers)?;
+                    self.write_finalizer(field_info.number, finalizer)
+                },
+                BKDWriter::close,
+            )?;
         }
 
         self.finish()
@@ -572,22 +578,6 @@ impl PointsWriter for Lucene90PointsWriter {
             ]
             .map(|o| o.map(|mut o| move || o.close())),
         )
-    }
-}
-
-/// Closes `writer` after the body of the `try`-with-resources that owns it
-/// ran with `result`: on success the close's own failure is raised, and on
-/// failure the close's failure is added to the body's as a suppressed
-/// exception, as Java's `try`-with-resources does.
-fn close_bkd_writer(writer: &mut BKDWriter, result: Result<()>) -> Result<()> {
-    match result {
-        Ok(()) => writer.close(),
-        Err(mut error) => {
-            if let Err(close_error) = writer.close() {
-                error.add_suppressed(close_error);
-            }
-            Err(error)
-        }
     }
 }
 
@@ -780,38 +770,43 @@ impl Lucene90PointsReader {
         // The `try` block of the try-with-resources over `metaIn`, whose
         // failure `CodecUtil.checkFooter(metaIn, priorE)` weighs in the
         // `finally` (`Lucene90PointsReader.java:91-119`).
-        let read = (|| -> Result<_> {
-            check_index_header(
-                &mut *meta_in,
-                META_CODEC_NAME,
-                VERSION_START,
-                VERSION_CURRENT,
-                &state.segment_info.id(),
-                &state.segment_suffix,
-            )?;
+        let (readers, index_length, data_length) = IOUtils::try_with_resource(
+            meta_in.as_mut(),
+            |meta_in| {
+                let read = IOUtils::try_block(|| -> Result<_> {
+                    check_index_header(
+                        &mut *meta_in,
+                        META_CODEC_NAME,
+                        VERSION_START,
+                        VERSION_CURRENT,
+                        &state.segment_info.id(),
+                        &state.segment_suffix,
+                    )?;
 
-            let mut readers: HashMap<i32, BkdPointValues> = HashMap::new();
-            loop {
-                let field_number = meta_in.read_int()?;
-                if field_number == -1 {
-                    break;
-                }
-                if field_number < 0 {
-                    // `Lucene90PointsReader.java:104-106`.
-                    return Err(LuceneError::corrupt_index(
-                        format!("Illegal field number: {field_number}"),
-                        meta_in.to_java_string(),
-                    ));
-                }
-                let reader = BKDReader::new_shared(meta_in.as_mut(), index_in, data_in)?;
-                readers.insert(field_number, BkdPointValues::new(reader));
-            }
-            let index_length = meta_in.read_long()?;
-            let data_length = meta_in.read_long()?;
-            Ok((readers, index_length, data_length))
-        })();
-        let read = check_footer_after(&mut *meta_in, read);
-        let (readers, index_length, data_length) = crate::store::close_after(&mut *meta_in, read)?;
+                    let mut readers: HashMap<i32, BkdPointValues> = HashMap::new();
+                    loop {
+                        let field_number = meta_in.read_int()?;
+                        if field_number == -1 {
+                            break;
+                        }
+                        if field_number < 0 {
+                            // `Lucene90PointsReader.java:104-106`.
+                            return Err(LuceneError::corrupt_index(
+                                format!("Illegal field number: {field_number}"),
+                                meta_in.to_java_string(),
+                            ));
+                        }
+                        let reader = BKDReader::new_shared(&mut *meta_in, index_in, data_in)?;
+                        readers.insert(field_number, BkdPointValues::new(reader));
+                    }
+                    let index_length = meta_in.read_long()?;
+                    let data_length = meta_in.read_long()?;
+                    Ok((readers, index_length, data_length))
+                });
+                check_footer_after(&mut *meta_in, read)
+            },
+            |meta_in| meta_in.close(),
+        )?;
 
         let _ = retrieve_checksum_expected_length(&mut **index_in.write(), index_length)?;
         let _ = retrieve_checksum_expected_length(&mut **data_in.write(), data_length)?;

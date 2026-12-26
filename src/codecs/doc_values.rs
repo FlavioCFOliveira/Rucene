@@ -102,10 +102,10 @@ pub trait DocValuesProducer: Send + Sync + fmt::Debug {
     /// (`codecs/DocValuesProducer.java:78-83`), whose return value is nullable:
     /// `PerFieldDocValuesFormat` answers `null` for a field with no producer
     /// (`codecs/perfield/PerFieldDocValuesFormat.java:348-351`) and
-    /// `SortingCodecReader` always does (`index/SortingCodecReader.java:713-716`).
+    /// `SortingCodecReader` always does (`index/SortingCodecReader.java:718-721`).
     /// As in Java, the result is undefined when the field's
     /// `doc_values_skip_index_type` is `NONE`; readers check that first
-    /// (`index/CodecReader.java:198-206`).
+    /// (`index/CodecReader.java:200-207`).
     ///
     /// # Errors
     ///
@@ -924,6 +924,8 @@ const COMPACT: f32 = 0.0;
 /// Equivalent to `DocValuesConsumer.NumericDocValuesSub`.
 pub(crate) struct NumericDocValuesSub {
     pub(crate) doc_map: DocMap,
+    /// The constant `doc_map` adds, when that is all it does.
+    pub(crate) doc_base: Option<i32>,
     pub(crate) values: Box<dyn NumericDocValues>,
     pub(crate) mapped_doc_id: i32,
 }
@@ -934,6 +936,10 @@ impl DocIDMergerSub for NumericDocValuesSub {
     }
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
+    }
+    #[inline]
+    fn doc_base(&self) -> Option<i32> {
+        self.doc_base
     }
     fn mapped_doc_id(&self) -> i32 {
         self.mapped_doc_id
@@ -948,6 +954,8 @@ impl DocIDMergerSub for NumericDocValuesSub {
 /// Equivalent to `DocValuesConsumer.BinaryDocValuesSub`.
 struct BinaryDocValuesSub {
     doc_map: DocMap,
+    /// The constant `doc_map` adds, when that is all it does.
+    doc_base: Option<i32>,
     values: Box<dyn BinaryDocValues>,
     mapped_doc_id: i32,
 }
@@ -958,6 +966,10 @@ impl DocIDMergerSub for BinaryDocValuesSub {
     }
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
+    }
+    #[inline]
+    fn doc_base(&self) -> Option<i32> {
+        self.doc_base
     }
     fn mapped_doc_id(&self) -> i32 {
         self.mapped_doc_id
@@ -973,6 +985,8 @@ impl DocIDMergerSub for BinaryDocValuesSub {
 /// Equivalent to `DocValuesConsumer.SortedDocValuesSub`.
 struct SortedDocValuesSub {
     doc_map: DocMap,
+    /// The constant `doc_map` adds, when that is all it does.
+    doc_base: Option<i32>,
     values: Box<dyn SortedDocValues>,
     map: Arc<OrdinalMap>,
     segment: usize,
@@ -985,6 +999,10 @@ impl DocIDMergerSub for SortedDocValuesSub {
     }
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
+    }
+    #[inline]
+    fn doc_base(&self) -> Option<i32> {
+        self.doc_base
     }
     fn mapped_doc_id(&self) -> i32 {
         self.mapped_doc_id
@@ -999,6 +1017,8 @@ impl DocIDMergerSub for SortedDocValuesSub {
 /// Equivalent to `DocValuesConsumer.SortedNumericDocValuesSub`.
 struct SortedNumericDocValuesSub {
     doc_map: DocMap,
+    /// The constant `doc_map` adds, when that is all it does.
+    doc_base: Option<i32>,
     values: Box<dyn SortedNumericDocValues>,
     mapped_doc_id: i32,
 }
@@ -1009,6 +1029,10 @@ impl DocIDMergerSub for SortedNumericDocValuesSub {
     }
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
+    }
+    #[inline]
+    fn doc_base(&self) -> Option<i32> {
+        self.doc_base
     }
     fn mapped_doc_id(&self) -> i32 {
         self.mapped_doc_id
@@ -1024,6 +1048,8 @@ impl DocIDMergerSub for SortedNumericDocValuesSub {
 /// Equivalent to `DocValuesConsumer.SortedSetDocValuesSub`.
 struct SortedSetDocValuesSub {
     doc_map: DocMap,
+    /// The constant `doc_map` adds, when that is all it does.
+    doc_base: Option<i32>,
     values: Box<dyn SortedSetDocValues>,
     map: Arc<OrdinalMap>,
     segment: usize,
@@ -1049,6 +1075,10 @@ impl DocIDMergerSub for SortedSetDocValuesSub {
     }
     fn doc_map(&self) -> &DocMap {
         &self.doc_map
+    }
+    #[inline]
+    fn doc_base(&self) -> Option<i32> {
+        self.doc_base
     }
     fn mapped_doc_id(&self) -> i32 {
         self.mapped_doc_id
@@ -1200,13 +1230,14 @@ pub fn get_merged_numeric_doc_values(
         else {
             continue;
         };
-        // `if (values != null) subs.add(...)` (`DocValuesConsumer.java:217-219`).
+        // `if (values != null) subs.add(...)` (`DocValuesConsumer.java:218-219`).
         let Some(values) = producer.get_numeric(reader_field_info)? else {
             continue;
         };
         debug_assert!(values.doc_id() == -1);
         subs.push(NumericDocValuesSub {
             doc_map: Arc::clone(&merge_state.doc_maps[i]),
+            doc_base: merge_state.doc_base(i),
             values,
             mapped_doc_id: -1,
         });
@@ -1286,6 +1317,7 @@ pub fn get_merged_binary_doc_values(
         debug_assert!(values.doc_id() == -1);
         subs.push(BinaryDocValuesSub {
             doc_map: Arc::clone(&merge_state.doc_maps[i]),
+            doc_base: merge_state.doc_base(i),
             values,
             mapped_doc_id: -1,
         });
@@ -1394,6 +1426,7 @@ pub fn get_merged_sorted_numeric_doc_values(
         debug_assert!(values.doc_id() == -1);
         subs.push(SortedNumericDocValuesSub {
             doc_map: Arc::clone(&merge_state.doc_maps[i]),
+            doc_base: merge_state.doc_base(i),
             values,
             mapped_doc_id: -1,
         });
@@ -1413,6 +1446,7 @@ pub fn get_merged_sorted_numeric_doc_values(
             debug_assert!(single.doc_id() == -1);
             single_valued_subs.push(NumericDocValuesSub {
                 doc_map: sub.doc_map,
+                doc_base: sub.doc_base,
                 values: single,
                 mapped_doc_id: -1,
             });
@@ -1734,6 +1768,7 @@ pub fn get_merged_sorted_doc_values(
         debug_assert!(values.doc_id() == -1);
         subs.push(SortedDocValuesSub {
             doc_map: Arc::clone(&merge_state.doc_maps[i]),
+            doc_base: merge_state.doc_base(i),
             values,
             map: Arc::clone(&map),
             segment: i,
@@ -1955,6 +1990,7 @@ pub fn get_merged_sorted_set_doc_values(
         debug_assert!(values.doc_id() == -1);
         subs.push(SortedSetDocValuesSub {
             doc_map: Arc::clone(&merge_state.doc_maps[i]),
+            doc_base: merge_state.doc_base(i),
             values,
             map: Arc::clone(&map),
             segment: i,
@@ -1974,6 +2010,7 @@ pub fn get_merged_sorted_set_doc_values(
             debug_assert!(single.doc_id() == -1);
             single_valued_subs.push(SortedDocValuesSub {
                 doc_map: sub.doc_map,
+                doc_base: sub.doc_base,
                 values: single,
                 map: sub.map,
                 segment: sub.segment,
@@ -2055,6 +2092,15 @@ impl<'a> BitsFilteredTermsEnum<'a> {
             crate::index::terms::AcceptStatus::No
         })
     }
+
+    /// The `UnsupportedOperationException` of every seek of a
+    /// `FilteredTermsEnum` (`FilteredTermsEnum.java:150-222`).
+    fn unsupported_seek<T>() -> Result<T> {
+        Err(LuceneError::unsupported_operation(
+            "org.apache.lucene.codecs.DocValuesConsumer$BitsFilteredTermsEnum does not support \
+             seeking",
+        ))
+    }
 }
 
 impl std::fmt::Display for BitsFilteredTermsEnum<'_> {
@@ -2076,16 +2122,27 @@ impl TermsEnum for BitsFilteredTermsEnum<'_> {
         self.inner.attributes()
     }
 
-    fn seek_ceil(&mut self, text: &BytesRef) -> Result<SeekStatus> {
-        self.inner.seek_ceil(text)
+    fn seek_exact(&mut self, _text: &BytesRef) -> Result<bool> {
+        Self::unsupported_seek()
     }
 
-    fn seek_ord(&mut self, ord: i64) -> Result<()> {
-        self.inner.seek_ord(ord)
+    fn prepare_seek_exact<'b>(
+        &'b mut self,
+        _text: &BytesRef,
+    ) -> Result<Option<Box<dyn crate::util::IOBooleanSupplier + 'b>>> {
+        Self::unsupported_seek()
     }
 
-    fn seek_term_state(&mut self, text: &BytesRef, state: &dyn TermState) -> Result<()> {
-        self.inner.seek_term_state(text, state)
+    fn seek_ceil(&mut self, _text: &BytesRef) -> Result<SeekStatus> {
+        Self::unsupported_seek()
+    }
+
+    fn seek_ord(&mut self, _ord: i64) -> Result<()> {
+        Self::unsupported_seek()
+    }
+
+    fn seek_term_state(&mut self, _text: &BytesRef, _state: &dyn TermState) -> Result<()> {
+        Self::unsupported_seek()
     }
 
     fn term(&self) -> Result<Option<&BytesRef>> {
@@ -2114,6 +2171,14 @@ impl TermsEnum for BitsFilteredTermsEnum<'_> {
 
     fn impacts(&mut self, flags: i32) -> Result<Box<dyn crate::index::postings_enum::ImpactsEnum>> {
         self.inner.impacts(flags)
+    }
+
+    /// The state of the wrapped enum.
+    ///
+    /// Equivalent to `FilteredTermsEnum.termState()`
+    /// (`FilteredTermsEnum.java:214-219`).
+    fn term_state(&mut self) -> Result<Box<dyn TermState>> {
+        self.inner.term_state()
     }
 
     /// `FilteredTermsEnum.next()` with `accept` reading `liveTerms.get(ord())`
@@ -2318,15 +2383,28 @@ mod census_gap_wrong_field_info_tests {
 mod merge_helper_member_tests {
     use super::*;
     use crate::index::postings_enum::{EmptyPostingsEnum, ImpactsEnum, PostingsEnum};
-    use crate::index::terms::AcceptStatus;
+    use crate::index::terms::{AcceptStatus, OrdTermState};
     use crate::index::DocValues;
 
-    /// A terms enum positioned at a settable ordinal: all
-    /// `BitsFilteredTermsEnum.accept` reads.
+    /// A terms enum positioned at a settable ordinal, from which it derives
+    /// its statistics and its state. It records the postings and the impacts
+    /// asked of it, with their flags.
     struct OrdTermsEnum {
         ord: i64,
         term: BytesRef,
         atts: AttributeSource,
+        pulled: Arc<std::sync::Mutex<Vec<(&'static str, i32)>>>,
+    }
+
+    impl OrdTermsEnum {
+        fn new(term: BytesRef) -> Self {
+            Self {
+                ord: 0,
+                term,
+                atts: AttributeSource::new(),
+                pulled: Arc::default(),
+            }
+        }
     }
 
     impl fmt::Display for OrdTermsEnum {
@@ -2353,19 +2431,24 @@ mod merge_helper_member_tests {
             Ok(self.ord)
         }
         fn doc_freq(&mut self) -> Result<i32> {
-            Ok(1)
+            Ok(self.ord as i32 + 10)
         }
         fn total_term_freq(&mut self) -> Result<i64> {
-            Ok(1)
+            Ok(self.ord + 20)
+        }
+        fn term_state(&mut self) -> Result<Box<dyn TermState>> {
+            Ok(Box::new(OrdTermState { ord: self.ord }))
         }
         fn postings(
             &mut self,
             _reuse: Option<Box<dyn PostingsEnum>>,
-            _flags: i32,
+            flags: i32,
         ) -> Result<Option<Box<dyn PostingsEnum>>> {
+            self.pulled.lock().unwrap().push(("postings", flags));
             Ok(Some(Box::new(EmptyPostingsEnum::new())))
         }
-        fn impacts(&mut self, _flags: i32) -> Result<Box<dyn ImpactsEnum>> {
+        fn impacts(&mut self, flags: i32) -> Result<Box<dyn ImpactsEnum>> {
+            self.pulled.lock().unwrap().push(("impacts", flags));
             Err(LuceneError::illegal_state("no impacts".to_string()))
         }
         fn next(&mut self) -> Result<Option<&BytesRef>> {
@@ -2381,11 +2464,7 @@ mod merge_helper_member_tests {
         live_terms.set(1);
         live_terms.set(3);
         let mut filtered = BitsFilteredTermsEnum::new(
-            Box::new(OrdTermsEnum {
-                ord: 0,
-                term: BytesRef::default(),
-                atts: AttributeSource::new(),
-            }),
+            Box::new(OrdTermsEnum::new(BytesRef::default())),
             live_terms,
         );
         let mut accepted = Vec::new();
@@ -2404,6 +2483,63 @@ mod merge_helper_member_tests {
         );
     }
 
+    /// `FilteredTermsEnum` forwards everything but the seeks and `next()` to
+    /// the enum it wraps (`FilteredTermsEnum.java:125-148, 190-219`), its
+    /// `termState()` included.
+    #[test]
+    fn bits_filtered_terms_enum_forwards_to_the_wrapped_enum() {
+        let mut inner = OrdTermsEnum::new(BytesRef::new(b"term".to_vec()));
+        inner.ord = 3;
+        inner
+            .atts
+            .add_attribute_impl_instance(Box::new(crate::search::BoostAttributeImpl::new()));
+        let pulled = Arc::clone(&inner.pulled);
+        let mut filtered = BitsFilteredTermsEnum::new(Box::new(inner), LongBitSet::new(4).unwrap());
+        let state = filtered.term_state().unwrap();
+        let state = state
+            .as_any()
+            .downcast_ref::<OrdTermState>()
+            .expect("the state of the wrapped enum");
+        assert_eq!(state.ord, 3);
+        assert_eq!(filtered.ord().unwrap(), 3);
+        assert_eq!(filtered.term().unwrap().unwrap().slice(), b"term");
+        assert_eq!(filtered.doc_freq().unwrap(), 13);
+        assert_eq!(filtered.total_term_freq().unwrap(), 23);
+        assert!(filtered
+            .attributes()
+            .has_attribute::<crate::search::BoostAttributeImpl>());
+        assert!(filtered.postings(None, 7).unwrap().is_some());
+        assert!(filtered.impacts(9).is_err());
+        assert_eq!(*pulled.lock().unwrap(), [("postings", 7), ("impacts", 9)]);
+    }
+
+    /// `FilteredTermsEnum` supports no seek (`FilteredTermsEnum.java:150-222`),
+    /// and `BitsFilteredTermsEnum` overrides none of them.
+    #[test]
+    fn bits_filtered_terms_enum_supports_no_seek() {
+        fn assert_unsupported<T>(result: Result<T>) {
+            match result.err().expect("an exception").into_kind() {
+                crate::error::LuceneErrorKind::UnsupportedOperation { message, .. } => assert_eq!(
+                    message,
+                    "org.apache.lucene.codecs.DocValuesConsumer$BitsFilteredTermsEnum does not \
+                     support seeking"
+                ),
+                other => panic!("expected UnsupportedOperationException, got {other:?}"),
+            }
+        }
+        let mut filtered = BitsFilteredTermsEnum::new(
+            Box::new(OrdTermsEnum::new(BytesRef::default())),
+            LongBitSet::new(1).unwrap(),
+        );
+        let term = BytesRef::default();
+        assert_unsupported(filtered.seek_exact(&term));
+        assert_unsupported(filtered.prepare_seek_exact(&term));
+        assert_unsupported(filtered.seek_ceil(&term));
+        assert_unsupported(filtered.seek_ord(0));
+        let state = filtered.term_state().unwrap();
+        assert_unsupported(filtered.seek_term_state(&term, &*state));
+    }
+
     /// #594: `SortedSetDocValuesSub.toString()` is
     /// `"SortedSetDocValuesSub(mappedDocID=" + mappedDocID + " values=" +
     /// values + ")"`, `mappedDocID` starting at `-1`.
@@ -2413,6 +2549,7 @@ mod merge_helper_member_tests {
         let expected_values = values.java_to_string();
         let sub = SortedSetDocValuesSub {
             doc_map: crate::index::merge::identity_doc_map(0, 0),
+            doc_base: None,
             values,
             map: Arc::new(OrdinalMap::build(None, Vec::new(), &[], COMPACT).unwrap()),
             segment: 0,

@@ -39,7 +39,7 @@
 //! Every other consumer in the chain creates its codec writer at flush time,
 //! inside the call that owns the `SegmentWriteState`. This one cannot: Lucene
 //! creates it on the **first vector field of the first document that has one**
-//! (`IndexingChain.initializeFieldInfo`, `IndexingChain.java:1375-1382`),
+//! (`IndexingChain.initializeFieldInfo`, `IndexingChain.java:1384-1391`),
 //! because the per-field writer the chain must hand the vectors to comes from
 //! the codec writer itself. Two consequences follow, and both are observable:
 //!
@@ -196,12 +196,15 @@ impl VectorValuesConsumer {
         let Some(writer) = self.writer.as_mut() else {
             return Ok(());
         };
-        let outcome = writer
-            .flush(max_doc, sort_map)
-            .and_then(|()| writer.finish());
         // `finally { IOUtils.close(writer); }` (`VectorValuesConsumer.java:74-80`).
-        crate::util::IOUtils::close([Some(|| writer.close())])?;
-        outcome
+        crate::util::IOUtils::try_finally(
+            writer,
+            |writer| {
+                writer.flush(max_doc, sort_map)?;
+                writer.finish()
+            },
+            |writer| writer.close(),
+        )
     }
 
     /// Closes the writer, discarding any failure.

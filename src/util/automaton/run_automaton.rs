@@ -4,7 +4,7 @@
 use crate::error::{LuceneError, Result};
 use crate::util::{Accountable, FixedBitSet, RamUsageEstimator};
 
-use super::automaton::{append_char_string, Automaton, Transition};
+use super::automaton::{append_char_string, throw_array_index, Automaton, Transition};
 use std::sync::Arc;
 
 /// A runnable automaton accepting a byte array as input.
@@ -195,13 +195,24 @@ impl RunAutomaton {
     /// Returns `-1` if no such state is obtained. (If the original [`Automaton`] had
     /// no dead states, `-1` is returned here if and only if a dead state is entered
     /// in an equivalent automaton with a total transition function.)
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ArrayIndexOutOfBoundsException` for a state that does not
+    /// exist, such as the `-1` a previous call returned.
     pub fn step(&self, state: i32, c: i32) -> i32 {
         debug_assert!(c < self.alphabet_size);
-        if c as usize >= self.classmap.len() {
-            self.transitions[state as usize * self.points.len() + self.get_char_class(c) as usize]
+        let class = if c as usize >= self.classmap.len() {
+            self.get_char_class(c)
         } else {
-            self.transitions
-                [state as usize * self.points.len() + self.classmap[c as usize] as usize]
+            self.classmap[c as usize]
+        };
+        let index = state
+            .wrapping_mul(self.points.len() as i32)
+            .wrapping_add(class);
+        match self.transitions.get(index as usize) {
+            Some(&next) => next,
+            None => throw_array_index(index, self.transitions.len()),
         }
     }
 }

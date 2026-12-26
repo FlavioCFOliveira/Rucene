@@ -21,7 +21,7 @@
 //! `MatchAllDocsQuery` and `MatchNoDocsQuery` around them), fixed and seeded,
 //! over a seeded index Rucene writes, under `BM25Similarity` and
 //! `ClassicSimilarity`. Hits, bit-exact scores, explanations and
-//! `toString()` before and after rewrite must equal Lucene 10.5.0's; a
+//! `toString()` before and after rewrite must equal Lucene 10.6.1's; a
 //! perturbed Rust dump must fail at the perturbed query (positive control).
 
 mod query_oracle;
@@ -355,7 +355,7 @@ fn core_queries_match_lucene_under_bm25() {
         "the dump is too small to prove parity"
     );
     if let Err(diff) = compare(&java, &rust) {
-        panic!("search parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("search parity with Lucene 10.6.1 fails:\n{diff}");
     }
 
     // Positive control: one flipped score bit fails at its query.

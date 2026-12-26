@@ -1,4 +1,4 @@
-//! Oracle parity of `RamUsageTester` (rmp #342) against Apache Lucene 10.5.0:
+//! Oracle parity of `RamUsageTester` (rmp #342) against Apache Lucene 10.6.1:
 //! `testutil_ramusage.tsv` (`TestUtilOracle.ramUsage`) holds `ramUsed` and
 //! `humanSizeOf` of primitive arrays, strings, `BytesRef`s, reference arrays,
 //! an `ArrayList` and a `HashMap` of strings, and `ramUsed` with an

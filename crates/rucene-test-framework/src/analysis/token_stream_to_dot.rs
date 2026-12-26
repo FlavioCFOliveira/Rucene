@@ -122,7 +122,7 @@ impl<'a> TokenStreamToDot<'a> {
                     Some(input_text) => {
                         let units: Vec<u16> = input_text.encode_utf16().collect();
                         // `inputText.substring(startOffset, endOffset)`.
-                        // **Divergence from Lucene 10.5.0**
+                        // **Divergence from Lucene 10.6.1**
                         // (`TokenStreamToDot.java:94`): a fragment that splits
                         // a surrogate pair keeps the lone surrogate in Java; a
                         // Rust `String` cannot hold one, so it becomes U+FFFD.

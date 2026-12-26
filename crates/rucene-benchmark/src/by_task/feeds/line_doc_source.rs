@@ -358,13 +358,13 @@ struct State {
 /// directory and opening a new file for every document.
 ///
 /// The expected format of each line is (arguments are separated by
-/// <TAB>): *title, date, body*. If a line is read in a different format, a
+/// `<TAB>`): *title, date, body*. If a line is read in a different format, a
 /// `RuntimeException` will be thrown. In general, you should use this
 /// content source for files that were created with [`WriteLineDocTask`].
 ///
 /// Config properties:
 ///
-/// * docs.file=<path to the file>
+/// * `docs.file=<path to the file>`
 /// * content.source.encoding - default to UTF-8.
 /// * line.parser - default to [`HeaderLineParser`] if a header line exists
 ///   which differs from [`WriteLineDocTask::DEFAULT_FIELDS`] and to

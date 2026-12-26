@@ -1,6 +1,6 @@
 //! Oracle parity of `org.apache.lucene.codecs.memory` (rmp #334:
 //! `FSTPostingsFormat`; rmp #337: `DirectPostingsFormat`) against Apache
-//! Lucene 10.5.0.
+//! Lucene 10.6.1.
 //!
 //! The Java oracle (`PostingsFormatOracle`, in the workspace harness
 //! `crates/randomizedtesting/tests/fixtures/oracle/`) writes the corpus of
@@ -161,13 +161,9 @@ fn fst50_seek_exact_with_a_foreign_term_state_is_rejected() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         te.seek_term_state(&target, &foreign)
     }));
-    if cfg!(debug_assertions) {
-        assert!(result.is_err(), "the assertion fails under -ea");
-    } else {
-        let err = result.expect("no assertion without -ea").unwrap_err();
-        assert!(
-            err.to_string().contains("java.lang.ClassCastException"),
-            "{err}"
-        );
+    let panic = result.expect_err("a foreign state is rejected");
+    if !cfg!(debug_assertions) {
+        let text = panic.downcast_ref::<String>().expect("a text");
+        assert!(text.starts_with("java.lang.ClassCastException"), "{text}");
     }
 }

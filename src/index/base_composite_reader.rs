@@ -522,7 +522,7 @@ mod tests {
     /// `readerIndex` is `ReaderUtil.subIndex` over `starts`, which scans a run
     /// of equal starts to its last entry: a document right after an empty
     /// sub-reader belongs to the sub-reader that follows it, never to the empty
-    /// one (`ReaderUtil.java:49-69`).
+    /// one (`ReaderUtil.java:48-68`).
     #[test]
     fn reader_index_skips_empty_sub_readers_as_java_sub_index_does() {
         let base = base_of(&[3, 0, 0, 2]);

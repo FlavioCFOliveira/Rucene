@@ -102,7 +102,7 @@ impl LeafFields {
         // FieldInfos is returned by value; collect the names into an owned Vec
         // so the returned iterator does not borrow from a local. A
         // `FieldsProducer` lists its fields in sorted order — the block tree's
-        // `TreeMap` keys (`Lucene103BlockTreeTermsReader.java:178, 289-291`) —
+        // `TreeMap` keys (`Lucene103BlockTreeTermsReader.java:260-268, 286-289`) —
         // and `MultiFields` merges the sorted lists with a `MergedIterator`,
         // so the names are sorted here too, in the `TreeMap`'s order:
         // `String.compareTo`, UTF-16 code units.
@@ -155,13 +155,13 @@ pub struct MultiFields {
     sub_slices: Vec<ReaderSlice>,
     /// Per-field [`MultiTerms`] memo, mirroring Lucene's
     /// `Map<String, Terms> terms = new ConcurrentHashMap<>()`
-    /// (`MultiFields.java:28`). Building a `MultiTerms` asks *every* sub for
+    /// (`MultiFields.java:42`). Building a `MultiTerms` asks *every* sub for
     /// `terms(field)` and re-derives the aggregated feature flags, so a caller
     /// that iterates fields and then re-reads one of them would pay for the
     /// whole fan-out twice.
     ///
     /// Like Java, only hits are memoised: `terms.put` runs solely on the
-    /// `subs2.size() != 0` path (`MultiFields.java:60`), which also bounds the
+    /// `subs2.size() != 0` path (`MultiFields.java:78-81`), which also bounds the
     /// map by the number of fields that actually exist.
     terms_cache: RwLock<HashMap<String, Arc<MultiTerms>>>,
 }
@@ -241,18 +241,19 @@ impl MultiFields {
     /// compile time instead of at runtime.
     ///
     /// Repeated calls for the same field return the *same* instance, as in
-    /// Lucene, which memoises in a `ConcurrentHashMap` (`MultiFields.java:44`).
+    /// Lucene, which memoises in a `ConcurrentHashMap` (`MultiFields.java:42`).
     /// Java can hand back a bare reference to the cached object; Rust needs an
     /// owned handle, so the shared instance is returned as an [`Arc`], which
     /// [`Fields::terms`] hands out as an `Arc<dyn Terms>`.
     pub fn multi_terms(&self, field: &str) -> Result<Option<Arc<MultiTerms>>> {
-        // Fast path: an existing memo. A poisoned lock is treated as "no memo"
-        // rather than an error — the cache is an optimisation, and rebuilding
-        // is always correct.
-        if let Ok(cache) = self.terms_cache.read() {
-            if let Some(terms) = cache.get(field) {
-                return Ok(Some(Arc::clone(terms)));
-            }
+        // Fast path: an existing memo.
+        if let Some(terms) = self
+            .terms_cache
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(field)
+        {
+            return Ok(Some(Arc::clone(terms)));
         }
 
         let mut subs2: Vec<Arc<dyn Terms>> = Vec::new();
@@ -270,14 +271,15 @@ impl MultiFields {
 
         // `Arc`: the memo is shared across threads, as Java's `ConcurrentHashMap` is.
         let built = Arc::new(MultiTerms::new(subs2, slices2)?);
-        match self.terms_cache.write() {
-            // Another caller may have raced us here; keep whichever instance
-            // landed first so every caller observes one `Terms` per field.
-            Ok(mut cache) => Ok(Some(Arc::clone(
-                cache.entry(field.to_string()).or_insert(built),
-            ))),
-            Err(_) => Ok(Some(built)),
-        }
+        // Another caller may have raced us here; keep whichever instance
+        // landed first so every caller observes one `Terms` per field.
+        let mut cache = self
+            .terms_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(Some(Arc::clone(
+            cache.entry(field.to_string()).or_insert(built),
+        )))
     }
 }
 
@@ -1238,7 +1240,7 @@ impl MultiTermsEnum {
     fn sub_term(&self, sub: usize) -> Result<Option<&BytesRef>> {
         // Java's `current` is the `BytesRef` the sub's `term()` returned; it is
         // read as it stands, without calling `term()` again
-        // (`MultiTermsEnum.java:208, 249, 279-281`).
+        // (`MultiTermsEnum.java:208, 249, 280-281`).
         self.queue.subs()[sub]
             .base
             .terms_enum()
@@ -3520,7 +3522,7 @@ mod tests {
         assert_eq!(pulled.load(std::sync::atomic::Ordering::SeqCst), 6);
     }
 
-    // ----- per-field MultiTerms memo (MultiFields.java:28, :44-46) -----
+    // ----- per-field MultiTerms memo (MultiFields.java:42, :61-84) -----
 
     /// `Fields` wrapper that counts how often `terms(field)` is delegated.
     struct CountingFields {
@@ -3563,6 +3565,22 @@ mod tests {
             vec![ReaderSlice::new(0, 5, 0), ReaderSlice::new(5, 5, 1)],
         );
         (mf, calls)
+    }
+
+    /// Java's memo is a `ConcurrentHashMap` (`MultiFields.java:42, 61-83`): a
+    /// panic of another thread does not lose it.
+    #[test]
+    fn multi_terms_are_memoised_despite_a_poisoned_lock() {
+        let (mf, calls) = counting_multi_fields();
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _memo = mf.terms_cache.write().unwrap();
+            panic!("while the memo is locked");
+        }));
+        assert!(poisoned.is_err());
+        let first = mf.multi_terms("body").unwrap().unwrap();
+        let second = mf.multi_terms("body").unwrap().unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[test]

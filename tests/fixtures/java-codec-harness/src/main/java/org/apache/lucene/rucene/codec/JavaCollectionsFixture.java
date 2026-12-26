@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Reports the iteration order of the {@code java.util} collections Lucene 10.5.0 serialises, so the
+ * Reports the iteration order of the {@code java.util} collections Lucene 10.6.1 serialises, so the
  * Rust port can be compared against a running JVM rather than against its own arithmetic.
  *
  * <p>{@code DataOutput.writeMapOfStrings} and {@code writeSetOfStrings} walk their argument in

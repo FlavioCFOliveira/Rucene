@@ -36,7 +36,7 @@ use super::{d2s, dhash, iae};
 /// **Divergence.** Java's `GeoPoint` extends `Vector` and overrides
 /// `magnitude()` with a cached value that its constructors may set to the
 /// ellipsoid magnitude rather than the computed one (`GeoPoint.java:30-35`,
-/// `GeoPoint.java:302-309`), so a `GeoPoint` seen through a `Vector`
+/// `GeoPoint.java:282-288`), so a `GeoPoint` seen through a `Vector`
 /// reference answers `magnitude()` from that cache. Rust has no virtual
 /// override of an inherited method; the port keeps the cache in the `Vector`
 /// itself (`point_magnitude`, present only for the vector part of a

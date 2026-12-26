@@ -16,7 +16,7 @@
  */
 
 //! The Java-oracle portability tests of `lucene/analysis/icu` (rmp #642):
-//! `AnalysisIcuOracle.java` (Lucene 10.5.0 over ICU4J 77.1) and Rucene, from
+//! `AnalysisIcuOracle.java` (Lucene 10.6.1 over ICU4J 77.1) and Rucene, from
 //! one seed, give the same token streams for every ICU tokenizer
 //! configuration, filter, normalizer, char filter and transform over a
 //! multilingual corpus (Latin, CJK, Thai, Lao, Khmer, Myanmar, Arabic,

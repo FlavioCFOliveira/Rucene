@@ -34,7 +34,7 @@ pub trait MaxCompletedSequenceNumberSource: Send + Sync {
 
 impl MaxCompletedSequenceNumberSource for crate::index::index_writer::IndexWriter {
     /// Equivalent to `IndexWriter.getMaxCompletedSequenceNumber()`
-    /// (`IndexWriter.java:6219-6222`), which `HandleRefresh.beforeRefresh`
+    /// (`IndexWriter.java:6565-6568`), which `HandleRefresh.beforeRefresh`
     /// calls on the writer the thread was built with.
     fn get_max_completed_sequence_number(&self) -> Result<i64> {
         crate::index::index_writer::IndexWriter::get_max_completed_sequence_number(self)

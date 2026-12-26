@@ -1,5 +1,5 @@
 //! Regression tests of two `SegmentReader` members the test framework's
-//! reader wrappers (rmp #344) rely on, both measured against Lucene 10.5.0 by
+//! reader wrappers (rmp #344) rely on, both measured against Lucene 10.6.1 by
 //! `IndexWrappersOracle` (`crates/rucene-test-framework/tests/fixtures/iw_wrappers.tsv`,
 //! rows `plain leafN.cache` and `plain leafN.live`):
 //!
@@ -19,13 +19,14 @@ use std::sync::Arc;
 use rucene::codecs::{register_codec, Lucene104Codec};
 use rucene::document::{Document, Store, StringField};
 use rucene::index::directory_reader;
+use rucene::index::filter_reader::FilterCodecReader;
 use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
 use rucene::index::merge_policy::NoMergePolicy;
 use rucene::index::{CacheKey, IndexReader, LeafReader, Term};
 use rucene::search::NO_MORE_DOCS;
 use rucene::store::{ByteBuffersDirectory, Directory};
-use rucene::util::{Bits, BytesRef};
+use rucene::util::{Bits, BytesRef, DenseLiveDocs, FixedBitSet, SparseFixedBitSet, SparseLiveDocs};
 
 /// A segment of 4 documents, `id-1` deleted.
 fn leaf_with_one_deletion() -> (Arc<dyn IndexReader>, Arc<dyn LeafReader>) {
@@ -96,5 +97,37 @@ fn live_docs_of_a_segment_with_deletions_are_live_docs() {
     assert_eq!(with_iterator.deleted_count(), 1);
     // the narrowed handle still reads the shared bits
     assert_eq!(with_iterator.identity(), live.identity());
+    reader.close().unwrap();
+}
+
+/// `FilterCodecReader.wrapLiveDocs` answers the very object it was given, so
+/// `instanceof LiveDocs` accepts a `LiveDocs` of any implementation behind it.
+#[test]
+fn wrapped_live_docs_are_still_live_docs() {
+    let (reader, leaf) = leaf_with_one_deletion();
+    let codec_reader = leaf.as_codec_reader().expect("a SegmentReader");
+    let mut live = FixedBitSet::new(4);
+    live.set(0);
+    let mut deleted = SparseFixedBitSet::new(4).unwrap();
+    for doc in 1..4 {
+        deleted.set(doc);
+    }
+    let live_docs: [Arc<dyn Bits>; 2] = [
+        Arc::new(DenseLiveDocs::builder(live, 4).build()),
+        Arc::new(SparseLiveDocs::builder(deleted, 4).build()),
+    ];
+    for live_docs in live_docs {
+        let identity = live_docs.identity();
+        let wrapped =
+            FilterCodecReader::wrap_live_docs(Arc::clone(&codec_reader), Some(live_docs), 1);
+        let bits = wrapped.get_live_docs().unwrap();
+        assert_eq!(
+            bits.as_live_docs().map(|live| live.deleted_count()),
+            Some(3)
+        );
+        let narrowed = bits.into_live_docs().expect("instanceof LiveDocs");
+        assert_eq!(narrowed.deleted_count(), 3);
+        assert_eq!(narrowed.identity(), identity);
+    }
     reader.close().unwrap();
 }

@@ -78,8 +78,8 @@ pub trait CompressionMode: Send + Sync + std::fmt::Debug {
 /// Whether `a` and `b` are the same mode object, Java's `a == b`.
 ///
 /// The writers compare the reader's mode with their own by reference
-/// (`Lucene90CompressingStoredFieldsWriter.java:531,692`,
-/// `Lucene90CompressingTermVectorsWriter.java:819,964`); the singletons below make
+/// (`Lucene90CompressingStoredFieldsWriter.java:534,695`,
+/// `Lucene90CompressingTermVectorsWriter.java:821,966`); the singletons below make
 /// that hold for the same constant, as Java's `static final` fields do.
 pub fn same_mode(a: &Arc<dyn CompressionMode>, b: &Arc<dyn CompressionMode>) -> bool {
     std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b))
@@ -371,7 +371,7 @@ fn set_slice(bytes: &mut BytesRef, offset: i32, length: i32) {
 
 /// `assert bytes.isValid()` on a slice of Java `int`s: `BytesRef.isValid`
 /// throws its `IllegalStateException` for the first check that fails, a
-/// negative length or offset included (`BytesRef.java:207-236`).
+/// negative length or offset included (`BytesRef.java:184-216`).
 fn assert_valid(bytes: &BytesRef) -> Result<()> {
     if !cfg!(debug_assertions) {
         return Ok(());
@@ -1051,7 +1051,7 @@ impl<'a> MappedDataInput<'a> {
     /// of [`read_v_int`](DataInput::read_v_int) leaves: fewer than five
     /// mapped bytes left, reads delegated to the input, or a malformed varint
     /// longer than five bytes.
-    /// `DataInput.readVLong()` (`DataInput.java:180-199`) through
+    /// `DataInput.readVLong()` (`DataInput.java:205-213`) through
     /// [`read_byte`](DataInput::read_byte), for the cases the inline fast path
     /// of [`read_v_long`](DataInput::read_v_long) leaves.
     #[cold]
@@ -1175,7 +1175,7 @@ impl DataInput for MappedDataInput<'_> {
         self.read_v_int_slow()
     }
 
-    /// `DataInput.readVLong()` (`DataInput.java:180-199`).
+    /// `DataInput.readVLong()` (`DataInput.java:205-213`).
     ///
     /// PERF (rmp #691, F22-5-5): a varint of at most nine bytes is decoded
     /// from the mapped bytes in place (the postings skip entries); the same
@@ -1376,7 +1376,7 @@ fn read_compressed_block(
 /// The `IOException` above, and `CorruptIndexException("Invalid decoder
 /// state: needsInput=" + needsInput() + ", needsDict=" + needsDictionary(),
 /// in)` when the stream did not finish (`CompressionMode.java:231-237`,
-/// `DeflateWithPresetDictCompressionMode.java:96-102`). `needsInput()` is
+/// `DeflateWithPresetDictCompressionMode.java:97-102`). `needsInput()` is
 /// whether the whole input was consumed; `needsDictionary()` is `false`,
 /// since a raw (`nowrap`) inflater never asks for one.
 fn java_inflate(
@@ -2211,7 +2211,7 @@ mod census_gap_tests {
 
     /// G-109: a deflate block that ends before the stream does is
     /// `CorruptIndexException("Invalid decoder state: needsInput=true,
-    /// needsDict=false")` (`CompressionMode.java:229-237`).
+    /// needsDict=false")` (`CompressionMode.java:230-237`).
     #[test]
     fn gap_g109_deflate_invalid_decoder_state_message() {
         let text = b"hello hello hello hello hello world world world".repeat(4);

@@ -38,7 +38,7 @@ use rucene::store::Context;
 use rucene::util::attribute::AttributeSource;
 use rucene::util::automaton::{AutomatonType, CompiledAutomaton, Transition};
 use rucene::util::java_collections::java_compare_to;
-use rucene::util::{Accountable, ArrayUtil, BytesRef, RamUsageEstimator};
+use rucene::util::{Accountable, ArrayUtil, BytesRef, IOUtils, RamUsageEstimator};
 
 /// Java's `assert cond;` (`assert cond : message;`) under `-ea`: an
 /// `AssertionError`, raised in builds with `debug_assertions` (see
@@ -140,18 +140,18 @@ impl PostingsFormat for DirectPostingsFormat {
     fn fields_producer<'a>(&self, state: &SegmentReadState<'a>) -> Result<Box<dyn FieldsProducer>> {
         let postings = postings_format_for_name("Lucene104")?.fields_producer(state)?;
         if state.context.context() != Context::Merge {
-            let loaded = postings.check_integrity().and_then(|()| {
-                DirectFields::new(
-                    state,
-                    postings.as_ref(),
-                    self.min_skip_count,
-                    self.low_freq_cutoff,
-                )
-            });
             // `finally { postings.close(); }`: an exception of `close`
             // replaces the result, whichever it was.
-            postings.close()?;
-            Ok(Box::new(loaded?))
+            let mut postings = postings;
+            let loaded = IOUtils::try_finally(
+                postings.as_mut(),
+                |postings| {
+                    postings.check_integrity()?;
+                    DirectFields::new(state, postings, self.min_skip_count, self.low_freq_cutoff)
+                },
+                |postings| postings.close(),
+            )?;
+            Ok(Box::new(loaded))
         } else {
             // Don't load postings for merge:
             Ok(postings)

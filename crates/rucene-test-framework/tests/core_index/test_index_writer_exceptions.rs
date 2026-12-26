@@ -1540,6 +1540,8 @@ impl Failure for FailOnlyInCommit {
             LuceneTestCase::call_stack_contains_method::<MockDirectoryWrapper>("delete_file");
         let is_sync_metadata =
             LuceneTestCase::call_stack_contains_method::<MockDirectoryWrapper>("sync_metadata");
+        // `SegmentInfos.writeGlobalFieldMap` does not exist in 10.6.1: this
+        // never matches in Java either.
         let is_in_global_field_map =
             LuceneTestCase::call_stack_contains_method::<SegmentInfos>("write_global_field_map");
         if is_in_global_field_map && self.dont_fail_during_global_field_map {
@@ -1939,7 +1941,11 @@ fn test_simulated_corrupt_index2() -> Result<()> {
 // Term vectors and non-aborting exceptions
 // ---------------------------------------------------------------------------
 
-/// `FailOnTermVectors.INIT_STAGE` (`initTermVectorsWriter`).
+/// `FailOnTermVectors.INIT_STAGE` (`initTermVectorsWriter`). It never fails a
+/// document, in Java either: `newTextField` keeps one type per field name for
+/// the whole test, so when `field` has term vectors the first stage throws
+/// and `continue iters` skips this one, and when it has none no writer is
+/// made.
 const INIT_STAGE: &str = "init_term_vectors_writer";
 /// `FailOnTermVectors.AFTER_INIT_STAGE` (`finishDocument`).
 const AFTER_INIT_STAGE: &str = "finish_document";

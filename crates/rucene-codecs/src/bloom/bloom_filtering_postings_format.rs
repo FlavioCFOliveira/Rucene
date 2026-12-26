@@ -203,7 +203,7 @@ impl BloomFilteredFieldsProducer {
         let mut bloom_in: Option<Box<dyn ChecksumIndexInput>> = None;
         let mut delegate_fields_producer: Option<Box<dyn FieldsProducer>> = None;
         let mut blooms_by_field_name = HashMap::new();
-        let result = (|| -> Result<()> {
+        let result = IOUtils::try_block(|| {
             let input = bloom_in.insert(state.directory.open_checksum_input(&bloom_file_name)?);
             check_index_header(
                 input.as_mut(),
@@ -240,10 +240,9 @@ impl BloomFilteredFieldsProducer {
                 blooms_by_field_name.insert(field_info.name.clone(), Arc::new(bloom));
             }
             check_footer(input.as_mut())?;
-            let mut input = bloom_in.take().expect("INVARIANT: opened above");
-            IOUtils::close([IOUtils::closeable(move || input.close())])?;
+            IOUtils::close([IOUtils::closeable(|| input.close())])?;
             Ok(())
-        })();
+        });
         match result {
             Ok(()) => Ok(Self {
                 delegate_fields_producer: Arc::from(
@@ -260,7 +259,7 @@ impl BloomFilteredFieldsProducer {
                         .as_mut()
                         .and_then(|p| IOUtils::closeable(move || p.close())),
                 ])?;
-                Err(e)
+                Err(e.rethrow())
             }
         }
     }
@@ -669,39 +668,36 @@ impl FieldsConsumer for BloomFilteredFieldsConsumer<'_> {
             .state
             .directory
             .create_output(&bloom_file_name, self.state.context)?;
-        let written = (|| -> Result<()> {
-            write_index_header(
-                bloom_output.as_mut(),
-                BLOOM_CODEC_NAME,
-                VERSION_CURRENT,
-                &self.state.segment_info.id(),
-                &self.state.segment_suffix,
-            )?;
-            // remember the name of the postings format we will delegate to
-            bloom_output.write_string(&self.delegate_postings_format_name)?;
-
-            // First field in the output file is the number of fields+blooms saved
-            bloom_output.write_int(non_saturated_blooms.len() as i32)?;
-            for (field_info, bloom_filter) in &non_saturated_blooms {
-                let field_info = field_info.as_ref().ok_or_else(null_field_info)?;
-                bloom_output.write_int(field_info.number)?;
-                self.save_appropriately_sized_bloom_filter(
-                    bloom_output.as_mut(),
-                    bloom_filter,
-                    field_info,
-                )?;
-            }
-            write_footer(bloom_output.as_mut())
-        })();
         // try-with-resources: the body's exception wins, `close()`'s is
         // suppressed.
-        match written {
-            Ok(()) => bloom_output.close()?,
-            Err(e) => {
-                let _ = bloom_output.close();
-                return Err(e);
-            }
-        }
+        IOUtils::try_with_resource(
+            bloom_output.as_mut(),
+            |bloom_output| {
+                write_index_header(
+                    bloom_output,
+                    BLOOM_CODEC_NAME,
+                    VERSION_CURRENT,
+                    &self.state.segment_info.id(),
+                    &self.state.segment_suffix,
+                )?;
+                // remember the name of the postings format we will delegate to
+                bloom_output.write_string(&self.delegate_postings_format_name)?;
+
+                // First field in the output file is the number of fields+blooms saved
+                bloom_output.write_int(non_saturated_blooms.len() as i32)?;
+                for (field_info, bloom_filter) in &non_saturated_blooms {
+                    let field_info = field_info.as_ref().ok_or_else(null_field_info)?;
+                    bloom_output.write_int(field_info.number)?;
+                    self.save_appropriately_sized_bloom_filter(
+                        bloom_output,
+                        bloom_filter,
+                        field_info,
+                    )?;
+                }
+                write_footer(bloom_output)
+            },
+            |bloom_output| bloom_output.close(),
+        )?;
         // We are done with large bitsets so no need to keep them hanging around
         Ok(())
     }

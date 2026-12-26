@@ -620,10 +620,18 @@ impl Automaton {
     }
 
     /// How many transitions this state has.
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ArrayIndexOutOfBoundsException` for a state that does not
+    /// exist, such as the `-1` of a dead state.
     pub fn get_num_transitions(&self, state: i32) -> i32 {
         debug_assert!(state >= 0);
         debug_assert!(state < self.get_num_states());
-        let count = self.states[2 * state as usize + 1];
+        let index = state.wrapping_mul(2).wrapping_add(1);
+        let Some(&count) = self.states.get(index as usize) else {
+            throw_array_index(index, self.states.len());
+        };
         if count == -1 {
             0
         } else {
@@ -879,6 +887,16 @@ impl TransitionAccessor for Automaton {
         i += 1;
         t.max = self.transitions[i];
     }
+}
+
+/// Throws the exception the JVM throws for `index` in an array of `length`.
+#[cold]
+#[inline(never)]
+pub(crate) fn throw_array_index(index: i32, length: usize) -> ! {
+    crate::store::java_nio_file::throw_unchecked(
+        "java.lang.ArrayIndexOutOfBoundsException",
+        Some(&format!("Index {index} out of bounds for length {length}")),
+    )
 }
 
 /// Appends `c` to `b`, escaping it the way Lucene's `Automaton.appendCharString`

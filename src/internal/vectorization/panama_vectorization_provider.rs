@@ -69,14 +69,14 @@ impl PanamaVectorizationProvider {
     /// Creates the provider.
     ///
     /// Equivalent to the package-private `PanamaVectorizationProvider()`
-    /// constructor (`PanamaVectorizationProvider.java:62-87`).
+    /// constructor (`PanamaVectorizationProvider.java:62-92`).
     ///
     /// # Errors
     ///
     /// Returns Java's `UnsupportedOperationException("Vector bit size is less
     /// than 128: " + PREFERRED_VECTOR_BITSIZE)` when
     /// [`PanamaVectorConstants::preferred_vector_bitsize`] is below 128
-    /// (`PanamaVectorizationProvider.java:75`); [`lookup`](super::lookup)
+    /// (`PanamaVectorizationProvider.java:80`); [`lookup`](super::lookup)
     /// then falls back to the scalar provider, as Lucene's does.
     pub fn new() -> Result<Self> {
         let bits = PanamaVectorConstants::preferred_vector_bitsize();
@@ -120,7 +120,7 @@ impl VectorizationProvider for PanamaVectorizationProvider {
 
     fn new_posting_decoding_util(&self, input: Box<dyn IndexInput>) -> Result<PostingDecodingUtil> {
         super::vectorization_provider::note_new_posting_decoding_util();
-        // `PanamaVectorizationProvider.java:100-109`: `input instanceof
+        // `PanamaVectorizationProvider.java:105-114`: `input instanceof
         // MemorySegmentAccessInput msai` is asked of the input itself
         // (`IndexInput::as_memory_segment_access_input`).
         if PanamaVectorConstants::has_fast_integer_vectors() {

@@ -95,30 +95,28 @@ impl FSTTermsWriter {
             &state.segment_suffix,
             TERMS_EXTENSION,
         );
-        let opened = (|| -> Result<(Box<dyn IndexOutput>, i32)> {
+        let opened = IOUtils::try_block(|| {
             let mut out = state
                 .directory
                 .create_output(&terms_file_name, state.context)?;
-            let init = (|| -> Result<i32> {
-                let max_doc = state.segment_info.max_doc()?;
-                write_index_header(
-                    out.as_mut(),
-                    TERMS_CODEC_NAME,
-                    TERMS_VERSION_CURRENT,
-                    &state.segment_info.id(),
-                    &state.segment_suffix,
-                )?;
-                postings_writer.init(out.as_mut(), state)?;
-                Ok(max_doc)
-            })();
-            match init {
-                Ok(max_doc) => Ok((out, max_doc)),
-                Err(e) => {
-                    IOUtils::close_while_handling_exception([IOUtils::closeable(|| out.close())])?;
-                    Err(e)
-                }
-            }
-        })();
+            let max_doc = IOUtils::try_or_close(
+                out.as_mut(),
+                |out| {
+                    let max_doc = state.segment_info.max_doc()?;
+                    write_index_header(
+                        out,
+                        TERMS_CODEC_NAME,
+                        TERMS_VERSION_CURRENT,
+                        &state.segment_info.id(),
+                        &state.segment_suffix,
+                    )?;
+                    postings_writer.init(out, state)?;
+                    Ok(max_doc)
+                },
+                |out| out.close(),
+            )?;
+            Ok((out, max_doc))
+        });
         match opened {
             Ok((out, max_doc)) => Ok(Self {
                 postings_writer,
@@ -131,7 +129,7 @@ impl FSTTermsWriter {
                 IOUtils::close_while_handling_exception([IOUtils::closeable(|| {
                     postings_writer.close()
                 })])?;
-                Err(e)
+                Err(e.rethrow())
             }
         }
     }
@@ -207,7 +205,7 @@ impl FieldsConsumer for FSTTermsWriter {
         let Some(mut out) = self.out.take() else {
             return Ok(());
         };
-        let written = (|| -> Result<()> {
+        let written = IOUtils::try_block(|| {
             // write field summary
             let dir_start = out.file_pointer();
 
@@ -228,7 +226,7 @@ impl FieldsConsumer for FSTTermsWriter {
             // writeTrailer(out, dirStart)
             out.write_long(dir_start)?;
             write_footer(out.as_mut())
-        })();
+        });
         let postings_writer = &mut self.postings_writer;
         match written {
             Ok(()) => IOUtils::close([
@@ -240,7 +238,7 @@ impl FieldsConsumer for FSTTermsWriter {
                     IOUtils::closeable(|| out.close()),
                     IOUtils::closeable(|| postings_writer.close()),
                 ])?;
-                Err(e)
+                Err(e.rethrow())
             }
         }
     }

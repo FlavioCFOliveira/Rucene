@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use rucene::error::Result;
 use rucene::util::java_double_compare;
+use rucene::util::java_math;
 
 use crate::context::spatial_context::SpatialContext;
 use crate::shape::rectangle::Rectangle;
@@ -89,16 +90,16 @@ impl BBoxCalculator {
 
     /// `expandRange(double minX, double maxX, double minY, double maxY)`.
     pub fn expand_range_xy(&mut self, min_x: f64, max_x: f64, min_y: f64, max_y: f64) {
-        self.min_y = self.min_y.min(min_y);
-        self.max_y = self.max_y.max(max_y);
+        self.min_y = java_math::min_f64(self.min_y, min_y);
+        self.max_y = java_math::max_f64(self.max_y, max_y);
         self.expand_x_range(min_x, max_x);
     }
 
     /// `expandXRange(double minX, double maxX)`.
     pub fn expand_x_range(&mut self, min_x: f64, max_x: f64) {
         if !self.ctx.is_geo() {
-            self.min_x = self.min_x.min(min_x);
-            self.max_x = self.max_x.max(max_x);
+            self.min_x = java_math::min_f64(self.min_x, min_x);
+            self.max_x = java_math::max_f64(self.max_x, max_x);
             return;
         }
         if self.does_x_world_wrap() {

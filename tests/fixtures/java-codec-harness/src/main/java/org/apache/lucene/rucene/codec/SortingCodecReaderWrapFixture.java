@@ -54,7 +54,7 @@ import org.apache.lucene.util.BytesRef;
  *
  * <p>{@code tests/sorting_codec_reader_wrap.rs} builds the same segment and sorts with Rucene.
  *
- * <p>Command-line usage: {@code java -cp lucene-core-10.5.0.jar SortingCodecReaderWrapFixture.java}.
+ * <p>Command-line usage: {@code java -cp lucene-core-10.6.1.jar SortingCodecReaderWrapFixture.java}.
  */
 public final class SortingCodecReaderWrapFixture {
 

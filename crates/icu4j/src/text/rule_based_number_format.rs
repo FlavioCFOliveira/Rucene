@@ -637,8 +637,8 @@ impl RbnfFields {
 ///
 /// Equivalent to `com.ibm.icu.text.RuleBasedNumberFormat` (a
 /// `NumberFormat`). The `NumberFormat` state is a [`NumberFormatBase`]; the
-/// fields of the class are an [`RbnfFields`] that the formatter's rule sets
-/// reach as their owner (see [`RuleGraph`]). Methods take `&self`, as for
+/// fields of the class are an `RbnfFields` that the formatter's rule sets
+/// reach as their owner (see `RuleGraph`). Methods take `&self`, as for
 /// every `NumberFormat` of the crate. Rule texts and rule set names are
 /// UTF-16 texts.
 #[derive(Debug)]

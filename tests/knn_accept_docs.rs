@@ -1,7 +1,7 @@
 //! A kNN search must honour the documents it is allowed to return.
 //!
 //! Regression guard for rmp task #205. `Lucene99HnswVectorsReader.search`
-//! (`Lucene99HnswVectorsReader.java:331-361`) puts its `AcceptDocs` to three
+//! (`Lucene99HnswVectorsReader.java:341-371`) puts its `AcceptDocs` to three
 //! uses: it caps the filtered document count at the graph size, it turns the
 //! accepted documents into the ordinals the graph search may visit, and it
 //! compares that filtered count against
@@ -262,7 +262,7 @@ fn an_exitable_reader_hides_nothing_when_the_timeout_never_fires() {
 /// rmp #206: the timeout is raised from the accept-docs check itself, at the
 /// first sampled `Bits.get` of the search, as Java's `ExitingReaderException`
 /// leaves `ExitableAcceptDocs.bits().get(int)`
-/// (`ExitableDirectoryReader.java:371-375, 439-445`), not after the search has
+/// (`ExitableDirectoryReader.java:382-386, 450-456`), not after the search has
 /// run to completion. With a timeout that has always fired, Java's first call
 /// samples (`calls++ % 16 == 0`), checks once and throws: exactly one timeout
 /// check is made and nothing is collected.
@@ -302,7 +302,7 @@ fn an_exitable_reader_aborts_a_knn_search_at_the_first_sampled_check() {
 
 /// `ExitableAcceptDocs.bits()` wraps whatever bits the delegate answers, not
 /// only the `MatchAllBits` it substitutes for `null`
-/// (`ExitableDirectoryReader.java:359-387`). Over a leaf with deletions the
+/// (`ExitableDirectoryReader.java:370-398`). Over a leaf with deletions the
 /// delegate answers the live docs, and the wrapper around them still checks
 /// the timeout on the first sampled `get`: exactly one check is made, the
 /// search is interrupted, and nothing is collected.
@@ -359,7 +359,7 @@ fn sparse_vector(i: i32) -> [f32; 4] {
 ///
 /// Regression guard for rmp task #317. `Lucene99HnswVectorsReader.search`
 /// collects through `new OrdinalTranslatedKnnCollector(knnCollector,
-/// scorer::ordToDoc)` (`Lucene99HnswVectorsReader.java:342-343`). The corpus
+/// scorer::ordToDoc)` (`Lucene99HnswVectorsReader.java:352-353`). The corpus
 /// and the expected results are Lucene 10.5.0's (`KnnSparseOracle.java`,
 /// pass G audit): 2700 documents in one segment, `i % 3 == 1` holding a
 /// EUCLIDEAN vector, searched for `{0.3, 0.9, 0.5, 1}` with

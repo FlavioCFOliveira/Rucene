@@ -1,5 +1,5 @@
 //! Portability tests for the BKD leaf doc-id codec against Apache Lucene Core
-//! 10.5.0.
+//! 10.6.1.
 //!
 //! The Java fixture `BkdDocIdsFixture` writes a points index whose four fields
 //! exercise the four doc-id encodings of `DocIdsWriter` — BITSET_IDS,
@@ -17,6 +17,9 @@
 //!   catches a Rucene writer that emits a different byte layout than Java (the
 //!   DELTA_BPV_16 adjacent-pairs bug, the missing BPV_21 writer, the scalar
 //!   BPV_24 written under version 10).
+//! * `a_count_the_block_does_not_hold_fails_as_in_java` — `BkdCorruptCountOracle`
+//!   reads blocks of every encoding with counts no writer emits, over the three
+//!   kinds of `IndexInput`; the doc ids or the exception must be Java's.
 //!
 //! The corpus is a single leaf of 512 points per field with distinct values,
 //! so the doc-id encoding is chosen purely by the doc-id layout:
@@ -42,11 +45,14 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use rucene::document::IntPoint;
+use rucene::error::{LuceneError, LuceneErrorKind};
 use rucene::index::point_values::{IntersectVisitor, Relation};
+use rucene::store::mmap::MMapDirectory;
 use rucene::store::{
-    ByteBuffersDirectory, Directory, FSDirectory, DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
+    ByteBuffersDirectory, Directory, FSDirectory, IndexInput, NIOFSDirectory, DEFAULT_IO_CONTEXT,
+    READONCE_IO_CONTEXT,
 };
-use rucene::util::bkd::{BKDConfig, BKDReader, BKDWriter};
+use rucene::util::bkd::{BKDConfig, BKDReader, BKDWriter, DocIdsWriter};
 
 // ---------------------------------------------------------------------------
 // Corpus
@@ -138,6 +144,14 @@ fn require_maven() {
 
 /// Runs the fixture with the given mode and returns its stdout.
 fn run_fixture(out_dir: &Path, mode: &str) -> Result<String, String> {
+    run_java(
+        "org.apache.lucene.rucene.codec.BkdDocIdsFixture",
+        &format!("{} {mode}", out_dir.display()),
+    )
+}
+
+/// Runs the harness class `main_class` with `args` and returns its stdout.
+fn run_java(main_class: &str, args: &str) -> Result<String, String> {
     let _guard = HARNESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
     let harness = harness_dir();
@@ -151,8 +165,8 @@ fn run_fixture(out_dir: &Path, mode: &str) -> Result<String, String> {
             .arg("compile")
             .arg("exec:java")
             .arg("-Dlucene.useScalarFMA=false")
-            .arg("-Dexec.mainClass=org.apache.lucene.rucene.codec.BkdDocIdsFixture")
-            .arg(format!("-Dexec.args={} {mode}", out_dir.display()))
+            .arg(format!("-Dexec.mainClass={main_class}"))
+            .arg(format!("-Dexec.args={args}"))
             .current_dir(&harness),
     )
     .stdout(Stdio::piped())
@@ -164,7 +178,7 @@ fn run_fixture(out_dir: &Path, mode: &str) -> Result<String, String> {
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     if !output.status.success() {
         return Err(format!(
-            "BkdDocIdsFixture/{mode} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            "{main_class} {args} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
         ));
     }
     Ok(stdout)
@@ -383,4 +397,150 @@ fn rucene_writes_java_reads() {
             spec.name
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Counts the block does not hold
+// ---------------------------------------------------------------------------
+
+/// `BkdCorruptCountOracle.MAX_POINTS`.
+const CORRUPT_MAX_POINTS: usize = 32;
+
+/// `BkdCorruptCountOracle.PAYLOAD`.
+const CORRUPT_PAYLOAD: i32 = 2100;
+
+/// `BkdCorruptCountOracle.COUNTS`.
+const CORRUPT_COUNTS: [i32; 12] = [-1, -2, 0, 31, 32, 33, 48, 64, 65, 100, 600, 5000];
+
+/// `BkdCorruptCountOracle.ENCODINGS`: the encoding byte and the BKD version.
+const CORRUPT_ENCODINGS: [(i32, i32); 7] = [
+    (-2, 10),
+    (0, 10),
+    (16, 10),
+    (21, 10),
+    (24, 9),
+    (24, 10),
+    (32, 10),
+];
+
+/// `31 * hash + doc` over the doc ids, in Java's wrapping `int` arithmetic.
+fn hash_doc(hash: i32, doc: i32) -> i32 {
+    hash.wrapping_mul(31).wrapping_add(doc)
+}
+
+struct HashingVisitor {
+    hash: i32,
+}
+
+impl IntersectVisitor for HashingVisitor {
+    fn visit(&mut self, doc_id: i32) -> rucene::error::Result<()> {
+        self.hash = hash_doc(self.hash, doc_id);
+        Ok(())
+    }
+
+    fn visit_with_value(&mut self, doc_id: i32, _packed_value: &[u8]) -> rucene::error::Result<()> {
+        self.visit(doc_id)
+    }
+
+    fn compare(&self, _min: &[u8], _max: &[u8]) -> rucene::error::Result<Relation> {
+        Ok(Relation::CellCrossesQuery)
+    }
+}
+
+/// The outcome of the oracle for an exception: its class and message; the
+/// class alone for the end of the file, whose message names the input.
+fn exception_text(error: &LuceneError) -> String {
+    match &error.kind {
+        LuceneErrorKind::Unchecked {
+            class,
+            message: Some(message),
+            ..
+        } => format!("{class}: {message}"),
+        LuceneErrorKind::Io(io) if io.kind() == std::io::ErrorKind::UnexpectedEof => {
+            "java.io.EOFException".to_string()
+        }
+        LuceneErrorKind::IllegalArgument { message, .. } => {
+            format!("java.lang.IllegalArgumentException: {message}")
+        }
+        _ => format!("{error:?}"),
+    }
+}
+
+/// `BkdCorruptCountOracle.read`.
+fn read_corrupt(input: &mut dyn IndexInput, version: i32, count: i32, visit: bool) -> String {
+    let mut doc_ids = [0i32; CORRUPT_MAX_POINTS];
+    let result = if visit {
+        let mut visitor = HashingVisitor { hash: 1 };
+        DocIdsWriter::read_doc_ids_visitor(input, count, &mut visitor, &mut doc_ids, version)
+            .map(|()| visitor.hash)
+    } else {
+        DocIdsWriter::read_doc_ids(input, count, &mut doc_ids, version)
+            .map(|()| doc_ids.iter().fold(1, |hash, &doc| hash_doc(hash, doc)))
+    };
+    match result {
+        Ok(hash) => format!("ok {hash}"),
+        Err(error) => exception_text(&error),
+    }
+}
+
+/// The count of a leaf reaches `DocIdsWriter` unchecked. A count the arrays do
+/// not hold must fail where Java fails and with its exception: the
+/// `IndexOutOfBoundsException` of a bulk `readInts`, whose range check depends
+/// on the input, or the `ArrayIndexOutOfBoundsException` of a single store.
+#[test]
+fn a_count_the_block_does_not_hold_fails_as_in_java() {
+    require_maven();
+    let dir = scratch_dir("bkd-doc-ids-corrupt-count");
+    let stdout = run_java(
+        "org.apache.lucene.util.bkd.BkdCorruptCountOracle",
+        &dir.display().to_string(),
+    )
+    .expect("corrupt-count oracle");
+    let expected: Vec<&str> = stdout.lines().filter(|line| line.contains(" v")).collect();
+
+    let rust = dir.join("rust");
+    let directories: [(&str, Box<dyn Directory>); 3] = [
+        (
+            "mmap",
+            Box::new(MMapDirectory::open(rust.join("mmap")).expect("mmap directory")),
+        ),
+        (
+            "niofs",
+            Box::new(NIOFSDirectory::open(rust.join("niofs")).expect("niofs directory")),
+        ),
+        ("buffers", Box::new(ByteBuffersDirectory::new())),
+    ];
+    let mut actual = Vec::new();
+    for (name, directory) in &directories {
+        for (bpv, version) in CORRUPT_ENCODINGS {
+            let file = format!("b{}_{version}", bpv & 0xFF);
+            let mut out = directory
+                .create_output(&file, &*DEFAULT_IO_CONTEXT)
+                .expect("output");
+            out.write_byte(bpv as u8).expect("encoding byte");
+            for i in 0..CORRUPT_PAYLOAD {
+                out.write_byte(((i * 7) & 0x7F) as u8).expect("payload");
+            }
+            out.close().expect("close output");
+            for count in CORRUPT_COUNTS {
+                for visit in [false, true] {
+                    let mut input = directory
+                        .open_input(&file, &*DEFAULT_IO_CONTEXT)
+                        .expect("input");
+                    let outcome = read_corrupt(input.as_mut(), version, count, visit);
+                    input.close().expect("close input");
+                    let mode = if visit { "visitor" } else { "array" };
+                    actual.push(format!("{name} {bpv} v{version} {count} {mode} {outcome}"));
+                }
+            }
+        }
+    }
+    assert_eq!(expected.len(), actual.len(), "oracle output:\n{stdout}");
+    let differences: Vec<String> = expected
+        .iter()
+        .zip(&actual)
+        .filter(|(java, rust)| **java != rust.as_str())
+        .map(|(java, rust)| format!("java {java}\nrust {rust}"))
+        .collect();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
 }

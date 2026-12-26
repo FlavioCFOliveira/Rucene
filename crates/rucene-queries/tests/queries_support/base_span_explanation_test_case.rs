@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of `BaseSpanExplanationTestCase.java` of Lucene 10.5.0
+//! Port of `BaseSpanExplanationTestCase.java` of Lucene 10.6.1
 //! `lucene/queries/src/test/org/apache/lucene/queries/spans/`: the
 //! `BaseExplanationTestCase` subclass whose macros build span queries.
 //!

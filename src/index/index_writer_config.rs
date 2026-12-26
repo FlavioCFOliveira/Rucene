@@ -46,7 +46,7 @@ use crate::util::InfoStream;
 /// Equivalent to the functional interface
 /// `org.apache.lucene.index.IndexWriter.IndexReaderWarmer`, which
 /// `IndexWriter.mergeMiddle` calls once per merged segment, with a pooled
-/// reader over it, when reader pooling is enabled (`IndexWriter.java:5562-5574`).
+/// reader over it, when reader pooling is enabled (`IndexWriter.java:5908-5920`).
 pub trait MergedSegmentWarmer: Send + Sync + Debug + fmt::Display {
     /// Returns this warmer as `&dyn Any`, for the `instanceof` test
     /// `LuceneTestCase.maybeChangeLiveIndexWriterConfig` makes
@@ -74,8 +74,8 @@ pub trait MergedSegmentWarmer: Send + Sync + Debug + fmt::Display {
 /// `DirectoryReader` opened from an `IndexWriter`.
 ///
 /// Equivalent to the comparator `IndexWriterConfig.setLeafSorter` takes
-/// (`IndexWriterConfig.java:488-497`; `LiveIndexWriterConfig.java:96`,
-/// `:412-414`), which `StandardDirectoryReader` hands to its
+/// (`IndexWriterConfig.java:519-528`; `LiveIndexWriterConfig.java:102`,
+/// `:429-431`), which `StandardDirectoryReader` hands to its
 /// `BaseCompositeReader` constructor to sort the segment readers
 /// (`StandardDirectoryReader.java:51-64`, `:156`, `:184`).
 pub trait LeafComparator: Send + Sync + Debug + fmt::Display {
@@ -226,10 +226,10 @@ impl FlushLimits {
 /// `useCompoundFile` — are held with interior mutability, so their setters
 /// take `&self` and reach the writer's shared configuration. The two flush
 /// setters share one monitor, Java's `synchronized` methods
-/// (`LiveIndexWriterConfig.java:183, 218`); see
+/// (`LiveIndexWriterConfig.java:190, 225`); see
 /// [`synchronized_flush_settings`](Self::synchronized_flush_settings).
 pub struct LiveIndexWriterConfig {
-    /// `analyzer`, which Java allows to be `null` (`LiveIndexWriterConfig.java:40, 120`).
+    /// `analyzer`, which Java allows to be `null` (`LiveIndexWriterConfig.java:40, 126`).
     analyzer: Option<Arc<dyn Analyzer>>,
     /// `maxBufferedDocs` and `ramBufferSizeMB`.
     flush_limits: Arc<FlushLimits>,
@@ -260,7 +260,7 @@ pub struct LiveIndexWriterConfig {
     index_sort_fields: Setting<HashSet<String>>,
     leaf_sorter: Setting<Option<Arc<dyn LeafComparator>>>,
     /// Live (`volatile` in Java): `IndexWriter.getConfig()` may change it
-    /// while the writer runs (`LiveIndexWriterConfig.java:108,436-439`).
+    /// while the writer runs (`LiveIndexWriterConfig.java:114,453-456`).
     check_pending_flush_on_update: AtomicBool,
     soft_deletes_field: Setting<Option<String>>,
     max_full_flush_merge_wait_millis: Setting<i64>,
@@ -345,7 +345,7 @@ impl LiveIndexWriterConfig {
     }
 
     fn with_defaults(analyzer: Option<Arc<dyn Analyzer>>) -> Self {
-        // `codec = Codec.getDefault()` (`LiveIndexWriterConfig.java:131`).
+        // `codec = Codec.getDefault()` (`LiveIndexWriterConfig.java:137`).
         let codec = get_default().unwrap_or_else(|| {
             panic!(
                 "default codec '{}' is not registered in the global codec registry",
@@ -366,7 +366,7 @@ impl LiveIndexWriterConfig {
             open_mode: Setting::new(OpenMode::CREATE_OR_APPEND),
             created_version_major: Setting::new(Version::LATEST.major as i32),
             // `similarity = IndexSearcher.getDefaultSimilarity()`
-            // (`LiveIndexWriterConfig.java:129`): the shared default instance.
+            // (`LiveIndexWriterConfig.java:135`): the shared default instance.
             similarity: Setting::new(crate::search::IndexSearcher::get_default_similarity()),
             merge_scheduler: Setting::new(Arc::new(ConcurrentMergeScheduler::new())),
             codec: Setting::new(codec),
@@ -395,7 +395,7 @@ impl LiveIndexWriterConfig {
     /// Attaches this configuration to the writer being constructed.
     ///
     /// Equivalent to the package-private `IndexWriterConfig.setIndexWriter`
-    /// (`IndexWriterConfig.java:119-125`), which `IndexWriter`'s constructor
+    /// (`IndexWriterConfig.java:127-133`), which `IndexWriter`'s constructor
     /// calls first thing (`IndexWriter.java:951`), before it takes the write
     /// lock, and which refuses a configuration that is already attached, so
     /// one configuration cannot serve two writers. As in Java, the attachment
@@ -446,7 +446,7 @@ impl LiveIndexWriterConfig {
     /// Pass [`Self::DISABLE_AUTO_FLUSH`] to disable RAM-based flushing.
     ///
     /// Equivalent to the `synchronized` `setRAMBufferSizeMB(double)`
-    /// (`LiveIndexWriterConfig.java:183-195`); it takes effect on an open
+    /// (`LiveIndexWriterConfig.java:190-202`); it takes effect on an open
     /// writer.
     ///
     /// # Errors
@@ -475,7 +475,7 @@ impl LiveIndexWriterConfig {
     /// Pass [`Self::DISABLE_AUTO_FLUSH`] to disable document-count flushing.
     ///
     /// Equivalent to the `synchronized` `setMaxBufferedDocs(int)`
-    /// (`LiveIndexWriterConfig.java:218-230`); it takes effect on an open
+    /// (`LiveIndexWriterConfig.java:225-237`); it takes effect on an open
     /// writer.
     ///
     /// # Errors
@@ -497,7 +497,7 @@ impl LiveIndexWriterConfig {
     /// Runs `body` holding the monitor of the two `synchronized` flush
     /// setters, as Java's `synchronized (c) { ... }` does around a pair of
     /// them (`LuceneTestCase.maybeChangeLiveIndexWriterConfig`,
-    /// `LuceneTestCase.java:1175-1203`): Java's monitor is re-entrant, so the
+    /// `LuceneTestCase.java:1186-1214`): Java's monitor is re-entrant, so the
     /// setters called inside take it again; here `body` calls them through
     /// the [`LiveFlushSettings`] it receives.
     pub fn synchronized_flush_settings<R>(
@@ -518,7 +518,7 @@ impl LiveIndexWriterConfig {
     /// Sets the merge policy; it takes effect on an open writer.
     ///
     /// Equivalent to `LiveIndexWriterConfig.setMergePolicy(MergePolicy)`
-    /// (`LiveIndexWriterConfig.java:249-255`), which writes the `volatile`
+    /// (`LiveIndexWriterConfig.java:256-262`), which writes the `volatile`
     /// field a running writer reads at each merge decision.
     ///
     /// # Errors
@@ -701,7 +701,7 @@ impl LiveIndexWriterConfig {
     /// Returns the leaf comparator, if one was configured.
     ///
     /// Equivalent to `LiveIndexWriterConfig.getLeafSorter()`
-    /// (`LiveIndexWriterConfig.java:412-414`).
+    /// (`LiveIndexWriterConfig.java:429-431`).
     pub fn leaf_sorter(&self) -> Option<Arc<dyn LeafComparator>> {
         self.leaf_sorter.get()
     }
@@ -769,7 +769,7 @@ impl fmt::Display for LiveIndexWriterConfig {
     /// makes everywhere else. Every other clause is byte-identical.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         // `analyzer == null ? "null" : analyzer.getClass().getName()`
-        // (`LiveIndexWriterConfig.java:472-473`).
+        // (`LiveIndexWriterConfig.java:489-490`).
         match &self.analyzer {
             Some(analyzer) => writeln!(f, "analyzer={}", analyzer.java_class_name())?,
             None => writeln!(f, "analyzer=null")?,
@@ -894,11 +894,11 @@ impl IndexWriterConfig {
     /// Creates a new config using the provided analyzer and the default codec.
     ///
     /// Equivalent to `IndexWriterConfig(Analyzer)`; `None` is Java's `null`
-    /// analyzer, which the constructor accepts (`IndexWriterConfig.java:144-145`).
+    /// analyzer, which the constructor accepts (`IndexWriterConfig.java:152-153`).
     pub fn with_analyzer(analyzer: Option<Arc<dyn Analyzer>>) -> Self {
         let mut live = LiveIndexWriterConfig::new(analyzer);
         // `private SetOnce<IndexWriter> writer = new SetOnce<>()`
-        // (`IndexWriterConfig.java:112`).
+        // (`IndexWriterConfig.java:120`).
         live.index_writer = Some(OnceLock::new());
         Self {
             live: Arc::new(live),
@@ -968,7 +968,7 @@ impl IndexWriterConfig {
     ///
     /// Returns `LuceneErrorKind::IllegalArgument` (`"indexDeletionPolicy must not
     /// be null"`) if `del_policy` is `None`, Java's `null`
-    /// (`IndexWriterConfig.java:214-220`).
+    /// (`IndexWriterConfig.java:222-228`).
     pub fn set_index_deletion_policy(
         &self,
         del_policy: Option<Arc<dyn IndexDeletionPolicy>>,
@@ -994,7 +994,7 @@ impl IndexWriterConfig {
     ///
     /// Returns `LuceneErrorKind::IllegalArgument` (`"similarity must not be
     /// null"`) if `similarity` is `None`, Java's `null`
-    /// (`IndexWriterConfig.java:251-257`).
+    /// (`IndexWriterConfig.java:259-265`).
     pub fn set_similarity(&self, similarity: Option<Arc<dyn Similarity>>) -> Result<&Self> {
         let Some(similarity) = similarity else {
             return Err(LuceneError::illegal_argument(
@@ -1011,7 +1011,7 @@ impl IndexWriterConfig {
     ///
     /// Returns `LuceneErrorKind::IllegalArgument` (`"mergeScheduler must not be
     /// null"`) if `merge_scheduler` is `None`, Java's `null`
-    /// (`IndexWriterConfig.java:272-278`).
+    /// (`IndexWriterConfig.java:280-286`).
     pub fn set_merge_scheduler(
         &self,
         merge_scheduler: Option<Arc<dyn MergeScheduler>>,
@@ -1085,7 +1085,7 @@ impl IndexWriterConfig {
     /// Sets the info stream to a [`PrintStreamInfoStream`](crate::util::PrintStreamInfoStream) over `print_stream`.
     ///
     /// Equivalent to `IndexWriterConfig.setInfoStream(PrintStream)`
-    /// (`IndexWriterConfig.java:410-415`), "a convenience method that uses
+    /// (`IndexWriterConfig.java:441-446`), "a convenience method that uses
     /// `PrintStreamInfoStream`": `setInfoStream(new
     /// PrintStreamInfoStream(printStream))`. The suffix stands for Java's
     /// overload. Java refuses a `null` stream with an
@@ -1149,7 +1149,7 @@ impl IndexWriterConfig {
     /// Returns `LuceneErrorKind::IllegalArgument` if any sort field does not
     /// support index sorting.
     pub fn set_index_sort(&self, sort: Sort) -> Result<&Self> {
-        // `IndexWriterConfig.setIndexSort` (`IndexWriterConfig.java:475-485`)
+        // `IndexWriterConfig.setIndexSort` (`IndexWriterConfig.java:506-516`)
         // accepts exactly the sort fields that hand out an `IndexSorter`, which
         // is what lets a `BinarySortField` — a `CUSTOM` sort with a sorter of
         // its own — sort an index.
@@ -1175,7 +1175,7 @@ impl IndexWriterConfig {
     /// opened from an `IndexWriter` with this configuration.
     ///
     /// Equivalent to `IndexWriterConfig.setLeafSorter(Comparator<LeafReader>)`
-    /// (`IndexWriterConfig.java:488-497`).
+    /// (`IndexWriterConfig.java:519-528`).
     pub fn set_leaf_sorter(&self, leaf_sorter: Option<Arc<dyn LeafComparator>>) -> &Self {
         self.live.leaf_sorter.set(leaf_sorter);
         self
@@ -1420,7 +1420,7 @@ impl IndexWriterConfig {
 
 impl fmt::Display for IndexWriterConfig {
     /// Equivalent to `IndexWriterConfig.toString()`
-    /// (`IndexWriterConfig.java:499-504`): everything
+    /// (`IndexWriterConfig.java:530-535`): everything
     /// [`LiveIndexWriterConfig`]'s own `toString()` writes, then one
     /// `writer=` line carrying `writer.get()`, which the live configuration
     /// this one wraps renders (see the note on its `index_writer` field).
@@ -1447,7 +1447,7 @@ pub struct LiveFlushSettings<'a> {
 
 impl LiveFlushSettings<'_> {
     /// The body of `setRAMBufferSizeMB(double)`
-    /// (`LiveIndexWriterConfig.java:183-195`).
+    /// (`LiveIndexWriterConfig.java:190-202`).
     ///
     /// # Errors
     ///
@@ -1472,7 +1472,7 @@ impl LiveFlushSettings<'_> {
     }
 
     /// The body of `setMaxBufferedDocs(int)`
-    /// (`LiveIndexWriterConfig.java:218-230`).
+    /// (`LiveIndexWriterConfig.java:225-237`).
     ///
     /// # Errors
     ///
@@ -1587,7 +1587,7 @@ mod set_info_stream_print_stream_tests {
     }
 
     /// rmp #310: `setInfoStream(PrintStream)` sets `new
-    /// PrintStreamInfoStream(printStream)` (`IndexWriterConfig.java:410-415`),
+    /// PrintStreamInfoStream(printStream)` (`IndexWriterConfig.java:441-446`),
     /// whose messages are `<component> <id> [<timestamp>; <thread>]:
     /// <message>` lines on that stream.
     #[test]
@@ -1644,7 +1644,7 @@ mod tests {
 
     /// A new config takes the codec `Codec.setDefault` installed, because
     /// `LiveIndexWriterConfig(Analyzer)` reads `Codec.getDefault()`
-    /// (`LiveIndexWriterConfig.java:131`) rather than looking the default name
+    /// (`LiveIndexWriterConfig.java:137`) rather than looking the default name
     /// up in the registry.
     ///
     /// The installed codec delegates everything to the registered `Lucene104`

@@ -18,6 +18,7 @@
 //! The types declared in `ShapeFieldCacheDistanceValueSource.java`, of the
 //! Java package `org.apache.lucene.spatial.util`.
 
+use rucene::util::java_math;
 use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
@@ -89,7 +90,7 @@ impl DoubleValues for CacheDistanceValues {
             .unwrap_or_else(|| panic!("java.lang.NullPointerException: currentVals"));
         let mut v = self.calculator.distance(&*self.from, &*current_vals[0]);
         for p in &current_vals[1..] {
-            v = v.min(self.calculator.distance(&*self.from, &**p));
+            v = java_math::min_f64(v, self.calculator.distance(&*self.from, &**p));
         }
         Ok(v * self.multiplier)
     }
@@ -108,6 +109,10 @@ impl SegmentCacheable for ShapeFieldCacheDistanceValueSource {
 }
 
 impl DoubleValuesSource for ShapeFieldCacheDistanceValueSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.spatial.util.ShapeFieldCacheDistanceValueSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         reader_context: &LeafReaderContext,

@@ -300,7 +300,7 @@ impl Format {
     pub fn byte_count(&self, version: i32, value_count: i32, bits_per_value: i32) -> Result<i64> {
         match self {
             // `(long) Math.ceil((double) valueCount * bitsPerValue / 8)`
-            // (`PackedInts.java:72-75`).
+            // (`PackedInts.java:77-78`).
             Format::Packed => {
                 Ok((f64::from(value_count) * f64::from(bits_per_value) / 8.0).ceil() as i64)
             }
@@ -332,7 +332,7 @@ impl Format {
             }
             Format::PackedSingleBlock => {
                 // `(int) Math.ceil((double) valueCount / valuesPerBlock)` with
-                // `valuesPerBlock = 64 / bitsPerValue` (`PackedInts.java:81-85`).
+                // `valuesPerBlock = 64 / bitsPerValue` (`PackedInts.java:95-96`).
                 if bits_per_value == 0 {
                     return Err(LuceneError::from(LuceneErrorKind::Arithmetic(
                         "/ by zero".to_string(),
@@ -418,8 +418,8 @@ impl<'a> DirectWriter<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`LuceneErrorKind::IllegalArgument`] when `num_values` is negative
-    /// or `bits_per_value` is not one of the supported widths.
+    /// Returns [`LuceneErrorKind::IllegalArgument`] when `bits_per_value` is not
+    /// one of the supported widths.
     pub fn new(
         output: &'a mut dyn DataOutput,
         num_values: i64,
@@ -491,7 +491,7 @@ impl<'a> DirectWriter<'a> {
     pub fn bytes_required(num_values: i64, bits_per_value: i32) -> Result<i64> {
         Self::check_bits_per_value(bits_per_value)?;
         // `(numValues * bitsPerValue + Byte.SIZE - 1) / 8` in `long`
-        // arithmetic (`DirectWriter.java:254-258`).
+        // arithmetic (`DirectWriter.java:244-248`).
         let bytes = num_values
             .wrapping_mul(i64::from(bits_per_value))
             .wrapping_add(7)
@@ -1385,7 +1385,7 @@ impl DirectMonotonicMeta {
     /// truncated to an `int` is negative, and the I/O error raised when the
     /// metadata stream ends early.
     pub fn load(input: &mut dyn DataInput, num_values: i64, block_shift: i32) -> Result<Self> {
-        // `Meta(long, int)` (`DirectMonotonicReader.java:47-58`): `long`
+        // `Meta(long, int)` (`DirectMonotonicReader.java:48-58`): `long`
         // shifts whose distance is masked to six bits, a signed comparison,
         // the count truncated to an `int`, then `new long[numBlocks]`.
         let mut num_blocks = ((num_values as u64).wrapping_shr(block_shift as u32)) as i64;
@@ -2401,7 +2401,7 @@ impl<'a, I: DataInput + ?Sized> BlockPackedReaderIterator<'a, I> {
         let token = self.input.read_byte()? as i32;
         let min_equals_0 = (token & MIN_VALUE_EQUALS_0) != 0;
         let bits_per_value = token >> BPV_SHIFT;
-        // `throw new IOException("Corrupted")` (`BlockPackedReaderIterator.java:168-170`).
+        // `throw new IOException("Corrupted")` (`BlockPackedReaderIterator.java:114`).
         if bits_per_value > 64 {
             return Err(LuceneError::from(LuceneErrorKind::Io(
                 std::io::Error::other("Corrupted"),
@@ -2751,7 +2751,7 @@ mod tests {
     /// `DirectMonotonicReader.getInstance(meta, data)` keeps references to the
     /// meta's arrays (`DirectMonotonicReader.java:92-109`), and its owners
     /// (`FieldsIndexReader.java:89-90, 110-111`,
-    /// `Lucene90DocValuesProducer.java:1594-1600`) build reader after reader
+    /// `Lucene90DocValuesProducer.java:1776-1782`) build reader after reader
     /// over one meta: every reader shares the meta it was given, none copies
     /// it, and each answers the values the meta describes.
     #[test]

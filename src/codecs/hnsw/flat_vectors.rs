@@ -42,7 +42,7 @@ use crate::util::{FixedBitSet, RamUsageEstimator};
 /// Accumulator for documents that have a value for a field.
 ///
 /// Equivalent to `org.apache.lucene.index.DocsWithFieldSet`
-/// (`index/DocsWithFieldSet.java:24-118`).
+/// (`index/DocsWithFieldSet.java:29-110`).
 ///
 /// This is optimized for the dense case where every document has a value: in
 /// that case no bit set is allocated and the cardinality alone is tracked.
@@ -72,7 +72,7 @@ impl DocsWithFieldSet {
     /// and `lastDocId`, aligned — 24 bytes with compressed references.
     ///
     /// Equivalent to the private `DocsWithFieldSet.BASE_RAM_BYTES_USED`
-    /// (`DocsWithFieldSet.java:28-29`).
+    /// (`DocsWithFieldSet.java:31-32`).
     pub const BASE_RAM_BYTES_USED: i64 = RamUsageEstimator::align_object_size(
         RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
             + RamUsageEstimator::NUM_BYTES_OBJECT_REF
@@ -214,7 +214,7 @@ impl DocsWithFieldSet {
     /// Returns the approximate RAM bytes used by this set.
     ///
     /// Equivalent to `DocsWithFieldSet.ramBytesUsed()`
-    /// (`DocsWithFieldSet.java:95-98`):
+    /// (`DocsWithFieldSet.java:96-98`):
     /// `BASE_RAM_BYTES_USED + (set == null ? 0 : set.ramBytesUsed())`.
     pub fn ram_bytes_used(&self) -> i64 {
         use crate::util::Accountable;
@@ -497,8 +497,8 @@ impl<T: Clone + Send + Sync> VectorList<T> for AppendOnlyVectorList<T> {
 /// Java's `FlatVectorsWriter.addField` keeps the field writer it creates in its
 /// own field list, which it writes at `flush`, and returns that same object to
 /// the caller, which adds the values and reads them back
-/// (`Lucene99HnswVectorsWriter.java:194-207`,
-/// `Lucene104ScalarQuantizedVectorsWriter.java:118-129`). Both references are
+/// (`Lucene99HnswVectorsWriter.java:208-221`,
+/// `Lucene104ScalarQuantizedVectorsWriter.java:133-144`). Both references are
 /// this handle here; the lock is what lets the two share one buffer.
 pub type SharedFlatFieldVectorsWriter<T> = Arc<Mutex<dyn FlatFieldVectorsWriter<T>>>;
 
@@ -601,7 +601,7 @@ impl<T> DefaultFlatFieldVectorsWriter<T> {
     /// Returns the RAM this writer currently holds.
     ///
     /// Equivalent to `Lucene99FlatVectorsWriter.FieldWriter.ramBytesUsed()`
-    /// (`Lucene99FlatVectorsWriter.java:419-430`): a shallow size, plus the
+    /// (`Lucene99FlatVectorsWriter.java:424-435`): a shallow size, plus the
     /// document set, plus one array header and reference per buffered vector,
     /// plus the vector payload itself. The shallow size is an approximation —
     /// Java measures a JVM object layout that has no Rust counterpart — but the
@@ -641,7 +641,7 @@ impl<T: Clone> DefaultFlatFieldVectorsWriter<T> {
                 "already finished, cannot add more values".to_string(),
             ));
         }
-        // Java's guard, verbatim (`Lucene99FlatVectorsWriter.java:406-412`): a
+        // Java's guard, verbatim (`Lucene99FlatVectorsWriter.java:411-417`): a
         // vector field is single-valued, and a document that offers two is a
         // caller error rather than a corrupt index. `DocsWithFieldSet::add`
         // would also reject the repeat, but with the generic out-of-order
@@ -652,7 +652,7 @@ impl<T: Clone> DefaultFlatFieldVectorsWriter<T> {
                 self.field_info.name
             )));
         }
-        // Java asserts `docID > lastDocID` here (`Lucene99FlatVectorsWriter.java:412`).
+        // Java asserts `docID > lastDocID` here (`Lucene99FlatVectorsWriter.java:417`).
         debug_assert!(doc_id > self.last_doc_id);
         Arc::make_mut(&mut self.docs_with_field_set).add(doc_id)?;
         self.vectors.add(vector_value);
@@ -752,7 +752,7 @@ pub trait FlatVectorsScorer: Send + Sync + fmt::Debug + fmt::Display {
     /// case `Lucene99ScalarQuantizedVectorScorer` and
     /// `ScalarQuantizedVectorScorer` test with `instanceof`
     /// (`Lucene99ScalarQuantizedVectorScorer.java:50-59`,
-    /// `ScalarQuantizedVectorScorer.java:61-73`) and answer from the quantized
+    /// `ScalarQuantizedVectorScorer.java:62-73`) and answer from the quantized
     /// bytes.
     ///
     /// **Divergence from Lucene 10.6.1.** Java has one method per query kind,
@@ -789,7 +789,7 @@ pub trait FlatVectorsScorer: Send + Sync + fmt::Debug + fmt::Display {
     /// KnnVectorValues, float[])` called with a
     /// `LegacyQuantizedByteVectorValues`
     /// (`Lucene99ScalarQuantizedVectorScorer.java:61-80`,
-    /// `ScalarQuantizedVectorScorer.java:75-102`): the target is quantized the
+    /// `ScalarQuantizedVectorScorer.java:76-102`): the target is quantized the
     /// way the stored vectors were, and scored against them.
     ///
     /// **Divergence from Lucene 10.6.1.** As for
@@ -1311,7 +1311,7 @@ pub trait FlatVectorsFormat: KnnVectorsFormat {
     /// Takes the owning [`OwnedSegmentWriteState`], as
     /// [`KnnVectorsFormat::fields_writer`] does: Java's writers keep the
     /// `SegmentWriteState` they receive, its `infoStream` included
-    /// (`Lucene104ScalarQuantizedVectorsWriter.java:99, 150-153`), which a
+    /// (`Lucene104ScalarQuantizedVectorsWriter.java:96, 165-168`), which a
     /// borrowed [`SegmentWriteState`](crate::codecs::SegmentWriteState) cannot outlive.
     ///
     /// Equivalent to `FlatVectorsFormat.fieldsWriter(SegmentWriteState)`.
@@ -1340,7 +1340,7 @@ pub trait FlatVectorsReader: KnnVectorsReader + crate::util::Accountable {
 
     /// Returns a random vector scorer for the given float target vector, or
     /// `None` where Java returns `null` (a field the reader holds no entry
-    /// for, `Lucene104ScalarQuantizedVectorsReader.java:195-199`).
+    /// for, `Lucene104ScalarQuantizedVectorsReader.java:214-218`).
     ///
     /// Equivalent to `FlatVectorsReader.getRandomVectorScorer(String, float[])`.
     fn get_random_vector_scorer_float(
@@ -1367,7 +1367,7 @@ pub trait FlatVectorsReader: KnnVectorsReader + crate::util::Accountable {
     ///
     /// **Divergence from Lucene 10.6.1.** Java has no such method: the readers
     /// that wrap a flat reader ask `flatVectorsReader instanceof
-    /// QuantizedVectorsReader` (`Lucene99HnswVectorsReader.java:442-463`,
+    /// QuantizedVectorsReader` (`Lucene99HnswVectorsReader.java:444-463`,
     /// `Lucene99HnswVectorsWriter.java:493`). Rust cannot narrow a
     /// `dyn FlatVectorsReader` to a `dyn QuantizedVectorsReader`, so the
     /// question is asked of the reader itself. The default answers `None`,
@@ -1385,13 +1385,13 @@ pub trait FlatVectorsReader: KnnVectorsReader + crate::util::Accountable {
 /// Writes flat vectors to an index.
 ///
 /// Equivalent to `org.apache.lucene.codecs.hnsw.FlatVectorsWriter`, which
-/// extends `KnnVectorsWriter` (`FlatVectorsWriter.java:31`).
+/// extends `KnnVectorsWriter` (`FlatVectorsWriter.java:34`).
 pub trait FlatVectorsWriter: KnnVectorsWriter {
     /// Adds a new field for indexing and returns its writer, which this writer
     /// also keeps and writes at [`flush`](KnnVectorsWriter::flush).
     ///
     /// Equivalent to `FlatVectorsWriter.addField(FieldInfo)`
-    /// (`FlatVectorsWriter.java:47-55`), which narrows the return type of
+    /// (`FlatVectorsWriter.java:50-58`), which narrows the return type of
     /// `KnnVectorsWriter.addField` to `FlatFieldVectorsWriter<?>`. A Rust trait
     /// cannot narrow the return type of a supertrait method, so this is a
     /// second method under the same name, called as

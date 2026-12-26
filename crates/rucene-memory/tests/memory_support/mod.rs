@@ -16,7 +16,7 @@
  */
 
 //! Helpers shared by the test targets of `rucene-memory` that port the tests
-//! of Lucene 10.5.0 `lucene/memory/src/test` (sprint 17, rmp #629): the suite
+//! of Lucene 10.6.1 `lucene/memory/src/test` (sprint 17, rmp #629): the suite
 //! plumbing of the sprint-9 core test ports (`core_support`,
 //! `search_support`), reused by path.
 

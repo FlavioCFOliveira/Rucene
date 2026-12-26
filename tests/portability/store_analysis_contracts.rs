@@ -1,7 +1,7 @@
 //! Portability tests for the `store` and `analysis` methods ported by rmp task
 //! #173.
 //!
-//! Every expected value here is **measured from `lucene-core-10.5.0.jar`** by
+//! Every expected value here is **measured from `lucene-core-10.6.1.jar`** by
 //! `org.apache.lucene.store.RuceneStoreAnalysisFixture` in the same run. None
 //! is derived from this crate's own arithmetic: asserting an implementation
 //! against itself is exactly what lets a dropped term, a wrong trim rule or an

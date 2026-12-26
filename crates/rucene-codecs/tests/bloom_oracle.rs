@@ -1,6 +1,6 @@
 //! Oracle parity of `org.apache.lucene.codecs.bloom` (rmp #337:
 //! `BloomFilteringPostingsFormat`, `FuzzySet`, `DefaultBloomFilterFactory`)
-//! against Apache Lucene 10.5.0.
+//! against Apache Lucene 10.6.1.
 //!
 //! The Java oracle (`PostingsFormatOracle bloom postings
 //! BloomFilter(Lucene104) blm`, in the workspace harness
@@ -93,11 +93,15 @@ fn bloom_reads_what_lucene_reads() {
 /// (`src/codecs/lucene103/intersect_terms_enum.rs`) checks Java's `assert
 /// state != -1` (`IntersectTermsEnum.java:235`) with `debug_assert!`, a
 /// panic, where Java under `-ea` throws `AssertionError`, which the oracle
-/// lists as `!AssertionError`. The trace lists the panic as that error.
-#[cfg(debug_assertions)]
+/// lists as `!AssertionError`. The trace lists the panic as that error. Without
+/// `debug_assertions` the enum goes on, as Java under `-da`.
 #[test]
 fn bloom_enum_trace_matches_lucenes() {
-    BLOOM.assert_enum_trace_matches_but_core_panic("assertion failed: state != -1");
+    if cfg!(debug_assertions) {
+        BLOOM.assert_enum_trace_matches_but_core_panic("assertion failed: state != -1");
+    } else {
+        BLOOM.assert_enum_trace_matches();
+    }
 }
 
 #[test]

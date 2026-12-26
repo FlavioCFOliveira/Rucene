@@ -5,6 +5,8 @@
 //! | [`HotspotVMOptions`] | `HotspotVMOptions` |
 //! | [`MethodClass`] / [`VirtualMethod`] | `VirtualMethod<C>` |
 //!
+//! [`available_processors`] is the JDK's `Runtime.availableProcessors()`.
+//!
 //! Both classes exist to ask the running JVM questions about itself. Rust has
 //! neither a JVM nor runtime reflection, so each is ported to the construct
 //! that answers the same question here; the divergences are stated on the
@@ -13,9 +15,54 @@
 #![deny(unsafe_code)]
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::error::{LuceneError, Result};
+
+// ---------------------------------------------------------------------------
+// Runtime.availableProcessors
+// ---------------------------------------------------------------------------
+
+/// The number of processors available to the process, at least 1.
+///
+/// Equivalent to `Runtime.getRuntime().availableProcessors()`. The answer
+/// follows the CPU affinity and the control-group quota of the process, which
+/// [`std::thread::available_parallelism`] reads from files at each call. As
+/// HotSpot does on Linux (`CgroupSubsystem::active_processor_count`, OpenJDK
+/// 25), an answer is reused for 20 ms.
+pub fn available_processors() -> usize {
+    static PROCESSORS: CachedProcessorCount = CachedProcessorCount::new();
+    PROCESSORS.get(Instant::now(), || {
+        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+    })
+}
+
+/// A processor count and when it stops being valid.
+struct CachedProcessorCount(Mutex<Option<(usize, Instant)>>);
+
+impl CachedProcessorCount {
+    /// HotSpot's `OSCONTAINER_CACHE_TIMEOUT`.
+    const TIMEOUT: Duration = Duration::from_millis(20);
+
+    const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// The count `query` gave less than [`TIMEOUT`](Self::TIMEOUT) before
+    /// `now`, or a new one.
+    fn get(&self, now: Instant, query: impl FnOnce() -> usize) -> usize {
+        let mut cached = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match *cached {
+            Some((count, valid_until)) if now <= valid_until => count,
+            _ => {
+                let count = query();
+                *cached = Some((count, now + Self::TIMEOUT));
+                count
+            }
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // HotspotVMOptions
@@ -747,6 +794,35 @@ impl VirtualMethod {
         Ok(m1
             .get_implementation_distance(clazz)?
             .cmp(&m2.get_implementation_distance(clazz)?))
+    }
+}
+
+#[cfg(test)]
+mod available_processors_tests {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    use super::CachedProcessorCount;
+
+    /// One query of the operating system serves 20 ms, and a later change of
+    /// the count is seen.
+    #[test]
+    fn a_count_is_reused_for_twenty_milliseconds() {
+        let processors = CachedProcessorCount::new();
+        let start = Instant::now();
+        let queries = Cell::new(0);
+        let get = |after: u64, count: usize| {
+            processors.get(start + Duration::from_millis(after), || {
+                queries.set(queries.get() + 1);
+                count
+            })
+        };
+        assert_eq!(get(0, 8), 8);
+        assert_eq!(get(1, 4), 8);
+        assert_eq!(get(20, 4), 8);
+        assert_eq!(queries.get(), 1);
+        assert_eq!(get(21, 4), 4);
+        assert_eq!(queries.get(), 2);
     }
 }
 

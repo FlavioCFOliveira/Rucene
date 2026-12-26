@@ -274,83 +274,80 @@ impl DirectoryTaxonomyReader {
             return Ok(None); // no changes, nothing to do
         };
 
-        let result = (|| -> Result<DirectoryTaxonomyReader> {
-            let mut recreated = false;
-            if self.taxo_writer.is_none() {
-                // not NRT, check epoch from commit data
-                let t1 = self
-                    .index_reader
-                    .index_commit()?
-                    .get_user_data()?
-                    .get(INDEX_EPOCH)
-                    .cloned();
-                let t2 = r2
-                    .index_commit()?
-                    .get_user_data()?
-                    .get(INDEX_EPOCH)
-                    .cloned();
-                match t1 {
-                    None => {
-                        if t2.is_some() {
-                            recreated = true;
+        let result = rucene::util::IOUtils::try_or_close(
+            &mut (),
+            |()| {
+                let mut recreated = false;
+                if self.taxo_writer.is_none() {
+                    // not NRT, check epoch from commit data
+                    let t1 = self
+                        .index_reader
+                        .index_commit()?
+                        .get_user_data()?
+                        .get(INDEX_EPOCH)
+                        .cloned();
+                    let t2 = r2
+                        .index_commit()?
+                        .get_user_data()?
+                        .get(INDEX_EPOCH)
+                        .cloned();
+                    match t1 {
+                        None => {
+                            if t2.is_some() {
+                                recreated = true;
+                            }
+                        }
+                        Some(t1) => {
+                            if Some(&t1) != t2.as_ref() {
+                                // t1 != null and t2 must not be null b/c
+                                // DirTaxoWriter always puts the commit data.
+                                // it's ok to use String.equals because we require
+                                // the two epoch values to be the same.
+                                recreated = true;
+                            }
                         }
                     }
-                    Some(t1) => {
-                        if Some(&t1) != t2.as_ref() {
-                            // t1 != null and t2 must not be null b/c
-                            // DirTaxoWriter always puts the commit data.
-                            // it's ok to use String.equals because we require
-                            // the two epoch values to be the same.
-                            recreated = true;
-                        }
+                } else {
+                    // NRT, compare current taxoWriter.epoch() vs the one that was
+                    // given at construction
+                    let taxo_writer = self.taxo_writer.as_ref();
+                    if taxo_writer.is_some_and(|w| self.taxo_epoch != w.get_taxonomy_epoch()) {
+                        recreated = true;
                     }
                 }
-            } else {
-                // NRT, compare current taxoWriter.epoch() vs the one that was
-                // given at construction
-                let taxo_writer = self.taxo_writer.as_ref();
-                if taxo_writer.is_some_and(|w| self.taxo_epoch != w.get_taxonomy_epoch()) {
-                    recreated = true;
-                }
-            }
 
-            if recreated {
-                // if recreated, do not reuse anything from this instace. the
-                // information will be lazily computed by the new instance
-                // when needed.
-                DirectoryTaxonomyReader::from_parts(
-                    Arc::clone(&r2),
-                    self.taxo_writer.clone(),
-                    None,
-                    None,
-                    None,
-                )
-            } else {
-                let (ordinal_cache, category_cache, taxo_arrays) = {
-                    let caches = lock(&self.caches);
-                    (
-                        caches.ordinal_cache.clone(),
-                        caches.category_cache.clone(),
-                        caches.taxo_arrays.clone(),
+                if recreated {
+                    // if recreated, do not reuse anything from this instace. the
+                    // information will be lazily computed by the new instance
+                    // when needed.
+                    DirectoryTaxonomyReader::from_parts(
+                        Arc::clone(&r2),
+                        self.taxo_writer.clone(),
+                        None,
+                        None,
+                        None,
                     )
-                };
-                DirectoryTaxonomyReader::from_parts(
-                    Arc::clone(&r2),
-                    self.taxo_writer.clone(),
-                    ordinal_cache,
-                    category_cache,
-                    taxo_arrays,
-                )
-            }
-        })();
-        match result {
-            Ok(reader) => Ok(Some(reader)),
-            Err(e) => {
-                // `IOUtils.closeWhileHandlingException(r2)`.
-                let _ = r2.close();
-                Err(e)
-            }
-        }
+                } else {
+                    let (ordinal_cache, category_cache, taxo_arrays) = {
+                        let caches = lock(&self.caches);
+                        (
+                            caches.ordinal_cache.clone(),
+                            caches.category_cache.clone(),
+                            caches.taxo_arrays.clone(),
+                        )
+                    };
+                    DirectoryTaxonomyReader::from_parts(
+                        Arc::clone(&r2),
+                        self.taxo_writer.clone(),
+                        ordinal_cache,
+                        category_cache,
+                        taxo_arrays,
+                    )
+                }
+            },
+            |()| r2.close(),
+        );
+        result.map(Some)
     }
 
     /// Expert: returns the underlying `DirectoryReader` instance that is used

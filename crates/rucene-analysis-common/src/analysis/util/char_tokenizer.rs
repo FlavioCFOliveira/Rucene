@@ -63,7 +63,7 @@ pub struct CharTokenizerAdapter<T: CharTokenizerLogic> {
     attributes: Option<CharTokenizerAttributes>,
 }
 
-/// `CharTokenizer`'s attribute fields (`CharTokenizer.java:94-95`), resolved
+/// `CharTokenizer`'s attribute fields (`CharTokenizer.java:159-160`), resolved
 /// once, as Java's `addAttribute` field initializers are.
 ///
 /// PERF: held as handles, so a token costs no attribute lookup by type

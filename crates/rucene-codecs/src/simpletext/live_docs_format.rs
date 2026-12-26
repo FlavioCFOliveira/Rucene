@@ -21,8 +21,8 @@ use rucene::codecs::LiveDocsFormat;
 use rucene::error::{LuceneError, Result};
 use rucene::index::index_file_names::file_name_from_generation;
 use rucene::index::SegmentCommitInfo;
-use rucene::store::{Directory, IOContext};
-use rucene::util::Bits;
+use rucene::store::{BufferedChecksumIndexInput, Directory, IOContext, IndexInput};
+use rucene::util::{Bits, IOUtils};
 
 use super::util::{self, parse_int_at, read_line};
 
@@ -74,7 +74,7 @@ impl LiveDocsFormat for SimpleTextLiveDocsFormat {
         let mut input = dir.open_checksum_input(&file_name)?;
         // `success ? IOUtils.close(in) : IOUtils.closeWhileHandlingException(in)`
         // in the `finally` (`SimpleTextLiveDocsFormat.java:62-90`).
-        let result = (|| -> Result<_> {
+        let read = |input: &mut Box<BufferedChecksumIndexInput>| -> Result<_> {
             read_line(input.as_mut(), &mut scratch)?;
             debug_assert!(scratch.starts_with(SIZE));
             let size = parse_int_at(&scratch, SIZE.len())?;
@@ -92,8 +92,10 @@ impl LiveDocsFormat for SimpleTextLiveDocsFormat {
             util::check_footer(input.as_mut())?;
 
             Ok(Box::new(SimpleTextBits { bits, size }) as Box<dyn Bits>)
-        })();
-        rucene::store::close_after(input.as_mut(), result)
+        };
+        let result = IOUtils::try_or_close(&mut input, read, |input| input.close())?;
+        input.close()?;
+        Ok(result)
     }
 
     /// Port of `SimpleTextLiveDocsFormat.writeLiveDocs`.
@@ -109,35 +111,32 @@ impl LiveDocsFormat for SimpleTextLiveDocsFormat {
 
         let file_name = generation_file_name(&info.info.name, info.get_next_del_gen())?;
         let mut output = dir.create_output(&file_name, context)?;
-        // `success ? IOUtils.close(out) : IOUtils.closeWhileHandlingException(out)` (`SimpleTextLiveDocsFormat.java:127-133`): the output is closed
-        // whether or not writing it failed, a failure to close it suppressed
-        // by the write's own.
-        let result = (|| -> Result<()> {
-            let out = output.as_mut();
-            util::write_bytes(out, SIZE)?;
-            util::write_str(out, &size.to_string())?;
-            util::write_newline(out)?;
+        // `success ? IOUtils.close(out) : IOUtils.closeWhileHandlingException(out)`
+        // (`SimpleTextLiveDocsFormat.java:127-133`).
+        IOUtils::try_or_close(
+            &mut output,
+            |output| {
+                let out = output.as_mut();
+                util::write_bytes(out, SIZE)?;
+                util::write_str(out, &size.to_string())?;
+                util::write_newline(out)?;
 
-            for i in 0..size {
-                if bits.try_get(i)? {
-                    util::write_bytes(out, DOC)?;
-                    util::write_str(out, &i.to_string())?;
-                    util::write_newline(out)?;
+                for i in 0..size {
+                    if bits.try_get(i)? {
+                        util::write_bytes(out, DOC)?;
+                        util::write_str(out, &i.to_string())?;
+                        util::write_newline(out)?;
+                    }
                 }
-            }
 
-            util::write_bytes(out, END)?;
-            util::write_newline(out)?;
-            util::write_checksum(out)?;
-            Ok(())
-        })();
-        match result {
-            Ok(()) => output.close(),
-            Err(error) => {
-                let _ = output.close();
-                Err(error)
-            }
-        }
+                util::write_bytes(out, END)?;
+                util::write_newline(out)?;
+                util::write_checksum(out)?;
+                Ok(())
+            },
+            |output| output.close(),
+        )?;
+        output.close()
     }
 
     /// Port of `SimpleTextLiveDocsFormat.files`.

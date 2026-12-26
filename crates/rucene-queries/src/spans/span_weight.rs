@@ -48,8 +48,8 @@ use crate::spans::spans::{Spans, NO_MORE_POSITIONS};
 ///
 /// Equivalent to the abstract class `org.apache.lucene.queries.spans.SpanWeight`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's abstract class holds the
-/// `similarity`, `simScorer` and `field` fields (`SpanWeight.java:79-81`) and
+/// **Divergence from Lucene 10.6.1.** Java's abstract class holds the
+/// `similarity`, `simScorer` and `field` fields (`SpanWeight.java:81-83`) and
 /// makes `scorerSupplier`,
 /// `explain` and `matches` concrete. A Rust trait cannot hold state, so the
 /// fields live in a [`SpanWeightBase`] every implementation owns and lends
@@ -518,7 +518,7 @@ pub fn span_weight_matches(
 /// [`span_weight_matches`] to keep.
 ///
 /// Java's anonymous supplier captures the `LeafReaderContext` object it is
-/// handed (`SpanWeight.java:210-217`); the spans it opens later run
+/// handed (`SpanWeight.java:265-272`); the spans it opens later run
 /// `SpanTermWeight.getSpans`, whose
 /// `assert termStates.wasBuiltFor(ReaderUtil.getTopLevelContext(context))`
 /// (`SpanTermQuery.java:135`) holds only for a context of the searcher's tree.
@@ -668,8 +668,8 @@ impl MatchesIterator for SpanMatchesIterator {
         Ok(term_at(&inner.terms, inner.count as isize - 1).end_offset)
     }
 
-    /// **Divergence from Lucene 10.5.0.** Java's sub-iterator
-    /// (`SpanWeight.java:280-323`) reads the outer iterator's `innerTerms` and
+    /// **Divergence from Lucene 10.6.1.** Java's sub-iterator
+    /// (`SpanWeight.java:335-378`) reads the outer iterator's `innerTerms` and
     /// `innerTermCount` live, so moving the outer
     /// iterator while the sub-iterator is in use changes what it returns. The
     /// sub-iterator cannot borrow its parent here, so it takes a copy of the

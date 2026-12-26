@@ -1,5 +1,5 @@
 //! Task #339 oracle parity: every `mockfile` filesystem driven through the
-//! operation sequences of `MockfileOracle.java` (Lucene 10.5.0's
+//! operation sequences of `MockfileOracle.java` (Lucene 10.6.1's
 //! `lucene-test-framework` jar on JDK 25) must give the same results,
 //! exception classes and messages (`tests/fixtures/mockfile.tsv`).
 

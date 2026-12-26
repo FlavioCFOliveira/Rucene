@@ -25,7 +25,7 @@ mod time_zone_data;
 /// `Runtime.version().feature()` of the JDK this port reproduces: 25.
 ///
 /// **Divergence.** Java asks the running JVM; this port reproduces Lucene
-/// 10.5.0 on JDK 25, whose behaviour every JDK emulation here follows.
+/// 10.6.1 on JDK 25, whose behaviour every JDK emulation here follows.
 pub const RUNTIME_VERSION_FEATURE: i32 = 25;
 
 /// `TimeZone.getAvailableIDs()` of JDK 25, in the JDK's order (which is not

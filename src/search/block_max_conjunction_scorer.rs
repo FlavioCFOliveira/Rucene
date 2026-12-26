@@ -261,9 +261,7 @@ impl BlockMaxConjunctionScorer {
             .filter(|i| members[*i].has_two_phase())
             .collect();
         two_phase_order.sort_by(|a, b| {
-            members[*a]
-                .match_cost()
-                .total_cmp(&members[*b].match_cost())
+            crate::util::java_float_compare(members[*a].match_cost(), members[*b].match_cost())
         });
 
         let mut match_cost = 0.0f64;

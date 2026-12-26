@@ -17,7 +17,7 @@
 
 //! Java-oracle portability tests of the packages `analysis.hunspell` (rmp
 //! #462, #463), `analysis.compound` and `analysis.compound.hyphenation`
-//! (#461), `analysis.morph` (#466) and `collation` (#472): Lucene 10.5.0 on
+//! (#461), `analysis.morph` (#466) and `collation` (#472): Lucene 10.6.1 on
 //! JDK 25 and Rucene compute the same things and the dumps are compared line
 //! by line.
 //!

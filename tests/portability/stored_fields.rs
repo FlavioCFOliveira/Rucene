@@ -1,4 +1,4 @@
-//! Stored-fields portability tests against Apache Lucene Core 10.5.0.
+//! Stored-fields portability tests against Apache Lucene Core 10.6.1.
 //!
 //! Each test drives the Java reference harness
 //! (`tests/fixtures/java-codec-harness`, class `StoredFieldsFixture`) to write
@@ -1137,7 +1137,7 @@ fn assert_case_matches_lucene_in_mode(case: &str, mode: Mode) {
     );
 
     // And finally the direction that byte equality would otherwise stand in
-    // for: real Lucene 10.5.0 reading the bytes Rucene produced.
+    // for: real Lucene 10.6.1 reading the bytes Rucene produced.
     let java_read = read_with_java(
         rust_tmp.path(),
         &segment.name,

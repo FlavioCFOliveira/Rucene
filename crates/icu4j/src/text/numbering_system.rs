@@ -102,7 +102,7 @@ impl NumberingSystem {
     ///
     /// # Errors
     ///
-    /// As [`get_instance_named`](Self::get_instance_named).
+    /// As `get_instance_named`.
     pub fn get_instance_with(
         radix_in: i32,
         is_algorithmic_in: bool,

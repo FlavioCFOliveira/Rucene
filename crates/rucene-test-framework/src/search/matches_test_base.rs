@@ -273,7 +273,7 @@ fn assert_null_iterator(it: &Option<Box<dyn MatchesIterator>>) {
 
 /// The `NullPointerException` the JVM throws for `<variable>.<method>` on a
 /// `null` receiver: its helpful message, which names the local variable (the
-/// Lucene 10.5.0 test-framework jar carries a `LocalVariableTable`).
+/// Lucene 10.6.1 test-framework jar carries a `LocalVariableTable`).
 fn null_receiver(method: &str, variable: &str) -> ! {
     randomizedtesting::jdk::exception::throw(
         "java.lang.NullPointerException",

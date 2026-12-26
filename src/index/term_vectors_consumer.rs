@@ -582,7 +582,7 @@ impl TermVectorsConsumerPerField {
         let num_postings = self.base.num_terms();
         debug_assert!(num_postings >= 0);
         // `termsHashPerField.sortTerms(); final int[] termIDs =
-        // getSortedTermIDs();` (`TermVectorsConsumerPerField.java:98-100`),
+        // getSortedTermIDs();` (`TermVectorsConsumerPerField.java:96-97`),
         // of which the first `numPostings` are read.
         self.base.sort_terms(term_pool);
         let term_ids = self.base.get_sorted_term_ids()[..num_postings as usize].to_vec();
@@ -1072,10 +1072,15 @@ impl TermVectorsConsumer {
             return Ok(());
         };
         debug_assert!(max_doc > 0);
-        let filled = Self::fill(writer.as_mut(), &mut self.last_doc_id, max_doc);
-        let finished = filled.and_then(|()| writer.finish(max_doc));
-        crate::util::IOUtils::close([Some(|| writer.close())])?;
-        finished
+        let last_doc_id = &mut self.last_doc_id;
+        crate::util::IOUtils::try_finally(
+            &mut writer,
+            |writer| {
+                Self::fill(writer.as_mut(), last_doc_id, max_doc)?;
+                writer.finish(max_doc)
+            },
+            |writer| writer.close(),
+        )
     }
 
     /// Discards the segment's term vectors.

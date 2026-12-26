@@ -562,12 +562,12 @@ impl dyn Transliterator {
     }
 
     /// `transliterate(Replaceable text, Position index, int insertion)`:
-    /// as [`transliterate_position_str`](Self::transliterate_position_str)
+    /// as `transliterate_position_str`
     /// with a single code point.
     ///
     /// # Errors
     ///
-    /// As [`transliterate_position_str`](Self::transliterate_position_str),
+    /// As `transliterate_position_str`,
     /// and `IllegalArgumentException` for an invalid code point.
     pub fn transliterate_position_cp(
         &self,
@@ -585,7 +585,7 @@ impl dyn Transliterator {
     ///
     /// # Errors
     ///
-    /// As [`transliterate_position_str`](Self::transliterate_position_str).
+    /// As `transliterate_position_str`.
     pub fn transliterate_position(
         &self,
         text: &dyn Replaceable,
@@ -599,7 +599,7 @@ impl dyn Transliterator {
     ///
     /// # Errors
     ///
-    /// As [`transliterate_position_str`](Self::transliterate_position_str).
+    /// As `transliterate_position_str`.
     pub fn finish_transliteration(
         &self,
         text: &dyn Replaceable,
@@ -961,7 +961,7 @@ impl dyn Transliterator {
 }
 
 impl<'a> Transform<&'a [u16], Result<Vec<u16>>> for dyn Transliterator {
-    /// `transform(String source)`: [`transliterate`](dyn Transliterator::transliterate).
+    /// `transform(String source)`: `transliterate`.
     ///
     /// **Divergence.** Java's `Transliterator` implements
     /// `StringTransform` (`Transform<String,String>`,

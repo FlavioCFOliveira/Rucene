@@ -89,7 +89,7 @@ pub const NAMES_ELEMS: &str = "http://cyberneko.org/html/properties/names/elems"
 pub const NAMES_ATTRS: &str = "http://cyberneko.org/html/properties/names/attrs";
 /// Error reporter.
 pub const ERROR_REPORTER: &str = "http://cyberneko.org/html/properties/error-reporter";
-/// For feature "http://cyberneko.org/html/features/balance-tags/document-fragment",
+/// For feature `http://cyberneko.org/html/features/balance-tags/document-fragment`,
 /// an array of qualified names of the elements in which the fragment is
 /// parsed (a `QName[]`, here an `Rc<Vec<QName>>` object).
 pub const FRAGMENT_CONTEXT_STACK: &str =

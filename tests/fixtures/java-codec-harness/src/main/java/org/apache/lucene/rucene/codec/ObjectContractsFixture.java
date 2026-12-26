@@ -78,7 +78,7 @@ import org.apache.lucene.util.packed.PagedGrowableWriter;
 import org.apache.lucene.util.packed.PagedMutable;
 
 /**
- * Prints the exact strings and hash codes that Apache Lucene Core 10.5.0 produces
+ * Prints the exact strings and hash codes that Apache Lucene Core 10.6.1 produces
  * for the inherited {@code Object} contracts this port has to reproduce, so that
  * the Rust side asserts against measured values instead of against its own
  * formatting.

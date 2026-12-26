@@ -1,6 +1,6 @@
 //! `TestSecrets` hands out the accessors the five owning types register.
 //!
-//! Pins rmp #211 against Apache Lucene Core 10.5.0: each getter of
+//! Pins rmp #211 against Apache Lucene Core 10.6.1: each getter of
 //! `org.apache.lucene.internal.tests.TestSecrets` runs the static initializer
 //! of the owning class when its accessor is not registered yet
 //! (`TestSecrets.java:52-110`), and that initializer registers an

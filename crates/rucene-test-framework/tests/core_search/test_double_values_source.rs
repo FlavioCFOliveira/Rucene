@@ -475,7 +475,7 @@ impl LeafCollector for ExplanationsCollector {
 }
 
 impl SimpleCollectorImpl for ExplanationsCollector {
-    fn do_set_next_reader(&mut self, context: &LeafReaderContext) -> Result<()> {
+    fn do_set_next_reader(&mut self, context: &LeafReaderContext) -> CollectionResult<()> {
         self.ctx = context.ord() as usize;
         Ok(())
     }
@@ -580,7 +580,7 @@ impl LeafCollector for QueryValuesCollector {
 }
 
 impl SimpleCollectorImpl for QueryValuesCollector {
-    fn do_set_next_reader(&mut self, context: &LeafReaderContext) -> Result<()> {
+    fn do_set_next_reader(&mut self, context: &LeafReaderContext) -> CollectionResult<()> {
         self.ctx = context.ord() as usize;
         Ok(())
     }

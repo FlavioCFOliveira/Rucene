@@ -1,9 +1,9 @@
 //! The document limit `IndexWriter.setMaxDocs` lowers, compared with Apache
-//! Lucene Core 10.5.0 (`TestIndexWriterMaxDocs`, `TestAddIndexes`).
+//! Lucene Core 10.6.1 (`TestIndexWriterMaxDocs`, `TestAddIndexes`).
 //!
 //! * Reading a commit checks the documents of its segments against
 //!   `IndexWriter.getActualMaxDocs()` and fails with `CorruptIndexException`
-//!   (`SegmentInfos.java:513-520`), when a reader or a writer opens the
+//!   (`SegmentInfos.java:550-557`), when a reader or a writer opens the
 //!   index (`TestIndexWriterMaxDocs.testCorruptIndexExceptionTooLarge` and
 //!   `testCorruptIndexExceptionTooLargeWriter`).
 //! * A near-real-time reader, which reads no commit, meets the same limit in
@@ -211,12 +211,12 @@ impl MergeScheduler for CountingSerialMergeScheduler {
 /// `TestAddIndexes.testAddIndexesHittingMaxDocsLimit`
 /// (`TestAddIndexes.java:925-969`): with room for 15 documents, all taken,
 /// `addIndexes` of twenty 10-document readers fails up front
-/// (`testReserveDocs`, `IndexWriter.java:3285`) and adds nothing.
+/// (`testReserveDocs`, `IndexWriter.java:3337`) and adds nothing.
 /// Measured against `lucene-core-10.5.0.jar` (`Probe5`, one reader):
 /// `IllegalArgumentException: number of documents in the index cannot exceed
 /// 15 (current document count is 15; added numDocs is 10)`. The scheduler
 /// takes no `addIndexes` merge: the check comes before the merges are
-/// registered (`IndexWriter.java:3285`).
+/// registered (`IndexWriter.java:3337`).
 #[test]
 fn add_indexes_codec_readers_refuses_readers_over_the_limit() {
     ensure_codec();

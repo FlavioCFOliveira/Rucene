@@ -31,6 +31,17 @@ The API changes were found by comparing the rustdoc output of `cb0bea7d` and
 
 ### Added — new API
 
+* **`CommonTermsQueryOverrides`** can replace the other protected methods of
+  Lucene's `CommonTermsQuery` too: `calc_low_freq_minimum_number_should_match`,
+  `calc_high_freq_minimum_number_should_match` and `build_query`. Each defaults
+  to the matching `super_*` method of `CommonTermsQuery`. #841.
+* **`TokenizerLogic::close_finally`** is the `finally` block of a tokenizer's
+  `close()`: it runs also when the reader fails to close. The default does
+  nothing. #833.
+* **`util::attribute::cast_target` and `throw_class_cast`** are Java's cast of
+  the target of `AttributeImpl::copy_to`. `AttributeImpl` also has the casts
+  `as_sentence_attribute` and `as_boost_attribute`, with their `_mut` forms,
+  which default to `None`. #836.
 * **`rucene-replicator`**, a new crate: the port of `lucene/replicator`, which
   keeps replicas of an index up to date by copying the files of each
   near-real-time point from a primary node. It holds every type of
@@ -101,11 +112,27 @@ The API changes were found by comparing the rustdoc output of `cb0bea7d` and
   `c7262a09`).
 * **`Version`** constants 10.5.1, 10.5.2, 10.6.0 and 10.6.1; `Version::LATEST` is
   10.6.1. #694 (`49b4ab62`).
+* **`IOUtils::try_with_resource`** and **`IOUtils::try_or_close`** (`rucene::util`)
+  run a body and close its resource as Java's try-with-resources and
+  `closeWhileHandlingException` in a `finally` do, after a panic too. #871.
+  **`IOUtils::try_finally`** is Java's `try … finally`, whose `finally` replaces a
+  failure of the body. **`IOUtils::try_block`** gives what a `catch (Throwable)`
+  sees as a **`util::Thrown`**, an error or a panic. #875.
 * **Others:** `Status::broken_segment_name` and
   `LuceneError::corrupt_segment_info` (#707); `LeafFieldComparator::disable_skipping`
   (#713); `DocIdSetBuilder::expect_more` (#774);
   `SysGlobals::sysprop_use_square_brackets_for_args` of `randomizedtesting`
   (#695).
+* **`rucene::document` exports every type of `org.apache.lucene.document`**: the
+  types of `geo_fields` (`LatLonPoint`, `LatLonDocValuesField`, `XYPointField`,
+  `XYDocValuesField`, `InetAddressRange`), `feature_field`, `range_fields`,
+  `shape_field` and `doc_values_queries` were reachable through their submodules
+  only (`tests/document_portability.rs`). #857.
+* **`Bits::as_live_docs`** answers Java's `instanceof LiveDocs` on a borrow. A
+  `LiveDocs` of an application overrides it together with `into_live_docs`;
+  before, only `DenseLiveDocs` and `SparseLiveDocs` were recognised. #849.
+* **`DoubleValuesSource::java_class_name`** returns the name that explanations
+  print for the class of the source; the default is the Rust type name. #854.
 
 ### Changed — index format
 
@@ -162,6 +189,14 @@ The codec name stays `Lucene104`.
   `vector_count` and `vector_at` are removed. #724, #727 (`48a40b3b`).
 * **Deprecated:** `VectorValueSource` and `MultiValueSource` of `rucene-queries`.
   #753 (`81b5236e`).
+
+**Changes that make a merge cheaper**
+
+* **`MergeState` can no longer be built with a struct literal**: it has a
+  crate-private field that records which doc maps only add a constant, so that a
+  merge adds it without a dynamic call. All its public fields stay public.
+  **Migration:** build it with `MergeState::new`, `from_readers` or
+  `from_fields_producers`, and assign the public fields that differ. #827.
 
 **Changes that remove a difference between the port and Java**
 
@@ -238,9 +273,38 @@ The codec name stays `Lucene104`.
   `get_all_files` yields `String`; `get_unrefed_files` returns a `Result`, which
   is Java's `ConcurrentModificationException` when the messenger changes the
   tracked files during the call (`01ef65b2`).
+* **`FrozenBufferedUpdates::new`** takes the info stream first, as
+  `Option<&dyn InfoStream>`, as Java's constructor does. **Migration:** pass
+  `None`, or the stream that receives the message about its size. #809.
 * **`IndexReaderCore::dec_ref_with_close`** is removed: Lucene has no such
   method, nothing called it, and it did not notify the closed listeners.
   **Migration:** call `IndexReader::dec_ref`, which runs `do_close`. #804.
+* **`NFARunAutomaton`** no longer implements `PartialEq`, `Eq` and `Hash`:
+  Lucene's class has the identity of its object and no `equals`.
+  **Migration:** compare the `Arc`s that hold it with `Arc::ptr_eq`. #830.
+* **`AutomatonSet::automata`** is an `Arc<[CompiledAutomaton]>`, no longer a
+  `Vec`: the enums of a fuzzy query share the automata, as in Lucene.
+  **Migration:** read it as a slice. #874.
+* **`SimpleCollectorImpl::do_set_next_reader`**, and the method of the same name
+  of `FacetsCollectorOverrides` with `FacetsCollector::super_do_set_next_reader`,
+  return `CollectionResult<()>` instead of `Result<()>`: a collector can end a
+  leaf there, as in Java. **Migration:** change the return type; return
+  `CollectionTerminatedException::new().into()` as the error to skip the leaf
+  (`tests/core_contracts.rs`). #855.
+* **The waits for merges return a `Result<bool>`**: `await` of `OneMerge`,
+  `MergeSpecification` and `MergeObserver`, `MergeSpecification::await_completion`,
+  `MergeObserver::await_timeout` and `MergeCompletedFuture::join_timeout`. The
+  error is Java's `ThreadInterruptedException`. **Migration:** add `?`. #882.
+* **`Multiset::add`** returns `bool`, always `true`, as in Java. #856.
+* **`rucene::store::close_after`** is removed: it did not close the input after a
+  panic. **Migration:** read the input inside `IOUtils::try_with_resource`. #875.
+* **`codec_util::check_footer_after`** takes the outcome of the read as a
+  `Result<T, Thrown>`, so that the footer is checked after a panic too.
+  **Migration:** run the read with `IOUtils::try_block`. The new
+  `check_footer_with_thrown` is `check_footer_with_prior` for a `Thrown`. #878.
+* **`wait_if_stalled`** of `DocumentsWriterStallControl` and
+  `DocumentsWriterFlushControl` returns `Result<()>`: an interrupted wait fails.
+  **Migration:** propagate the error. #881.
 
 Methods with default bodies were added to `KnnVectorsReader`, `LeafReader`,
 `DocIdSetIterator`, `TwoPhaseIterator`, `Scorer`, `SlotComparator`, `Bits`,
@@ -352,6 +416,14 @@ Defects of the port itself, which Lucene does not have:
 * **Regular expressions and dates** match `java.util.regex` over UTF-16 units and
   `SimpleDateFormat` in zone names and week dates (`cdd6cb7c`,
   `fcb39038`, `0b964849`).
+* **Dates and numbers of alias languages:** formatting for some locales whose
+  language CLDR replaces with another, such as `sh` with a variant, panicked:
+  the locale data had no entry for them. #860.
+* **Abort of pending flushes:** another thread could see a half-done abort of
+  the flush control, and a full flush that ended at that moment failed the
+  assertion that no flush is left. The abort is one step now, as in Lucene. #859.
+* **Ranges of `FixedBitSet`:** without debug assertions, a range with a negative
+  start (cast from `i32`) was ignored; it panics now, as Lucene throws. #860.
 * **Order of field attributes** in `.fnm`: the attributes that a doc-values
   generation writes follow the order of a Java `HashMap`, as Lucene's do. #783
   (`5cba7b3d`).
@@ -391,6 +463,250 @@ Defects of the port itself, which Lucene does not have:
   `do_close` failed too; it is now a suppressed exception of the first. A panic in
   `do_close` skipped the listeners and left the parent readers open; both are told
   now (`tests/reader_close_and_nested_refresh.rs`). #804.
+* **Automaton queries that are not determinized:** two different ones could
+  compare as equal, because only the class boundaries of their automata were
+  compared. A `BooleanQuery` could then drop one of them, and the query cache
+  could answer one with the documents of the other. They now compare by
+  identity, as in Lucene (`tests/nfa_automaton_query_identity.rs`). #830.
+* **`DateTools::string_to_time` and `string_to_date`** rejected strings that
+  Java's lenient `SimpleDateFormat` accepts, such as `-123`, ` 123` and `12a4`;
+  they now give Java's result (`tests/analysis_and_date_oracle.rs`). #831.
+* **`CachingTokenFilter::end`** cleared the attributes when no final state was
+  captured; it now leaves them as they are. #832.
+* **`Tokenizer::close`** dropped a reader that failed to close. It now keeps it,
+  as Lucene does: another `close` tries again, and until one succeeds
+  `set_reader` reports the missing `close`. `PatternTokenizer` releases its
+  buffer in both cases. #833.
+* **`StringCharReader`** could be read and reset after `close`; both now fail
+  with `IOException: Stream closed`, as the JDK's `StringReader`. #834.
+* **`AttributeImpl::copy_to`** did nothing for a target of another class, and
+  the values were lost. The core attributes now copy to any target that
+  implements their interface, and panic with Java's `ClassCastException` for
+  another; the attribute of `FuzzyTermsEnum` panics with
+  `UnsupportedOperationException`, also in `reflect_with`. #836.
+* **Small differences removed:** the terms enum that merges filtered ordinals
+  rejects every seek, and `SearcherLifetimeManager` and the default leaf
+  predicate of `LRUQueryCache` lost guards that Lucene does not have. #843.
+* **The terms enum that merges filtered ordinals** answers `term_state` with the
+  state of the enum it wraps, no longer with an empty one. #869.
+* **Clones of `AutomatonAttributeImpl`** shared one slot, so `init` and `clear`
+  on one changed the other. They are now independent, as in Lucene. #874.
+* **Index sorting on negative numbers:** a merge of an index sorted by a `float`
+  or `double` field compared the raw bits of the values as integers, so it put
+  the negative ones in the inverse order. The merged segment was not in the order
+  of its sort. Rucene now compares the sortable bits, as Lucene does. **Migration:**
+  the correction acts on new merges only. A segment that is already merged keeps
+  its order, also through later merges, and searches that rely on the sort can miss
+  hits in it. `CheckIndex` reports such a segment from
+  `Level::MIN_LEVEL_FOR_INTEGRITY_CHECKS` on. Reindex
+  an index that was sorted by such a field, held negative values and was merged
+  by Rucene 0.3.0 or earlier (`tests/java_float_order.rs`). #867.
+* **NaN and signed zero:** comparisons, equality and hash codes of `float` and
+  `double` values that used the raw bits now follow `Float.compare`,
+  `Float.equals` and `Float.hashCode`, whatever the bits of the NaN: function
+  values, index sorts, missing values of sort fields, the ordering of scorers,
+  points and geometries. Stored fields and quantized vectors write the canonical
+  NaN, as Lucene does. A distance sort from an origin that is NaN gives the
+  distance NaN, not infinity (`tests/java_float_order.rs`). #846.
+* **Minimum and maximum of a NaN:** many callers of Java's `Math.min` and
+  `Math.max` used `f64::min` and its siblings, which drop a NaN and leave the
+  order of `0.0` and `-0.0` open. Bounding boxes, maximum scores of impact blocks,
+  the partition of disjunctions by maximum score, `BayesianScoreQuery`,
+  `TopTermsRewrite`, `TieredMergePolicy`, the highlighter, the spatial strategies,
+  `spatial4j` and `s2-geometry` now keep a NaN and put `-0.0` below `0.0`, as Java
+  does. `Rectangle::from_point_distance` refuses a radius that is NaN
+  (`tests/java_float_order.rs`, `min_max_oracle.rs` of `rucene-spatial-extras`).
+  #885.
+* **Mixed `float` and `double` operands:** some expressions were computed in
+  another type than in Java, which could change the last digit of the result. Now
+  as in Lucene: the minimum score that `BayesianScoreQuery` passes to its query,
+  the `k` of each segment in a vector query, how far a filtered graph search
+  explores, the values that `OptimizedScalarQuantizer` restores from quantized
+  vectors and the test that ends the search for its interval, the statistics of
+  `CombinedFieldQuery` with very large weights, the explanation of
+  `DisjunctionMaxQuery` over integer values, and the item counts that
+  `rucene-benchmark` prints (`tests/java_float_order.rs`,
+  `crates/rucene-benchmark/tests/benchmark_oracle.rs`). #889.
+* **A closed `FSDirectory`** rejected `delete_file` and `get_pending_deletions`;
+  Lucene checks that the directory is open in neither
+  (`tests/core_contracts.rs`). #850.
+* **A sorted flush that cannot read its temporary files back** deleted them twice;
+  they now stay until the flush is aborted, as in Lucene
+  (`tests/core_contracts.rs`). #851.
+* **`BlockTermState::copy_from`** ignored a state of another class in a release
+  build; it now raises Java's `ClassCastException`, as a panic. `seek_term_state`
+  of the terms enums of `BlockTermsReader`, `FSTTermsReader` and `BlockReader`
+  (`rucene-codecs`) raises it the same way instead of returning it as an error.
+  #852.
+* **`RunAutomaton::step` and `Automaton::get_num_transitions`** panic with Java's
+  `ArrayIndexOutOfBoundsException` for a state that does not exist, such as the
+  `-1` of a dead state, instead of Rust's own index panic. #852.
+* **`BlendedTermQuery::to_query_string`** printed a term without its boost when the
+  boost is negative or not finite; it raises the `IllegalArgumentException` of
+  `BoostQuery`, as a panic (`tests/core_contracts.rs`). #886.
+* **Release builds** follow Lucene without assertions in two more places
+  (`crates/rucene-test-framework/tests/test_codecs_oracle.rs`). `advance` on a
+  postings enum that has ended returns `NO_MORE_DOCS` instead of panicking.
+  `SparseFixedBitSet`, and so live documents, checks an index against its length
+  only with debug assertions. #887.
+* **`lookup_ord` and `seek_ord` of sorted doc values** raise
+  `IndexOutOfBoundsException` for an ordinal that does not exist, instead of an
+  illegal argument. #887.
+* **`ClasspathResourceLoader::with_prefix`** did not find a name with a leading
+  `/`; it removes the `/` and looks from the root, as `Class.getResourceAsStream`
+  does (`tests/core_contracts.rs`). #853.
+* **Error and explanation texts:** `TriangleType::from_ordinal` raises
+  `ArrayIndexOutOfBoundsException` for an unknown ordinal, instead of a corrupt
+  index; `DoubleValuesSourceRescorer::explain` names the classes of the source
+  and of the rescorer; `NeighborArray::score` asserts that the index is below the
+  size (`tests/core_contracts.rs`). #854.
+* **`QueryRescorer::explain`** names the class of the rescorer as Java prints it,
+  `class org.apache.lucene.search.QueryRescorer$1` for `rescore`. The default of
+  `QueryRescorerImpl::combiner_name` is the Rust type name
+  (`tests/core_contracts.rs`). #868.
+* **`DocIdSetIterator::slow_advance`** always moves past the current document, as
+  in Lucene. `SearcherLifetimeManager::close` and the merges of a near-real-time
+  reader close their readers in the order of a Java map, not in a random one
+  (`tests/core_contracts.rs`). #856.
+* **The info stream names a tragic I/O error by its class**, as Lucene does:
+  `hit tragic EOFException`, not `hit tragic IOException` for every one.
+  `LuceneError::java_simple_name` gives the same name
+  (`tests/index_writer_tragedy.rs`). #835.
+* **A corrupt count in a block of BKD document ids** raises the
+  `IndexOutOfBoundsException` of the bulk read, as in Lucene, instead of an
+  `ArrayIndexOutOfBoundsException` (`tests/portability/bkd_doc_ids.rs`). #845.
+* **Text of formats and readers:** `KnnVectorsFormat::to_java_string` gives
+  `toString()` of a vectors format, and the reader of the per-field postings
+  format is `PerFieldPostings(segment=... formats=...)`. #838.
+* **An `OutOfMemoryError` ignores suppressed errors** wherever it stands for an
+  allocation the JVM refuses. #842.
+* **A bulk read with a range outside the array** raises Lucene's
+  `IndexOutOfBoundsException`, or its `ArrayIndexOutOfBoundsException`, where it
+  raised an `IllegalArgumentException`. The position, the values already read
+  and the text are Lucene's too (`tests/portability/store_ranges.rs`). #872.
+* **Bulk reads of `NIOFSDirectory` inputs and of `BufferedIndexInput` slices**
+  copy from the buffer, as Lucene does, instead of reading one value at a time.
+  #873.
+* **Closing a `SegmentReader`** reported the failure of the core when the doc
+  values failed too; it reports the last one, that of the doc values, as Lucene
+  does. A panic while the core closed left the doc values open; they are released
+  now (`tests/reader_close_and_nested_refresh.rs`). #807.
+* **Closing the core of a segment** dropped the failure of a closed listener when a
+  reader of the core failed to close too; it is now a suppressed exception of the
+  first (`tests/reader_close_and_nested_refresh.rs`). #861.
+* **A closed listener that adds another one** waited for itself forever, on the
+  cache helpers of a core, of a `SegmentReader` and of a directory reader. The
+  call returns now, and the listener added is not called by the notification in
+  progress. On a core, as in Lucene, the notification ends with
+  `ConcurrentModificationException` unless the adding listener is the last one
+  (`tests/reader_close_and_nested_refresh.rs`). #808.
+* **A clone of a `SegmentInfo` without files** reported an empty set of files; its
+  `files()` fails now, as that of the original does. #820.
+* **`InfoStream` messages of the flush path** that Lucene writes and the port did
+  not: `compressed … bytes`, `applyTermDeletes took` and `applyQueryDeletes took`
+  (`BD`); `flushed: segment=`, `flush time` and `hit exception creating compound
+  file` (`DWPT`); `thread state has` and `in-use non-flushing threads states`
+  (`FP`); `done stalling flushes`, `finished lockAndAbortAll` and
+  `unlockAllAbortedThread` (`DW`). `flush naked frozen global deletes` and
+  `finishFullFlush` start with the name of the thread
+  (`tests/flush_info_stream.rs`). The steps of a segment flush report how long
+  they took (`IW`), and `flushed postings and stored fields for segment` (`DWPT`),
+  which Lucene does not write, is gone. #809, #823, #862.
+* **`IndexWriter::advance_segment_infos_counter`** advances the counter that
+  names the segments. It did not, and the next segment set the counter back, so
+  a caller that uses it to avoid repeated segment names got them
+  (`tests/advanced_segment_counter.rs`). Rucene's own near-real-time replication
+  does not call it. #883.
+* **`IndexWriter::delete_all`** lets new threads index before it releases the
+  buffered segments, as Lucene does; the order was the opposite. #863.
+* **The flush of a segment** always closes the norms it reads for the postings,
+  after a panic too, and suppresses a failure of that close into the one of the
+  postings (`tests/reader_close_and_nested_refresh.rs`). #865.
+* **A panic of one thread** no longer changes what others do with the lock it
+  held, as Java has no poisoned locks. Before, buffered deletes were not applied,
+  the merge readers, the error of a merge and the tragic event of the writer were
+  lost, the query cache and `MultiFields` stopped caching, the merge rate read as
+  infinite, and the readers of `SimpleTextCodec` and `UniformSplit` and the
+  currency and locale names of `icu4j` failed. #866, #870.
+* **The readers of `SimpleTextCodec`** for points, postings, vectors, live
+  documents, field infos and segment infos close their input when reading it
+  panics, and the one for postings when it returns an error too
+  (`crates/rucene-codecs/src/simpletext/reader_close_tests.rs`). #871.
+* **A panic while a file was read or written** left the file open, and could leave
+  a temporary or half-written file behind, in the readers and writers of every
+  codec, the BKD and offline sorters, the merges and the flush of a segment, the
+  near-real-time readers, `IndexWriter::add_indexes_dirs`, the commit of a
+  `SegmentInfos`, `CheckIndex`, the snapshot deletion policy, the file directories
+  and their locks, the taxonomy, the hunspell and morphological dictionaries, and
+  the benchmark tasks. They now close and delete in the order of Lucene, and a
+  failure of a close is suppressed, or replaces the first one, where it does in
+  Lucene (`crates/rucene-codecs/tests/close_after_failure.rs`). #875.
+* **A failed write** closes the temporary files of the stored fields and term
+  vectors indexes, and the files of the `UniformSplit` and `SimpleText` vectors
+  writers, twice, as Lucene does; the port closed them once. #875.
+* **`IndexWriter::add_indexes_dirs`** copies the files of a segment in the order
+  of Lucene, instead of a random one. #875.
+* **The token stream** of a document, of `QueryBuilder`, `MemoryIndex`,
+  `MoreLikeThis`, `FuzzyLikeThisQuery`, `Intervals::analyzed_text`, the highlighters
+  and the query parsers was left open by a panic, and that of `Analyzer::normalize`
+  by an error too (`tests/token_stream_closes.rs` and the files of that name in
+  `crates/`). #875.
+* **Scalar-quantized vectors** are loaded before the raw vectors are looked at, as
+  in Lucene, so that when both are unusable the failure is that of the quantized
+  ones (`src/codecs/lucene104/scalar_quantized_vectors.rs`). #876.
+* **A panic inside an operation of `IndexWriter`**, raised by an analyzer, a
+  document iterator, an `InfoStream`, a merge policy, a merged segment warmer, a
+  leaf sorter or a `Directory`, skipped what Lucene does in a `finally` or a
+  `catch (Throwable)`: a segment in memory could stay locked, so that a later
+  call waited forever, and flushes, merges, commits and buffered deletes could
+  stay registered. The writer now ends the operation as Lucene does. A panic that
+  stands for a Java `Error`, such as a failed `assert!`, closes the writer and is
+  its tragic exception; one that names `java.lang.RuntimeException` leaves it open
+  (`tests/writer_after_panics.rs`). A commit point or a file whose deletion panics
+  no longer keeps the others from being released. #878.
+* **A commit that follows one that failed after its `segments_N` file was
+  prepared** raises `NullPointerException` and closes the writer, as in Lucene
+  (`IndexWriter.java:4333`); it succeeded. #878.
+* **The `BD` message `finished packet delGen=…`** is written
+  (`BufferedUpdatesStream.java:351-354`). #878.
+* **A panic while a document is indexed** now drops the segment in memory and
+  closes the writer where Lucene does: when it comes from the term or the
+  payload of a token, from a stored `DataInput`, or from the writers of the
+  stored fields, the term vectors or the vectors. The segment went on being
+  used, half-written, so that a later commit could hold wrong data. A
+  `java.lang.RuntimeException` elsewhere, as in `Similarity::compute_norm`,
+  drops the document only, and no longer shifts the stored fields of the
+  documents after it. The reverse is fixed too: an error of
+  `IndexableField::stored_value` dropped the whole segment, and now drops the
+  document only (`tests/writer_after_panics.rs`). #879.
+* **The checksum of a file whose reading panicked** is verified, as after an error:
+  a corrupt file is reported as such, instead of the panic it caused. #878.
+  `OfflineSorter` does so for its input and its temporary files, and gives back
+  the permit of the partition it was reading. #881.
+* **An interrupted thread that waits for a flush to catch up** went on waiting. It
+  now fails with `ThreadInterrupted`, as in Lucene. #881.
+* **An interrupted thread that waits for merges** — in `MergeObserver`,
+  `MergeSpecification` or `OneMerge`, in `IndexWriter` during a commit, a reader
+  opening or `add_indexes_codec_readers`, or in the pause of `MergeRateLimiter` —
+  went on waiting. It now fails with `ThreadInterruptedException`, as in Lucene. A
+  merge that `IndexWriter` refuses keeps the `max_num_segments` of the forced
+  merge, as in Lucene. #882.
+* **The spill file of `BKDWriter`** is deleted by the next `close` when a delete
+  failed. #881.
+* **`OfflinePointReader::next`** returned an error when the file ended early. It
+  now returns `false`, after an assertion that fails in a debug build, as in
+  Lucene. #881.
+* **The end of a packet of deletes in `IndexWriter`** released the writer's lock
+  between closing the segments, releasing their files and dropping the segments
+  left without documents, so another thread could act on a half-done state. It is
+  one hold of the lock, as in Lucene, and so is the publication of a flushed
+  segment, up to `do_after_flush`. `get_doc_stats`, `has_deletions`,
+  `nrt_is_current` and five other methods now check that the writer is open under
+  that lock. #880.
+* **A panic of a `OneMerge` hook, a `MergeSource` or an override of
+  `ConcurrentMergeScheduler`** skipped what Lucene does in a `finally`: merge
+  readers stayed open, a merge stayed registered, or its thread stayed listed.
+  #880.
 
 ### Declared divergences
 
@@ -416,6 +732,34 @@ Sprint 24 declares two in `rucene`, and those of `rucene-replicator`, which
 
 It removes the one of `StandardDirectoryReader`, whose close dropped the
 suppressed failures.
+
+Sprint 25 declares two that existed without a declaration (#857):
+
+* `InetAddressRange` takes the raw bytes of its addresses, not `InetAddress`
+  objects (`src/document/geo_fields.rs`).
+* `FieldInfo::attributes` returns a copy of the map; Java returns the map itself
+  (`src/index/field_infos.rs`).
+
+It narrows two and declares them (#859, #860):
+
+* An overridden `OneMerge::on_merge_complete` runs just before the merge is
+  committed under the writer's lock. In Java it runs under that lock, which is
+  reentrant; Rust's is not (`src/index/index_writer.rs`).
+* The writer's maps of segments use the name of the segment as key; Java uses
+  the object. No two segments of a writer share a name
+  (`src/index/index_writer.rs`).
+
+It declares two more that existed without a declaration (#880), both because the
+writer's lock is not reentrant (`src/index/index_writer.rs`):
+
+* `IndexWriter::is_closed` does not take the lock.
+* `do_after_flush` runs just after the lock is released, not under it.
+
+It declares one more that existed without a declaration (#881):
+
+* When an overridden `getWriter` of `OfflineSorter` fails, the temporary output
+  of the partition is dropped without a call to `close`; Java closes it. The
+  writer being built owns the output (`src/util/offline_sorter.rs`).
 
 ### Migration from Lucene 10.5 to Lucene 10.6
 

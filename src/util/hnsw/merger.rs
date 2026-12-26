@@ -217,7 +217,7 @@ impl ConcurrentHnswMerger {
         }
         .ok_or_else(|| {
             // `initReader.get{Byte,Float}VectorValues(fieldInfo.name).iterator()`
-            // (`ConcurrentHnswMerger.java:108-112`).
+            // (`ConcurrentHnswMerger.java:141-145`).
             vector_values_iterator_npe(field_info.get_vector_encoding())
         })?;
         let mut initializer_iterator = values.iterator()?;

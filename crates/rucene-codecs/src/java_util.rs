@@ -18,7 +18,7 @@
 //! The JDK behaviours several codec packages reproduce: the exceptions and
 //! messages of `new byte[n]`, array accesses, `System.arraycopy`,
 //! `Arrays.compareUnsigned` and `ArrayUtil.grow`'s assertion. Each is ported
-//! from the JDK 25 / Lucene 10.5.0 specification and checked against a JDK 25
+//! from the JDK 25 / Lucene 10.6.1 specification and checked against a JDK 25
 //! probe; none is copied from JDK source.
 
 use rucene::error::{LuceneError, LuceneErrorKind, Result};

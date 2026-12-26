@@ -33,7 +33,7 @@ import org.apache.lucene.util.StringHelper;
 import org.apache.lucene.util.Version;
 
 /**
- * Prints the heap estimates Lucene 10.5.0 reports for the pieces this port has
+ * Prints the heap estimates Lucene 10.6.1 reports for the pieces this port has
  * to reproduce, so the Rust side asserts against measured numbers rather than
  * against its own arithmetic.
  *

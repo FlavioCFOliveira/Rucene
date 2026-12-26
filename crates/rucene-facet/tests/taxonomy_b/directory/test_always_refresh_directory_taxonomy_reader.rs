@@ -19,7 +19,7 @@
 //! `org.apache.lucene.facet.taxonomy.directory.TestAlwaysRefreshDirectoryTaxonomyReader`.
 //!
 //! Its only test method is `@Ignore("LUCENE-10482: need to make this work on
-//! Windows too")` in Lucene 10.5.0; it is declared with that `@Ignore`, so the
+//! Windows too")` in Lucene 10.6.1; it is declared with that `@Ignore`, so the
 //! runner reports it ignored and never runs it, as JUnit does.
 
 use std::sync::Arc;
@@ -191,7 +191,7 @@ fn test_always_refresh_directory_taxonomy_reader_with(
     ])
 }
 
-/// `testAlwaysRefreshDirectoryTaxonomyReader()`, `@Ignore`d in Lucene 10.5.0.
+/// `testAlwaysRefreshDirectoryTaxonomyReader()`, `@Ignore`d in Lucene 10.6.1.
 fn test_always_refresh_directory_taxonomy_reader() -> Result<()> {
     test_always_refresh_directory_taxonomy_reader_with(
         |dir| match DirectoryTaxonomyReader::open(dir) {

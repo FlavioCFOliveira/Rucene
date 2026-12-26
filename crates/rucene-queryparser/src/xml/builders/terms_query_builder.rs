@@ -30,11 +30,11 @@ use rucene::search::boost_query::BoostQuery;
 use rucene::search::query::Query;
 use rucene::search::term_query::TermQuery;
 
-use super::close_after;
 use crate::flexible::core::query_node_exception::throwable_to_string;
 use crate::jdk::dom::Element;
 use crate::xml::dom_utils::DOMUtils;
 use crate::xml::query_builder::QueryBuilder;
+use rucene::util::IOUtils;
 
 /// Builds a BooleanQuery from all of the terms found in the XML element
 /// using the choice of analyzer
@@ -78,27 +78,29 @@ impl QueryBuilder for TermsQueryBuilder {
                 .ok_or_else(rucene::error::LuceneError::null_pointer)?
                 .token_stream_from_str(&field_name, &text)?;
             let mut ts = ts.borrow_mut();
-            let body = (|| -> Result<()> {
-                ts.attribute_source_mut()
-                    .add_attribute_interface::<dyn TermToBytesRefAttribute>()?;
-                ts.reset()?;
-                while ts.increment_token()? {
-                    let bytes = ts
-                        .attribute_source()
-                        .get_attribute_interface::<dyn TermToBytesRefAttribute>()
-                        .expect("INVARIANT: TermToBytesRefAttribute was added above")
-                        .get_bytes_ref();
-                    let term = Term::new(field_name.clone(), bytes);
-                    bq.add_clause(BooleanClause::new(
-                        Arc::new(TermQuery::new(term)),
-                        Occur::SHOULD,
-                    ))?;
-                }
-                ts.end()?;
-                Ok(())
-            })();
-            let closed = ts.close();
-            close_after(body, closed)
+            IOUtils::try_with_resource(
+                &mut *ts,
+                |ts| {
+                    ts.attribute_source_mut()
+                        .add_attribute_interface::<dyn TermToBytesRefAttribute>()?;
+                    ts.reset()?;
+                    while ts.increment_token()? {
+                        let bytes = ts
+                            .attribute_source()
+                            .get_attribute_interface::<dyn TermToBytesRefAttribute>()
+                            .expect("INVARIANT: TermToBytesRefAttribute was added above")
+                            .get_bytes_ref();
+                        let term = Term::new(field_name.clone(), bytes);
+                        bq.add_clause(BooleanClause::new(
+                            Arc::new(TermQuery::new(term)),
+                            Occur::SHOULD,
+                        ))?;
+                    }
+                    ts.end()?;
+                    Ok(())
+                },
+                |ts| ts.close(),
+            )
         })();
         result.map_err(|ioe| {
             if ioe.is_io_exception() {

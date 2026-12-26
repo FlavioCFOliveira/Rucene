@@ -150,7 +150,7 @@ pub(crate) enum StringIteratorKind<'a> {
 ///
 /// Equivalent to `com.ibm.icu.util.CodePointMap.StringIterator` (an inner
 /// class of the map) and its subclasses `FastStringIterator` and
-/// `SmallStringIterator` in `CodePointTrie`, which [`StringIteratorKind`]
+/// `SmallStringIterator` in `CodePointTrie`, which `StringIteratorKind`
 /// selects.
 pub struct StringIterator<'a> {
     kind: StringIteratorKind<'a>,

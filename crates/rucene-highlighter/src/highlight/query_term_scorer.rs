@@ -18,6 +18,7 @@
 //! Port of `QueryTermScorer.java`, of the Java package
 //! `org.apache.lucene.search.highlight`.
 
+use rucene::util::java_math;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 
@@ -92,7 +93,7 @@ impl QueryTermScorer {
             if existing_term.is_none_or(|existing| existing.weight < weighted_term.weight) {
                 // if a term is defined more than once, always use the highest
                 // scoring weight
-                max_term_weight = max_term_weight.max(weighted_term.get_weight());
+                max_term_weight = java_math::max_f32(max_term_weight, weighted_term.get_weight());
                 terms_to_find.insert(weighted_term.term.clone(), weighted_term);
             }
         }

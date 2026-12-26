@@ -1,5 +1,5 @@
 //! Offsets in UTF-16 code units through the index, between Rucene and Apache
-//! Lucene Core 10.5.0 (rmp #357, E9 block 3).
+//! Lucene Core 10.6.1 (rmp #357, E9 block 3).
 //!
 //! Java's offsets count `char`s, UTF-16 code units, so a supplementary
 //! character advances them by two; they are stored in the postings of a field

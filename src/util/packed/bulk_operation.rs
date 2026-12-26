@@ -746,7 +746,6 @@ fn packed_encode_longs_to_byte_blocks(
     bits_per_value: usize,
     byte_block_count: usize,
     byte_value_count: usize,
-    mask: u64,
     values: &[i64],
     values_offset: usize,
     blocks: &mut [u8],
@@ -773,7 +772,7 @@ fn packed_encode_longs_to_byte_blocks(
 
     for i in 0..(byte_value_count * iterations) {
         debug_assert!(PackedInts::unsigned_bits_required(values[values_offset + i]) <= bpv as i32);
-        let v = (values[values_offset + i] as u64) & mask;
+        let v = values[values_offset + i] as u64;
         if bpv < bits_left {
             // just buffer
             next_block |= (v << (bits_left - bpv)) as u8;
@@ -1083,7 +1082,6 @@ impl PackedIntsEncoder for BulkOperationPacked {
             self.bits_per_value,
             self.byte_block_count,
             self.byte_value_count,
-            self.mask,
             values,
             values_offset,
             blocks,
@@ -1300,7 +1298,6 @@ macro_rules! specialised_packed_operations {
                         $bits,
                         byte_counts_of($bits).0,
                         byte_counts_of($bits).1,
-                        mask_of($bits),
                         values,
                         values_offset,
                         blocks,
@@ -1767,7 +1764,7 @@ static PACKED_SINGLE_BLOCK_BULK_OPS: LazyLock<Vec<Option<Box<dyn BulkOperation +
 ///
 /// Returns the JVM's `ArrayIndexOutOfBoundsException` of
 /// `packedBulkOps[bitsPerValue - 1]` (or of the single-block table) when
-/// `bits_per_value` is outside the table (`BulkOperation.java:128-139`), and
+/// `bits_per_value` is outside the table (`BulkOperation.java:130-141`), and
 /// its `NullPointerException` for a `null` single-block entry, which Java
 /// asserts against and returns for the caller to dereference.
 pub fn bulk_operation_of(format: Format, bits_per_value: i32) -> Result<SharedBulkOperation> {
@@ -1831,4 +1828,21 @@ pub fn get_encoder(
 ) -> Result<&'static (dyn PackedIntsEncoder + Send + Sync)> {
     PackedInts::check_version(version)?;
     Ok(bulk_operation_of(format, bits_per_value)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `BulkOperationPacked.encode(long[], int, byte[], int, int)` only
+    /// asserts that a value fits its width (`BulkOperationPacked.java`):
+    /// without assertions the bits above the width reach the byte that holds
+    /// the value before it, as Java writes them.
+    #[test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "unsigned_bits_required"))]
+    fn encoding_a_value_wider_than_its_width_is_only_asserted() {
+        let mut blocks = [0u8; 1];
+        packed_encode_longs_to_byte_blocks(4, 1, 2, &[0, 0x12], 0, &mut blocks, 0, 1).unwrap();
+        assert_eq!(blocks, [0x12]);
+    }
 }

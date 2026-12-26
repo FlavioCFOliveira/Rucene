@@ -21,7 +21,7 @@ use crate::{
         IndexOutput,
     },
     util::string_helper::{StringHelper, ID_LENGTH},
-    util::BytesRef,
+    util::{BytesRef, IOUtils, Thrown},
     LuceneErrorKind, Result,
 };
 
@@ -444,77 +444,105 @@ pub fn check_footer_with_prior(
     input: &mut dyn ChecksumIndexInput,
     mut prior: LuceneError,
 ) -> LuceneError {
-    /// What the `try` block ends with.
-    enum Tried {
-        /// `throw new CorruptIndexException("checksum status indeterminate:
-        /// remaining=...")`, caught by `catch (CorruptIndexException)`.
-        Remaining(i64),
-        /// `checkFooter(in)` returned or threw.
-        Checked(Result<i64>),
+    match footer_verdict(input) {
+        // `corruptException.addSuppressed(priorException); throw corruptException;`
+        FooterVerdict::Corrupt(mut corruption) => {
+            corruption.add_suppressed(prior);
+            corruption
+        }
+        FooterVerdict::Passed(_) if is_format_too_old(&prior) => prior,
+        FooterVerdict::Passed(status) | FooterVerdict::Unknown(status) => {
+            prior.add_suppressed(status);
+            prior
+        }
     }
-    // `catch (Throwable t)` (`CodecUtil.java:509-511`) also catches the
-    // unchecked throwables the input raises — a panic here, such as the
+}
+
+/// [`check_footer_with_prior`] for a `priorException` that may be a panic: the
+/// footer is checked after a panic too, as Java's `catch (Throwable)` hands
+/// every throwable to `checkFooter`.
+///
+/// A corrupt footer gives the corruption, with the panic suppressed into it as
+/// the error it stands for. Otherwise the panic itself is given back; the
+/// checksum status is added to it when its payload is a [`LuceneError`], and
+/// dropped when it is a text, which has no place for a suppressed error.
+pub fn check_footer_with_thrown(input: &mut dyn ChecksumIndexInput, mut prior: Thrown) -> Thrown {
+    match footer_verdict(input) {
+        FooterVerdict::Corrupt(corruption) => {
+            let mut corruption = Thrown::Error(corruption);
+            corruption.add_suppressed(prior);
+            corruption
+        }
+        FooterVerdict::Passed(_) if is_format_too_old(&prior.to_error()) => prior,
+        FooterVerdict::Passed(status) | FooterVerdict::Unknown(status) => {
+            prior.add_suppressed(Thrown::Error(status));
+            prior
+        }
+    }
+}
+
+/// `priorException instanceof IndexFormatTooOldException`.
+///
+/// If the index format is too old and no corruption, do not add checksums
+/// matching message since this may tend to unnecessarily alarm people who see
+/// "JVM bug" in their logs.
+fn is_format_too_old(prior: &LuceneError) -> bool {
+    matches!(prior.kind(), LuceneErrorKind::IndexFormatTooOld { .. })
+}
+
+/// What the `try` statement of `CodecUtil.checkFooter(ChecksumIndexInput,
+/// Throwable)` finds about the footer (`CodecUtil.java:475-514`).
+enum FooterVerdict {
+    /// `catch (CorruptIndexException corruptException)`: the exception to throw.
+    Corrupt(LuceneError),
+    /// The checksum matched: the status to suppress into the prior exception.
+    Passed(LuceneError),
+    /// `catch (Throwable t)`: the status to suppress into the prior exception.
+    Unknown(LuceneError),
+}
+
+/// Checks the footer after a failure, skipping any unread bytes.
+fn footer_verdict(input: &mut dyn ChecksumIndexInput) -> FooterVerdict {
+    // `catch (Throwable t)` (`CodecUtil.java:509-513`) also catches the
+    // unchecked throwables the input raises: a panic here, such as the
     // `RuntimeException` a closed test input throws from `length()`.
-    let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let file_pointer = match input.file_pointer() {
-            Ok(file_pointer) => file_pointer,
-            Err(e) => return Tried::Checked(Err(e)),
-        };
-        let remaining = input.length() - file_pointer;
+    let checked = IOUtils::try_block(|| {
+        let remaining = input.length() - input.file_pointer()?;
         if remaining < footer_length() as i64 {
             // corruption caused us to read into the checksum footer already: we can't proceed
-            return Tried::Remaining(remaining);
-        }
-        // Java skips the unread bytes rather than seeking, because the digest must
-        // cover them; this input's `seek` is the forward-only, checksum-preserving
-        // one for the same reason.
-        let target = input.length() - footer_length() as i64;
-        Tried::Checked(ChecksumIndexInput::seek(input, target).and_then(|()| check_footer(input)))
-    }));
-    match tried {
-        Ok(Tried::Remaining(remaining)) => {
-            // (thrown inside the `try`, so `catch (CorruptIndexException)`
-            // suppresses `priorException` into it).
-            let mut corruption = LuceneError::corrupt_index(
+            return Err(LuceneError::corrupt_index(
                 format!(
                     "checksum status indeterminate: remaining={remaining}; please run \
                      checkindex for more details"
                 ),
                 input.resource_description(),
-            );
-            corruption.add_suppressed(prior);
-            corruption
+            ));
         }
-        Ok(Tried::Checked(Ok(checksum))) => {
-            if !matches!(prior.kind(), LuceneErrorKind::IndexFormatTooOld { .. }) {
-                // If the index format is too old and no corruption, do not add checksums
-                // matching message since this may tend to unnecessarily alarm people who
-                // see "JVM bug" in their logs
-                prior.add_suppressed(LuceneError::corrupt_index(
-                    format!(
-                        "checksum passed ({checksum:x}). possibly transient resource issue, \
-                         or a Lucene or JVM bug"
-                    ),
-                    input.to_java_string(),
-                ));
-            }
-            prior
-        }
-        // `corruptException.addSuppressed(priorException); throw corruptException;`
-        Ok(Tried::Checked(Err(mut corruption)))
+        // Java skips the unread bytes rather than seeking, because the digest must
+        // cover them; this input's `seek` is the forward-only, checksum-preserving
+        // one for the same reason.
+        let target = input.length() - footer_length() as i64;
+        ChecksumIndexInput::seek(input, target)?;
+        check_footer(input)
+    });
+    match checked {
+        Ok(checksum) => FooterVerdict::Passed(LuceneError::corrupt_index(
+            format!(
+                "checksum passed ({checksum:x}). possibly transient resource issue, \
+                 or a Lucene or JVM bug"
+            ),
+            input.to_java_string(),
+        )),
+        Err(Thrown::Error(corruption))
             if matches!(corruption.kind(), LuceneErrorKind::CorruptIndex { .. }) =>
         {
-            corruption.add_suppressed(prior);
-            corruption
+            FooterVerdict::Corrupt(corruption)
         }
         // catch-all for things that shouldn't go wrong (e.g. OOM during readInt) but could...
-        Ok(Tried::Checked(Err(_))) | Err(_) => {
-            prior.add_suppressed(LuceneError::corrupt_index(
-                "checksum status indeterminate: unexpected exception",
-                input.to_java_string(),
-            ));
-            prior
-        }
+        Err(_) => FooterVerdict::Unknown(LuceneError::corrupt_index(
+            "checksum status indeterminate: unexpected exception",
+            input.to_java_string(),
+        )),
     }
 }
 
@@ -530,21 +558,29 @@ pub fn check_footer_with_prior(
 /// finally { CodecUtil.checkFooter(in, priorE); }
 /// ```
 ///
-/// `result` is the outcome of the `try` block: on success the footer is
-/// verified with [`check_footer`] and `result` is returned; on failure
-/// [`check_footer_with_prior`] picks the error to report.
+/// `result` is the outcome of the `try` block, run with
+/// [`IOUtils::try_block`]: on success the footer is verified with
+/// [`check_footer`] and `result` is returned; on failure, a panic included,
+/// [`check_footer_with_thrown`] picks what to throw.
 ///
 /// # Errors
 ///
 /// The footer's error when `result` is `Ok`, else the error
-/// [`check_footer_with_prior`] chooses.
-pub fn check_footer_after<T>(input: &mut dyn ChecksumIndexInput, result: Result<T>) -> Result<T> {
+/// [`check_footer_with_thrown`] chooses.
+///
+/// # Panics
+///
+/// Resumes the panic `result` holds, unless the footer is corrupt.
+pub fn check_footer_after<T>(
+    input: &mut dyn ChecksumIndexInput,
+    result: std::result::Result<T, Thrown>,
+) -> Result<T> {
     match result {
         Ok(value) => {
             check_footer(input)?;
             Ok(value)
         }
-        Err(prior) => Err(check_footer_with_prior(input, prior)),
+        Err(prior) => Err(check_footer_with_thrown(input, prior).rethrow()),
     }
 }
 
@@ -1126,6 +1162,65 @@ mod tests {
             }
             other => panic!("expected the corruption, got {other:?}"),
         }
+    }
+
+    /// `CodecUtil.checkFooter(in, priorE)` runs whatever the entries threw: after
+    /// a panic, a corrupt footer is thrown in its place with the panic
+    /// suppressed into it, and a passing checksum gives the panic back, whose
+    /// payload takes the status when it is a [`LuceneError`].
+    #[test]
+    fn check_footer_after_a_panic_checks_the_footer() {
+        fn input(corrupt: bool) -> BufferedChecksumIndexInput {
+            let mut out = MockIndexOutput::new("test", "test.bin");
+            write_header(&mut out, "FootCodec", 1).unwrap();
+            write_footer(&mut out).unwrap();
+            let mut bytes = out.into_inner();
+            if corrupt {
+                *bytes.last_mut().unwrap() ^= 1;
+            }
+            BufferedChecksumIndexInput::new(Box::new(MockIndexInput::new(bytes, "t")))
+        }
+        fn after(corrupt: bool, body: fn() -> Result<()>) -> std::result::Result<(), Thrown> {
+            let mut input = input(corrupt);
+            IOUtils::try_block(|| check_footer_after(&mut input, IOUtils::try_block(body)))
+        }
+        fn text() -> Result<()> {
+            panic!("java.lang.RuntimeException: bad entry")
+        }
+        fn payload() -> Result<()> {
+            std::panic::panic_any(LuceneError::illegal_state("bad entry"))
+        }
+
+        for body in [text, payload] {
+            let Err(Thrown::Error(corruption)) = after(true, body) else {
+                panic!("the corruption replaces the panic");
+            };
+            assert!(
+                corruption.to_string().contains("checksum failed"),
+                "{corruption}"
+            );
+            let suppressed = corruption.get_suppressed();
+            assert_eq!(suppressed.len(), 1);
+            assert!(suppressed[0].to_string().contains("bad entry"));
+        }
+
+        let Err(Thrown::Panic(panic)) = after(false, text) else {
+            panic!("the panic is resumed");
+        };
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"java.lang.RuntimeException: bad entry")
+        );
+        let Err(Thrown::Panic(panic)) = after(false, payload) else {
+            panic!("the panic is resumed");
+        };
+        let error = panic.downcast_ref::<LuceneError>().unwrap();
+        assert!(
+            error.get_suppressed()[0]
+                .to_string()
+                .contains("checksum passed"),
+            "{error:?}"
+        );
     }
 
     /// `catch (Throwable t)` (`CodecUtil.java:509-511`) catches an unchecked

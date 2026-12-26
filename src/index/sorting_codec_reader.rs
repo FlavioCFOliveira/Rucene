@@ -46,10 +46,10 @@ use crate::util::{BitSet, BitSetIterator, Bits, BytesRef, FixedBitSet, InfoStrea
 /// Every producer Java wraps is wrapped here, so that it answers in the new
 /// document order: the postings (through `FreqProxTermsWriter.SortingTerms`,
 /// `SortingCodecReader.java:448-484`), the stored fields and term vectors
-/// (`:486-522`, `:734-769`), the live docs (`:524-532`), the points
+/// (`:486-522`, `:739-774`), the live docs (`:524-532`), the points
 /// (`SortingPointValues`, `:71-206`, `:534-560`), the vectors
 /// (`SortingFloatVectorValues`/`SortingByteVectorValues`, `:312-384`,
-/// `:562-606`), the norms and the doc values (`:608-719`). The last
+/// `:562-611`), the norms and the doc values (`:613-724`). The last
 /// materialised doc-values or norms view is cached exactly as Java caches it —
 /// see `SortingCodecReaderState::get_or_create`.
 ///
@@ -57,7 +57,7 @@ use crate::util::{BitSet, BitSetIterator, Bits, BytesRef, FixedBitSet, InfoStrea
 /// `terms`, the doc-values and norms getters, `getPointValues`, the vector
 /// getters, `storedFields`, `termVectors` — is `CodecReader`'s `final` one,
 /// which reads through the wrapped producers above
-/// (`CodecReader.java:86-290`). The [`LeafReader`] members here forward to the
+/// (`CodecReader.java:87-297`). The [`LeafReader`] members here forward to the
 /// same bodies in [`final_members`].
 ///
 /// As every `FilterCodecReader`, it is an `IndexReader` of its own, with its
@@ -84,7 +84,7 @@ impl std::fmt::Debug for SortingCodecReader {
 
 impl std::fmt::Display for SortingCodecReader {
     /// Port of `SortingCodecReader.toString()`
-    /// (`SortingCodecReader.java:771-774`). Measured against
+    /// (`SortingCodecReader.java:776-779`). Measured against
     /// `lucene-core-10.5.0.jar`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "SortingCodecReader({})", self.inner)
@@ -319,13 +319,13 @@ impl LeafReader for SortingCodecReader {
     }
 
     /// Equivalent to `SortingCodecReader.getReaderCacheHelper()`: no caching on
-    /// sorted views (`SortingCodecReader.java:782-785`).
+    /// sorted views (`SortingCodecReader.java:787-790`).
     fn get_reader_cache_helper(&self) -> Option<Box<dyn CacheHelper>> {
         None
     }
 
     /// Equivalent to `SortingCodecReader.getCoreCacheHelper()`
-    /// (`SortingCodecReader.java:777-780`).
+    /// (`SortingCodecReader.java:782-785`).
     fn get_core_cache_helper(&self) -> Option<Box<dyn CacheHelper>> {
         None
     }
@@ -432,7 +432,7 @@ impl LeafReader for SortingCodecReader {
     }
 
     /// Equivalent to `SortingCodecReader.getMetaData()`
-    /// (`SortingCodecReader.java:787-790`).
+    /// (`SortingCodecReader.java:792-795`).
     fn get_meta_data(&self) -> LeafMetaData {
         self.meta_data.clone()
     }
@@ -455,13 +455,13 @@ impl CodecReader for SortingCodecReader {
     }
 
     /// Equivalent to `SortingCodecReader.getTermVectorsReader()`
-    /// (`SortingCodecReader.java:734-737`).
+    /// (`SortingCodecReader.java:739-742`).
     fn get_term_vectors_reader(&self) -> Result<Option<Box<dyn TermVectorsReader>>> {
         Ok(self.new_term_vectors_reader(self.inner.get_term_vectors_reader()?))
     }
 
     /// Equivalent to `SortingCodecReader.getNormsReader()`
-    /// (`SortingCodecReader.java:608-631`).
+    /// (`SortingCodecReader.java:613-636`).
     fn get_norms_reader(&self) -> Result<Option<Arc<dyn NormsProducer>>> {
         match self.inner.get_norms_reader()? {
             None => Ok(None),
@@ -475,7 +475,7 @@ impl CodecReader for SortingCodecReader {
     }
 
     /// Equivalent to `SortingCodecReader.getDocValuesReader()`
-    /// (`SortingCodecReader.java:633-719`).
+    /// (`SortingCodecReader.java:638-724`).
     fn get_doc_values_reader(&self) -> Result<Option<Arc<dyn DocValuesProducer>>> {
         match self.inner.get_doc_values_reader()? {
             None => Ok(None),
@@ -514,7 +514,7 @@ impl CodecReader for SortingCodecReader {
     }
 
     /// Equivalent to `SortingCodecReader.getVectorReader()`
-    /// (`SortingCodecReader.java:562-606`).
+    /// (`SortingCodecReader.java:562-611`).
     fn get_vector_reader(&self) -> Result<Option<Arc<dyn KnnVectorsReader>>> {
         match self.inner.get_vector_reader()? {
             None => Ok(None),
@@ -874,7 +874,7 @@ impl DocIndexIterator for SortingValuesIterator {
 ///
 /// Equivalent to the `cachedField`, `cachedObject`, `cacheIsNorms` and
 /// `cacheStats` fields of `org.apache.lucene.index.SortingCodecReader`
-/// (`SortingCodecReader.java:792-816`). Java caches the last instance because
+/// (`SortingCodecReader.java:797-821`). Java caches the last instance because
 /// a merge pulls the same field more than once, and materialising a reordered
 /// view is expensive.
 #[derive(Default)]
@@ -1101,7 +1101,7 @@ impl crate::index::index_writer_config::MergedSegmentWarmer for SimpleMergedSegm
     /// first document.
     ///
     /// Equivalent to `SimpleMergedSegmentWarmer.warm(LeafReader)`
-    /// (`SimpleMergedSegmentWarmer.java:35-90`).
+    /// (`SimpleMergedSegmentWarmer.java:36-90`).
     fn warm(&self, reader: &Arc<dyn LeafReader>) -> Result<()> {
         let start_time = crate::index::merge_scheduler::current_time_millis();
         let mut indexed_count = 0;
@@ -1167,17 +1167,17 @@ impl crate::index::index_writer_config::MergedSegmentWarmer for SimpleMergedSegm
 /// Equivalent to `org.apache.lucene.index.SlowCompositeCodecReaderWrapper`,
 /// which `IndexWriter` hands to `OneMerge.reorder` and to `addIndexes` so that
 /// a merge reads several segments as if they were one
-/// (`IndexWriter.java:3550`, `:5342`).
+/// (`IndexWriter.java:3602`, `:5684`).
 ///
 /// Each producer accessor builds a producer over the matching producers of the
 /// wrapped readers, as Java does: stored fields and term vectors by document
-/// range (`SlowCompositeCodecReaderWrapper.java:132-262`), norms and doc values
-/// through `MultiDocValues` (`:264-292`, `:340-462`), postings through
-/// `MultiFields` (`:464-517`), points as a one-node tree over every reader's
-/// tree (`:519-788`), and vectors as a concatenation of the readers' values
-/// (`:790-1050`). The leaf view — `terms`, the doc-values getters,
+/// range (`SlowCompositeCodecReaderWrapper.java:111-265`), norms and doc values
+/// through `MultiDocValues` (`:268-303`, `:377-494`), postings through
+/// `MultiFields` (`:497-553`), points as a one-node tree over every reader's
+/// tree (`:556-800`), and vectors as a concatenation of the readers' values
+/// (`:803-1054`). The leaf view — `terms`, the doc-values getters,
 /// `getPointValues`, `storedFields` and the rest — is `CodecReader`'s `final`
-/// one, which reads through those producers (`CodecReader.java:86-290`); the
+/// one, which reads through those producers (`CodecReader.java:87-297`); the
 /// [`LeafReader`] members here forward to the same bodies in
 /// [`final_members`].
 ///
@@ -1199,21 +1199,21 @@ pub struct SlowCompositeCodecReaderWrapper {
     /// document number of each reader, plus a trailing `maxDoc`.
     doc_starts: Arc<Vec<i32>>,
     /// Equivalent to `SlowCompositeCodecReaderWrapper.fieldInfos`
-    /// (`SlowCompositeCodecReaderWrapper.java:95`).
+    /// (`SlowCompositeCodecReaderWrapper.java:97`).
     field_infos: FieldInfos,
     /// Equivalent to `SlowCompositeCodecReaderWrapper.liveDocs`
-    /// (`SlowCompositeCodecReaderWrapper.java:96`).
+    /// (`SlowCompositeCodecReaderWrapper.java:98`).
     live_docs: Option<Arc<dyn Bits>>,
     /// The `MultiReader` over the wrapped readers.
     ///
     /// Java builds one in the constructor for the field infos and the live docs
-    /// (`SlowCompositeCodecReaderWrapper.java:94-96`), and a fresh one each
+    /// (`SlowCompositeCodecReaderWrapper.java:96-98`), and a fresh one each
     /// time its norms or doc-values producer asks `MultiDocValues` for a
     /// field. Every one of them holds the same readers in the same order, so
     /// this one is shared with the producers instead.
     multi_reader: Arc<dyn IndexReader>,
     /// Equivalent to `SlowCompositeCodecReaderWrapper.numDocs`, computed on
-    /// first use (`SlowCompositeCodecReaderWrapper.java:1068-1079`).
+    /// first use (`SlowCompositeCodecReaderWrapper.java:1079-1089`).
     num_docs: OnceLock<i32>,
 }
 
@@ -1260,7 +1260,7 @@ impl SlowCompositeCodecReaderWrapper {
     }
 
     /// Equivalent to `SlowCompositeCodecReaderWrapper(List<CodecReader>)`
-    /// (`SlowCompositeCodecReaderWrapper.java:67-97`).
+    /// (`SlowCompositeCodecReaderWrapper.java:67-99`).
     fn new(readers: Vec<Arc<dyn CodecReader>>) -> Result<Self> {
         let mut doc_starts = vec![0i32; readers.len() + 1];
         let mut doc_start = 0i32;
@@ -1289,7 +1289,7 @@ impl SlowCompositeCodecReaderWrapper {
                     }
                 }
                 // Java's `minVersion.onOrAfter(null)` dereferences null
-                // (`SlowCompositeCodecReaderWrapper.java:90`, `Version.java:488-489`).
+                // (`SlowCompositeCodecReaderWrapper.java:90`, `Version.java:513-514`).
                 (Some(_), None) => {
                     return Err(LuceneError::null_pointer_with_message(
                         "Cannot read field \"encodedValue\" because \"other\" is null",
@@ -1332,13 +1332,13 @@ impl SlowCompositeCodecReaderWrapper {
 /// Returns the index of the reader that owns `doc`.
 ///
 /// Equivalent to `SlowCompositeCodecReaderWrapper.docIdToReaderId(int)`
-/// (`SlowCompositeCodecReaderWrapper.java:99-106`), including Java's
+/// (`SlowCompositeCodecReaderWrapper.java:101-108`), including Java's
 /// `Arrays.binarySearch` choice among equal starts, which skips empty readers.
 ///
 /// # Errors
 ///
 /// `java.lang.IndexOutOfBoundsException` when `doc` is outside `[0, maxDoc)`,
-/// as `Objects.checkIndex` throws (`SlowCompositeCodecReaderWrapper.java:102`).
+/// as `Objects.checkIndex` throws (`SlowCompositeCodecReaderWrapper.java:103-105`).
 fn doc_id_to_reader_id(doc_starts: &[i32], doc: i32) -> Result<usize> {
     let max_doc = doc_starts[doc_starts.len() - 1];
     if doc < 0 || doc >= max_doc {
@@ -1358,7 +1358,7 @@ fn doc_id_to_reader_id(doc_starts: &[i32], doc: i32) -> Result<usize> {
 /// Returns the field info the composite reader carries for `info`'s name.
 ///
 /// Equivalent to `SlowCompositeCodecReaderWrapper.remap(FieldInfo)`
-/// (`SlowCompositeCodecReaderWrapper.java:118-122`), so that consumers only
+/// (`SlowCompositeCodecReaderWrapper.java:121-123`), so that consumers only
 /// see field infos from the composite reader, not from individual leaves.
 ///
 /// # Errors
@@ -1391,7 +1391,7 @@ impl LeafReader for SlowCompositeCodecReaderWrapper {
     }
 
     /// Equivalent to `SlowCompositeCodecReaderWrapper.numDocs()`
-    /// (`SlowCompositeCodecReaderWrapper.java:1068-1079`), which sums the
+    /// (`SlowCompositeCodecReaderWrapper.java:1079-1089`), which sums the
     /// readers' counts on first use.
     fn num_docs(&self) -> i32 {
         *self
@@ -1400,7 +1400,7 @@ impl LeafReader for SlowCompositeCodecReaderWrapper {
     }
 
     /// Equivalent to `SlowCompositeCodecReaderWrapper.maxDoc()`
-    /// (`SlowCompositeCodecReaderWrapper.java:1081-1084`).
+    /// (`SlowCompositeCodecReaderWrapper.java:1092-1094`).
     fn max_doc(&self) -> i32 {
         self.doc_starts[self.doc_starts.len() - 1]
     }
@@ -1410,19 +1410,19 @@ impl LeafReader for SlowCompositeCodecReaderWrapper {
     }
 
     /// Inherited from `CodecReader.doClose()`, which does nothing: the
-    /// wrapped readers belong to the caller (`CodecReader.java:291-292`).
+    /// wrapped readers belong to the caller (`CodecReader.java:298-299`).
     fn do_close(&self) -> Result<()> {
         Ok(())
     }
 
     /// Equivalent to `SlowCompositeCodecReaderWrapper.getReaderCacheHelper()`
-    /// (`SlowCompositeCodecReaderWrapper.java:1086-1089`).
+    /// (`SlowCompositeCodecReaderWrapper.java:1097-1099`).
     fn get_reader_cache_helper(&self) -> Option<Box<dyn CacheHelper>> {
         None
     }
 
     /// Equivalent to `SlowCompositeCodecReaderWrapper.getCoreCacheHelper()`
-    /// (`SlowCompositeCodecReaderWrapper.java:1048-1051`).
+    /// (`SlowCompositeCodecReaderWrapper.java:1057-1059`).
     fn get_core_cache_helper(&self) -> Option<Box<dyn CacheHelper>> {
         None
     }
@@ -1503,14 +1503,14 @@ impl LeafReader for SlowCompositeCodecReaderWrapper {
     }
 
     /// Equivalent to `SlowCompositeCodecReaderWrapper.getFieldInfos()`
-    /// (`SlowCompositeCodecReaderWrapper.java:1053-1056`): the readers' field
+    /// (`SlowCompositeCodecReaderWrapper.java:1062-1064`): the readers' field
     /// infos, merged.
     fn get_field_infos(&self) -> FieldInfos {
         self.field_infos.clone()
     }
 
     /// Equivalent to `SlowCompositeCodecReaderWrapper.getLiveDocs()`
-    /// (`SlowCompositeCodecReaderWrapper.java:1058-1061`): the readers' live
+    /// (`SlowCompositeCodecReaderWrapper.java:1067-1069`): the readers' live
     /// docs, concatenated by `MultiBits.getLiveDocs`.
     fn get_live_docs(&self) -> Option<Box<dyn Bits>> {
         self.live_docs.as_ref().map(|bits| {
@@ -1525,13 +1525,13 @@ impl LeafReader for SlowCompositeCodecReaderWrapper {
     }
 
     /// Inherited from `CodecReader.checkIntegrity()`
-    /// (`CodecReader.java:294-332`), over the composite producers.
+    /// (`CodecReader.java:301-339`), over the composite producers.
     fn check_integrity(&self) -> Result<()> {
         final_members::check_integrity(self)
     }
 
     /// Equivalent to `SlowCompositeCodecReaderWrapper.getMetaData()`
-    /// (`SlowCompositeCodecReaderWrapper.java:1063-1066`).
+    /// (`SlowCompositeCodecReaderWrapper.java:1072-1074`).
     fn get_meta_data(&self) -> LeafMetaData {
         self.meta.clone()
     }
@@ -1539,7 +1539,7 @@ impl LeafReader for SlowCompositeCodecReaderWrapper {
 
 impl CodecReader for SlowCompositeCodecReaderWrapper {
     /// Equivalent to `SlowCompositeCodecReaderWrapper.getFieldsReader()`
-    /// (`SlowCompositeCodecReaderWrapper.java:108-114`).
+    /// (`SlowCompositeCodecReaderWrapper.java:111-117`).
     fn get_fields_reader(&self) -> Result<Option<Box<dyn StoredFieldsReader>>> {
         let readers = self
             .readers
@@ -1554,7 +1554,7 @@ impl CodecReader for SlowCompositeCodecReaderWrapper {
     }
 
     /// Equivalent to `SlowCompositeCodecReaderWrapper.getTermVectorsReader()`
-    /// (`SlowCompositeCodecReaderWrapper.java:198-205`).
+    /// (`SlowCompositeCodecReaderWrapper.java:208-214`).
     fn get_term_vectors_reader(&self) -> Result<Option<Box<dyn TermVectorsReader>>> {
         let readers = self
             .readers
@@ -1568,7 +1568,7 @@ impl CodecReader for SlowCompositeCodecReaderWrapper {
     }
 
     /// Equivalent to `SlowCompositeCodecReaderWrapper.getNormsReader()`
-    /// (`SlowCompositeCodecReaderWrapper.java:263-266`).
+    /// (`SlowCompositeCodecReaderWrapper.java:268-270`).
     fn get_norms_reader(&self) -> Result<Option<Arc<dyn NormsProducer>>> {
         let producers = self
             .readers
@@ -1582,7 +1582,7 @@ impl CodecReader for SlowCompositeCodecReaderWrapper {
     }
 
     /// Equivalent to `SlowCompositeCodecReaderWrapper.getDocValuesReader()`
-    /// (`SlowCompositeCodecReaderWrapper.java:367-370`).
+    /// (`SlowCompositeCodecReaderWrapper.java:377-379`).
     fn get_doc_values_reader(&self) -> Result<Option<Arc<dyn DocValuesProducer>>> {
         let producers = self
             .readers
@@ -1599,7 +1599,7 @@ impl CodecReader for SlowCompositeCodecReaderWrapper {
     }
 
     /// Equivalent to `SlowCompositeCodecReaderWrapper.getPostingsReader()`
-    /// (`SlowCompositeCodecReaderWrapper.java:464-471`).
+    /// (`SlowCompositeCodecReaderWrapper.java:497-503`).
     fn get_postings_reader(&self) -> Result<Option<Arc<dyn FieldsProducer>>> {
         let producers = self
             .readers
@@ -1613,7 +1613,7 @@ impl CodecReader for SlowCompositeCodecReaderWrapper {
     }
 
     /// Equivalent to `SlowCompositeCodecReaderWrapper.getPointsReader()`
-    /// (`SlowCompositeCodecReaderWrapper.java:519-522`).
+    /// (`SlowCompositeCodecReaderWrapper.java:556-558`).
     fn get_points_reader(&self) -> Result<Option<Arc<dyn PointsReader>>> {
         let points_readers = self
             .readers
@@ -1628,7 +1628,7 @@ impl CodecReader for SlowCompositeCodecReaderWrapper {
     }
 
     /// Equivalent to `SlowCompositeCodecReaderWrapper.getVectorReader()`
-    /// (`SlowCompositeCodecReaderWrapper.java:790-793`).
+    /// (`SlowCompositeCodecReaderWrapper.java:803-805`).
     fn get_vector_reader(&self) -> Result<Option<Arc<dyn KnnVectorsReader>>> {
         let vectors_readers = self
             .readers
@@ -1651,7 +1651,7 @@ impl CodecReader for SlowCompositeCodecReaderWrapper {
 /// reader that owns it, under the composite's field infos.
 ///
 /// Equivalent to `SlowCompositeCodecReaderWrapper.SlowCompositeStoredFieldsReaderWrapper`
-/// (`SlowCompositeCodecReaderWrapper.java:124-196`).
+/// (`SlowCompositeCodecReaderWrapper.java:125-205`).
 struct SlowCompositeStoredFieldsReader {
     readers: Vec<Option<Box<dyn StoredFieldsReader>>>,
     doc_starts: Arc<Vec<i32>>,
@@ -1681,7 +1681,7 @@ impl SlowCompositeStoredFieldsReader {
 
 impl StoredFieldsReader for SlowCompositeStoredFieldsReader {
     /// Equivalent to `SlowCompositeStoredFieldsReaderWrapper.document(int,
-    /// StoredFieldVisitor)` (`SlowCompositeCodecReaderWrapper.java:158-195`).
+    /// StoredFieldVisitor)` (`SlowCompositeCodecReaderWrapper.java:163-204`).
     fn document(&self, doc_id: i32, visitor: &mut dyn StoredFieldVisitor) -> Result<()> {
         let (reader, local_doc) = self.locate(doc_id)?;
         let mut remapping = RemappingStoredFieldVisitor {
@@ -1721,7 +1721,7 @@ impl StoredFieldsReader for SlowCompositeStoredFieldsReader {
     }
 
     /// Equivalent to `IOUtils.close(readers)`
-    /// (`SlowCompositeCodecReaderWrapper.java:135-138`): every reader is
+    /// (`SlowCompositeCodecReaderWrapper.java:136-138`): every reader is
     /// closed, and the first failure is reported.
     fn close(&mut self) -> Result<()> {
         crate::util::IOUtils::close(
@@ -1752,7 +1752,7 @@ fn close_shared<T: ?Sized>(
 ///
 /// Equivalent to the anonymous `StoredFieldVisitor` of
 /// `SlowCompositeStoredFieldsReaderWrapper.document`
-/// (`SlowCompositeCodecReaderWrapper.java:161-194`).
+/// (`SlowCompositeCodecReaderWrapper.java:163-204`).
 struct RemappingStoredFieldVisitor<'a> {
     visitor: &'a mut dyn StoredFieldVisitor,
     field_infos: &'a FieldInfos,
@@ -1799,7 +1799,7 @@ impl StoredFieldVisitor for RemappingStoredFieldVisitor<'_> {
 /// that owns it.
 ///
 /// Equivalent to `SlowCompositeCodecReaderWrapper.SlowCompositeTermVectorsReaderWrapper`
-/// (`SlowCompositeCodecReaderWrapper.java:207-261`).
+/// (`SlowCompositeCodecReaderWrapper.java:216-265`).
 struct SlowCompositeTermVectorsReader {
     readers: Vec<Option<Box<dyn TermVectorsReader>>>,
     doc_starts: Arc<Vec<i32>>,
@@ -1815,7 +1815,7 @@ impl std::fmt::Debug for SlowCompositeTermVectorsReader {
 
 impl TermVectors for SlowCompositeTermVectorsReader {
     /// Equivalent to `SlowCompositeTermVectorsReaderWrapper.prefetch(int)`
-    /// (`SlowCompositeCodecReaderWrapper.java:241-248`).
+    /// (`SlowCompositeCodecReaderWrapper.java:248-254`).
     fn prefetch(&mut self, doc_id: i32) -> Result<()> {
         let reader_id = doc_id_to_reader_id(&self.doc_starts, doc_id)?;
         let local_doc = doc_id - self.doc_starts[reader_id];
@@ -1826,7 +1826,7 @@ impl TermVectors for SlowCompositeTermVectorsReader {
     }
 
     /// Equivalent to `SlowCompositeTermVectorsReaderWrapper.get(int)`
-    /// (`SlowCompositeCodecReaderWrapper.java:250-258`).
+    /// (`SlowCompositeCodecReaderWrapper.java:257-264`).
     fn get(&self, doc: i32) -> Result<Option<Box<dyn Fields>>> {
         let reader_id = doc_id_to_reader_id(&self.doc_starts, doc)?;
         match self.readers[reader_id].as_ref() {
@@ -1861,7 +1861,7 @@ impl TermVectorsReader for SlowCompositeTermVectorsReader {
     }
 
     /// Equivalent to `IOUtils.close(readers)`
-    /// (`SlowCompositeCodecReaderWrapper.java:226-229`).
+    /// (`SlowCompositeCodecReaderWrapper.java:227-229`).
     fn close(&mut self) -> Result<()> {
         crate::util::IOUtils::close(
             self.readers
@@ -1874,7 +1874,7 @@ impl TermVectorsReader for SlowCompositeTermVectorsReader {
 /// Norms of the composite reader, merged by `MultiDocValues.getNormValues`.
 ///
 /// Equivalent to `SlowCompositeCodecReaderWrapper.SlowCompositeNormsProducer`
-/// (`SlowCompositeCodecReaderWrapper.java:268-292`).
+/// (`SlowCompositeCodecReaderWrapper.java:272-303`).
 #[derive(Clone)]
 struct SlowCompositeNormsProducer {
     multi_reader: Arc<dyn IndexReader>,
@@ -1906,7 +1906,7 @@ impl NormsProducer for SlowCompositeNormsProducer {
         Ok(Box::new(self.clone()))
     }
 
-    /// Java `IOUtils.close(producers)` (`SlowCompositeCodecReaderWrapper.java:285-288`):
+    /// Java `IOUtils.close(producers)` (`SlowCompositeCodecReaderWrapper.java:286-288`):
     /// every producer is closed, whoever else shares it.
     fn close(&self) -> Result<()> {
         close_shared(&self.producers, |producer| producer.close())
@@ -1917,7 +1917,7 @@ impl NormsProducer for SlowCompositeNormsProducer {
 /// ordinal map of each sorted and sorted-set field cached.
 ///
 /// Equivalent to `SlowCompositeCodecReaderWrapper.SlowCompositeDocValuesProducerWrapper`
-/// (`SlowCompositeCodecReaderWrapper.java:372-462`).
+/// (`SlowCompositeCodecReaderWrapper.java:381-494`).
 #[derive(Clone)]
 struct SlowCompositeDocValuesProducer {
     readers: Vec<Arc<dyn CodecReader>>,
@@ -1947,7 +1947,7 @@ impl DocValuesProducer for SlowCompositeDocValuesProducer {
     }
 
     /// Equivalent to `SlowCompositeDocValuesProducerWrapper.getSorted(FieldInfo)`
-    /// (`SlowCompositeCodecReaderWrapper.java:411-438`).
+    /// (`SlowCompositeCodecReaderWrapper.java:422-450`).
     fn get_sorted(&self, field: &FieldInfo) -> Result<Option<Box<dyn SortedDocValues>>> {
         {
             let map = {
@@ -2001,7 +2001,7 @@ impl DocValuesProducer for SlowCompositeDocValuesProducer {
     }
 
     /// Equivalent to `SlowCompositeDocValuesProducerWrapper.getSortedSet(FieldInfo)`
-    /// (`SlowCompositeCodecReaderWrapper.java:445-473`).
+    /// (`SlowCompositeCodecReaderWrapper.java:458-488`).
     fn get_sorted_set(&self, field: &FieldInfo) -> Result<Option<Box<dyn SortedSetDocValues>>> {
         {
             let map = {
@@ -2049,7 +2049,7 @@ impl DocValuesProducer for SlowCompositeDocValuesProducer {
     }
 
     /// Equivalent to `SlowCompositeDocValuesProducerWrapper.getSkipper(FieldInfo)`
-    /// (`SlowCompositeCodecReaderWrapper.java:475-478`).
+    /// (`SlowCompositeCodecReaderWrapper.java:491-493`).
     ///
     /// # Errors
     ///
@@ -2073,7 +2073,7 @@ impl DocValuesProducer for SlowCompositeDocValuesProducer {
         Ok(Box::new(self.clone()))
     }
 
-    /// Java `IOUtils.close(producers)` (`SlowCompositeCodecReaderWrapper.java:397-400`):
+    /// Java `IOUtils.close(producers)` (`SlowCompositeCodecReaderWrapper.java:398-400`):
     /// every producer is closed, whoever else shares it.
     fn close(&self) -> Result<()> {
         close_shared(&self.producers, |producer| producer.close())
@@ -2101,7 +2101,7 @@ impl Fields for SharedFields {
 /// Postings of the composite reader, merged by [`MultiFields`].
 ///
 /// Equivalent to `SlowCompositeCodecReaderWrapper.SlowCompositeFieldsProducerWrapper`
-/// (`SlowCompositeCodecReaderWrapper.java:473-517`): the `MultiFields` is built
+/// (`SlowCompositeCodecReaderWrapper.java:505-553`): the `MultiFields` is built
 /// once, in the constructor, and its per-field memo serves every later
 /// `terms(field)`.
 struct SlowCompositeFieldsProducer {
@@ -2113,7 +2113,7 @@ struct SlowCompositeFieldsProducer {
 
 impl SlowCompositeFieldsProducer {
     /// Equivalent to `SlowCompositeFieldsProducerWrapper(FieldsProducer[], int[])`
-    /// (`SlowCompositeCodecReaderWrapper.java:477-491`). As in Java, each
+    /// (`SlowCompositeCodecReaderWrapper.java:510-523`). As in Java, each
     /// slice's second argument is the *end* of the reader's range,
     /// `docStarts[i + 1]`.
     fn new(producers: Vec<Option<Arc<dyn FieldsProducer>>>, doc_starts: &[i32]) -> Self {
@@ -2162,7 +2162,7 @@ impl FieldsProducer for SlowCompositeFieldsProducer {
         }))
     }
 
-    /// Java `IOUtils.close(producers)` (`SlowCompositeCodecReaderWrapper.java:525-528`):
+    /// Java `IOUtils.close(producers)` (`SlowCompositeCodecReaderWrapper.java:526-528`):
     /// every producer is closed, whoever else shares it, and the first
     /// failure is returned once all ran.
     fn close(&self) -> Result<()> {
@@ -2178,7 +2178,7 @@ impl FieldsProducer for SlowCompositeFieldsProducer {
 /// every wrapped reader's tree.
 ///
 /// Equivalent to `SlowCompositeCodecReaderWrapper.SlowCompositePointsReaderWrapper`
-/// (`SlowCompositeCodecReaderWrapper.java:531-788`).
+/// (`SlowCompositeCodecReaderWrapper.java:567-800`).
 #[derive(Clone)]
 struct SlowCompositePointsReader {
     readers: Vec<Arc<dyn CodecReader>>,
@@ -2203,7 +2203,7 @@ impl PointsReader for SlowCompositePointsReader {
     }
 
     /// Equivalent to `SlowCompositePointsReaderWrapper.getValues(String)`
-    /// (`SlowCompositeCodecReaderWrapper.java:560-582`).
+    /// (`SlowCompositeCodecReaderWrapper.java:597-799`).
     fn get_values(&self, field: &str) -> Result<Option<Box<dyn PointValues>>> {
         let mut values = Vec::new();
         for (i, reader) in self.readers.iter().enumerate() {
@@ -2239,7 +2239,7 @@ impl PointsReader for SlowCompositePointsReader {
         Ok(Box::new(self.clone()))
     }
 
-    /// Java `IOUtils.close(readers)` (`SlowCompositeCodecReaderWrapper.java:582-585`):
+    /// Java `IOUtils.close(readers)` (`SlowCompositeCodecReaderWrapper.java:583-585`):
     /// every producer is closed, whoever else shares it.
     fn close(&self) -> Result<()> {
         close_shared(&self.points_readers, |producer| producer.close())
@@ -2249,21 +2249,21 @@ impl PointsReader for SlowCompositePointsReader {
 /// One wrapped reader's values of a point field, and its document base.
 ///
 /// Equivalent to `SlowCompositeCodecReaderWrapper.PointValuesSub`
-/// (`SlowCompositeCodecReaderWrapper.java:524-529`).
+/// (`SlowCompositeCodecReaderWrapper.java:560-565`).
 struct PointValuesSub {
     sub: Box<dyn PointValues>,
     doc_base: i32,
 }
 
 /// The anonymous `PointValues` `SlowCompositePointsReaderWrapper.getValues`
-/// returns (`SlowCompositeCodecReaderWrapper.java:584-786`).
+/// returns (`SlowCompositeCodecReaderWrapper.java:613-797`).
 struct SlowCompositePointValues {
     values: Arc<Vec<PointValuesSub>>,
 }
 
 impl SlowCompositePointValues {
     /// The composite tree, typed: `getPointTree()`, which only captures the
-    /// subs (`SlowCompositeCodecReaderWrapper.java:584-587`).
+    /// subs (`SlowCompositeCodecReaderWrapper.java:616-619`).
     fn tree(&self) -> SlowCompositePointTree {
         SlowCompositePointTree::new(Arc::clone(&self.values))
     }
@@ -2281,13 +2281,13 @@ impl PointValues for SlowCompositePointValues {
         Ok(Box::new(self.tree()))
     }
 
-    /// Equivalent to `size()` (`SlowCompositeCodecReaderWrapper.java:768-775`):
+    /// Equivalent to `size()` (`SlowCompositeCodecReaderWrapper.java:782-788`):
     /// `getPointTree().size()`.
     fn size(&self) -> Result<i64> {
         self.tree().size()
     }
 
-    /// Equivalent to `getDocCount()` (`SlowCompositeCodecReaderWrapper.java:777-784`).
+    /// Equivalent to `getDocCount()` (`SlowCompositeCodecReaderWrapper.java:791-797`).
     fn doc_count(&self) -> Result<i32> {
         let mut doc_count = 0;
         for sub in self.values.iter() {
@@ -2324,7 +2324,7 @@ impl PointValues for SlowCompositePointValues {
 /// reader's base.
 ///
 /// Equivalent to the anonymous `PointTree` of
-/// `SlowCompositeCodecReaderWrapper.java:587-752`. Java computes the bounds on
+/// `SlowCompositeCodecReaderWrapper.java:617-754`. Java computes the bounds on
 /// each `getMinPackedValue()`/`getMaxPackedValue()` call; they are computed on
 /// the first call here and kept, because [`PointTree`] lends them out by
 /// reference, and the subs they are computed from do not change. `clone()`
@@ -2363,7 +2363,7 @@ impl SlowCompositePointTree {
     /// the subs' bounds.
     ///
     /// Equivalent to the bodies of the tree's `getMinPackedValue()` and
-    /// `getMaxPackedValue()` (`SlowCompositeCodecReaderWrapper.java:677-751`).
+    /// `getMaxPackedValue()` (`SlowCompositeCodecReaderWrapper.java:683-752`).
     fn bound(values: &[PointValuesSub], wanted: std::cmp::Ordering) -> Result<Vec<u8>> {
         let leaf_bound = |sub: &PointValuesSub| -> Result<Vec<u8>> {
             let bound = if wanted == std::cmp::Ordering::Less {
@@ -2464,7 +2464,7 @@ impl PointTree for SlowCompositePointTree {
 /// Shifts every document a wrapped reader's tree visits by the reader's base.
 ///
 /// Equivalent to the visitor `wrapIntersectVisitor(IntersectVisitor, int)`
-/// returns (`SlowCompositeCodecReaderWrapper.java:609-627`), which overrides
+/// returns (`SlowCompositeCodecReaderWrapper.java:638-656`), which overrides
 /// `visit(int)`, `visit(int, byte[])` and `compare`, and inherits every other
 /// member.
 struct DocBaseIntersectVisitor<'a> {
@@ -2498,7 +2498,7 @@ impl IntersectVisitor for DocBaseIntersectVisitor<'_> {
 /// readers' values, concatenated.
 ///
 /// Equivalent to `SlowCompositeCodecReaderWrapper.SlowCompositeKnnVectorsReaderWrapper`
-/// (`SlowCompositeCodecReaderWrapper.java:795-1046`).
+/// (`SlowCompositeCodecReaderWrapper.java:807-1054`).
 #[derive(Clone)]
 struct SlowCompositeKnnVectorsReader {
     readers: Vec<Arc<dyn CodecReader>>,
@@ -2523,7 +2523,7 @@ impl KnnVectorsReader for SlowCompositeKnnVectorsReader {
     }
 
     /// Equivalent to `SlowCompositeKnnVectorsReaderWrapper.getFloatVectorValues(String)`
-    /// (`SlowCompositeCodecReaderWrapper.java:826-843`).
+    /// (`SlowCompositeCodecReaderWrapper.java:837-854`).
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>> {
         let mut subs = Vec::with_capacity(self.readers.len());
         let mut dimension = -1;
@@ -2549,7 +2549,7 @@ impl KnnVectorsReader for SlowCompositeKnnVectorsReader {
     }
 
     /// Equivalent to `SlowCompositeKnnVectorsReaderWrapper.getByteVectorValues(String)`
-    /// (`SlowCompositeCodecReaderWrapper.java:917-934`).
+    /// (`SlowCompositeCodecReaderWrapper.java:937-954`).
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
         let mut subs = Vec::with_capacity(self.readers.len());
         let mut dimension = -1;
@@ -2575,7 +2575,7 @@ impl KnnVectorsReader for SlowCompositeKnnVectorsReader {
     }
 
     /// Equivalent to `SlowCompositeKnnVectorsReaderWrapper.search(String,
-    /// float[], ...)` (`SlowCompositeCodecReaderWrapper.java:1030-1035`).
+    /// float[], ...)` (`SlowCompositeCodecReaderWrapper.java:1042-1046`).
     ///
     /// # Errors
     ///
@@ -2591,7 +2591,7 @@ impl KnnVectorsReader for SlowCompositeKnnVectorsReader {
     }
 
     /// Equivalent to `SlowCompositeKnnVectorsReaderWrapper.search(String,
-    /// byte[], ...)` (`SlowCompositeCodecReaderWrapper.java:1037-1042`).
+    /// byte[], ...)` (`SlowCompositeCodecReaderWrapper.java:1049-1053`).
     ///
     /// # Errors
     ///
@@ -2635,7 +2635,7 @@ impl KnnVectorsReader for SlowCompositeKnnVectorsReader {
     }
 
     /// Equivalent to `SlowCompositeKnnVectorsReaderWrapper.getOffHeapByteSize(FieldInfo)`
-    /// (`SlowCompositeCodecReaderWrapper.java:845-852`). Java dereferences
+    /// (`SlowCompositeCodecReaderWrapper.java:857-863`). Java dereferences
     /// every reader's vectors reader, including a `null` one; a reader without
     /// one contributes nothing here.
     fn get_off_heap_byte_size(&self, field_info: &FieldInfo) -> Result<HashMap<String, i64>> {
@@ -2651,7 +2651,7 @@ impl KnnVectorsReader for SlowCompositeKnnVectorsReader {
         })
     }
 
-    /// Java `IOUtils.close(readers)` (`SlowCompositeCodecReaderWrapper.java:822-825`):
+    /// Java `IOUtils.close(readers)` (`SlowCompositeCodecReaderWrapper.java:823-825`):
     /// every producer is closed, whoever else shares it.
     fn close(&self) -> Result<()> {
         close_shared(&self.vectors_readers, |producer| producer.close())
@@ -2661,7 +2661,7 @@ impl KnnVectorsReader for SlowCompositeKnnVectorsReader {
 /// One wrapped reader's vector values, with its document and ordinal bases.
 ///
 /// Equivalent to `SlowCompositeCodecReaderWrapper.DocValuesSub`
-/// (`SlowCompositeCodecReaderWrapper.java:294-300`).
+/// (`SlowCompositeCodecReaderWrapper.java:305-310`).
 struct DocValuesSub<T: ?Sized> {
     sub: Option<Box<T>>,
     doc_start: i32,
@@ -2672,7 +2672,7 @@ struct DocValuesSub<T: ?Sized> {
 /// consecutive ordinals.
 ///
 /// Equivalent to `SlowCompositeCodecReaderWrapper.MergedDocIterator`
-/// (`SlowCompositeCodecReaderWrapper.java:302-365`).
+/// (`SlowCompositeCodecReaderWrapper.java:312-374`).
 struct MergedDocIterator<T: ?Sized + KnnVectorValues> {
     subs: Arc<Vec<DocValuesSub<T>>>,
     /// The index of `current` in `subs`; Java's `it` stands just past it.
@@ -2717,7 +2717,7 @@ impl<T: ?Sized + KnnVectorValues> DocIdSetIterator for MergedDocIterator<T> {
     }
 
     /// Equivalent to `MergedDocIterator.nextDoc()`
-    /// (`SlowCompositeCodecReaderWrapper.java:333-349`).
+    /// (`SlowCompositeCodecReaderWrapper.java:338-355`).
     fn next_doc(&mut self) -> Result<i32> {
         loop {
             if let Some(iterator) = self.current_iterator.as_mut() {
@@ -2746,7 +2746,7 @@ impl<T: ?Sized + KnnVectorValues> DocIdSetIterator for MergedDocIterator<T> {
     }
 
     /// Equivalent to `MergedDocIterator.cost()`
-    /// (`SlowCompositeCodecReaderWrapper.java:365-368`), which throws the
+    /// (`SlowCompositeCodecReaderWrapper.java:366-368`), which throws the
     /// unchecked `UnsupportedOperationException`. [`DocIdSetIterator::cost`]
     /// returns a plain value, as Java's does, so the unchecked exception is a
     /// panic here.
@@ -2765,7 +2765,7 @@ impl<T: ?Sized + KnnVectorValues> DocIndexIterator for MergedDocIterator<T> {
 ///
 /// Java's `MergedFloatVectorValues.iterator()` and
 /// `MergedByteVectorValues.iterator()` return the same `iter` instance on every
-/// call (`SlowCompositeCodecReaderWrapper.java:876-879`, `:961-964`), so every
+/// call (`SlowCompositeCodecReaderWrapper.java:900-902`, `:979-981`), so every
 /// caller advances one shared cursor. [`KnnVectorValues::iterator`] returns an
 /// owned box, so each call hands out a handle onto that one cursor instead.
 struct SharedMergedDocIterator<T: ?Sized + KnnVectorValues>(Arc<Mutex<MergedDocIterator<T>>>);
@@ -2811,7 +2811,7 @@ impl<T: ?Sized + KnnVectorValues> DocIndexIterator for SharedMergedDocIterator<T
 /// The ordinal bounds of each sub, plus a trailing `size`.
 ///
 /// The `starts` array the merged values' constructors build
-/// (`SlowCompositeCodecReaderWrapper.java:866-873`).
+/// (`SlowCompositeCodecReaderWrapper.java:885-897`).
 fn ord_starts<T: ?Sized>(subs: &[DocValuesSub<T>], size: i32) -> Vec<i32> {
     let mut starts: Vec<i32> = subs.iter().map(|sub| sub.ord_start).collect();
     starts.push(size);
@@ -2822,7 +2822,7 @@ fn ord_starts<T: ?Sized>(subs: &[DocValuesSub<T>], size: i32) -> Vec<i32> {
 /// found.
 ///
 /// Equivalent to `SlowCompositeKnnVectorsReaderWrapper.findSub(int, int, int[])`
-/// (`SlowCompositeCodecReaderWrapper.java:1004-1013`).
+/// (`SlowCompositeCodecReaderWrapper.java:1015-1024`).
 fn find_sub(ord: i32, last_sub_index: usize, starts: &[i32]) -> usize {
     if ord >= starts[last_sub_index] {
         if ord >= starts[last_sub_index + 1] {
@@ -2835,7 +2835,7 @@ fn find_sub(ord: i32, last_sub_index: usize, starts: &[i32]) -> usize {
 }
 
 /// Equivalent to `SlowCompositeKnnVectorsReaderWrapper.binarySearchStarts(int[],
-/// int, int, int)` (`SlowCompositeCodecReaderWrapper.java:1015-1028`): the
+/// int, int, int)` (`SlowCompositeCodecReaderWrapper.java:1026-1039`): the
 /// last of a run of equal starts, which skips subs without vectors.
 fn binary_search_starts(starts: &[i32], ord: i32, from: usize, to: usize) -> usize {
     match reader_util::binary_search_range(starts, from, to, ord) {
@@ -2855,7 +2855,7 @@ fn binary_search_starts(starts: &[i32], ord: i32, from: usize, to: usize) -> usi
 /// The float vectors of every wrapped reader, concatenated.
 ///
 /// Equivalent to `SlowCompositeKnnVectorsReaderWrapper.MergedFloatVectorValues`
-/// (`SlowCompositeCodecReaderWrapper.java:854-915`).
+/// (`SlowCompositeCodecReaderWrapper.java:877-934`).
 struct MergedFloatVectorValues {
     dimension: i32,
     size: i32,
@@ -2886,7 +2886,7 @@ impl MergedFloatVectorValues {
     }
 
     /// Equivalent to `MergedFloatVectorValues.copy()`
-    /// (`SlowCompositeCodecReaderWrapper.java:891-898`).
+    /// (`SlowCompositeCodecReaderWrapper.java:916-922`).
     fn copy_merged(&self) -> Result<Self> {
         let mut subs_copy = Vec::with_capacity(self.subs.len());
         for sub in self.subs.iter() {
@@ -2932,7 +2932,7 @@ impl KnnVectorValues for MergedFloatVectorValues {
 
 impl FloatVectorValues for MergedFloatVectorValues {
     /// Equivalent to `MergedFloatVectorValues.vectorValue(int)`
-    /// (`SlowCompositeCodecReaderWrapper.java:900-910`): fully random access,
+    /// (`SlowCompositeCodecReaderWrapper.java:925-933`): fully random access,
     /// for callers such as `SortingCodecReader` that rely on it.
     fn vector_value(&self, ord: i32) -> Result<Vec<f32>> {
         debug_assert!(ord >= 0 && ord < self.size);
@@ -2958,7 +2958,7 @@ impl FloatVectorValues for MergedFloatVectorValues {
 /// The byte vectors of every wrapped reader, concatenated.
 ///
 /// Equivalent to `SlowCompositeKnnVectorsReaderWrapper.MergedByteVectorValues`
-/// (`SlowCompositeCodecReaderWrapper.java:936-1002`).
+/// (`SlowCompositeCodecReaderWrapper.java:956-1013`).
 struct MergedByteVectorValues {
     dimension: i32,
     size: i32,
@@ -2989,7 +2989,7 @@ impl MergedByteVectorValues {
     }
 
     /// Equivalent to `MergedByteVectorValues.copy()`
-    /// (`SlowCompositeCodecReaderWrapper.java:993-1001`).
+    /// (`SlowCompositeCodecReaderWrapper.java:1006-1012`).
     fn copy_merged(&self) -> Result<Self> {
         let mut subs_copy = Vec::with_capacity(self.subs.len());
         for sub in self.subs.iter() {
@@ -3035,7 +3035,7 @@ impl KnnVectorValues for MergedByteVectorValues {
 
 impl ByteVectorValues for MergedByteVectorValues {
     /// Equivalent to `MergedByteVectorValues.vectorValue(int)`
-    /// (`SlowCompositeCodecReaderWrapper.java:981-991`).
+    /// (`SlowCompositeCodecReaderWrapper.java:994-1002`).
     fn vector_value(&self, ord: i32) -> Result<Vec<u8>> {
         debug_assert!(ord >= 0 && ord < self.size);
         let last = find_sub(
@@ -3306,7 +3306,7 @@ struct SortedDVs {
 
 impl SortedDVs {
     /// Equivalent to the body of the `getSorted` supplier
-    /// (`SortingCodecReader.java:662-672`).
+    /// (`SortingCodecReader.java:667-677`).
     fn new(max_doc: i32, doc_map: &SorterDocMap, old: &mut dyn SortedDocValues) -> Result<Self> {
         let mut docs_with_field = FixedBitSet::new(max_doc as usize);
         let mut ords = vec![-1i32; max_doc as usize];
@@ -3743,7 +3743,7 @@ impl TermVectorsReader for SortingTermVectorsReader {
     }
 
     /// Equivalent to the anonymous reader's `close()`, which closes the
-    /// delegate (`SortingCodecReader.java:765-768`).
+    /// delegate (`SortingCodecReader.java:770-773`).
     fn close(&mut self) -> Result<()> {
         self.delegate.close()
     }
@@ -3780,7 +3780,7 @@ impl Bits for SortingBits {
     }
 
     /// Forwards to the wrapped bits' `try_get`, so that an error they raise
-    /// (`ExitableDirectoryReader.java:359-387`, whose `get` throws through
+    /// (`ExitableDirectoryReader.java:370-398`, whose `get` throws through
     /// every wrapper that delegates to it) is not swallowed here.
     fn try_get(&self, index: usize) -> Result<bool> {
         self.inner
@@ -3803,7 +3803,7 @@ impl Bits for SortingBits {
 /// Equivalent to the anonymous `DocValuesProducer`
 /// `SortingCodecReader.getDocValuesReader()` builds.
 ///
-/// `close()` closes the delegate (`SortingCodecReader.java:708-711`), whoever
+/// `close()` closes the delegate (`SortingCodecReader.java:713-716`), whoever
 /// else shares it.
 struct SortingDocValuesProducer {
     delegate: Arc<dyn DocValuesProducer>,
@@ -3889,7 +3889,7 @@ impl DocValuesProducer for SortingDocValuesProducer {
     }
 
     /// Equivalent to `SortingCodecReader.getDocValuesReader().getSkipper`
-    /// (`index/SortingCodecReader.java:713-717`), which returns `null`:
+    /// (`index/SortingCodecReader.java:718-722`), which returns `null`:
     /// min/max-per-block skip metadata is meaningless once documents have been
     /// reordered, so no skip index is offered.
     fn get_skipper(&self, _field: &FieldInfo) -> Result<Option<Box<dyn DocValuesSkipper>>> {
@@ -3921,7 +3921,7 @@ impl DocValuesProducer for SortingDocValuesProducer {
 ///
 /// Equivalent to the anonymous `NormsProducer`
 /// `SortingCodecReader.getNormsReader()` builds; `close()` closes the delegate
-/// (`SortingCodecReader.java:626-629`).
+/// (`SortingCodecReader.java:631-634`).
 struct SortingNormsProducer {
     delegate: Arc<dyn NormsProducer>,
     doc_map: Arc<SorterDocMap>,
@@ -4244,8 +4244,8 @@ impl IntersectVisitor for SortingIntersectVisitor<'_> {
 ///
 /// Equivalent to the anonymous `KnnVectorsReader`
 /// `SortingCodecReader.getVectorReader()` builds
-/// (`SortingCodecReader.java:562-606`); `close()` closes the delegate
-/// (`:601-604`).
+/// (`SortingCodecReader.java:562-611`); `close()` closes the delegate
+/// (`:601-609`).
 #[derive(Debug)]
 struct SortingKnnVectorsReader {
     delegate: Arc<dyn KnnVectorsReader>,
@@ -4648,14 +4648,14 @@ mod tests {
                 .get_field_infos()
                 .field_info("sv")
                 .map(|fi| fi.number),
-            "the field info is the composite's own (SlowCompositeCodecReaderWrapper.java:118-122)"
+            "the field info is the composite's own (SlowCompositeCodecReaderWrapper.java:121-123)"
         );
         value
     }
 
     /// The merged view reads every wrapped reader, at its own document base,
     /// through both its producers and its leaf view
-    /// (`SlowCompositeCodecReaderWrapper.java:108-1050`). Answering with the
+    /// (`SlowCompositeCodecReaderWrapper.java:111-1074`). Answering with the
     /// first reader's producers alone would lose documents 2-4.
     #[test]
     fn slow_composite_exposes_every_reader() {
@@ -4682,7 +4682,7 @@ mod tests {
             expected_sorted
         );
         // The second call is served from the cached ordinal map
-        // (SlowCompositeCodecReaderWrapper.java:411-438).
+        // (SlowCompositeCodecReaderWrapper.java:424-436).
         assert_eq!(
             sorted_pairs(producer.get_sorted(&s).unwrap().unwrap()),
             expected_sorted
@@ -4753,7 +4753,7 @@ mod tests {
 
     /// A sorted view over the merged view answers postings, points and
     /// vectors in the new order, as `SortingCodecReader`'s wrappers do
-    /// (`SortingCodecReader.java:448-606`).
+    /// (`SortingCodecReader.java:448-611`).
     #[test]
     fn sorting_codec_reader_reorders_postings_points_and_vectors() {
         let composite = SlowCompositeCodecReaderWrapper::wrap(two_segments()).unwrap();
@@ -4791,7 +4791,7 @@ mod tests {
     }
 
     /// `wrap` rejects a doc map whose size is not the reader's `maxDoc`
-    /// (`SortingCodecReader.java:426-432`).
+    /// (`SortingCodecReader.java:427-432`).
     #[test]
     fn sorting_codec_reader_rejects_a_mismatched_doc_map() {
         let composite = SlowCompositeCodecReaderWrapper::wrap(two_segments()).unwrap();
@@ -4837,7 +4837,7 @@ mod tests {
 
     /// The composite postings producer builds its `MultiFields` once, so its
     /// per-field memo serves later calls, its merge instance's included
-    /// (`SlowCompositeCodecReaderWrapper.java:477-491`, `MultiFields.java:44-60`).
+    /// (`SlowCompositeCodecReaderWrapper.java:510-523`, `MultiFields.java:44-60`).
     #[test]
     fn slow_composite_postings_memoise_terms_per_field() {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -4906,7 +4906,7 @@ mod tests {
     }
 
     /// `SlowCodecReaderWrapper`'s norms producer answers the leaf's
-    /// `getNormValues`, `null` included (`SlowCodecReaderWrapper.java:225-228`).
+    /// `getNormValues`, `null` included (`SlowCodecReaderWrapper.java:254-256`).
     #[test]
     fn slow_codec_reader_norms_pass_null_through() {
         let readers = two_segments();
@@ -4962,7 +4962,7 @@ mod tests {
     }
 
     /// `MergedFloatVectorValues.copy()` copies every sub, so a reader without
-    /// vectors makes it fail (`SlowCompositeCodecReaderWrapper.java:297-299`).
+    /// vectors makes it fail (`SlowCompositeCodecReaderWrapper.java:916-922`).
     #[test]
     fn merged_vector_values_copy_fails_over_a_reader_without_vectors() {
         let with_vectors: Box<dyn FloatVectorValues> =
@@ -5022,8 +5022,8 @@ mod tests {
     }
 
     /// The composite tree computes its bounds only when asked for them
-    /// (`SlowCompositeCodecReaderWrapper.java:677-751`), so `size()` sums the
-    /// subs' sizes without reading any bound (`:768-775`).
+    /// (`SlowCompositeCodecReaderWrapper.java:683-752`), so `size()` sums the
+    /// subs' sizes without reading any bound (`:782-788`).
     #[test]
     fn composite_point_size_does_not_read_the_bounds() {
         let values = SlowCompositePointValues {

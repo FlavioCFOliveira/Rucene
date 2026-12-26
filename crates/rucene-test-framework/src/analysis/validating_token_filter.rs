@@ -350,7 +350,7 @@ mod tests {
     }
 
     /// On a failure the filter calls `dumpValidatingTokenFilters(this,
-    /// System.err)` (`ValidatingTokenFilter.java:98-100`): the dumps of the
+    /// System.err)` (`ValidatingTokenFilter.java:107`): the dumps of the
     /// validating filters below it first, then its own, on `System.err`. The
     /// port printed only its own dump, through Rust's stderr.
     #[test]

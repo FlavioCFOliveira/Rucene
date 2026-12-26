@@ -1,5 +1,5 @@
 /*
- * Measures, from lucene-core-10.5.0, when BytesRefFSTEnum (through FSTEnum)
+ * Measures, from lucene-core-10.6.1, when BytesRefFSTEnum (through FSTEnum)
  * opens FST.BytesReaders, and what BytesRefFSTEnum.current() returns, which the
  * Rucene portability test `tests/portability/fst_enum_reader.rs` asserts.
  *

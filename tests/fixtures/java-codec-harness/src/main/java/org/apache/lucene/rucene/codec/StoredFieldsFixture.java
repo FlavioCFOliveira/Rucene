@@ -49,7 +49,7 @@ import org.apache.lucene.store.FSDirectory;
 import org.apache.lucene.util.BytesRef;
 
 /**
- * Writes a single-segment Apache Lucene Core 10.5.0 index whose content is
+ * Writes a single-segment Apache Lucene Core 10.6.1 index whose content is
  * entirely made of stored fields, so that the resulting {@code .fdt},
  * {@code .fdx} and {@code .fdm} files depend only on the stored-fields
  * consumer and on the stored-fields codec.

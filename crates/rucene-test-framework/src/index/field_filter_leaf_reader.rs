@@ -108,7 +108,7 @@ impl FieldFilterLeafReader {
     /// `fields` is the content of the `Set<String>` Java's caller passes, in
     /// the caller's order; the set is the `java.util.HashSet` built from it
     /// with `new HashSet<>(collection)`, as `LuceneTestCase.wrapReader` (the
-    /// one caller in Lucene 10.5.0) builds it, which is what `toString()`
+    /// one caller in Lucene 10.6.1) builds it, which is what `toString()`
     /// renders in that set's iteration order.
     ///
     /// # Errors

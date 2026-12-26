@@ -50,7 +50,7 @@
 //! # The encoded norm is a *signed* byte
 //!
 //! `Similarity.computeNorm` returns `long`, but its body ends in
-//! `return SmallFloat.intToByte4(numTerms);` (`Similarity.java:161`) — a
+//! `return SmallFloat.intToByte4(numTerms);` (`Similarity.java:162`) — a
 //! `byte`. Java widens `byte` to `long` with **sign extension**, so the value
 //! that reaches the norms format is in `[-128, 127]`, not `[0, 255]`.
 //!
@@ -178,7 +178,7 @@ pub trait Similarity: Send + Sync + Debug {
     ///
     /// **Divergence from Lucene 10.6.1.** Java tests the class with
     /// `sim instanceof TFIDFSimilarity` and casts — `IDFValueSource.asTFIDF`
-    /// of `lucene/queries` does (`IDFValueSource.java:71-80`). Rust cannot
+    /// of `lucene/queries` does (`IDFValueSource.java:63-72`). Rust cannot
     /// narrow a `dyn Similarity` to another trait, so the test is declared,
     /// as [`Query::is_multi_term_query`](crate::search::Query::is_multi_term_query)
     /// is: the default answers `None`, Java's `false` branch, and every
@@ -194,7 +194,7 @@ pub trait Similarity: Send + Sync + Debug {
     /// **Divergence from Lucene 10.6.1.** As
     /// [`as_tfidf_similarity`](Self::as_tfidf_similarity), for the
     /// `sim instanceof PerFieldSimilarityWrapper` test of
-    /// `IDFValueSource.asTFIDF` (`IDFValueSource.java:72-74`).
+    /// `IDFValueSource.asTFIDF` (`IDFValueSource.java:64-66`).
     fn as_per_field_similarity_wrapper(&self) -> Option<&dyn PerFieldSimilarityWrapper> {
         None
     }
@@ -249,7 +249,7 @@ pub trait Similarity: Send + Sync + Debug {
     ///
     /// Equivalent to the abstract
     /// `Similarity.scorer(float, CollectionStatistics, TermStatistics...)`
-    /// (`Similarity.java:175-176`). It is called once per query term set, so
+    /// (`Similarity.java:176-177`). It is called once per query term set, so
     /// implementations are free to precompute whatever they need; the
     /// statistics passed in already carry every raw value, so no I/O is
     /// triggered.
@@ -381,7 +381,7 @@ impl<S: Similarity + ?Sized> SimScorer for RebuildingSimScorer<S> {
 /// Scores a single document from its term frequency and its encoded norm.
 ///
 /// Equivalent to the abstract nested class `Similarity.SimScorer`
-/// (`Similarity.java:181-231`). Implementations must honour the monotonicity
+/// (`Similarity.java:184-236`). Implementations must honour the monotonicity
 /// contract Lucene relies on for its dynamic pruning:
 ///
 /// * the score must not decrease when `freq` increases;
@@ -391,7 +391,7 @@ pub trait SimScorer {
     /// Scores a single document.
     ///
     /// Equivalent to `Similarity.SimScorer.score(float, long)`
-    /// (`Similarity.java:204`). `freq` is the sloppy term frequency and must be
+    /// (`Similarity.java:210`). `freq` is the sloppy term frequency and must be
     /// finite and positive; `norm` is the encoded normalization factor
     /// [`Similarity::compute_norm`] produced at index time, or `1` when norms
     /// are disabled. `norm` is never `0`.
@@ -400,7 +400,7 @@ pub trait SimScorer {
     /// Explains the score for a single document.
     ///
     /// Equivalent to `Similarity.SimScorer.explain(Explanation, long)`
-    /// (`Similarity.java:224-230`), whose default wraps the score around the
+    /// (`Similarity.java:230-235`), whose default wraps the score around the
     /// supplied frequency explanation.
     fn explain(&self, freq: &Explanation, norm: i64) -> Explanation {
         Explanation::matched(
@@ -414,7 +414,7 @@ pub trait SimScorer {
     /// scorer, but more efficient at computing them in bulk.
     ///
     /// Equivalent to `Similarity.SimScorer.asBulkSimScorer()`
-    /// (`Similarity.java:213-215`). The returned instance is not thread-safe,
+    /// (`Similarity.java:218-220`). The returned instance is not thread-safe,
     /// which is why [`BulkSimScorer::score`] takes `&mut self`.
     fn as_bulk_sim_scorer(&self) -> Box<dyn BulkSimScorer + '_> {
         Box::new(DefaultBulkSimScorer { scorer: self })
@@ -439,7 +439,7 @@ pub trait SimScorer {
 /// Specialization of [`SimScorer`] for bulk computation of scores.
 ///
 /// Equivalent to the nested interface `Similarity.BulkSimScorer`
-/// (`Similarity.java:234-249`).
+/// (`Similarity.java:239-254`).
 pub trait BulkSimScorer {
     /// [`score`](Self::score) with Java's aliasing: `freqs_and_scores` holds
     /// the frequencies on entry and the scores on return, as it does for a
@@ -476,7 +476,7 @@ pub trait BulkSimScorer {
 }
 
 /// The loop `Similarity.DefaultBulkSimScorer` runs when a scorer does not
-/// specialize bulk scoring (`Similarity.java:251-270`).
+/// specialize bulk scoring (`Similarity.java:256-270`).
 struct DefaultBulkSimScorer<'a, S: ?Sized> {
     scorer: &'a S,
 }
@@ -640,7 +640,7 @@ impl BM25Similarity {
     /// The BM25 inverse document frequency.
     ///
     /// Equivalent to `BM25Similarity.idf(long, long)`
-    /// (`BM25Similarity.java:100-103`), implemented as
+    /// (`BM25Similarity.java:102-104`), implemented as
     /// `log(1 + (docCount - docFreq + 0.5) / (docFreq + 0.5))` in `double` and
     /// narrowed once.
     pub fn idf(&self, doc_freq: i64, doc_count: i64) -> f32 {
@@ -650,7 +650,7 @@ impl BM25Similarity {
     /// The average field length.
     ///
     /// Equivalent to `BM25Similarity.avgFieldLength(CollectionStatistics)`
-    /// (`BM25Similarity.java:106-108`): `sumTotalTermFreq / docCount`, computed
+    /// (`BM25Similarity.java:107-109`): `sumTotalTermFreq / docCount`, computed
     /// in `double` and narrowed once.
     pub fn avg_field_length(&self, collection_stats: &CollectionStatistics) -> f32 {
         (collection_stats.sum_total_term_freq() as f64 / collection_stats.doc_count() as f64) as f32
@@ -660,7 +660,7 @@ impl BM25Similarity {
     ///
     /// Equivalent to
     /// `BM25Similarity.idfExplain(CollectionStatistics, TermStatistics)`
-    /// (`BM25Similarity.java:139-148`).
+    /// (`BM25Similarity.java:140-149`).
     ///
     /// `CollectionStatistics::doc_count` is used rather than the reader's
     /// `numDocs()`, because `TermStatistics::doc_freq` is used as well: when
@@ -693,7 +693,7 @@ impl BM25Similarity {
     ///
     /// Equivalent to
     /// `BM25Similarity.idfExplain(CollectionStatistics, TermStatistics[])`
-    /// (`BM25Similarity.java:159-169`), which sums the per-term factors into a
+    /// (`BM25Similarity.java:161-170`), which sums the per-term factors into a
     /// `double` before narrowing once.
     pub fn idf_explain_phrase(
         &self,
@@ -726,7 +726,7 @@ impl Similarity for BM25Similarity {
 
     /// Precomputes the IDF, the average field length and the 256 inverse norm
     /// factors, as `BM25Similarity.scorer` does
-    /// (`BM25Similarity.java:170-184`). Java declares the method `final`.
+    /// (`BM25Similarity.java:173-186`). Java declares the method `final`.
     fn scorer<'a>(
         &'a self,
         boost: f32,
@@ -741,7 +741,7 @@ impl Similarity for BM25Similarity {
 
         // Java: 1f / (k1 * ((1 - b) + b * LENGTH_TABLE[i] / avgdl)), all in
         // `float`; `1 - b` is an `int` minus a `float`, hence a `float`
-        // (`BM25Similarity.java:181-184`). PERF: the table is taken once, not
+        // (`BM25Similarity.java:183`). PERF: the table is taken once, not
         // through its lazy initialiser per entry, so the 256 divisions
         // vectorise; each entry is computed exactly as before.
         let mut cache = [0.0f32; 256];
@@ -771,7 +771,7 @@ impl Similarity for BM25Similarity {
 
         // Java: 1f / (k1 * ((1 - b) + b * LENGTH_TABLE[i] / avgdl)), all in
         // `float`; `1 - b` is an `int` minus a `float`, hence a `float`
-        // (`BM25Similarity.java:181-184`). PERF: the table is taken once, not
+        // (`BM25Similarity.java:183`). PERF: the table is taken once, not
         // through its lazy initialiser per entry, so the 256 divisions
         // vectorise; each entry is computed exactly as before.
         let mut cache = [0.0f32; 256];
@@ -784,7 +784,7 @@ impl Similarity for BM25Similarity {
 
 /// Collection statistics for the BM25 model.
 ///
-/// Equivalent to `BM25Similarity.BM25Scorer` (`BM25Similarity.java:187-303`).
+/// Equivalent to `BM25Similarity.BM25Scorer` (`BM25Similarity.java:189-306`).
 #[derive(Debug)]
 struct BM25Scorer {
     /// Query boost.
@@ -818,7 +818,7 @@ impl BM25Scorer {
     }
 
     /// The rewritten BM25 kernel of `BM25Scorer.doScore`
-    /// (`BM25Similarity.java:213-228`).
+    /// (`BM25Similarity.java:222-231`).
     ///
     /// Lucene rewrites `weight * freq / (freq + norm)` as
     /// `weight - weight / (1 + freq * (1 / norm))` so that the result stays
@@ -831,7 +831,7 @@ impl BM25Scorer {
     }
 
     /// The `tf` sub-explanation of `BM25Scorer.explainTF`
-    /// (`BM25Similarity.java:275-292`).
+    /// (`BM25Similarity.java:277-293`).
     fn explain_tf(&self, freq: &Explanation, norm: i64) -> Explanation {
         let doclen = similarity_base::norm_length(norm);
         let mut subs = vec![
@@ -863,7 +863,7 @@ impl BM25Scorer {
     }
 
     /// The boost and IDF nodes of `BM25Scorer.explainConstantFactors`
-    /// (`BM25Similarity.java:294-303`).
+    /// (`BM25Similarity.java:296-305`).
     fn explain_constant_factors(&self) -> Vec<Explanation> {
         let mut subs = Vec::new();
         if self.boost != 1.0 {
@@ -924,7 +924,7 @@ fn bm25_do_score(weight: f32, freq: f32, norm_inverse: f32) -> f32 {
     weight - weight / (1.0 + freq * norm_inverse)
 }
 
-/// The bulk scorer of `BM25Scorer.asBulkSimScorer` (`BM25Similarity.java:240-262`)
+/// The bulk scorer of `BM25Scorer.asBulkSimScorer` (`BM25Similarity.java:241-261`)
 /// as [`SimScorer::owned_bulk_sim_scorer`] returns it: the same computation as
 /// [`BM25BulkSimScorer`], over copies of the scorer's weight and cache.
 struct OwnedBM25BulkSimScorer {
@@ -973,7 +973,7 @@ impl BulkSimScorer for OwnedBM25BulkSimScorer {
 }
 
 /// The specialized bulk scorer of `BM25Scorer.asBulkSimScorer`
-/// (`BM25Similarity.java:238-263`): the norms are decoded into a scratch buffer
+/// (`BM25Similarity.java:241-261`): the norms are decoded into a scratch buffer
 /// first so that the scoring loop auto-vectorizes.
 struct BM25BulkSimScorer<'a> {
     scorer: &'a BM25Scorer,

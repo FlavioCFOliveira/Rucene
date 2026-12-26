@@ -63,7 +63,7 @@ pub type DoublePredicate = Arc<dyn Fn(f64) -> bool + Send + Sync>;
 /// queries that can restrict the number of documents visited.
 ///
 /// **Divergence.** Java compares and hashes the predicate as an object, by
-/// identity for a lambda (`FunctionMatchQuery.java:117-128`). Equality here is
+/// identity for a lambda (`FunctionMatchQuery.java:118-128`). Equality here is
 /// the identity of the shared predicate ([`Arc::ptr_eq`]); its hash is the
 /// stand-in of [`java_identity_hash_code_stand_in`], since an identity hash is
 /// unreproducible in Java itself.

@@ -1758,7 +1758,7 @@ fn test_illegally_modify_root_arc() -> Result<()> {
 
     // NOTE: illegal: `arc.output().length = 0`.
     //
-    // **Divergence from Lucene 10.5.0.** Java truncates the output object
+    // **Divergence from Lucene 10.6.1.** Java truncates the output object
     // the FST's cached root arc shares with `arc`, so that the next lookup
     // trips the root-cache assertion; Rucene's arcs own their outputs
     // (`arc.output()` is a shared reference), so the cached root arc cannot

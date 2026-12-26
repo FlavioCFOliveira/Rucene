@@ -169,7 +169,7 @@ impl fmt::Debug for ThrottledIndexOutput {
 
 impl DataOutput for ThrottledIndexOutput {
     /// `IndexOutput.toString()`: the resource description
-    /// (`IndexOutput.java:83-86`).
+    /// (`IndexOutput.java:73-75`).
     fn to_java_string(&self) -> String {
         self.resource_description().to_string()
     }

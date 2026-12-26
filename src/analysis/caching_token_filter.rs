@@ -108,11 +108,16 @@ impl TokenStream for CachingTokenFilter {
         Ok(true)
     }
 
+    /// Restores the final state of the input; does nothing while no final
+    /// state was captured, that is before the cache is filled or after a
+    /// failed fill.
+    ///
+    /// Equivalent to `CachingTokenFilter.end()`
+    /// (`CachingTokenFilter.java:83-88`), which calls neither `super.end()`
+    /// nor `endAttributes()`.
     fn end(&mut self) -> Result<()> {
         if let Some(ref final_state) = self.final_state {
             self.source.restore_state(final_state)?;
-        } else {
-            self.source.end_attributes();
         }
         Ok(())
     }
@@ -143,7 +148,9 @@ impl TokenStream for CachingTokenFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::{new_standard_tokenizer, CharTermAttribute, ReusableStringReader};
+    use crate::analysis::{
+        new_standard_tokenizer, CharTermAttribute, OffsetAttribute, ReusableStringReader,
+    };
 
     fn collect_terms(stream: &mut dyn TokenStream) -> Vec<String> {
         let mut terms = Vec::new();
@@ -157,6 +164,111 @@ mod tests {
         }
         stream.end().unwrap();
         terms
+    }
+
+    /// A stream of one token, the term `one` with the offsets 0 and 3, whose
+    /// `end()` fails.
+    #[derive(Debug)]
+    struct FailingEnd {
+        source: AttributeSource,
+        done: bool,
+    }
+
+    impl FailingEnd {
+        fn new() -> Self {
+            let mut source = AttributeSource::new();
+            source
+                .add_attribute_interface::<dyn CharTermAttribute>()
+                .unwrap();
+            source
+                .add_attribute_interface::<dyn OffsetAttribute>()
+                .unwrap();
+            Self {
+                source,
+                done: false,
+            }
+        }
+    }
+
+    impl TokenStream for FailingEnd {
+        fn increment_token(&mut self) -> Result<bool> {
+            if self.done {
+                return Ok(false);
+            }
+            self.done = true;
+            set_token(&self.source, "one", 0, 3);
+            Ok(true)
+        }
+
+        fn end(&mut self) -> Result<()> {
+            Err(LuceneError::illegal_state("end failed"))
+        }
+
+        fn reset(&mut self) -> Result<()> {
+            self.done = false;
+            Ok(())
+        }
+
+        fn close(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        fn attribute_source(&self) -> &AttributeSource {
+            &self.source
+        }
+
+        fn attribute_source_mut(&mut self) -> &mut AttributeSource {
+            &mut self.source
+        }
+    }
+
+    fn set_token(source: &AttributeSource, term: &str, start: i32, end: i32) {
+        let mut term_att = source
+            .get_attribute_interface_mut::<dyn CharTermAttribute>()
+            .unwrap();
+        term_att.set_empty();
+        term_att.append_string(Some(term));
+        drop(term_att);
+        source
+            .get_attribute_interface_mut::<dyn OffsetAttribute>()
+            .unwrap()
+            .set_offset(start, end);
+    }
+
+    fn token(source: &AttributeSource) -> (String, i32, i32) {
+        let term = source
+            .get_attribute_interface::<dyn CharTermAttribute>()
+            .unwrap()
+            .term_string();
+        let offset = source
+            .get_attribute_interface::<dyn OffsetAttribute>()
+            .unwrap();
+        (term, offset.start_offset(), offset.end_offset())
+    }
+
+    /// `CachingTokenFilter.end()` restores the captured final state or does
+    /// nothing (`CachingTokenFilter.java:83-88`): before the cache is filled
+    /// the attributes keep their values.
+    #[test]
+    fn end_before_the_cache_is_filled_changes_no_attribute() {
+        let mut cached = CachingTokenFilter::new(Box::new(FailingEnd::new()));
+        cached.reset().unwrap();
+        set_token(cached.attribute_source(), "kept", 5, 9);
+        cached.end().unwrap();
+        assert!(!cached.is_cached());
+        assert_eq!(token(cached.attribute_source()), ("kept".to_string(), 5, 9));
+    }
+
+    /// The input's `end()` fails while the cache is filled, so no final state
+    /// is captured and the filter's own `end()` changes nothing: the token
+    /// read last stays.
+    #[test]
+    fn end_after_a_failed_fill_changes_no_attribute() {
+        let mut cached = CachingTokenFilter::new(Box::new(FailingEnd::new()));
+        cached.reset().unwrap();
+        assert!(cached.increment_token().is_err());
+        cached.end().unwrap();
+        assert_eq!(token(cached.attribute_source()), ("one".to_string(), 0, 3));
     }
 
     #[test]

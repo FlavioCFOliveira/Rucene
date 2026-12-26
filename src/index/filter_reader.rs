@@ -50,7 +50,7 @@ use crate::util::{BytesRef, IOBooleanSupplier};
 /// (`in.registerParentReader(this)`, `FilterLeafReader.java:332-339`), so that
 /// closing the wrapped reader makes this one fail `ensureOpen()`, and closes
 /// the wrapped reader when it closes (`doClose()` is `in.close()`,
-/// `FilterLeafReader.java:404-407`). Every member calls `ensureOpen()` on
+/// `FilterLeafReader.java:405-407`). Every member calls `ensureOpen()` on
 /// this reader first exactly where Java's does: not `numDocs()`, `maxDoc()`,
 /// `getFieldInfos()`, the points and vectors accessors, nor the cache
 /// helpers.
@@ -243,7 +243,7 @@ impl LeafReader for FilterLeafReader {
     /// # Panics
     ///
     /// The unchecked `AlreadyClosedException` of `ensureOpen()` once this
-    /// reader is closed (`FilterLeafReader.java:465-469`).
+    /// reader is closed (`FilterLeafReader.java:466-469`).
     fn get_meta_data(&self) -> LeafMetaData {
         self.core.ensure_open_unchecked();
         self.inner.get_meta_data()
@@ -935,7 +935,7 @@ impl Bits for ArcBits {
     }
 
     /// Forwards to the wrapped bits' `try_get`, so that an error they raise
-    /// (`ExitableDirectoryReader.java:359-387`, whose `get` throws through
+    /// (`ExitableDirectoryReader.java:370-398`, whose `get` throws through
     /// every wrapper that delegates to it) is not swallowed here.
     fn try_get(&self, index: usize) -> Result<bool> {
         self.0.try_get(index)
@@ -955,6 +955,16 @@ impl Bits for ArcBits {
     /// bits themselves.
     fn bits_as_any(&self) -> Option<&dyn std::any::Any> {
         self.0.bits_as_any()
+    }
+
+    /// As [`bits_as_any`](Bits::bits_as_any).
+    fn into_live_docs(self: Box<Self>) -> Option<Box<dyn crate::util::bit_set::LiveDocs>> {
+        Box::new(crate::index::segment_reader::SharedBits::from_arc(self.0)).into_live_docs()
+    }
+
+    /// As [`bits_as_any`](Bits::bits_as_any).
+    fn as_live_docs(&self) -> Option<&dyn crate::util::bit_set::LiveDocs> {
+        self.0.as_live_docs()
     }
 }
 

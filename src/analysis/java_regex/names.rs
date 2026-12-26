@@ -1,4 +1,4 @@
-//! The names `Character.getName` gives the code points of the JDK that runs Lucene 10.5.0.
+//! The names `Character.getName` gives the code points of the JDK that runs Lucene 10.6.1.
 //!
 //! Generated from JDK 25.0.4 (Unicode 16.0) by the oracle `NameData.java` of rmp task #243,
 //! which calls `Character.getName` for every code point, through `gen_names.py`. Only the

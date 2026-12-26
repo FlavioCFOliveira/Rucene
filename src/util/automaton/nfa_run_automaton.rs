@@ -148,6 +148,14 @@ struct Inner {
 /// [`CompiledAutomaton`](super::compiled_automaton::CompiledAutomaton) shares
 /// the automaton through an `Arc`. Every state an enum determinizes is the
 /// one the next enum finds, as in Java; the lock is the one adaptation.
+///
+/// # Equality
+///
+/// Java's class overrides neither `equals` nor `hashCode`, so two instances
+/// are equal only when they are one object. This type therefore implements
+/// neither `PartialEq` nor `Hash`: a holder compares its `Arc` with
+/// [`Arc::ptr_eq`], as
+/// [`CompiledAutomaton`](super::compiled_automaton::CompiledAutomaton) does.
 #[derive(Debug)]
 pub struct NFARunAutomaton {
     /// Shared with whoever built this one, as the Java reference is.
@@ -175,26 +183,6 @@ impl Clone for NFARunAutomaton {
                 states_set: StateSet::new(5),
             }),
         }
-    }
-}
-
-impl PartialEq for NFARunAutomaton {
-    fn eq(&self, other: &Self) -> bool {
-        self.alphabet_size == other.alphabet_size && self.points == other.points
-    }
-}
-
-impl Eq for NFARunAutomaton {}
-
-impl std::hash::Hash for NFARunAutomaton {
-    /// Hashes exactly the two fields [`PartialEq`] compares, so the two agree.
-    ///
-    /// Java's `NFARunAutomaton` overrides neither `equals` nor `hashCode`, so
-    /// its Java hash is the JVM identity hash; this port already gives it
-    /// value equality, and this keeps the hash consistent with it.
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.alphabet_size.hash(state);
-        self.points.hash(state);
     }
 }
 

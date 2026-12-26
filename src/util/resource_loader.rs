@@ -192,7 +192,8 @@ impl ClasspathResourceLoader {
         }
     }
 
-    /// Creates a loader that resolves relative names below `prefix`.
+    /// Creates a loader that resolves relative names below `prefix`, and a name
+    /// with a leading `/` from the root, without that `/`.
     ///
     /// Equivalent to `new ClasspathResourceLoader(Class)`, which resolves
     /// resources relative to that class's package.
@@ -209,9 +210,13 @@ impl ClasspathResourceLoader {
 
 impl ResourceLoader for ClasspathResourceLoader {
     fn open_resource(&self, resource: &str) -> Result<Box<dyn Read + Send>> {
-        let key = match (&self.prefix, resource.starts_with('/')) {
-            (Some(prefix), false) => format!("{prefix}/{resource}"),
-            _ => resource.to_string(),
+        // `Class.getResourceAsStream` looks from the root for a name with a
+        // leading `/`, which it removes, and below the class's package for any
+        // other. `ClassLoader.getResourceAsStream` takes the name as it is.
+        let key = match (&self.prefix, resource.strip_prefix('/')) {
+            (Some(_), Some(absolute)) => absolute.to_string(),
+            (Some(prefix), None) => format!("{prefix}/{resource}"),
+            (None, _) => resource.to_string(),
         };
         match self.resources.get(&key) {
             Some(bytes) => Ok(Box::new(Cursor::new(bytes.as_ref().clone()))),

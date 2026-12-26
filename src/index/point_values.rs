@@ -182,7 +182,7 @@ pub trait IntersectVisitor {
     /// may still raise an unchecked one from it —
     /// `ExitableDirectoryReader.ExitableIntersectVisitor.compare` throws
     /// `ExitingReaderException` when the query timeout has fired
-    /// (`ExitableDirectoryReader.java:839-843`). Rust has no unchecked
+    /// (`ExitableDirectoryReader.java:850-854`). Rust has no unchecked
     /// exception, so the fallibility is in the signature.
     fn compare(&self, min_packed_value: &[u8], max_packed_value: &[u8]) -> Result<Relation>;
 
@@ -196,7 +196,7 @@ pub trait IntersectVisitor {
     ///
     /// As [`compare`](Self::compare):
     /// `ExitableIntersectVisitor.grow` throws `ExitingReaderException` on a
-    /// fired timeout (`ExitableDirectoryReader.java:845-849`).
+    /// fired timeout (`ExitableDirectoryReader.java:856-860`).
     fn grow(&mut self, _count: i32) -> Result<()> {
         Ok(())
     }
@@ -300,7 +300,7 @@ pub trait PointTree {
     /// Java's `PointTree.clone()` declares no exception, but
     /// `ExitableDirectoryReader.ExitablePointTree.clone()` throws
     /// `ExitingReaderException` when the query timeout has fired
-    /// (`ExitableDirectoryReader.java:732-736`). Rust has no unchecked
+    /// (`ExitableDirectoryReader.java:743-747`). Rust has no unchecked
     /// exception, so the fallibility is in the signature.
     fn clone_tree(&self) -> Result<Box<dyn PointTree>>;
 
@@ -331,7 +331,7 @@ pub trait PointTree {
     ///
     /// As [`clone_tree`](Self::clone_tree):
     /// `ExitablePointTree.getMinPackedValue()` throws `ExitingReaderException`
-    /// on a fired timeout (`ExitableDirectoryReader.java:756-760`).
+    /// on a fired timeout (`ExitableDirectoryReader.java:767-771`).
     fn min_packed_value(&self) -> Result<&[u8]>;
 
     /// Returns the maximum packed value of the current node.
@@ -339,7 +339,7 @@ pub trait PointTree {
     /// # Errors
     ///
     /// As [`min_packed_value`](Self::min_packed_value)
-    /// (`ExitableDirectoryReader.java:762-766`).
+    /// (`ExitableDirectoryReader.java:773-777`).
     fn max_packed_value(&self) -> Result<&[u8]>;
 
     /// Returns the number of points below the current node.
@@ -348,7 +348,7 @@ pub trait PointTree {
     ///
     /// As [`min_packed_value`](Self::min_packed_value):
     /// `ExitablePointTree.size()` throws `ExitingReaderException` on a fired
-    /// timeout (`ExitableDirectoryReader.java:768-772`).
+    /// timeout (`ExitableDirectoryReader.java:779-783`).
     fn size(&self) -> Result<i64>;
 
     /// Visits every doc ID below the current node.
@@ -705,7 +705,7 @@ pub trait PointValues: Send + Sync {
     /// still raise an unchecked one from it —
     /// `ExitableDirectoryReader.ExitablePointValues.size()` throws
     /// `ExitingReaderException` when the query timeout has fired
-    /// (`ExitableDirectoryReader.java:678-682`). Rust has no unchecked
+    /// (`ExitableDirectoryReader.java:689-693`). Rust has no unchecked
     /// exception, so the fallibility is in the signature.
     fn size(&self) -> Result<i64>;
 
@@ -716,7 +716,7 @@ pub trait PointValues: Send + Sync {
     ///
     /// As [`size`](Self::size): `ExitablePointValues.getDocCount()` throws
     /// `ExitingReaderException` on a fired timeout
-    /// (`ExitableDirectoryReader.java:684-688`).
+    /// (`ExitableDirectoryReader.java:695-699`).
     fn doc_count(&self) -> Result<i32>;
 
     /// Returns the minimum packed value, or `None` when [`size`](Self::size) is

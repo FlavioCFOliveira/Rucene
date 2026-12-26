@@ -9,7 +9,7 @@
 #![deny(unsafe_code)]
 
 use crate::codecs::codec_util::{
-    check_footer, check_footer_with_prior, check_index_header, checksum_entire_file,
+    check_footer, check_footer_with_thrown, check_index_header, checksum_entire_file,
     retrieve_checksum_expected_length,
 };
 use crate::codecs::compressing::MappedDataInput;
@@ -30,7 +30,7 @@ use crate::index::{FieldInfo, IndexOptions};
 use crate::index::{FreqAndNormBuffer, Impacts, ImpactsRef, ImpactsSource};
 use crate::internal::vectorization::PostingDecodingUtil;
 use crate::search::{DocIdSetIterator, NO_MORE_DOCS};
-use crate::store::{close_after, DataInput, IndexInput, SharedIndexInput};
+use crate::store::{DataInput, IndexInput, SharedIndexInput};
 use crate::util::{BitUtil, FixedBitSet, IOUtils};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -110,7 +110,12 @@ fn sum_over_range(arr: &[i32], start: usize, end: usize) -> i32 {
 /// learns when the calls come from a leap-frog of iterators.
 #[inline(always)]
 fn find_next_geq(arr: &[i32], target: i32, start: usize, end: usize) -> usize {
-    if let Some(stride) = arr[start..end].first_chunk::<{ GEQ_LANES + 1 }>() {
+    // `start` is `end + 1` for an enum advanced again after its last document:
+    // Java's loops then compare nothing and return `to`.
+    let Some(values) = arr.get(start..end) else {
+        return end;
+    };
+    if let Some(stride) = values.first_chunk::<{ GEQ_LANES + 1 }>() {
         if stride[GEQ_LANES] >= target {
             return start + count_below(stride, target);
         }
@@ -295,41 +300,6 @@ impl Lucene104PostingsReader {
         // null)`; its `catch (Throwable t)` hands any failure — that footer
         // check's too — to `CodecUtil.checkFooter(metaIn, t)`, all inside the
         // try-with-resources (`Lucene104PostingsReader.java:84-118`).
-        let read = (|| -> Result<_> {
-            let mut expected_pos_file_length: i64 = -1;
-            let mut expected_pay_file_length: i64 = -1;
-            let version = check_index_header(
-                meta_in.as_mut(),
-                META_CODEC,
-                VERSION_START,
-                VERSION_CURRENT,
-                &id,
-                suffix,
-            )?;
-            let max_num_impacts_at_level0 = meta_in.read_int()?;
-            let max_impact_num_bytes_at_level0 = meta_in.read_int()?;
-            let max_num_impacts_at_level1 = meta_in.read_int()?;
-            let max_impact_num_bytes_at_level1 = meta_in.read_int()?;
-            let expected_doc_file_length = meta_in.read_long()?;
-            if state.field_infos.has_prox() {
-                expected_pos_file_length = meta_in.read_long()?;
-                if state.field_infos.has_payloads() || state.field_infos.has_offsets() {
-                    expected_pay_file_length = meta_in.read_long()?;
-                }
-            }
-            check_footer(meta_in.as_mut())?;
-            Ok((
-                version,
-                max_num_impacts_at_level0,
-                max_impact_num_bytes_at_level0,
-                max_num_impacts_at_level1,
-                max_impact_num_bytes_at_level1,
-                expected_doc_file_length,
-                expected_pos_file_length,
-                expected_pay_file_length,
-            ))
-        })()
-        .map_err(|t| check_footer_with_prior(meta_in.as_mut(), t));
         let (
             version,
             max_num_impacts_at_level0,
@@ -339,7 +309,47 @@ impl Lucene104PostingsReader {
             expected_doc_file_length,
             expected_pos_file_length,
             expected_pay_file_length,
-        ) = close_after(meta_in.as_mut(), read)?;
+        ) = IOUtils::try_with_resource(
+            &mut meta_in,
+            |meta_in| {
+                IOUtils::try_block(|| -> Result<_> {
+                    let mut expected_pos_file_length: i64 = -1;
+                    let mut expected_pay_file_length: i64 = -1;
+                    let version = check_index_header(
+                        meta_in.as_mut(),
+                        META_CODEC,
+                        VERSION_START,
+                        VERSION_CURRENT,
+                        &id,
+                        suffix,
+                    )?;
+                    let max_num_impacts_at_level0 = meta_in.read_int()?;
+                    let max_impact_num_bytes_at_level0 = meta_in.read_int()?;
+                    let max_num_impacts_at_level1 = meta_in.read_int()?;
+                    let max_impact_num_bytes_at_level1 = meta_in.read_int()?;
+                    let expected_doc_file_length = meta_in.read_long()?;
+                    if state.field_infos.has_prox() {
+                        expected_pos_file_length = meta_in.read_long()?;
+                        if state.field_infos.has_payloads() || state.field_infos.has_offsets() {
+                            expected_pay_file_length = meta_in.read_long()?;
+                        }
+                    }
+                    check_footer(meta_in.as_mut())?;
+                    Ok((
+                        version,
+                        max_num_impacts_at_level0,
+                        max_impact_num_bytes_at_level0,
+                        max_num_impacts_at_level1,
+                        max_impact_num_bytes_at_level1,
+                        expected_doc_file_length,
+                        expected_pos_file_length,
+                        expected_pay_file_length,
+                    ))
+                })
+                .map_err(|t| check_footer_with_thrown(meta_in.as_mut(), t).rethrow())
+            },
+            |meta_in| meta_in.close(),
+        )?;
 
         let doc_name = segment_file_name(&segment_info.name, suffix, "doc");
         let pos_name = segment_file_name(&segment_info.name, suffix, "pos");
@@ -959,7 +969,7 @@ impl BlockPostingsEnum {
         let doc_bit_set = FixedBitSet::new(BS * 32);
 
         // PERF: Java constructs the enum in place (`new BlockPostingsEnum(...)`,
-        // `Lucene104PostingsReader.java:433-470`). `Box::new(Self { .. })` built
+        // `Lucene104PostingsReader.java:434-470`). `Box::new(Self { .. })` built
         // the 4 688-byte value on the stack and then copied it into the heap
         // (cycle 5, #588 item 5). Allocating the box first and writing a struct
         // literal whose fields are plain values (every call is made above)
@@ -2308,7 +2318,7 @@ impl DocIdSetIterator for BlockPostingsEnum {
     }
 
     /// Equivalent to `BlockPostingsEnum.docIDRunEnd()`
-    /// (`Lucene104PostingsReader.java:1100-1128`): in a dense unary block,
+    /// (`Lucene104PostingsReader.java:1101-1128`): in a dense unary block,
     /// the end of the level-1 block when that is dense too, else of the
     /// level-0 block; otherwise `DocIdSetIterator.docIDRunEnd()`.
     fn doc_id_run_end(&mut self) -> Result<i32> {
@@ -3234,7 +3244,7 @@ mod tests {
                 .unwrap();
             // Walk the first block's level-0 skip data the way
             // `doMoveToNextLevel0Block` reads it
-            // (`Lucene104PostingsReader.java:740-753`); the width byte follows.
+            // (`Lucene104PostingsReader.java:741-753`); the width byte follows.
             let mut input = MockIndexInput::new(bytes.clone(), "doc");
             input.seek(state.doc_start_fp).unwrap();
             input.read_v_long().unwrap(); // level0NumBytes

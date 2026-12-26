@@ -35,7 +35,7 @@ const MAX_BYTES_LENGTH_EXCEEDED: &str =
 /// A `RecyclingByteBlockAllocator` as the `ByteBlockPool.Allocator` it
 /// extends in Java.
 ///
-/// **Divergence from Lucene 10.5.0 (pre-existing, bridged here).** Rucene
+/// **Divergence from Lucene 10.6.1 (pre-existing, bridged here).** Rucene
 /// declares `ByteBlockPool.Allocator` twice: `byte_block_pool::Allocator`,
 /// which `ByteBlockPool` takes (`&self`, `Send + Sync`), and
 /// `int_block_pool::ByteBlockAllocator`, which `RecyclingByteBlockAllocator`

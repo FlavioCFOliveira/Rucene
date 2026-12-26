@@ -82,7 +82,7 @@ fn test_range_advance() -> Result<()> {
 /// `new FilterDocIdSetIterator(expectedDisi)`, used for the default
 /// `intoBitSet`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `FilterDocIdSetIterator` does
+/// **Divergence from Lucene 10.6.1.** Java's `FilterDocIdSetIterator` does
 /// not override `intoBitSet`, so wrapping selects the default
 /// implementation; Rucene's `FilterDocIdSetIterator` delegates it and owns
 /// the wrapped iterator. This by-reference filter forwards only `docID`,

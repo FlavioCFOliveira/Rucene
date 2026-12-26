@@ -23,7 +23,7 @@
 //! `path`, `reverse`, `boost`, `payloads`, `query`, `sinks` and `custom`
 //! (#460): every analyzer, tokenizer, filter, char filter and factory of each
 //! task, with parameterisations of the factories' documented parameters,
-//! analyses the same corpus on Lucene 10.5.0 and Rucene through the harness
+//! analyses the same corpus on Lucene 10.6.1 and Rucene through the harness
 //! of #446 ([`analysis_oracle`]); every token attribute is compared (offsets
 //! through char filters are the corrected ones the tokenizers report).
 //!

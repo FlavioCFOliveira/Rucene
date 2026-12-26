@@ -38,7 +38,7 @@ use rucene::util::{BytesRef, IOUtils};
 /// Equivalent to
 /// `org.apache.lucene.analysis.icu.tokenattributes.ICUCollatedTermAttributeImpl`.
 ///
-/// **Divergence from Lucene 10.5.0 (inherited).** Java extends
+/// **Divergence from Lucene 10.6.1 (inherited).** Java extends
 /// `CharTermAttributeImpl`; here the implementation is a field the
 /// inherited members delegate to, the shape of `CollatedTermAttributeImpl`
 /// of `rucene-analysis-common`. Java's `getBytesRef()` points the inherited

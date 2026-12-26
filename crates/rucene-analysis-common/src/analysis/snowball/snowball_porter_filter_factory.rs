@@ -50,7 +50,7 @@ use crate::spi::{check_unknown_parameters, snowball_stemmer_classes, SnowballSte
 /// Equivalent to `org.apache.lucene.analysis.snowball.SnowballPorterFilterFactory`
 /// (since 3.1, SPI name `snowballPorter`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `inform` loads the stemmer
+/// **Divergence from Lucene 10.6.1.** Java's `inform` loads the stemmer
 /// class `"org.tartarus.snowball.ext." + language + "Stemmer"` with
 /// `ResourceLoader.newInstance(className, SnowballStemmer.class).getClass()`
 /// and `create` instantiates it reflectively. Rust has no runtime class
@@ -143,7 +143,7 @@ impl ResourceLoaderAware for SnowballPorterFilterFactory {
         self.stem_class = Some(
             snowball_stemmer_classes()
                 .read()
-                .expect("INVARIANT: no thread panics while holding the stemmer class table")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .new_instance(&class_name)?,
         );
 

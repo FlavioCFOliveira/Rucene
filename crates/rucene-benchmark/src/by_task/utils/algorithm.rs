@@ -390,10 +390,11 @@ impl Algorithm {
     ///
     /// The exception of running or closing the tasks.
     pub fn execute(&self) -> Result<()> {
-        let result = run_and_maybe_stats(&self.sequence.as_task(), true);
-        let closed = self.sequence.as_task().close();
-        result?;
-        closed
+        rucene::util::IOUtils::try_finally(
+            &mut (),
+            |()| run_and_maybe_stats(&self.sequence.as_task(), true).map(|_| ()),
+            |()| self.sequence.as_task().close(),
+        )
     }
 
     /// `extractTasks()`: expert: for test purposes, return all tasks

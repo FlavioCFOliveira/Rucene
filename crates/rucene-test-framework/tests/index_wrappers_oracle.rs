@@ -1,5 +1,5 @@
 //! Parity of the index readers and reader wrappers of
-//! `org.apache.lucene.tests.index` (rmp #344) with Lucene 10.5.0:
+//! `org.apache.lucene.tests.index` (rmp #344) with Lucene 10.6.1:
 //! `iw_wrappers.tsv`, written by
 //! `crates/randomizedtesting/tests/fixtures/oracle/src/org/apache/lucene/tests/index/IndexWrappersOracle.java`
 //! over the default-codec corpus of `mdw_corpus.tsv` (`nocfs` and `cfs`).

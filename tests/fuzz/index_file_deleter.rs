@@ -431,8 +431,8 @@ fn a_corrupt_older_commit_is_an_error_not_an_abort() {
 ///
 /// This is the fresh-index case: `IndexWriter` on a directory without a commit
 /// builds the deleter before any `segments_N` exists. A new `SegmentInfos`
-/// has generation 0, so its segments file is `segments` (`SegmentInfos.java:132-133,
-/// 169-179`): the deleter scans the directory and removes the codec files no
+/// has generation 0, so its segments file is `segments` (`SegmentInfos.java:143-144,
+/// 180-190`): the deleter scans the directory and removes the codec files no
 /// commit references (`IndexFileDeleter.java:139-225`).
 #[test]
 fn a_segment_infos_naming_no_commit_file_is_a_clean_no_op() {

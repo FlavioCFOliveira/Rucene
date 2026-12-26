@@ -1,5 +1,5 @@
 //! Doc-values, range-field and feature queries and selector sorts against
-//! Apache Lucene Core 10.5.0 (rmp task #409).
+//! Apache Lucene Core 10.6.1 (rmp task #409).
 //!
 //! The corpora are defined by the same formulas here and in
 //! `DvRangeFeatureFixture.java`. Under each root, `main` holds the main corpus
@@ -21,7 +21,7 @@
 //!   `IntPoint`/`LongPoint.newSetQuery`, the four relations of every range
 //!   field, `InetAddressPoint` exact/prefix/range/set queries, the
 //!   `FeatureField` saturation (explicit and automatic pivot), log, sigmoid
-//!   and linear queries, `LongField.newDistanceFeatureQuery` (Lucene 10.5.0
+//!   and linear queries, `LongField.newDistanceFeatureQuery` (Lucene 10.6.1
 //!   has no `LongPoint.newDistanceFeatureQuery`), the `SortedNumericSortField`
 //!   sorts (LONG/INT/FLOAT/DOUBLE, MIN/MAX, both orders, missing first and
 //!   last) and `SortedSetSortField` sorts (MIN/MAX/MIDDLE_MIN/MIDDLE_MAX, both

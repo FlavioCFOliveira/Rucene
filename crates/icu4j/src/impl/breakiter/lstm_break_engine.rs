@@ -6,9 +6,9 @@
 //!
 //! ICU4J 77.1 ships no LSTM model data (`brkitr/root.res` names
 //! `Thai_graphclust_model4_heavy` and `Burmese_graphclust_model5_heavy`,
-//! absent from the jar), so [`create_data_for_script`] fails with
-//! `MissingResourceException` and `RuleBasedBreakIterator` falls back to the
-//! dictionary engines, as in Java (decision D3 on rmp task #640).
+//! absent from the jar), so [`LSTMBreakEngine::create_data_for_script`]
+//! fails with `MissingResourceException` and `RuleBasedBreakIterator` falls
+//! back to the dictionary engines, as in Java (decision D3 on rmp task #640).
 
 use std::any::Any;
 use std::collections::HashMap;

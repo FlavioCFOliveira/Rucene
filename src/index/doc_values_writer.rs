@@ -32,10 +32,10 @@
 //!
 //! 1. **Creation.** `initializeFieldInfo` creates the writer for every field
 //!    whose `docValuesType != NONE`, indexed or not
-//!    (`IndexingChain.java:1351-1369`).
+//!    (`IndexingChain.java:1360-1378`).
 //! 2. **One call per field instance.** `processField` calls `indexDocValue`
 //!    after `invertAndStore` for *every instance* of a field with doc values
-//!    (`IndexingChain.java:1386-1391`). Single-valued types
+//!    (`IndexingChain.java:1395-1400`). Single-valued types
 //!    (NUMERIC/BINARY/SORTED) reject a second instance within one document
 //!    with the "appears more than once in this document" error; multi-valued
 //!    types (SORTED_NUMERIC/SORTED_SET) accumulate.
@@ -106,7 +106,7 @@ use crate::util::paged_bytes::{PagedBytes, PagedBytesDataInput};
 use crate::util::MAX_TERM_LENGTH;
 use crate::util::{
     Accountable, ArrayUtil, BitSet, ByteBlockPool, BytesRef, BytesRefArray, BytesRefHash, Counter,
-    FixedBitSet, RamUsageEstimator,
+    FixedBitSet, IOUtils, RamUsageEstimator, Thrown,
 };
 
 /// The doc-values writer of one field, dispatched on its [`DocValuesType`].
@@ -136,7 +136,7 @@ impl DocValuesWriter {
     /// Creates the writer matching `field_info`'s doc-values type.
     ///
     /// Equivalent to the `DocValuesType` switch of
-    /// `IndexingChain.initializeFieldInfo` (`IndexingChain.java:1351-1369`).
+    /// `IndexingChain.initializeFieldInfo` (`IndexingChain.java:1360-1378`).
     /// The sorted variants intern their values into the chain's shared
     /// `docValuesBytePool`, which every call that touches the dictionary
     /// receives as an argument.
@@ -176,7 +176,7 @@ impl DocValuesWriter {
     /// Buffers the doc value of one field instance of one document.
     ///
     /// Equivalent to `IndexingChain.indexDocValue(int, PerField,
-    /// DocValuesType, IndexableField)` (`IndexingChain.java:1659-1684`): the
+    /// DocValuesType, IndexableField)` (`IndexingChain.java:1668-1693`): the
     /// value is pulled off the field exactly where Java pulls it. `pool` is the
     /// chain's `docValuesBytePool`, which the sorted variants intern into.
     ///
@@ -235,7 +235,7 @@ impl DocValuesWriter {
                 writer.add_value(doc_id, value.slice(), pool)
             }
             Self::SortedNumeric(writer) => {
-                // `field.numericValue().longValue()` (`IndexingChain.java:1679-1681`):
+                // `field.numericValue().longValue()` (`IndexingChain.java:1688-1690`):
                 // a null value is dereferenced, with no check of its own.
                 let Some(value) = field.numeric_value() else {
                     return Err(LuceneError::null_pointer_with_message(
@@ -555,7 +555,7 @@ impl NumericDocValuesWriter {
     /// starting at `first_doc_id`.
     ///
     /// Equivalent to `NumericDocValuesWriter.addRepeatValues(int, long, int)`
-    /// (`NumericDocValuesWriter.java:65-79`), which the column path uses for the
+    /// (`NumericDocValuesWriter.java:67-79`), which the column path uses for the
     /// parent field.
     ///
     /// # Errors
@@ -1099,7 +1099,7 @@ impl BinaryDocValuesWriter {
     /// Creates a writer for `field_info`.
     ///
     /// Equivalent to `new BinaryDocValuesWriter(FieldInfo, Counter)`
-    /// (`BinaryDocValuesWriter.java:56-65`), which charges the lengths builder
+    /// (`BinaryDocValuesWriter.java:57-65`), which charges the lengths builder
     /// and the document set but not the empty `PagedBytes`.
     pub fn new(field_info: FieldInfo, iw_bytes_used: Arc<AtomicI64>) -> Self {
         let lengths = delta_packed_builder();
@@ -1167,7 +1167,7 @@ impl BinaryDocValuesWriter {
     }
 
     /// Equivalent to `BinaryDocValuesWriter.updateBytesUsed`
-    /// (`BinaryDocValuesWriter.java:99-104`).
+    /// (`BinaryDocValuesWriter.java:100-104`).
     fn update_bytes_used(&mut self) {
         let Some(lengths) = self.lengths.as_ref() else {
             return;
@@ -1189,7 +1189,7 @@ impl BinaryDocValuesWriter {
     /// Freezes the `PagedBytes` exactly once.
     ///
     /// Equivalent to `BinaryDocValuesWriter.freezeBytes()`
-    /// (`BinaryDocValuesWriter.java:106-114`): `getDocValues()` may be called
+    /// (`BinaryDocValuesWriter.java:107-114`): `getDocValues()` may be called
     /// before `flush()` (when index sorting on this field reads the in-RAM
     /// values), so `flush()` cannot rely on being the first to freeze.
     fn freeze_bytes(&mut self) -> Result<()> {
@@ -1228,7 +1228,7 @@ impl BinaryDocValuesWriter {
     /// Returns a read-only view over the values buffered so far.
     ///
     /// Equivalent to `BinaryDocValuesWriter.getDocValues()`
-    /// (`BinaryDocValuesWriter.java:116-124`).
+    /// (`BinaryDocValuesWriter.java:117-124`).
     ///
     /// # Errors
     ///
@@ -1260,7 +1260,7 @@ impl BinaryDocValuesWriter {
     /// Hands the buffered values to `consumer`.
     ///
     /// Equivalent to `BinaryDocValuesWriter.flush(SegmentWriteState,
-    /// Sorter.DocMap, DocValuesConsumer)` (`BinaryDocValuesWriter.java:126-162`):
+    /// Sorter.DocMap, DocValuesConsumer)` (`BinaryDocValuesWriter.java:127-161`):
     /// with an index sort, the values are first copied into `BinaryDVs` by new
     /// document number.
     ///
@@ -1434,7 +1434,7 @@ impl BinaryDocValues for BufferedBinary {
 /// The binary values of a field laid out by new document number.
 ///
 /// Equivalent to `BinaryDocValuesWriter.BinaryDVs`
-/// (`BinaryDocValuesWriter.java:274-292`): `offsets[newDocID]` is one plus the
+/// (`BinaryDocValuesWriter.java:276-292`): `offsets[newDocID]` is one plus the
 /// value's index in a `BytesRefArray` charged to a fresh counter, `0` meaning
 /// the document has no value.
 #[derive(Debug)]
@@ -1470,7 +1470,7 @@ impl BinaryDVs {
 /// reordered the segment.
 ///
 /// Equivalent to `BinaryDocValuesWriter.SortingBinaryDocValues`
-/// (`BinaryDocValuesWriter.java:226-272`).
+/// (`BinaryDocValuesWriter.java:229-272`).
 struct SortingBinary {
     dvs: Arc<BinaryDVs>,
     doc_id: i32,
@@ -1553,7 +1553,7 @@ const SORTED_MAX_LENGTH: usize = MAX_TERM_LENGTH;
 ///
 /// Equivalent to what Java's buffered producers hold after `finish()`: the
 /// writer's `hash` over the chain's `docValuesBytePool`, and the
-/// `finalSortedValues` and `finalOrdMap` arrays (`SortedDocValuesWriter.java:214-226`,
+/// `finalSortedValues` and `finalOrdMap` arrays (`SortedDocValuesWriter.java:215-226`,
 /// `SortedSetDocValuesWriter.java:222-236`). The hash and the pool are shared,
 /// not copied: a value is read with `hash.get(sortedValues[ord], scratch)`, as
 /// `BufferedSortedDocValues.lookupOrd` (`SortedDocValuesWriter.java:364-368`)
@@ -1803,7 +1803,7 @@ impl SortedDocValuesWriter {
     }
 
     /// Equivalent to `SortedDocValuesWriter.addOneValue(BytesRef)`
-    /// (`SortedDocValuesWriter.java:97-112`).
+    /// (`SortedDocValuesWriter.java:98-112`).
     fn add_one_value(&mut self, value: &[u8], pool: &mut Arc<ByteBlockPool>) -> Result<()> {
         let mut term_id = hash_mut(&mut self.hash)?.add(pool_mut(pool)?, value)?;
         if term_id < 0 {
@@ -1904,46 +1904,34 @@ impl SortedDocValuesWriter {
         let mut owned = Vec::new();
         let ord_to_hash = ord_to_hash_table(dictionary.len(), scratch, &mut owned);
         let mut processed = 0i32;
-        // Java commits whatever was processed even when a lookup throws, in a
-        // `finally`; the same is done here by recording the range before the
-        // error is returned.
-        let mut outcome = Ok(());
-        while processed < n {
-            let ord = match cursor.next_ord() {
-                Ok(ord) => ord,
-                Err(e) => {
-                    outcome = Err(e);
-                    break;
-                }
-            };
-            let added = self
-                .lookup_or_translate(ord, dictionary, ord_to_hash, pool)
-                .and_then(|id| {
-                    self.pending
-                        .as_mut()
-                        .ok_or_else(already_built)?
-                        .add(i64::from(id))
-                });
-            if let Err(e) = added {
-                outcome = Err(e);
-                break;
+        // `try { ... } finally { ... }` (`SortedDocValuesWriter.java:168-182`):
+        // whatever was processed is kept even when the cursor throws.
+        let added = IOUtils::try_block(|| {
+            while processed < n {
+                let ord = cursor.next_ord()?;
+                let id = self.lookup_or_translate(ord, dictionary, ord_to_hash, pool)?;
+                self.pending
+                    .as_mut()
+                    .ok_or_else(already_built)?
+                    .add(i64::from(id))?;
+                processed += 1;
             }
-            processed += 1;
-        }
+            Ok(())
+        });
         if processed > 0 {
             docs_mut(&mut self.docs_with_field)
                 .add_range(first_doc_id, first_doc_id + processed)?;
             self.last_doc_id = first_doc_id + processed - 1;
         }
         self.update_bytes_used();
-        outcome
+        added.map_err(Thrown::rethrow)
     }
 
     /// Interns the dictionary entry `ord` names, remembering the term id it was
     /// given so the same entry costs one hash lookup per batch.
     ///
     /// Equivalent to the private `SortedDocValuesWriter.lookupOrTranslate(int,
-    /// List, int[])` (`SortedDocValuesWriter.java:184-206`).
+    /// List, int[])` (`SortedDocValuesWriter.java:185-206`).
     ///
     /// # Errors
     ///
@@ -1978,7 +1966,7 @@ impl SortedDocValuesWriter {
     }
 
     /// Equivalent to `SortedDocValuesWriter.updateBytesUsed`
-    /// (`SortedDocValuesWriter.java:208-212`).
+    /// (`SortedDocValuesWriter.java:209-212`).
     fn update_bytes_used(&mut self) {
         let Some(pending) = self.pending.as_ref() else {
             return;
@@ -1998,7 +1986,7 @@ impl SortedDocValuesWriter {
     /// Builds the final ordinals and the dictionary, once.
     ///
     /// Equivalent to `SortedDocValuesWriter.finish()`
-    /// (`SortedDocValuesWriter.java:214-226`): `updateBytesUsed()`, then
+    /// (`SortedDocValuesWriter.java:215-226`): `updateBytesUsed()`, then
     /// `hash.sort()`, `pending.build()` and the ordinal map.
     fn finish(&mut self, pool: &Arc<ByteBlockPool>) -> Result<()> {
         if self.dictionary.is_none() {
@@ -2023,7 +2011,7 @@ impl SortedDocValuesWriter {
     /// Returns a read-only view over the values buffered so far.
     ///
     /// Equivalent to `SortedDocValuesWriter.getDocValues()`
-    /// (`SortedDocValuesWriter.java:228-232`).
+    /// (`SortedDocValuesWriter.java:229-232`).
     ///
     /// # Errors
     ///
@@ -2047,7 +2035,7 @@ impl SortedDocValuesWriter {
     /// produces: `-1` where the sorted document carries no value.
     ///
     /// Equivalent to the private `SortedDocValuesWriter.sortDocValues(int,
-    /// Sorter.DocMap, SortedDocValues)` (`SortedDocValuesWriter.java:234-244`).
+    /// Sorter.DocMap, SortedDocValues)` (`SortedDocValuesWriter.java:236-244`).
     ///
     /// # Errors
     ///
@@ -2072,7 +2060,7 @@ impl SortedDocValuesWriter {
     /// Hands the buffered values to `consumer`.
     ///
     /// Equivalent to `SortedDocValuesWriter.flush(SegmentWriteState,
-    /// Sorter.DocMap, DocValuesConsumer)` (`SortedDocValuesWriter.java:246-253`).
+    /// Sorter.DocMap, DocValuesConsumer)` (`SortedDocValuesWriter.java:248-253`).
     ///
     /// # Errors
     ///
@@ -2608,7 +2596,7 @@ impl DocValuesProducer for SingletonProducer {
 /// Buffers any number of numeric values per document, sorted per document.
 ///
 /// Equivalent to `org.apache.lucene.index.SortedNumericDocValuesWriter`
-/// (`index/SortedNumericDocValuesWriter.java:36-404`): every value goes to a
+/// (`index/SortedNumericDocValuesWriter.java:36-390`): every value goes to a
 /// delta-packed `pending` builder, and a second delta-packed builder of
 /// per-document counts is started the first time a document does not carry
 /// exactly one value.
@@ -2706,7 +2694,7 @@ impl SortedNumericDocValuesWriter {
     /// document starting at `first_doc_id`.
     ///
     /// Equivalent to `SortedNumericDocValuesWriter.addDenseValues(int,
-    /// LongValuesCursor)` (`SortedNumericDocValuesWriter.java:72-99`).
+    /// LongValuesCursor)` (`SortedNumericDocValuesWriter.java:73-99`).
     ///
     /// # Errors
     ///
@@ -2942,7 +2930,7 @@ producer_guard!(BufferedSortedNumericProducer);
 impl BufferedSortedNumericProducer {
     /// Equivalent to the private `SortedNumericDocValuesWriter.getValues(
     /// PackedLongValues, PackedLongValues, DocsWithFieldSet)`
-    /// (`SortedNumericDocValuesWriter.java:182-190`).
+    /// (`SortedNumericDocValuesWriter.java:192-199`).
     fn get_values(&self) -> Box<dyn SortedNumericDocValues> {
         match &self.value_counts {
             None => Box::new(SingletonNumericAsSortedNumeric::new(Box::new(
@@ -3025,7 +3013,7 @@ impl LongValues {
 /// other than one value.
 ///
 /// Equivalent to `SortedNumericDocValuesWriter.BufferedSortedNumericDocValues`
-/// (`SortedNumericDocValuesWriter.java:255-325`).
+/// (`SortedNumericDocValuesWriter.java:256-325`).
 struct BufferedSortedNumeric {
     values_iter: OwnedPackedLongValuesIterator<DeltaPackedLongValues>,
     value_counts_iter: OwnedPackedLongValuesIterator<DeltaPackedLongValues>,
@@ -3121,7 +3109,7 @@ impl SortedNumericDocValues for BufferedSortedNumeric {
 /// reordered the segment.
 ///
 /// Equivalent to `SortedNumericDocValuesWriter.SortingSortedNumericDocValues`
-/// (`SortedNumericDocValuesWriter.java:327-389`).
+/// (`SortedNumericDocValuesWriter.java:329-389`).
 struct SortingSortedNumeric {
     in_values: Box<dyn SortedNumericDocValues>,
     values: Arc<LongValues>,
@@ -3318,7 +3306,7 @@ impl SortedSetDocValuesWriter {
     /// Buffers `value` as one more value of `doc_id`.
     ///
     /// Equivalent to `SortedSetDocValuesWriter.addValue(int, BytesRef)`
-    /// (`SortedSetDocValuesWriter.java:83-105`) with the null check performed
+    /// (`SortedSetDocValuesWriter.java:84-105`) with the null check performed
     /// by the caller: repeated values of one document accumulate and are
     /// deduplicated on commit.
     ///
@@ -3562,7 +3550,7 @@ impl SortedSetDocValuesWriter {
     /// Returns a read-only view over the values buffered so far.
     ///
     /// Equivalent to `SortedSetDocValuesWriter.getDocValues()`
-    /// (`SortedSetDocValuesWriter.java:238-243`), which finishes the current
+    /// (`SortedSetDocValuesWriter.java:241-243`), which finishes the current
     /// document first.
     ///
     /// # Errors
@@ -3585,7 +3573,7 @@ impl SortedSetDocValuesWriter {
     /// Hands the buffered values to `consumer`.
     ///
     /// Equivalent to `SortedSetDocValuesWriter.flush(SegmentWriteState,
-    /// Sorter.DocMap, DocValuesConsumer)` (`SortedSetDocValuesWriter.java:262-320`):
+    /// Sorter.DocMap, DocValuesConsumer)` (`SortedSetDocValuesWriter.java:265-320`):
     /// a field without counts is handed over through
     /// `SortedDocValuesWriter.getDocValuesProducer` viewed as a singleton;
     /// otherwise, with an index sort, the ordinals are first copied into
@@ -3797,7 +3785,7 @@ impl SortedSetDocValues for BufferedSortedSet {
 /// The ordinals of a sorted-set field laid out by new document number.
 ///
 /// Equivalent to `SortedSetDocValuesWriter.DocOrds`
-/// (`SortedSetDocValuesWriter.java:487-523`): `offsets[newDocID]` is one plus
+/// (`SortedSetDocValuesWriter.java:495-523`): `offsets[newDocID]` is one plus
 /// the position of the document's first ordinal in `ords`, `0` meaning no
 /// values, and `docValueCounts` holds each new document's count.
 #[derive(Debug)]
@@ -3850,7 +3838,7 @@ impl DocOrds {
 /// reordered the segment.
 ///
 /// Equivalent to `SortedSetDocValuesWriter.SortingSortedSetDocValues`
-/// (`SortedSetDocValuesWriter.java:420-485`).
+/// (`SortedSetDocValuesWriter.java:421-485`).
 struct SortingSortedSet {
     in_values: Box<dyn SortedSetDocValues>,
     ords: Arc<DocOrds>,

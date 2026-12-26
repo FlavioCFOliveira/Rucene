@@ -123,7 +123,7 @@ impl DenseConjunctionBulkScorer {
             a_key
                 .cmp(&b_key)
                 .then_with(|| a.cost().cmp(&b.cost()))
-                .then_with(|| a.match_cost().total_cmp(&b.match_cost()))
+                .then_with(|| crate::util::java_float_compare(a.match_cost(), b.match_cost()))
         });
         let mut scorable = SimpleScorable::new();
         scorable.set_score(constant_score);
@@ -238,9 +238,10 @@ impl DenseConjunctionBulkScorer {
             }
             let iterators = &self.iterators;
             self.window_two_phases.sort_by(|a, b| {
-                iterators[*a]
-                    .match_cost()
-                    .total_cmp(&iterators[*b].match_cost())
+                crate::util::java_float_compare(
+                    iterators[*a].match_cost(),
+                    iterators[*b].match_cost(),
+                )
             });
             let Self {
                 iterators,
@@ -599,9 +600,9 @@ mod tests {
 
     /// Two dense clauses over 8192 documents, with every multiple of 5
     /// deleted: each window starts empty (`assert windowMatches.scanIsEmpty()`,
-    /// `DenseConjunctionBulkScorer.java:261-262`), applies the live docs with
-    /// `acceptDocs.applyMask` (:277) and intersects the second clause with
-    /// `windowMatches.and(clauseWindowMatches)` (:315). The matches are the
+    /// `DenseConjunctionBulkScorer.java:267-268`), applies the live docs with
+    /// `acceptDocs.applyMask` (:283) and intersects the second clause with
+    /// `windowMatches.and(clauseWindowMatches)` (:306). The matches are the
     /// multiples of 6 that are not multiples of 5.
     #[test]
     fn dense_windows_mask_live_docs_and_intersect_clauses() {

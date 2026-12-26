@@ -316,7 +316,7 @@ mod tests {
 
     /// Regression (rmp #526): a level-length line shorter than its prefix
     /// trips `ArrayUtil.grow`'s assertion under `-ea`
-    /// (`SimpleTextSkipReader.java:174-180`, `ArrayUtil.java:483`); the
+    /// (`SimpleTextSkipReader.java:153-157`, `ArrayUtil.java:483`); the
     /// port reported a `NumberFormatException` for `""`.
     #[test]
     #[should_panic(expected = "size must be positive (got -15): likely integer overflow?")]

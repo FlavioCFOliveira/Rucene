@@ -57,7 +57,7 @@ static HAS_FAST_SCALAR_FMA: std::sync::LazyLock<bool> =
 ///
 /// Equivalent to reading `Constants.HAS_FAST_SCALAR_FMA` in
 /// `DefaultVectorUtilSupport.fma` (`DefaultVectorUtilSupport.java:29-36`) and
-/// `PanamaVectorUtilSupport.fma` (`PanamaVectorUtilSupport.java:100-106`).
+/// `PanamaVectorUtilSupport.fma` (`PanamaVectorUtilSupport.java:105-111`).
 /// The value is computed by
 /// [`Constants::has_fast_scalar_fma`](crate::util::Constants::has_fast_scalar_fma)
 /// the first time it is needed and never changes afterwards; the environment

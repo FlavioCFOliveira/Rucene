@@ -554,6 +554,11 @@ impl KnnVectorsFormat for SharedKnnFormat {
     fn get_max_dimensions(&self, field_name: &str) -> i32 {
         self.0.get_max_dimensions(field_name)
     }
+
+    /// The override returns the format itself, so its text is the format's.
+    fn to_java_string(&self) -> String {
+        self.0.to_java_string()
+    }
 }
 
 /// `getNumVectors(reader, fieldInfo)` (`protected static`).
@@ -712,7 +717,7 @@ fn has_quantized(reader: &dyn KnnVectorsReader, field_info: &FieldInfo) -> Resul
 
 /// `hasHNSW(knnVectorsReader, fieldInfo)` (`static`): `instanceof
 /// HnswGraphProvider` after unwrapping an `AssertingKnnVectorsReader`
-/// (`BaseKnnVectorsFormatTestCase.java:2196-2207`).
+/// (`BaseKnnVectorsFormatTestCase.java:2435-2446`).
 pub fn has_hnsw(reader: &dyn KnnVectorsReader, field_info: &FieldInfo) -> Result<bool> {
     let reader = unwrap_asserting(reader);
     if let Some(provider) = reader.as_hnsw_graph_provider() {

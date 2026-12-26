@@ -13,11 +13,11 @@ const NUM_LOCKS: usize = 512;
 /// builders.
 ///
 /// Equivalent to `org.apache.lucene.util.hnsw.HnswLock`. The concurrent merge
-/// creates one (`HnswConcurrentMergeBuilder.java:63`) and hands it to every
+/// creates one (`HnswConcurrentMergeBuilder.java:88`) and hands it to every
 /// worker: a worker adds a back-link to a neighbour's array under
-/// [`write`](Self::write) (`HnswGraphBuilder.java:432-444`) and copies an
+/// [`write`](Self::write) (`HnswGraphBuilder.java:470-482`) and copies an
 /// array it searches under [`read`](Self::read)
-/// (`HnswConcurrentMergeBuilder.java:250-263`).
+/// (`HnswConcurrentMergeBuilder.java:344-357`).
 ///
 /// Java's stripes are `ReentrantReadWriteLock`s, which Lucene never takes
 /// twice on one thread; a `std` [`RwLock`] serves, minus the reentrancy no

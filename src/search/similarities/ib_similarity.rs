@@ -46,7 +46,7 @@ impl IBSimilarity {
     /// overlaps.
     ///
     /// Equivalent to `new IBSimilarity(Distribution, Lambda, Normalization)`
-    /// (`IBSimilarity.java:74-76`). Pass
+    /// (`IBSimilarity.java:88-90`). Pass
     /// [`NoNormalization`](super::NoNormalization) for no normalization.
     pub fn new(
         distribution: Box<dyn Distribution>,
@@ -187,7 +187,7 @@ impl SimilarityBase for IBSimilarity {
     }
 
     /// Overrides the base explanation, as `IBSimilarity.explain(BasicStats,
-    /// Explanation, double)` does (`IBSimilarity.java:132-147`). Like
+    /// Explanation, double)` does (`IBSimilarity.java:134-147`). Like
     /// [`DFRSimilarity`](super::DFRSimilarity), it takes the frequency as a
     /// `double` rather than narrowing it to a `float` first.
     fn explain(&self, stats: &BasicStats, freq: &Explanation, doc_len: f64) -> Explanation {

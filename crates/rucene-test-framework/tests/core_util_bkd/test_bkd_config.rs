@@ -89,7 +89,7 @@ fn test_invalid_max_points_per_leaf_node() -> Result<()> {
 
 /// `testDeduplicate()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java asserts object identity:
+/// **Divergence from Lucene 10.6.1.** Java asserts object identity:
 /// `BKDConfig.of` returns its cached default instance (`assertSame`) and a
 /// new instance otherwise (`assertNotSame`). Rucene's `BKDConfig::of`
 /// returns the configuration by value, so identity cannot be observed: the

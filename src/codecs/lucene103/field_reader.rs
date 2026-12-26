@@ -187,7 +187,7 @@ impl FieldReader {
     }
 
     /// Equivalent to `FieldReader.intersect(CompiledAutomaton, BytesRef)`
-    /// (`FieldReader.java:162-178`) over the shared reader `field`.
+    /// (`FieldReader.java:163-178`) over the shared reader `field`.
     fn intersect_shared(
         field: Arc<FieldReader>,
         compiled: &crate::util::automaton::CompiledAutomaton,
@@ -295,7 +295,7 @@ impl Terms for FieldReader {
     }
 
     /// Equivalent to `FieldReader.intersect(CompiledAutomaton, BytesRef)`
-    /// (`FieldReader.java:162-178`): an [`IntersectTermsEnum`] over the
+    /// (`FieldReader.java:163-178`): an [`IntersectTermsEnum`] over the
     /// automaton's transition accessor and byte runnable, whether it was
     /// compiled as a DFA or as an NFA.
     ///

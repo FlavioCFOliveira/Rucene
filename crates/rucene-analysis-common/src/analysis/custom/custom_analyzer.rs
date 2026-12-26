@@ -868,7 +868,7 @@ impl Builder {
         let constructor = {
             let classes = conditional_token_filter_factory_classes()
                 .read()
-                .expect("INVARIANT: no thread panics while holding the conditional class table");
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             match classes.find_class(clazz.get_name()) {
                 Ok(constructor) => constructor(),
                 Err(_) => {

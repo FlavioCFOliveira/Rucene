@@ -754,7 +754,7 @@ mod is_loaded_tests {
     use super::*;
     use std::io::Write;
 
-    /// `MemorySegment.isLoaded()` (`MemorySegmentIndexInput.java:447-461`,
+    /// `MemorySegment.isLoaded()` (`MemorySegmentIndexInput.java:450-464`,
     /// `testIsLoaded` in `BaseDirectoryTestCase.java:1626-1682`): an empty
     /// segment is loaded, and a mapping whose pages are all in the page cache
     /// — a file just written and read through — is loaded, also when a slice

@@ -138,9 +138,8 @@ rustix = { version = "1.1.4", default-features = false, features = ["std", "fs",
 libc = "0.2"
 
 [dev-dependencies]
-tokio-test = "0.4"
 proptest = "1"
-criterion = { version = "0.5", features = ["async_tokio"] }
+criterion = "0.5"
 tempfile = "3"
 base64 = "0.22"
 # lucene/test-framework, which Lucene's own core tests are written against.
@@ -185,6 +184,10 @@ path = "tests/portability/vector_point.rs"
 [[test]]
 name = "portability_bkd_doc_ids"
 path = "tests/portability/bkd_doc_ids.rs"
+
+[[test]]
+name = "portability_store_ranges"
+path = "tests/portability/store_ranges.rs"
 
 [[test]]
 name = "portability_bkd_writer_layout"

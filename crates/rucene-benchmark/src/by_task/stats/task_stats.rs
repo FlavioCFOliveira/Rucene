@@ -104,8 +104,21 @@ pub struct TaskStats {
     /// Number of similar tasks aggregated into this record. Used when
     /// summing up on few runs/instances of similar tasks.
     num_runs: i32,
-    counts_by_time: Option<Vec<i32>>,
-    counts_by_time_step_msec: i64,
+    /// Java's `countsByTime` and `countsByTimeStepMSec`.
+    ///
+    /// A run keeps one record per recorded task until `ClearStats`, as Java's
+    /// does (`Points.java:55-60`), so the records of a `{ AddDoc } : 2000000`
+    /// decide the memory of the process. Only a sequence that logs by time sets
+    /// these two fields; out of line, they leave the record at the 80 bytes of
+    /// Java's object.
+    counts_by_time: Option<Box<CountsByTime>>,
+}
+
+/// The by-time counts of a [`TaskStats`].
+#[derive(Clone)]
+struct CountsByTime {
+    counts: Vec<i32>,
+    step_msec: i64,
 }
 
 impl TaskStats {
@@ -126,7 +139,6 @@ impl TaskStats {
             count: 0,
             num_runs: 1,
             counts_by_time: None,
-            counts_by_time_step_msec: 0,
         }
     }
 
@@ -147,18 +159,24 @@ impl TaskStats {
 
     /// `setCountsByTime(int[] counts, long msecStep)`.
     pub fn set_counts_by_time(&mut self, counts: Vec<i32>, msec_step: i64) {
-        self.counts_by_time = Some(counts);
-        self.counts_by_time_step_msec = msec_step;
+        self.counts_by_time = Some(Box::new(CountsByTime {
+            counts,
+            step_msec: msec_step,
+        }));
     }
 
     /// `getCountsByTime()`.
     pub fn get_counts_by_time(&self) -> Option<&[i32]> {
-        self.counts_by_time.as_deref()
+        self.counts_by_time
+            .as_ref()
+            .map(|by_time| by_time.counts.as_slice())
     }
 
     /// `getCountsByTimeStepMSec()`.
     pub fn get_counts_by_time_step_msec(&self) -> i64 {
-        self.counts_by_time_step_msec
+        self.counts_by_time
+            .as_ref()
+            .map_or(0, |by_time| by_time.step_msec)
     }
 
     /// `getTaskRunNum()`: the task run number.
@@ -216,10 +234,11 @@ impl TaskStats {
         if self.round != stat2.round {
             self.round = -1; // no meaning if aggregating tasks of different round.
         }
-        if let (Some(counts), Some(counts2)) =
+        if let (Some(by_time), Some(by_time2)) =
             (self.counts_by_time.as_mut(), stat2.counts_by_time.as_ref())
         {
-            if self.counts_by_time_step_msec != stat2.counts_by_time_step_msec {
+            let (counts, counts2) = (&mut by_time.counts, &by_time2.counts);
+            if by_time.step_msec != by_time2.step_msec {
                 return Err(LuceneError::illegal_state("different by-time msec step"));
             }
             if counts.len() != counts2.len() {
@@ -248,5 +267,19 @@ impl std::fmt::Display for TaskStats {
             self.count,
             self.elapsed
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A record takes no more memory than Java's object: a 12-byte header, two
+    /// references of 4 bytes, five `int` and five `long` (`TaskStats.java:28-94`)
+    /// make 80 bytes on a 64-bit JVM with compressed references.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_record_is_no_larger_than_javas() {
+        assert!(std::mem::size_of::<TaskStats>() <= 80);
     }
 }

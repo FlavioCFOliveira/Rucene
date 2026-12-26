@@ -188,7 +188,9 @@ impl S2EdgeUtil {
         }
         if S2::simple_ccw(a_cross_b, a, x) && S2::simple_ccw(x, b, a_cross_b) {
             let sin_dist = x.dot_prod(a_cross_b).abs() / a_cross_b.norm();
-            return Ok(S1Angle::from_radians(java_math::asin(1.0f64.min(sin_dist))));
+            return Ok(S1Angle::from_radians(java_math::asin(java_math::min_f64(
+                1.0, sin_dist,
+            ))));
         }
         let linear_dist2 = S2Point::minus(x, a)
             .norm2()
@@ -348,9 +350,15 @@ impl RectBounder {
                 let abs_lat = java_math::acos((a_cross_b.get(2) / a_cross_b.norm()).abs());
                 let mut lat = self.bound.lat();
                 if da < 0.0 {
-                    lat = R1Interval::new(lat.lo(), abs_lat.max(self.bound.lat().hi()));
+                    lat = R1Interval::new(
+                        lat.lo(),
+                        java_math::max_f64(abs_lat, self.bound.lat().hi()),
+                    );
                 } else {
-                    lat = R1Interval::new((-abs_lat).min(self.bound.lat().lo()), lat.hi());
+                    lat = R1Interval::new(
+                        java_math::min_f64(-abs_lat, self.bound.lat().lo()),
+                        lat.hi(),
+                    );
                 }
                 self.bound = S2LatLngRect::new(lat, self.bound.lng());
             }
@@ -398,19 +406,20 @@ impl XYZPruner {
             self.zmin = from.z;
             self.zmax = from.z;
         }
-        self.xmin = self.xmin.min(to.x.min(from.x));
-        self.ymin = self.ymin.min(to.y.min(from.y));
-        self.zmin = self.zmin.min(to.z.min(from.z));
-        self.xmax = self.xmax.max(to.x.max(from.x));
-        self.ymax = self.ymax.max(to.y.max(from.y));
-        self.zmax = self.zmax.max(to.z.max(from.z));
+        self.xmin = java_math::min_f64(self.xmin, java_math::min_f64(to.x, from.x));
+        self.ymin = java_math::min_f64(self.ymin, java_math::min_f64(to.y, from.y));
+        self.zmin = java_math::min_f64(self.zmin, java_math::min_f64(to.z, from.z));
+        self.xmax = java_math::max_f64(self.xmax, java_math::max_f64(to.x, from.x));
+        self.ymax = java_math::max_f64(self.ymax, java_math::max_f64(to.y, from.y));
+        self.zmax = java_math::max_f64(self.zmax, java_math::max_f64(to.z, from.z));
         let approx_arc_len = (from.x - to.x).abs() + (from.y - to.y).abs() + (from.z - to.z).abs();
         if approx_arc_len < 0.025 {
             // less than 2 degrees
-            self.max_deformation = self.max_deformation.max(approx_arc_len * 0.0025);
+            self.max_deformation =
+                java_math::max_f64(self.max_deformation, approx_arc_len * 0.0025);
         } else if approx_arc_len < 1.0 {
             // less than 90 degrees
-            self.max_deformation = self.max_deformation.max(approx_arc_len * 0.11);
+            self.max_deformation = java_math::max_f64(self.max_deformation, approx_arc_len * 0.11);
         } else {
             self.max_deformation = approx_arc_len * 0.5;
         }

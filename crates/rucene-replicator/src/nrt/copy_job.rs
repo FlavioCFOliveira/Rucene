@@ -416,7 +416,7 @@ fn copied_values(core: &CopyJobCore) -> Vec<String> {
 }
 
 /// Closes the file a job is copying and removes its temporary file, the last
-/// block of `_transferAndCancel` (`CopyJob.java:203-210`) and of `cancel`
+/// block of `_transferAndCancel` (`CopyJob.java:204-210`) and of `cancel`
 /// (`:250-257`).
 fn abandon_current(core: &CopyJobCore, dest: &dyn ReplicaNode) -> Result<()> {
     if let Some(current) = core.current.get() {

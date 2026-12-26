@@ -656,7 +656,7 @@ impl AttributeImpl for BytesRefBuilderTermAttributeImpl {
 
 /// `addAttribute(BytesRefBuilderTermAttribute.class)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `DefaultAttributeFactory`
+/// **Divergence from Lucene 10.6.1.** Java's `DefaultAttributeFactory`
 /// resolves the `*Impl` class reflectively from the interface name; this
 /// port's factories are explicit registries, so the implementation is
 /// installed directly, which is what the reflective lookup produces.

@@ -29,10 +29,10 @@ use crate::index::index_file_names::{
     file_name_from_generation, IndexFileName, PENDING_SEGMENTS, SEGMENTS,
 };
 use crate::index::SegmentCommitInfo;
-use crate::store::{Directory, IndexOutput};
+use crate::store::{Directory, IndexInput, IndexOutput};
 use crate::util::java_collections::{JavaHashSet, JavaIntHashMap, JavaStringMap};
 use crate::util::string_helper::{StringHelper, ID_LENGTH};
-use crate::util::{PrintStream, Version};
+use crate::util::{IOUtils, PrintStream, Thrown, Version};
 
 /// Maximum number of documents Lucene allows in a single index.
 ///
@@ -100,7 +100,7 @@ pub struct SegmentInfos {
     /// Carries an iteration order because `segments_N` does: it is serialised
     /// with `DataOutput.writeMapOfStrings`, which walks the map. Java stores
     /// whatever `Map` `setUserData` was handed — the `HashMap` `IndexWriter`
-    /// builds from the live commit data (`IndexWriter.java:3816-3820`) or the
+    /// builds from the live commit data (`IndexWriter.java:3879-3883`) or the
     /// map `DataInput.readMapOfStrings` returned on the way in. See
     /// [`JavaStringMap`].
     pub user_data: JavaStringMap,
@@ -147,7 +147,7 @@ impl SegmentInfos {
             )));
         }
         // `generation` and `lastGeneration` are left at Java's field default,
-        // 0 (`SegmentInfos.java:132-133, 169-179`): a new instance's segments
+        // 0 (`SegmentInfos.java:143-144, 180-190`): a new instance's segments
         // file name is `segments`, so an `IndexFileDeleter` built on it scans
         // the directory and removes the files no commit references
         // (`IndexFileDeleter.java:139-225`).
@@ -241,8 +241,8 @@ impl SegmentInfos {
 
     /// Returns `true` if the provided `SegmentCommitInfo` is contained.
     ///
-    /// Equivalent to `SegmentInfos.contains(SegmentCommitInfo)`; the segment is
-    /// recognised by its name, as [`remove`](Self::remove) explains.
+    /// Equivalent to `SegmentInfos.contains(SegmentCommitInfo)`: the very
+    /// instance, as [`remove`](Self::remove) explains.
     ///
     /// # Warning
     ///
@@ -282,7 +282,7 @@ impl SegmentInfos {
     /// Reads a codec name and resolves it to the registered codec.
     ///
     /// Equivalent to the private `SegmentInfos.readCodec(DataInput)`
-    /// (`SegmentInfos.java:524-541`). A name that starts with `Lucene` and
+    /// (`SegmentInfos.java:561-578`). A name that starts with `Lucene` and
     /// cannot be resolved is reported as an index written by a version whose
     /// codec is no longer on the path: `new IndexFormatTooOldException(input,
     /// "Could not load codec '" + name + "'. " + e.getMessage() + ". Did you
@@ -292,7 +292,7 @@ impl SegmentInfos {
     /// is always the commit's `ChecksumIndexInput`, whose `toString()` is the
     /// exception's resource; this takes that input.
     /// For a name that does not start with `Lucene`, Java rethrows
-    /// `Codec.forName`'s `IllegalArgumentException` (`SegmentInfos.java:539`),
+    /// `Codec.forName`'s `IllegalArgumentException` (`SegmentInfos.java:576`),
     /// as this does.
     ///
     /// # Errors
@@ -319,7 +319,7 @@ impl SegmentInfos {
                     ),
                 ))
             }
-            // `throw e;` (`SegmentInfos.java:539`): any other name rethrows
+            // `throw e;` (`SegmentInfos.java:576`): any other name rethrows
             // `Codec.forName`'s own `IllegalArgumentException`.
             Err(error) => Err(error),
         }
@@ -500,7 +500,7 @@ impl SegmentInfos {
     ///
     /// Deletions are not included.
     ///
-    /// Equivalent to `SegmentInfos.totalMaxDoc()` (`SegmentInfos.java:1054-1062`).
+    /// Equivalent to `SegmentInfos.totalMaxDoc()` (`SegmentInfos.java:1105-1113`).
     ///
     /// # Errors
     ///
@@ -513,7 +513,7 @@ impl SegmentInfos {
     /// In a debug build, when the sum exceeds
     /// [`get_actual_max_docs`](crate::index::index_writer::get_actual_max_docs):
     /// Java's `assert count <= IndexWriter.getActualMaxDocs()`
-    /// (`SegmentInfos.java:1060`), which fires before the conversion under
+    /// (`SegmentInfos.java:1111`), which fires before the conversion under
     /// `-ea`.
     pub fn total_max_doc(&self) -> Result<i32> {
         let count: i64 = self
@@ -523,7 +523,7 @@ impl SegmentInfos {
             .sum();
         // We should never hit this, checks should happen elsewhere.
         debug_assert!(count <= i64::from(crate::index::index_writer::get_actual_max_docs()));
-        // `Math.toIntExact(count)` (`SegmentInfos.java:1061`).
+        // `Math.toIntExact(count)` (`SegmentInfos.java:1112`).
         crate::error::to_int_exact(count)
     }
 
@@ -540,11 +540,11 @@ impl SegmentInfos {
     /// Returns all file names referenced by this commit, iteration order
     /// included.
     ///
-    /// Equivalent to `SegmentInfos.files(boolean)` (`SegmentInfos.java:932-947`):
+    /// Equivalent to `SegmentInfos.files(boolean)` (`SegmentInfos.java:983-998`):
     /// a `java.util.HashSet` that receives the `segments_N` name first, then
     /// every segment's [`SegmentCommitInfo::files_ordered`] in segment order.
     /// The segments' names are shared with their [`SegmentInfo`]s, as Java's
-    /// `addAll` shares the `String` objects (`SegmentInfos.java:943`).
+    /// `addAll` shares the `String` objects (`SegmentInfos.java:994`).
     ///
     /// [`SegmentInfo`]: crate::index::SegmentInfo
     pub fn files_ordered(&self, include_segments_file: bool) -> Result<JavaHashSet<IndexFileName>> {
@@ -575,7 +575,7 @@ impl SegmentInfos {
     ///
     /// Equivalent to the package-private
     /// `SegmentInfos.rollbackSegmentInfos(List<SegmentCommitInfo>)`
-    /// (`SegmentInfos.java:1132-1135`).
+    /// (`SegmentInfos.java:1183-1186`).
     pub(crate) fn rollback_segment_infos(&mut self, infos: &[SegmentCommitInfo]) {
         self.clear();
         self.segments.extend_from_slice(infos);
@@ -585,7 +585,7 @@ impl SegmentInfos {
     /// list.
     ///
     /// Equivalent to `SegmentInfos.getLastCommitGeneration(String[])`
-    /// (`SegmentInfos.java:192-206`).
+    /// (`SegmentInfos.java:203-217`).
     ///
     /// # Errors
     ///
@@ -649,7 +649,7 @@ impl SegmentInfos {
         }
         if let Some(after_prefix) = file_name.strip_prefix(SEGMENTS) {
             // `Long.parseLong(fileName.substring(1 + SEGMENTS.length()),
-            // Character.MAX_RADIX)` (`SegmentInfos.java:251-252`).
+            // Character.MAX_RADIX)` (`SegmentInfos.java:262-263`).
             // `fileName` is longer than `SEGMENTS`, so one character follows it.
             let mut rest = after_prefix.chars();
             rest.next();
@@ -696,29 +696,34 @@ impl SegmentInfos {
     ) -> Result<Self> {
         let generation = Self::generation_from_segments_file_name(segment_file_name)?;
         // `try (ChecksumIndexInput input = directory.openChecksumInput(...))`
-        // (`SegmentInfos.java:296-304`): the input is closed on every exit.
+        // (`SegmentInfos.java:307-315`): the input is closed on every exit.
         let mut input = directory.open_checksum_input(segment_file_name)?;
-        let read = Self::read_commit_input(
-            directory,
-            input.as_mut(),
-            generation,
-            min_supported_major_version,
-        )
-        .map_err(|error| {
-            // `catch (EOFException | NoSuchFileException | FileNotFoundException
-            // e) { throw new CorruptIndexException("Unexpected file read error
-            // while reading index.", input, e); }` (`SegmentInfos.java:298-303`).
-            if error.is_eof_or_missing_file() {
-                LuceneError::corrupt_index_with_cause(
-                    "Unexpected file read error while reading index.",
-                    crate::store::DataInput::to_java_string(input.as_ref()),
-                    error,
+        IOUtils::try_with_resource(
+            &mut input,
+            |input| {
+                Self::read_commit_input(
+                    directory,
+                    input.as_mut(),
+                    generation,
+                    min_supported_major_version,
                 )
-            } else {
-                error
-            }
-        });
-        crate::store::close_after(input.as_mut(), read)
+                .map_err(|error| {
+                    // `catch (EOFException | NoSuchFileException | FileNotFoundException
+                    // e) { throw new CorruptIndexException("Unexpected file read error
+                    // while reading index.", input, e); }` (`SegmentInfos.java:314-316`).
+                    if error.is_eof_or_missing_file() {
+                        LuceneError::corrupt_index_with_cause(
+                            "Unexpected file read error while reading index.",
+                            crate::store::DataInput::to_java_string(input.as_ref()),
+                            error,
+                        )
+                    } else {
+                        error
+                    }
+                })
+            },
+            |input| input.close(),
+        )
     }
 
     /// Reads a commit from an already opened checksum input.
@@ -732,11 +737,11 @@ impl SegmentInfos {
     ) -> Result<Self> {
         // `int format = -1`: set once `checkHeaderNoMagic` accepted the header.
         let mut format = -1;
-        let result = (|| {
+        let result = IOUtils::try_block(|| {
             let magic = codec_util::read_be_int(input)?;
             if magic != codec_util::CODEC_MAGIC {
                 // `new IndexFormatTooOldException(input, magic, CODEC_MAGIC,
-                // CODEC_MAGIC)` (`SegmentInfos.java:326-329`).
+                // CODEC_MAGIC)` (`SegmentInfos.java:337-340`).
                 return Err(LuceneError::index_format_too_old(
                     input.resource_description(),
                     magic,
@@ -760,7 +765,7 @@ impl SegmentInfos {
             if (lucene_version.major as i32) > index_created_version {
                 // continue
             } else if (lucene_version.major as i32) < index_created_version {
-                // `new CorruptIndexException(..., input)` (`SegmentInfos.java:338-346`).
+                // `new CorruptIndexException(..., input)` (`SegmentInfos.java:349-357`).
                 return Err(LuceneError::corrupt_index(
                     format!(
                         "Creation version [{index_created_version}.x] can't be greater than the version that wrote the segment infos: [{lucene_version}]"
@@ -782,9 +787,9 @@ impl SegmentInfos {
                 min_supported_major_version,
             )?;
             Ok(infos)
-        })();
+        });
 
-        // Java's `finally` (`SegmentInfos.java:358-364`) checks the footer only
+        // Java's `finally` (`SegmentInfos.java:369-375`) checks the footer only
         // once the header was accepted (`format >= VERSION_74`); before that,
         // the failure is rethrown as is, so a wrong magic or an unsupported
         // header version is reported whatever the checksum says. The check is
@@ -794,21 +799,21 @@ impl SegmentInfos {
         // would replace the real cause with a footer complaint, because a
         // parse that stopped early always leaves unread bytes.
         if format < VERSION_74 {
-            return result;
+            return result.map_err(Thrown::rethrow);
         }
         match result {
             Ok(infos) => {
                 codec_util::check_footer(input)?;
                 Ok(infos)
             }
-            Err(prior) => Err(codec_util::check_footer_with_prior(input, prior)),
+            Err(prior) => Err(codec_util::check_footer_with_thrown(input, prior).rethrow()),
         }
     }
 
     /// Reads the segments of a commit.
     ///
     /// Equivalent to the private `SegmentInfos.parseSegmentInfos(Directory,
-    /// DataInput, SegmentInfos, int, int)` (`SegmentInfos.java:368-522`). Java
+    /// DataInput, SegmentInfos, int, int)` (`SegmentInfos.java:379-559`). Java
     /// declares a `DataInput` but is only ever handed the commit's
     /// `ChecksumIndexInput`, whose `toString()` is the resource every
     /// `CorruptIndexException(message, input)` it throws names; this takes that
@@ -890,7 +895,7 @@ impl SegmentInfos {
             let doc_values_gen = codec_util::read_be_long(input)?;
             let soft_del_count = codec_util::read_be_int(input)?;
             // Java reports an invalid soft deletion count with the same
-            // "invalid deletion count" text (`SegmentInfos.java:410-413`).
+            // "invalid deletion count" text (`SegmentInfos.java:434-437`).
             if soft_del_count < 0 || soft_del_count > max_doc {
                 return Err(LuceneError::corrupt_index(
                     format!("invalid deletion count: {soft_del_count} vs maxDoc={max_doc}"),
@@ -942,7 +947,7 @@ impl SegmentInfos {
 
             let num_dv_fields = codec_util::read_be_int(input)?;
             // `HashMap.newHashMap(numDVFields)`, iterated in its order by
-            // `setDocValuesUpdatesFiles` (`SegmentInfos.java:440-451`); an
+            // `setDocValuesUpdatesFiles` (`SegmentInfos.java:464-475`); an
             // empty count is `Collections.emptyMap()`.
             let mut dv_updates_files: JavaIntHashMap<Vec<String>> =
                 JavaIntHashMap::new_hash_map(num_dv_fields.max(0) as usize);
@@ -988,7 +993,7 @@ impl SegmentInfos {
 
             let segment_version = infos.segments.last().unwrap().info.version();
             // Java names the segment by `info`, its `SegmentInfo.toString()`
-            // (`SegmentInfos.java:456-477`).
+            // (`SegmentInfos.java:493-514`).
             if let Some(min_version) = infos.min_segment_lucene_version {
                 if !segment_version.on_or_after(&min_version) {
                     return Err(LuceneError::corrupt_index(
@@ -1046,7 +1051,7 @@ impl SegmentInfos {
                     < min_supported_major_version
             {
                 // `new IndexFormatTooOldException(input, "Index has segments
-                // derived from ...")` (`SegmentInfos.java:492-508`).
+                // derived from ...")` (`SegmentInfos.java:529-545`).
                 return Err(LuceneError::index_format_too_old_reason(
                     input.resource_description(),
                     format!(
@@ -1065,7 +1070,7 @@ impl SegmentInfos {
 
         infos.user_data = input.read_map_of_strings()?;
 
-        // LUCENE-6299: check we are in bounds (`SegmentInfos.java:513-520`).
+        // LUCENE-6299: check we are in bounds (`SegmentInfos.java:550-557`).
         // The limit is `IndexWriter.getActualMaxDocs()`, the one
         // `IndexWriter.setMaxDocs` may have lowered, read each time.
         let actual_max_docs = crate::index::index_writer::get_actual_max_docs();
@@ -1131,7 +1136,7 @@ impl SegmentInfos {
     /// Finds the latest commit, enforcing a minimum supported major version.
     ///
     /// Equivalent to `SegmentInfos.readLatestCommit(Directory, int)`
-    /// (`SegmentInfos.java:554-562`): [`Self::find_segments_file`] whose body
+    /// (`SegmentInfos.java:591-599`): [`Self::find_segments_file`] whose body
     /// is [`Self::read_commit_with_min_version`].
     pub fn read_latest_commit_with_min_version(
         directory: Arc<dyn Directory>,
@@ -1150,7 +1155,7 @@ impl SegmentInfos {
     /// `None`, as [`Self::find_segments_file`].
     ///
     /// Equivalent to `SegmentInfos.FindSegmentsFile.run(IndexCommit)`
-    /// (`SegmentInfos.java:787-792`): a commit of another directory than
+    /// (`SegmentInfos.java:838-843`): a commit of another directory than
     /// `directory` (compared by identity, as Java's `!=`) throws
     /// `IOException("the specified commit does not match the specified
     /// Directory")`.
@@ -1185,7 +1190,7 @@ impl SegmentInfos {
     /// commit being loaded.
     ///
     /// Equivalent to `SegmentInfos.FindSegmentsFile.run()` with a `null`
-    /// commit (`SegmentInfos.java:787-858`), `do_body` being its
+    /// commit (`SegmentInfos.java:838-909`), `do_body` being its
     /// `doBody(String)`: an error that is not an `IOException` propagates at
     /// once; an `IOException` is retried while the commit generation moves
     /// forward, and the first one is thrown when it does not.
@@ -1218,7 +1223,7 @@ impl SegmentInfos {
             if gen == -1 {
                 // `throw new IndexNotFoundException("no segments* file found in
                 // " + directory + ": files: " + Arrays.toString(files))`
-                // (`SegmentInfos.java:825-827`): the directory's `toString()`
+                // (`SegmentInfos.java:876-878`): the directory's `toString()`
                 // and the sorted listing as `Arrays.toString` renders it.
                 return Err(LuceneError::index_not_found(format!(
                     "no segments* file found in {}: files: [{}]",
@@ -1238,7 +1243,7 @@ impl SegmentInfos {
                         }
                         return Ok(t);
                     }
-                    // `catch (IOException err)` (`SegmentInfos.java:838`):
+                    // `catch (IOException err)` (`SegmentInfos.java:889`):
                     // anything else propagates.
                     Err(err) if err.is_io_exception() => {
                         if Self::get_info_stream().is_some() {
@@ -1307,12 +1312,12 @@ impl SegmentInfos {
         let segment_file_name = file_name_from_generation(PENDING_SEGMENTS, "", self.generation)
             .expect("INVARIANT: a generation past -1 names a file");
 
-        // `SegmentInfos.write(Directory)` (`SegmentInfos.java:578-603`): every
+        // `SegmentInfos.write(Directory)` (`SegmentInfos.java:615-640`): every
         // step from creating the output to syncing it is inside the `try`, so
         // any of them failing closes the output — again, if it was closed —
         // and deletes the truncated file.
         let mut seg_output: Option<Box<dyn IndexOutput>> = None;
-        let outcome = (|| -> Result<()> {
+        let outcome = IOUtils::try_block(|| {
             let output = seg_output.insert(
                 directory.create_output(&segment_file_name, &*crate::store::DEFAULT_IO_CONTEXT)?,
             );
@@ -1320,20 +1325,20 @@ impl SegmentInfos {
             output.close()?;
             directory.sync(&[segment_file_name.as_str()])?;
             Ok(())
-        })();
+        });
         match outcome {
             Ok(()) => Ok(()),
             Err(err) => {
                 // We hit an exception above; try to close the file but
                 // suppress any exception.
-                crate::util::IOUtils::close_while_handling_exception([seg_output
+                IOUtils::close_while_handling_exception([seg_output
                     .as_mut()
                     .map(|output| move || output.close())])?;
                 // Try not to leave a truncated segments_N file in the index:
                 // `IOUtils.deleteFilesIgnoringExceptions(directory,
                 // segmentFileName)`.
-                let _ = directory.delete_file(&segment_file_name);
-                Err(err)
+                IOUtils::delete_files_ignoring_exceptions_in(directory, [&segment_file_name]);
+                Err(err.rethrow())
             }
         }
     }
@@ -1390,7 +1395,7 @@ impl SegmentInfos {
             out.write_string(&si.name)?;
             let segment_id = si.id();
             if segment_id.len() != ID_LENGTH {
-                // `SegmentInfos.java:649-653`: no space before `id=`.
+                // `SegmentInfos.java:686-690`: no space before `id=`.
                 return Err(LuceneError::illegal_state(format!(
                     "cannot write segment: invalid id segment={}id={}",
                     si.name,
@@ -1467,7 +1472,7 @@ impl SegmentInfos {
     /// Equivalent to `SegmentInfos.finishCommit(Directory)`.
     pub fn finish_commit(&mut self, directory: &dyn Directory) -> Result<String> {
         self.ensure_prepared()?;
-        match Self::rename_pending_file(directory, self.generation) {
+        match IOUtils::try_block(|| Self::rename_pending_file(directory, self.generation)) {
             Ok(dest) => {
                 self.commit_finished();
                 Ok(dest)
@@ -1475,7 +1480,7 @@ impl SegmentInfos {
             Err(err) => {
                 // Deletes pending_segments_N.
                 self.rollback_commit(directory);
-                Err(err)
+                Err(err.rethrow())
             }
         }
     }
@@ -1514,11 +1519,11 @@ impl SegmentInfos {
         // `finally` — the one that deletes `dest` — is entered only after
         // `rename` returns, so a failing `rename` must leave `dest` alone: it
         // is still the previous, valid commit point.
-        if let Err(err) = directory.sync_metadata() {
+        if let Err(thrown) = IOUtils::try_block(|| directory.sync_metadata()) {
             // The file was created but the directory was never synced, so
             // remove the renamed file as Java does.
-            let _ = directory.delete_file(&dest);
-            return Err(err);
+            IOUtils::delete_files_ignoring_exceptions_in(directory, [&dest]);
+            return Err(thrown.rethrow());
         }
         Ok(dest)
     }
@@ -1543,7 +1548,7 @@ impl SegmentInfos {
     /// `pending_segments_N` of `generation`, ignoring a failure.
     fn delete_pending_file(directory: &dyn Directory, generation: i64) {
         if let Some(pending) = file_name_from_generation(PENDING_SEGMENTS, "", generation) {
-            let _ = directory.delete_file(&pending);
+            IOUtils::delete_files_ignoring_exceptions_in(directory, [&pending]);
         }
     }
 }
@@ -1650,7 +1655,7 @@ impl SharedSegmentInfos {
     }
 
     /// [`SegmentInfos::update_generation`]: `updateGeneration(SegmentInfos)`
-    /// (`SegmentInfos.java:747-750`).
+    /// (`SegmentInfos.java:923-926`).
     ///
     /// `other` may be this same object (`ReplicaNode.java:384`), so the two
     /// locks are never held at once: the generations are read under `other`'s
@@ -1700,7 +1705,7 @@ impl SharedSegmentInfos {
             infos.ensure_prepared()?;
             infos.generation
         };
-        match SegmentInfos::rename_pending_file(directory, generation) {
+        match IOUtils::try_block(|| SegmentInfos::rename_pending_file(directory, generation)) {
             Ok(dest) => {
                 self.lock().commit_finished();
                 Ok(dest)
@@ -1711,7 +1716,7 @@ impl SharedSegmentInfos {
                 if let Some(generation) = pending {
                     SegmentInfos::delete_pending_file(directory, generation);
                 }
-                Err(err)
+                Err(err.rethrow())
             }
         }
     }
@@ -1746,7 +1751,7 @@ impl std::fmt::Display for SharedSegmentInfos {
 
 impl Clone for SegmentInfos {
     fn clone(&self) -> Self {
-        // `SegmentInfos.java:715`, per cloned segment.
+        // `SegmentInfos.java:766`, per cloned segment.
         debug_assert!(self.segments.iter().all(|info| info.info.codec().is_some()));
         Self {
             generation: self.generation,
@@ -1756,7 +1761,7 @@ impl Clone for SegmentInfos {
             // `new HashMap<>(userData)` (`SegmentInfos.java:770`): a new table,
             // so the map may iterate, and be written, in another order.
             user_data: JavaStringMap::Hash(self.user_data.to_java_hash_map()),
-            // `sis.add(info.clone())` per segment (`SegmentInfos.java:711-717`).
+            // `sis.add(info.clone())` per segment (`SegmentInfos.java:762-768`).
             segments: self
                 .segments
                 .iter()
@@ -1897,7 +1902,7 @@ mod tests {
         );
     }
 
-    /// `FindSegmentsFile.run()` (`SegmentInfos.java:787-858`) retries
+    /// `FindSegmentsFile.run()` (`SegmentInfos.java:838-909`) retries
     /// `doBody` on the newer commit when it hits an `IOException` (here the
     /// `NoSuchFileException` of a segment file a writer deleted) and a newer
     /// commit has appeared meanwhile.
@@ -1921,7 +1926,7 @@ mod tests {
     }
 
     /// Without forward progress on the generation, `run()` throws the first
-    /// `IOException` (`SegmentInfos.java:854-856`).
+    /// `IOException` (`SegmentInfos.java:905-907`).
     #[test]
     fn find_segments_file_throws_the_first_io_exception_without_progress() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
@@ -1938,7 +1943,7 @@ mod tests {
         assert_eq!(calls, 1);
     }
 
-    /// `run()` catches only `IOException` (`SegmentInfos.java:838`): any
+    /// `run()` catches only `IOException` (`SegmentInfos.java:889`): any
     /// other error of `doBody` propagates at once, even when a newer commit
     /// has appeared.
     #[test]
@@ -1960,7 +1965,7 @@ mod tests {
 
     /// A directory with no commit fails `readLatestCommit` with
     /// `IndexNotFoundException("no segments* file found in " + directory +
-    /// ": files: " + Arrays.toString(files))` (`SegmentInfos.java:825-827`).
+    /// ": files: " + Arrays.toString(files))` (`SegmentInfos.java:876-878`).
     /// Java oracle (`fp/SisOracle.java`): "empty: IndexNotFoundException: no
     /// segments* file found in ByteBuffersDirectory@3bd40a57
     /// lockFactory=org.apache.lucene.store.SingleInstanceLockFactory@a4102b8:
@@ -2214,7 +2219,7 @@ mod tests {
     }
 
     /// `totalMaxDoc()` sums in a `long` and returns `Math.toIntExact(count)`
-    /// (`SegmentInfos.java:1054-1062`), which throws
+    /// (`SegmentInfos.java:1105-1113`), which throws
     /// `ArithmeticException("integer overflow")` for a sum past an `int`;
     /// under `-ea` its `assert count <= IndexWriter.getActualMaxDocs()` fires
     /// first. This port raises `Arithmetic("integer overflow")` in a release
@@ -2294,10 +2299,10 @@ mod tests {
 
     /// Every `CorruptIndexException(message, input)` that `readCommit` and
     /// `parseSegmentInfos` throw names the commit's input as its resource
-    /// (`SegmentInfos.java:338-346, 368-522`), with Java's text: an invalid
+    /// (`SegmentInfos.java:349-357, 379-559`), with Java's text: an invalid
     /// soft deletion count is reported as an "invalid deletion count"
-    /// (`SegmentInfos.java:410-413`), and an old segment is named by its
-    /// `SegmentInfo.toString()` (`SegmentInfos.java:456-477`).
+    /// (`SegmentInfos.java:434-437`), and an old segment is named by its
+    /// `SegmentInfo.toString()` (`SegmentInfos.java:493-514`).
     #[test]
     fn a_corrupt_commit_names_its_input_as_lucene_does() {
         let (dir, original) = committed_single_segment();
@@ -2359,8 +2364,8 @@ mod tests {
     /// exception's constructors build around the commit's input
     /// (`IndexFormatTooOldException.java:40-48, 63-65, 76-89, 106-108`): a
     /// wrong magic is reported with the version triple
-    /// (`SegmentInfos.java:326-329`), a segment older than the minimum
-    /// supported major version with its reason (`SegmentInfos.java:492-508`).
+    /// (`SegmentInfos.java:337-340`), a segment older than the minimum
+    /// supported major version with its reason (`SegmentInfos.java:529-545`).
     /// Measured against
     /// `lucene-core-10.5.0.jar` (`oracle6/Probe13.java`, cases A1 and A2),
     /// where only the resource differs.
@@ -2410,7 +2415,7 @@ mod tests {
     }
 
     /// `readCommit` checks the footer only once `checkHeaderNoMagic` accepted
-    /// the header (`format >= VERSION_74`, `SegmentInfos.java:358-364`): a
+    /// the header (`format >= VERSION_74`, `SegmentInfos.java:369-375`): a
     /// wrong magic or a header version below `VERSION_74` is reported as such
     /// even when the checksum is wrong as well. Measured against
     /// `lucene-core-10.5.0.jar` (`oracle7/Probe16.java`, cases C1 and C2, the
@@ -2463,7 +2468,7 @@ mod tests {
     /// `IndexFormatTooOldException(input, "Could not load codec '" + name +
     /// "'. " + e.getMessage() + ". Did you forget to add
     /// lucene-backward-codecs.jar?")`, `e` the `IllegalArgumentException` of
-    /// `Codec.forName` (`SegmentInfos.java:524-541`,
+    /// `Codec.forName` (`SegmentInfos.java:561-578`,
     /// `NamedSPILoader.java:102-114`). Measured against
     /// `lucene-core-10.5.0.jar` (`oracle7/Probe16.java`, case D1, the
     /// checksum recomputed), resource aside; Java lists `[Lucene104]`, this
@@ -2572,9 +2577,9 @@ impl SegmentInfos {
     /// a non-optional `Arc<dyn Codec>`, so a `SegmentCommitInfo` without one
     /// cannot be built.
     pub fn create_backup_segment_infos(&self) -> Vec<SegmentCommitInfo> {
-        // `SegmentInfos.java:1126`, per backed-up segment.
+        // `SegmentInfos.java:1177`, per backed-up segment.
         debug_assert!(self.segments.iter().all(|info| info.info.codec().is_some()));
-        // `list.add(info.clone())` (`SegmentInfos.java:1127`).
+        // `list.add(info.clone())` (`SegmentInfos.java:1178`).
         self.segments
             .iter()
             .map(SegmentCommitInfo::java_clone)
@@ -2584,7 +2589,7 @@ impl SegmentInfos {
 
 #[cfg(test)]
 mod write_failure_tests {
-    //! `SegmentInfos.write(Directory)` (`SegmentInfos.java:578-603`): every
+    //! `SegmentInfos.write(Directory)` (`SegmentInfos.java:615-640`): every
     //! step from `createOutput` to `sync` is inside the `try`, so a failure of
     //! any of them closes the output with
     //! `IOUtils.closeWhileHandlingException(segnOutput)` and deletes the

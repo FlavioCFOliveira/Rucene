@@ -81,7 +81,7 @@ import org.apache.lucene.util.BytesRef;
  *   <li>{@code schema} indexes the documents of the schema-validation cases into memory and prints
  *       whether each one is accepted, or the exception it raises.
  *   <li>{@code flush} commits, under an index sort, documents whose sort field carries no doc
- *       values ({@code IndexingChain.java:243}, {@code DocValues.java:206-222}) or has no {@code
+ *       values ({@code IndexingChain.java:243}, {@code DocValues.java:214-230}) or has no {@code
  *       FieldInfo} because its only document failed validation ({@code IndexingChain.java:187}),
  *       and prints the outcome of the commit and whether the writer is open.
  * </ul>
@@ -89,7 +89,7 @@ import org.apache.lucene.util.BytesRef;
  * <p>{@code tests/stored_field_and_doc_values.rs} writes the same cases with Rucene, has this tool
  * read both, and replays the schema cases.
  *
- * <p>Command-line usage: {@code java -cp lucene-core-10.5.0.jar StoredDocValuesFixture.java
+ * <p>Command-line usage: {@code java -cp lucene-core-10.6.1.jar StoredDocValuesFixture.java
  * <mode> [root]}.
  */
 public final class StoredDocValuesFixture {
@@ -317,7 +317,7 @@ public final class StoredDocValuesFixture {
       add(w, "X3 sort-by-id [stored, ndv]", new StoredField("id", "a"), new NumericDocValuesField("id", 1));
       add(w, "X3 sort-by-id [stored, sdv]", new StoredField("id", "a"), new SortedDocValuesField("id", new BytesRef("a")));
     }
-    // The shortcut compares types by reference (IndexingChain.java:1803-1825): a point builds a
+    // The shortcut compares types by reference (IndexingChain.java:1812-1834): a point builds a
     // new type per instance (IntPoint.java:48-53 and its siblings), so a later point is
     // validated; the geo, address and shape fields share one static type per class, so a later
     // field of the same class is not; FeatureField's two types are never frozen.

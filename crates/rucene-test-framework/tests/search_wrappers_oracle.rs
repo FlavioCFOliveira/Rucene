@@ -1,5 +1,5 @@
 //! Parity of the search wrappers of `org.apache.lucene.tests.search`
-//! (rmp #345) with Lucene 10.5.0: `search_wrappers.tsv`, written by
+//! (rmp #345) with Lucene 10.6.1: `search_wrappers.tsv`, written by
 //! `crates/randomizedtesting/tests/fixtures/oracle/src/org/apache/lucene/tests/search/SearchWrappersOracle.java`
 //! over the default-codec corpus of `mdw_corpus.tsv` (`nocfs` and `cfs`).
 //!

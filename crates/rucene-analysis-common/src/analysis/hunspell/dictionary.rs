@@ -539,19 +539,12 @@ impl Dictionary {
         let mut acc = sorting_strategy.start()?;
         dictionary.merge_dictionaries(dictionaries, &decoder, acc.as_mut())?;
         let mut sorted = acc.finish_and_sort()?;
-        let words = dictionary.read_sorted_dictionaries(&mut flag_enumerator, sorted.as_mut());
-        // try-with-resources: `close()` runs, and its failure is suppressed by
-        // the body's
-        let closed = sorted.close();
-        dictionary.words = match (words, closed) {
-            (Ok(words), Ok(())) => words,
-            (Ok(_), Err(e)) => return Err(e),
-            (Err(mut e), Err(suppressed)) => {
-                e.add_suppressed(suppressed);
-                return Err(e);
-            }
-            (Err(e), Ok(())) => return Err(e),
-        };
+        // `try (EntrySupplier sorted = acc.finishAndSort())`.
+        dictionary.words = rucene::util::IOUtils::try_with_resource(
+            sorted.as_mut(),
+            |sorted| dictionary.read_sorted_dictionaries(&mut flag_enumerator, sorted),
+            |sorted| sorted.close(),
+        )?;
         dictionary.flag_lookup = flag_enumerator.finish();
         dictionary.aliases = None; // no longer needed
         dictionary.morph_aliases = None; // no longer needed

@@ -16,7 +16,7 @@
  */
 
 //! Port of the `org.apache.lucene.analysis.icu` test classes of Lucene
-//! 10.5.0 `lucene/analysis/icu/src/test` over normalization, folding and
+//! 10.6.1 `lucene/analysis/icu/src/test` over normalization, folding and
 //! transforms, each run as a suite by the ported runner:
 //! `TestICUFoldingFilter`, `TestICUFoldingFilterFactory`,
 //! `TestICUNormalizer2CharFilter`, `TestICUNormalizer2CharFilterFactory`,

@@ -9,7 +9,7 @@ use crate::codecs::hnsw::scalar_quantized_scorer::quantize_query;
 use crate::codecs::hnsw::{DefaultFlatVectorScorer, FlatVectorsScorer};
 use crate::codecs::lucene99::scalar_quantized_scorer::Lucene99ScalarQuantizedVectorScorer;
 use crate::error::{LuceneError, Result};
-use crate::index::vector_values::{ByteVectorValues, FloatVectorValues};
+use crate::index::vector_values::{ByteVectorValues, FloatVectorValues, KnnVectorValues};
 use crate::index::VectorSimilarityFunction;
 use crate::internal::vectorization::lucene99_memory_segment_byte_vector_scorer::{
     check_ordinal, load_vector,
@@ -17,8 +17,10 @@ use crate::internal::vectorization::lucene99_memory_segment_byte_vector_scorer::
 use crate::internal::vectorization::PanamaVectorUtilSupport;
 use crate::store::MemorySegmentAccessInput;
 use crate::util::hnsw::{
-    RandomVectorScorer, RandomVectorScorerSupplier, UpdateableRandomVectorScorer,
+    HasKnnVectorValues, RandomVectorScorer, RandomVectorScorerSupplier,
+    UpdateableRandomVectorScorer,
 };
+use crate::util::quantization::quantized_byte_vector_values::LegacyKnnVectorValues;
 use crate::util::quantization::{LegacyQuantizedByteVectorValues, ScalarQuantizer};
 use crate::util::vector_util;
 use crate::util::Bits;
@@ -251,7 +253,7 @@ struct QuantizedScorerBase {
     scratch: Vec<u8>,
     /// The values the scorer was built over, which answer `ordToDoc` and
     /// `getAcceptOrds` as Java's `AbstractRandomVectorScorer` does.
-    values: Box<dyn LegacyQuantizedByteVectorValues>,
+    values: LegacyKnnVectorValues,
 }
 
 impl QuantizedScorerBase {
@@ -305,7 +307,7 @@ impl QuantizedScorerBase {
             node_size,
             max_ord,
             scratch: Vec::new(),
-            values,
+            values: LegacyKnnVectorValues::new(values),
         };
         base.check_invariants()?;
         Ok(base)
@@ -443,6 +445,15 @@ struct HeapQueryScorer {
     query_offset: f32,
 }
 
+impl HasKnnVectorValues for HeapQueryScorer {
+    /// Equivalent to `AbstractRandomVectorScorer.values()`
+    /// (`RandomVectorScorer.java:109-112`), inherited through
+    /// `RandomVectorScorerBase`, `super(values)`: the values the scorer reads.
+    fn values(&self) -> Option<&dyn KnnVectorValues> {
+        Some(&self.base.values)
+    }
+}
+
 impl RandomVectorScorer for HeapQueryScorer {
     fn score(&mut self, node: i32) -> Result<f32> {
         self.base
@@ -503,7 +514,7 @@ impl QuantizedScorerBase {
             node_size: self.node_size,
             max_ord: self.max_ord,
             scratch: Vec::new(),
-            values: self.values.copy_legacy()?,
+            values: LegacyKnnVectorValues::new(self.values.copy_legacy()?),
         })
     }
 }
@@ -525,6 +536,15 @@ struct SegmentQueryScorer {
     base: QuantizedScorerBase,
     query: Vec<u8>,
     query_offset: f32,
+}
+
+impl HasKnnVectorValues for SegmentQueryScorer {
+    /// Equivalent to `AbstractRandomVectorScorer.values()`
+    /// (`RandomVectorScorer.java:109-112`), inherited through
+    /// `RandomVectorScorerBase`, `super(values)`: the values the scorer reads.
+    fn values(&self) -> Option<&dyn KnnVectorValues> {
+        Some(&self.base.values)
+    }
 }
 
 impl RandomVectorScorer for SegmentQueryScorer {
@@ -560,5 +580,54 @@ impl std::fmt::Display for Lucene99MemorySegmentScalarQuantizedVectorScorer {
     /// Port of `Lucene99MemorySegmentScalarQuantizedVectorScorer.toString()`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Lucene99MemorySegmentScalarQuantizedVectorScorer()")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::mmap::MMapDirectory;
+    use crate::store::{Directory, DEFAULT_IO_CONTEXT};
+    use crate::util::quantization::quantized_byte_vector_values::{
+        assert_values_is, TwoLegacyVectors,
+    };
+
+    /// `AbstractRandomVectorScorer.values()` (`RandomVectorScorer.java:109-112`)
+    /// is the values each scorer was built over.
+    #[test]
+    fn the_scorers_values_are_the_scored_values() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = MMapDirectory::open(temp.path()).unwrap();
+        let mut out = dir.create_output("vectors", &*DEFAULT_IO_CONTEXT).unwrap();
+        // Two nodes of three components and a four-byte offset.
+        out.write_bytes(&[0; 14], 0, 14).unwrap();
+        out.close().unwrap();
+        let input = dir.open_input("vectors", &*DEFAULT_IO_CONTEXT).unwrap();
+        let base = || {
+            QuantizedScorerBase::new(
+                VectorSimilarityFunction::EUCLIDEAN,
+                TwoLegacyVectors::boxed(7),
+                input
+                    .as_memory_segment_access_input()
+                    .expect("a mapped input")
+                    .clone_access_input()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+
+        let scorer = HeapQueryScorer {
+            base: base(),
+            target_bytes: vec![0; 3],
+            query_offset: 0.0,
+        };
+        assert_values_is(&scorer, &scorer.base.values);
+
+        let scorer = SegmentQueryScorer {
+            base: base(),
+            query: vec![0; 3],
+            query_offset: 0.0,
+        };
+        assert_values_is(&scorer, &scorer.base.values);
     }
 }

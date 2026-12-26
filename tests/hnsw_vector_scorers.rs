@@ -595,7 +595,7 @@ fn legacy_quantized_supplier_prefetches_the_batch_and_keeps_scores() {
 
 /// `PrefetchableFlatVectorScorer.getRandomVectorScorer(…, float[])` wraps the
 /// delegate's legacy-quantized query scorer too
-/// (`PrefetchableFlatVectorScorer.java:61-67,159-162`).
+/// (`PrefetchableFlatVectorScorer.java:62-67,159-162`).
 #[test]
 fn legacy_quantized_query_scorer_prefetches_the_batch_and_keeps_scores() {
     let (values, prefetched) = RecordingLegacyValues::new();

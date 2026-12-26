@@ -1,7 +1,7 @@
 //! Portability tests for `FSTCompiler.FixedLengthArcsBuffer`, for rmp task
 //! #163.
 //!
-//! Every expected value here is **measured from `lucene-core-10.5.0.jar`** by
+//! Every expected value here is **measured from `lucene-core-10.6.1.jar`** by
 //! `org.apache.lucene.util.fst.RuceneFixedLengthArcsBufferFixture` in the same
 //! run. The fixture lives in `org.apache.lucene.util.fst` because
 //! `FixedLengthArcsBuffer` is a package-private nested class of `FSTCompiler`

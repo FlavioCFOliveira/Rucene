@@ -1,7 +1,7 @@
-//! `TemporalMergePolicy` against Apache Lucene Core 10.5.0.
+//! `TemporalMergePolicy` against Apache Lucene Core 10.6.1.
 //!
 //! `TemporalMergeFixture` (`tests/fixtures/java-codec-harness`, run as
-//! `java -cp lucene-core-10.5.0.jar TemporalMergeFixture.java <index-dir>`)
+//! `java -cp lucene-core-10.6.1.jar TemporalMergeFixture.java <index-dir>`)
 //! writes, with Lucene's own `IndexWriter`, segments whose `ts` `LongPoint`
 //! values are seconds, milliseconds or microseconds of dates in 2000 and 2001,
 //! some in compound files, some with deletions, one without the field; then it

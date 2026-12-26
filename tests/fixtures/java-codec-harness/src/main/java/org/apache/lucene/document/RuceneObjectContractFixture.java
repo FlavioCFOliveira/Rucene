@@ -2,7 +2,7 @@
  * Reference values for the Rucene portability tests of rmp task #167.
  *
  * Prints, one `key<TAB>value` line per case, the exact strings Apache Lucene
- * Core 10.5.0 produces for the `Object` contract methods this port has to
+ * Core 10.6.1 produces for the `Object` contract methods this port has to
  * reproduce: `toString` on the geometry, document-field and range types, on
  * `FieldType`, `Document`, `Field`, `DocValuesLongHashSet`, `FilterCollector`
  * and `FilterLeafCollector`, plus the `equals` verdicts that decide identity in

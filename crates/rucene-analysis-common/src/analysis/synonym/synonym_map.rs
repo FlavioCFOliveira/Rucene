@@ -84,7 +84,7 @@ impl SynonymWords {
 /// Equivalent to `org.apache.lucene.analysis.synonym.SynonymMap`
 /// (`@lucene.experimental`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java's map and the [`Builder`] that
+/// **Divergence from Lucene 10.6.1.** Java's map and the [`Builder`] that
 /// built it hold the same `BytesRefHash` object, so words added to the
 /// builder afterwards show in the map; Rust cannot share a mutable value
 /// without a lock, so [`words`](Self::words) is the builder's table behind
@@ -496,57 +496,52 @@ fn analyze(analyzer: &dyn Analyzer, text: &[u16], reuse: &mut CharsRefBuilder) -
         let ts =
             analyzer.token_stream("", Box::new(StringCharReader::from_utf16(text.to_vec())))?;
         let mut ts = ts.borrow_mut();
-        let body = (|| -> Result<()> {
-            ts.attribute_source_mut()
-                .add_attribute_interface::<dyn CharTermAttribute>()?;
-            ts.attribute_source_mut()
-                .add_attribute_interface::<dyn PositionIncrementAttribute>()?;
-            ts.reset()?;
-            reuse.clear();
-            while ts.increment_token()? {
-                let (term, pos_inc) = {
-                    let source = ts.attribute_source();
-                    let term_att = source
-                        .get_attribute_interface::<dyn CharTermAttribute>()
-                        .expect("INVARIANT: the attribute was added above");
-                    let pos_inc = source
-                        .get_attribute_interface::<dyn PositionIncrementAttribute>()
-                        .expect("INVARIANT: the attribute was added above")
-                        .get_position_increment();
-                    (term_att.buffer()[..term_att.length()].to_vec(), pos_inc)
-                };
-                let length = term.len();
-                if length == 0 {
-                    return Err(LuceneError::illegal_argument(format!(
-                        "term: {} analyzed to a zero-length token",
-                        text_string()
-                    )));
-                }
-                if pos_inc != 1 {
-                    return Err(LuceneError::illegal_argument(format!(
+        rucene::util::IOUtils::try_with_resource(
+            &mut *ts,
+            |ts| {
+                ts.attribute_source_mut()
+                    .add_attribute_interface::<dyn CharTermAttribute>()?;
+                ts.attribute_source_mut()
+                    .add_attribute_interface::<dyn PositionIncrementAttribute>()?;
+                ts.reset()?;
+                reuse.clear();
+                while ts.increment_token()? {
+                    let (term, pos_inc) = {
+                        let source = ts.attribute_source();
+                        let term_att = source
+                            .get_attribute_interface::<dyn CharTermAttribute>()
+                            .expect("INVARIANT: the attribute was added above");
+                        let pos_inc = source
+                            .get_attribute_interface::<dyn PositionIncrementAttribute>()
+                            .expect("INVARIANT: the attribute was added above")
+                            .get_position_increment();
+                        (term_att.buffer()[..term_att.length()].to_vec(), pos_inc)
+                    };
+                    let length = term.len();
+                    if length == 0 {
+                        return Err(LuceneError::illegal_argument(format!(
+                            "term: {} analyzed to a zero-length token",
+                            text_string()
+                        )));
+                    }
+                    if pos_inc != 1 {
+                        return Err(LuceneError::illegal_argument(format!(
                         "term: {} analyzed to a token ({}) with position increment != 1 (got: {})",
                         text_string(),
                         String::from_utf16_lossy(&term),
                         pos_inc
                     )));
+                    }
+                    reuse.grow(reuse.length() + length + 1); // current + word + separator
+                    if reuse.length() > 0 {
+                        reuse.append(SynonymMap::WORD_SEPARATOR);
+                    }
+                    reuse.append_chars(&term, 0, length);
                 }
-                reuse.grow(reuse.length() + length + 1); // current + word + separator
-                if reuse.length() > 0 {
-                    reuse.append(SynonymMap::WORD_SEPARATOR);
-                }
-                reuse.append_chars(&term, 0, length);
-            }
-            ts.end()
-        })();
-        let closed = ts.close();
-        match (body, closed) {
-            (Err(mut e), Err(c)) => {
-                e.add_suppressed(c);
-                return Err(e);
-            }
-            (Err(e), Ok(())) | (Ok(()), Err(e)) => return Err(e),
-            (Ok(()), Ok(())) => {}
-        }
+                ts.end()
+            },
+            |ts| ts.close(),
+        )?;
     }
     if reuse.length() == 0 {
         return Err(LuceneError::illegal_argument(format!(

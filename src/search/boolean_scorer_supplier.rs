@@ -80,7 +80,7 @@ impl ClauseSuppliers {
 
 /// The anonymous `FilterScorer` subclasses of `BooleanScorerSupplier` that
 /// override `score()` and `getMaxScore(int)` to return `0f`
-/// (`BooleanScorerSupplier.java:436-445, 490-499`).
+/// (`BooleanScorerSupplier.java:453-462, 507-516`).
 fn zero_score_scorer(inner: Box<dyn Scorer>) -> Box<dyn Scorer> {
     Box::new(crate::search::FilterScorer::with_overrides(
         inner,

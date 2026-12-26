@@ -77,6 +77,14 @@ impl KnnVectorsFormat for AssertingKnnVectorsFormat {
         "Asserting"
     }
 
+    /// `Object.toString()`: the class declares no `toString()`.
+    fn to_java_string(&self) -> String {
+        rucene::index::index_reader::java_object_to_string(
+            "org.apache.lucene.tests.codecs.asserting.AssertingKnnVectorsFormat",
+            self,
+        )
+    }
+
     fn fields_writer(&self, state: &OwnedSegmentWriteState) -> Result<Box<dyn KnnVectorsWriter>> {
         Ok(Box::new(AssertingKnnVectorsWriter::new(
             self.delegate.fields_writer(state)?,
@@ -218,7 +226,7 @@ impl KnnVectorsReader for AssertingKnnVectorsReader {
     }
 
     /// `AssertingKnnVectorsReader extends KnnVectorsReader implements
-    /// HnswGraphProvider` (`AssertingKnnVectorsFormat.java:110-111`): the
+    /// HnswGraphProvider` (`AssertingKnnVectorsFormat.java:112-113`): the
     /// reader, and the merge instance Java subclasses from it, are always
     /// providers.
     fn as_hnsw_graph_provider(&self) -> Option<&dyn HnswGraphProvider> {
@@ -351,7 +359,7 @@ impl KnnVectorsReader for AssertingKnnVectorsReader {
 
 impl HnswGraphProvider for AssertingKnnVectorsReader {
     /// `((HnswGraphProvider) delegate).getGraph(field)`
-    /// (`AssertingKnnVectorsFormat.java:240-243`), with no assertion of its
+    /// (`AssertingKnnVectorsFormat.java:258-261`), with no assertion of its
     /// own.
     ///
     /// # Errors

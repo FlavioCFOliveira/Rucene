@@ -40,7 +40,7 @@ const CANONICAL_DOUBLE_NAN_BITS: u64 = 0x7ff8_0000_0000_0000;
 
 /// Returns the integer bit pattern for an `f32`, canonicalizing NaN to match
 /// Java's `Float.floatToIntBits`.
-fn float_to_int_bits(value: f32) -> u32 {
+pub(crate) fn float_to_int_bits(value: f32) -> u32 {
     if value.is_nan() {
         CANONICAL_FLOAT_NAN_BITS
     } else {
@@ -50,7 +50,7 @@ fn float_to_int_bits(value: f32) -> u32 {
 
 /// Returns the integer bit pattern for an `f64`, canonicalizing NaN to match
 /// Java's `Double.doubleToLongBits`.
-fn double_to_long_bits(value: f64) -> u64 {
+pub(crate) fn double_to_long_bits(value: f64) -> u64 {
     if value.is_nan() {
         CANONICAL_DOUBLE_NAN_BITS
     } else {
@@ -210,9 +210,9 @@ impl fmt::Display for SortFieldType {
 /// Java Lucene uses sentinel objects for string sorting and boxed primitives
 /// for numeric sorting. This enum represents the same choices in a typed way.
 ///
-/// Equality mirrors Java boxed numeric equality, where two `Float.NaN` (or two
-/// `Double.NaN`) values are considered equal even though IEEE-754 says NaN is
-/// not equal to itself.
+/// Equality mirrors `Float.equals` and `Double.equals`, which compare
+/// `floatToIntBits` and `doubleToLongBits`: two `NaN`s are equal, `0.0` and
+/// `-0.0` are not.
 #[derive(Debug, Clone, Copy)]
 pub enum MissingValue {
     /// Missing string values sort first.
@@ -237,18 +237,10 @@ impl PartialEq for MissingValue {
             (MissingValue::Int(a), MissingValue::Int(b)) => a == b,
             (MissingValue::Long(a), MissingValue::Long(b)) => a == b,
             (MissingValue::Float(a), MissingValue::Float(b)) => {
-                if a.is_nan() && b.is_nan() {
-                    true
-                } else {
-                    a == b
-                }
+                float_to_int_bits(*a) == float_to_int_bits(*b)
             }
             (MissingValue::Double(a), MissingValue::Double(b)) => {
-                if a.is_nan() && b.is_nan() {
-                    true
-                } else {
-                    a == b
-                }
+                double_to_long_bits(*a) == double_to_long_bits(*b)
             }
             _ => false,
         }
@@ -292,8 +284,8 @@ impl Hash for MissingValue {
             MissingValue::StringFirst | MissingValue::StringLast => {}
             MissingValue::Int(v) => v.hash(state),
             MissingValue::Long(v) => v.hash(state),
-            MissingValue::Float(v) => v.to_bits().hash(state),
-            MissingValue::Double(v) => v.to_bits().hash(state),
+            MissingValue::Float(v) => float_to_int_bits(*v).hash(state),
+            MissingValue::Double(v) => double_to_long_bits(*v).hash(state),
         }
     }
 }
@@ -372,7 +364,7 @@ pub enum SortFieldKind {
     /// A `SortField` subclass of another module that declares
     /// [`SortFieldType::Rewriteable`] and overrides only
     /// `rewrite(IndexSearcher)`: `ValueSource.ValueSourceSortField` of
-    /// `lucene/queries` (`ValueSource.java:349-362`). Such a subclass keeps
+    /// `lucene/queries` (`ValueSource.java:373-384`). Such a subclass keeps
     /// `SortField`'s `equals`, `hashCode`, `toString` and comparator, so the
     /// variant behaves as [`SortFieldKind::Plain`] everywhere except in
     /// [`SortField::rewrite`], which calls the rewriter.
@@ -578,7 +570,7 @@ impl SortField {
             SortFieldType::String => {
                 let name = field.clone();
                 // `reader -> DocValues.getSorted(reader, field)`
-                // (`SortField.java:604-606`; `DocValues.java:206-222, 273-281`):
+                // (`SortField.java:604-606`; `DocValues.java:214-230, 281-289`):
                 // a field the reader knows without sorted doc values is
                 // refused with `IllegalStateException`, and an absent one
                 // reads as empty values.
@@ -601,19 +593,19 @@ impl SortField {
                     SortFieldType::Float => NumericSortKind::Float,
                     _ => NumericSortKind::Double,
                 };
-                // The doc values hold the raw sortable encoding, which is what
-                // the sorter compares; the missing value is converted into the
-                // same encoding here.
+                // The doc values of a `float` or `double` hold its bits, which
+                // is what the sorter reads; the missing value is converted into
+                // its bits here (`Float.floatToIntBits`, `Double.doubleToLongBits`).
                 let missing = match self.missing_value {
                     Some(MissingValue::Int(v)) => Some(i64::from(v)),
                     Some(MissingValue::Long(v)) => Some(v),
-                    Some(MissingValue::Float(v)) => Some(i64::from(v.to_bits() as i32)),
-                    Some(MissingValue::Double(v)) => Some(v.to_bits() as i64),
+                    Some(MissingValue::Float(v)) => Some(i64::from(float_to_int_bits(v) as i32)),
+                    Some(MissingValue::Double(v)) => Some(double_to_long_bits(v) as i64),
                     _ => None,
                 };
                 let name = field.clone();
                 // `reader -> DocValues.getNumeric(reader, field)`
-                // (`SortField.java:607-630`; `DocValues.java:234-242`): a
+                // (`SortField.java:607-630`; `DocValues.java:242-250`): a
                 // field the reader knows without numeric doc values is refused
                 // with `IllegalStateException`, and an absent one reads as
                 // empty values.
@@ -1228,7 +1220,7 @@ impl SortField {
     /// written, when a missing value is set on a type that cannot persist it
     /// (`Score`, `Doc`, `Custom`, `StringVal`, `Rewriteable`), as Java does.
     pub fn serialize(&self, output: &mut dyn DataOutput) -> Result<()> {
-        // `SortField.serialize(DataOutput)` (`SortField.java:265-306`): the
+        // `SortField.serialize(DataOutput)` (`SortField.java:267-306`): the
         // header is written first, and the type is only checked when a
         // missing value follows.
         //
@@ -1625,7 +1617,7 @@ impl Sort {
     /// Rewrites the [`SortField`]s of this sort, returning a new [`Sort`] when
     /// any of them changes during its rewriting.
     ///
-    /// Equivalent to `Sort.rewrite(IndexSearcher)` (`Sort.java:86-97`): a
+    /// Equivalent to `Sort.rewrite(IndexSearcher)` (`Sort.java:88-99`): a
     /// field changed when its rewrite is not the same object
     /// ([`Cow::Owned`]), and an unchanged sort returns `this`
     /// ([`Cow::Borrowed`] of `self`).
@@ -1919,7 +1911,7 @@ mod tests {
     /// value, `null` included: `new SortField("f", Type.CUSTOM)
     /// .setMissingValue(null)` throws `IllegalArgumentException("Missing value
     /// only works for numeric or STRING types")`. A numeric type accepts
-    /// `null` (`SortField.java:342-360`).
+    /// `null` (`SortField.java:343-360`).
     #[test]
     fn set_missing_value_refuses_null_for_a_non_numeric_non_string_type() {
         let expected =

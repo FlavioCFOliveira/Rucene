@@ -95,7 +95,7 @@ impl TruncateTokenFilterFactory {
     ///
     /// Equivalent to `TruncateTokenFilterFactory(Map<String, String>)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java renders the parameter names in
+    /// **Divergence from Lucene 10.6.1.** Java renders the parameter names in
     /// the order of a `Map.of(...)` key set, which is randomized per JVM run
     /// (`ImmutableCollections.SALT`); the port lists them in declaration
     /// order, `[truncateAfterCodePoints, truncateAfterChars, prefixLength]`,

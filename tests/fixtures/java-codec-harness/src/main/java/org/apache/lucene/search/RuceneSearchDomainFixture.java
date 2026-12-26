@@ -3,7 +3,7 @@
  *
  * This class lives in `org.apache.lucene.search` on purpose: `DisjunctionScorer`,
  * `DisjunctionSumScorer` and `DisjunctionMaxScorer` are package-private in Apache
- * Lucene Core 10.5.0, so the only way to drive the real classes -- rather than a
+ * Lucene Core 10.6.1, so the only way to drive the real classes -- rather than a
  * transcription of them -- is from inside their own package. Nothing here is part
  * of the Rucene crate; it is test-fixture code that prints reference values on
  * stdout for the Rust side to assert against.

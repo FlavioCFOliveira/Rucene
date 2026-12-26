@@ -2,7 +2,7 @@
 //! (`SimpleTextDocValuesReader.isSingleValued`, Lucene 10.6.1): a column whose
 //! documents hold at most one value reads as a singleton.
 
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 
 use rucene::document::{Document, SortedNumericDocValuesField, SortedSetDocValuesField};
 use rucene::index::directory_reader;
@@ -28,7 +28,11 @@ fn term(value: i64) -> BytesRef {
 /// One segment with, for each type, a dense, a sparse and a two-valued column.
 fn index() -> Arc<dyn Directory> {
     let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
-    rucene::codecs::register_codec("SimpleText", SimpleTextCodec::new()).unwrap();
+    // The registry is the process's, which the tests of this file share.
+    static REGISTER: Once = Once::new();
+    REGISTER.call_once(|| {
+        rucene::codecs::register_codec("SimpleText", SimpleTextCodec::new()).unwrap();
+    });
     let config = IndexWriterConfig::new();
     config.set_codec(Arc::new(SimpleTextCodec::new())).unwrap();
     config.set_use_compound_file(false).unwrap();

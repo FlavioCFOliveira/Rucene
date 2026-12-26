@@ -1,5 +1,5 @@
 //! Oracle parity of the `SimpleText` codec (rmp #332, #333) against
-//! Apache Lucene 10.5.0's `lucene-codecs`.
+//! Apache Lucene 10.6.1's `lucene-codecs`.
 //!
 //! The Java oracle (`SimpleTextOracle` and `SimpleTextReadOracle`, in the
 //! workspace harness `crates/randomizedtesting/tests/fixtures/oracle/src/
@@ -71,7 +71,7 @@ fn simpletext() -> Arc<dyn Codec> {
 }
 
 /// The rows of the file `name` that `SimpleTextOracle` writes on Lucene
-/// 10.6.1, run once per process: the recorded files are those of 10.5.0.
+/// 10.6.1, run once per process.
 fn rows(name: &str) -> Vec<Vec<String>> {
     static OUT: OnceLock<BTreeMap<String, String>> = OnceLock::new();
     let files = OUT.get_or_init(|| {

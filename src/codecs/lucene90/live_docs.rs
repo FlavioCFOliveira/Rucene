@@ -11,7 +11,7 @@ use crate::error::{LuceneError, Result};
 use crate::index::index_file_names::{file_name_from_generation, LIVE_DOCS_EXTENSION};
 use crate::store::{Directory, IOContext, IndexInput, IndexOutput};
 use crate::util::bit_sets::{DenseLiveDocs, SparseFixedBitSet, SparseLiveDocs};
-use crate::util::{Bits, FixedBitSet};
+use crate::util::{Bits, FixedBitSet, IOUtils};
 
 const CODEC_NAME: &str = "Lucene90LiveDocs";
 const VERSION_START: i32 = 0;
@@ -54,26 +54,31 @@ impl LiveDocsFormat for Lucene90LiveDocsFormat {
         let deletion_rate = del_count as f64 / max_doc as f64;
 
         let mut input = dir.open_checksum_input(&name)?;
-        let result = (|| {
-            codec_util::check_index_header(
-                input.as_mut(),
-                CODEC_NAME,
-                VERSION_START,
-                VERSION_CURRENT,
-                &info.info.id(),
-                &radix36(gen as u64),
-            )?;
-            read_live_docs(
-                input.as_mut(),
-                max_doc as usize,
-                deletion_rate,
-                del_count as usize,
-            )
-        })();
-        // `finally { CodecUtil.checkFooter(input, priorE); }` inside the
-        // try-with-resources (`Lucene90LiveDocsFormat.java:88-105`).
-        let result = codec_util::check_footer_after(input.as_mut(), result);
-        crate::store::close_after(input.as_mut(), result)
+        IOUtils::try_with_resource(
+            &mut input,
+            |input| {
+                let result = IOUtils::try_block(|| {
+                    codec_util::check_index_header(
+                        input.as_mut(),
+                        CODEC_NAME,
+                        VERSION_START,
+                        VERSION_CURRENT,
+                        &info.info.id(),
+                        &radix36(gen as u64),
+                    )?;
+                    read_live_docs(
+                        input.as_mut(),
+                        max_doc as usize,
+                        deletion_rate,
+                        del_count as usize,
+                    )
+                });
+                // `finally { CodecUtil.checkFooter(input, priorE); }` inside the
+                // try-with-resources (`Lucene90LiveDocsFormat.java:88-105`).
+                codec_util::check_footer_after(input.as_mut(), result)
+            },
+            |input| input.close(),
+        )
     }
 
     fn write_live_docs(
@@ -94,21 +99,22 @@ impl LiveDocsFormat for Lucene90LiveDocsFormat {
         // whether or not the body throws; a failure of the body wins, and the
         // failure of the close it triggers is suppressed.
         let mut output = dir.create_output(&name, context)?;
-        let body = (|| -> Result<usize> {
-            codec_util::write_index_header(
-                output.as_mut(),
-                CODEC_NAME,
-                VERSION_CURRENT,
-                &info.info.id(),
-                &radix36(gen as u64),
-            )?;
-            let del_count = write_bits(output.as_mut(), bits)?;
-            codec_util::write_footer(output.as_mut())?;
-            Ok(del_count)
-        })();
-        let closed = output.close();
-        let del_count = body?;
-        closed?;
+        let del_count = IOUtils::try_with_resource(
+            &mut output,
+            |output| {
+                codec_util::write_index_header(
+                    output.as_mut(),
+                    CODEC_NAME,
+                    VERSION_CURRENT,
+                    &info.info.id(),
+                    &radix36(gen as u64),
+                )?;
+                let del_count = write_bits(output.as_mut(), bits)?;
+                codec_util::write_footer(output.as_mut())?;
+                Ok(del_count)
+            },
+            |output| output.close(),
+        )?;
 
         let expected = info.get_del_count() + new_del_count;
         if del_count != expected as usize {
@@ -209,7 +215,7 @@ fn read_sparse_fixed_bit_set(
 }
 
 /// Equivalent to the private `Lucene90LiveDocsFormat.writeBits(IndexOutput, Bits)`
-/// (`Lucene90LiveDocsFormat.java:195-214`), which copies 1024 bits at a time
+/// (`Lucene90LiveDocsFormat.java:196-214`), which copies 1024 bits at a time
 /// through [`Bits::apply_mask`].
 fn write_bits(output: &mut dyn IndexOutput, bits: &dyn Bits) -> Result<usize> {
     let mut del_count = bits.length();
@@ -275,7 +281,7 @@ mod tests {
 
     /// `writeBits` writes the live docs as `bits2words(length)` longs, one
     /// 1024-bit window at a time, and returns `length` minus the live bits
-    /// (`Lucene90LiveDocsFormat.java:195-214`): the words are the live bits,
+    /// (`Lucene90LiveDocsFormat.java:196-214`): the words are the live bits,
     /// with nothing past `length`, and the count is the deleted documents —
     /// for live docs that only answer `get` (the default `applyMask`) and for
     /// a `FixedBitSet` (its own) alike. Here every third of 1500 documents is

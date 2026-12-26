@@ -93,21 +93,17 @@ impl FSTTermsReader {
             Arc::new(FileTypeHint::Data),
             Arc::new(PreloadHint::instance()),
         ]);
-        let opened = match state
-            .directory
-            .open_input(&terms_file_name, context.as_ref())
-        {
-            Ok(mut input) => match Self::read(state, postings_reader.as_mut(), input.as_mut()) {
-                Ok(fields) => Ok((input, fields)),
-                Err(e) => {
-                    IOUtils::close_while_handling_exception([IOUtils::closeable(|| {
-                        input.close()
-                    })])?;
-                    Err(e)
-                }
-            },
-            Err(e) => Err(e),
-        };
+        let opened = IOUtils::try_block(|| {
+            let mut input = state
+                .directory
+                .open_input(&terms_file_name, context.as_ref())?;
+            let fields = IOUtils::try_or_close(
+                input.as_mut(),
+                |input| Self::read(state, postings_reader.as_mut(), input),
+                |input| input.close(),
+            )?;
+            Ok((input, fields))
+        });
         match opened {
             Ok((input, fields)) => {
                 let mut field_names: Vec<String> = fields.keys().cloned().collect();
@@ -132,7 +128,7 @@ impl FSTTermsReader {
                 IOUtils::close_while_handling_exception([IOUtils::closeable(|| {
                     postings_reader.close()
                 })])?;
-                Err(e)
+                Err(e.rethrow())
             }
         }
     }
@@ -660,18 +656,7 @@ impl TermsEnum for SegmentTermsEnum {
 
     fn seek_term_state(&mut self, target: &BytesRef, other_state: &dyn TermState) -> Result<()> {
         if self.term.as_ref() != Some(target) {
-            // `state.copyFrom(otherState)`: `BlockTermState.copyFrom` asserts
-            // the kind under `-ea` and casts it without, which throws for
-            // another kind.
-            let other = other_state.as_any().downcast_ref::<BlockTermState>();
-            debug_assert!(other.is_some(), "can not copy from a foreign TermState");
-            let other = other.ok_or_else(|| {
-                LuceneError::unchecked(
-                    "java.lang.ClassCastException",
-                    "class cannot be cast to class org.apache.lucene.codecs.BlockTermState",
-                )
-            })?;
-            self.base.state.copy_from(other);
+            TermState::copy_from(&mut self.base.state, other_state);
             self.term = Some(BytesRef::deep_copy_of(target));
             self.seek_pending = true;
         }

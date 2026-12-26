@@ -63,33 +63,34 @@ impl Trec1MQReader {
         mut reader: BufferedReader<S>,
     ) -> Result<Vec<QualityQuery>> {
         let mut res = Vec::new();
-        let result = (|| -> Result<()> {
-            while let Some(line) = jdk::read_line(&mut reader)? {
-                let line = jdk::java_trim(&line);
-                if line.starts_with('#') {
-                    continue;
+        rucene::util::IOUtils::try_finally(
+            &mut reader,
+            |reader| {
+                while let Some(line) = jdk::read_line(reader)? {
+                    let line = jdk::java_trim(&line);
+                    if line.starts_with('#') {
+                        continue;
+                    }
+                    // id
+                    let Some(k) = line.find(':') else {
+                        return Err(LuceneError::unchecked(
+                            "java.lang.StringIndexOutOfBoundsException",
+                            format!("begin 0, end -1, length {}", jdk::utf16_len(line)),
+                        ));
+                    };
+                    let id = jdk::java_trim(&line[..k]).to_string();
+                    // qtext
+                    let qtext = jdk::java_trim(&line[k + 1..]).to_string();
+                    // we got a topic!
+                    let mut fields: JavaHashMap<String> = JavaHashMap::new();
+                    fields.insert(self.name.clone(), qtext);
+                    // System.out.println("id: "+id+" qtext: "+qtext+"  line: "+line);
+                    res.push(QualityQuery::new(id, fields));
                 }
-                // id
-                let Some(k) = line.find(':') else {
-                    return Err(LuceneError::unchecked(
-                        "java.lang.StringIndexOutOfBoundsException",
-                        format!("begin 0, end -1, length {}", jdk::utf16_len(line)),
-                    ));
-                };
-                let id = jdk::java_trim(&line[..k]).to_string();
-                // qtext
-                let qtext = jdk::java_trim(&line[k + 1..]).to_string();
-                // we got a topic!
-                let mut fields: JavaHashMap<String> = JavaHashMap::new();
-                fields.insert(self.name.clone(), qtext);
-                // System.out.println("id: "+id+" qtext: "+qtext+"  line: "+line);
-                res.push(QualityQuery::new(id, fields));
-            }
-            Ok(())
-        })();
-        let closed = reader.close();
-        result?;
-        closed?;
+                Ok(())
+            },
+            |reader| reader.close(),
+        )?;
         // sort result array (by ID)
         sort_quality_queries(&mut res);
         Ok(res)

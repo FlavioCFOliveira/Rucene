@@ -1347,7 +1347,7 @@ const DOC_LEN: i32 = 40;
 
 /// A `SimilarityBase` of `List<SimilarityBase> sims`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java holds the similarities as
+/// **Divergence from Lucene 10.6.1.** Java holds the similarities as
 /// `SimilarityBase` references; Rucene's `SimilarityBase` has an associated
 /// statistics type and is not object safe, so each entry is this adapter
 /// over its concrete type, offering what the test calls on it.

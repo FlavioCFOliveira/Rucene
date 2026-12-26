@@ -1411,3 +1411,54 @@ fn test_mock_bytes_analyzer_indexing() {
         )],
     );
 }
+
+/// A reader whose first close fails.
+#[derive(Debug)]
+struct FailingClose {
+    text: StringCharReader,
+    failed: bool,
+}
+
+impl CharReader for FailingClose {
+    fn read(&mut self, buf: &mut [u16]) -> Result<usize> {
+        self.text.read(buf)
+    }
+
+    fn close(&mut self) -> Result<()> {
+        if !self.failed {
+            self.failed = true;
+            return Err(rucene::error::LuceneError::illegal_state("close failed"));
+        }
+        self.text.close()
+    }
+}
+
+/// `MockTokenizer.close()` sets its state in a `finally`
+/// (`MockTokenizer.java:339-351`): after a reader that failed to close, the
+/// second `close()` finds the closed state and does not report a wrong one.
+fn mock_tokenizer_failed_close_leaves_the_closed_state() -> Result<()> {
+    use rucene::analysis::TokenStream;
+    use rucene_test_framework::analysis::mock_tokenizer::State;
+
+    let mut tokenizer = MockTokenizer::new(Arc::clone(&WHITESPACE), false)?;
+    tokenizer.set_reader(Box::new(FailingClose {
+        text: StringCharReader::new("a b"),
+        failed: false,
+    }))?;
+    tokenizer.reset()?;
+    let (_, message) = java_class_and_message(&tokenizer.close().unwrap_err());
+    Assert::assert_equals("close failed".to_string(), message);
+    Assert::assert_true(tokenizer.stream_state() == State::Close);
+    tokenizer.close()
+}
+
+#[test]
+fn test_mock_tokenizer_failed_close() {
+    run_suite(
+        "org.apache.lucene.tests.analysis.TestMockTokenizerFailedClose",
+        &[(
+            "testFailedCloseLeavesTheClosedState",
+            mock_tokenizer_failed_close_leaves_the_closed_state,
+        )],
+    );
+}

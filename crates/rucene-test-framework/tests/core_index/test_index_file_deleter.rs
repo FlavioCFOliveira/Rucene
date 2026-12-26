@@ -12,7 +12,7 @@
 //!   call returns.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use randomizedtesting::jdk::reflect::Class;
@@ -70,6 +70,17 @@ pub fn class_def() -> Arc<Class> {
                 test_throw_exception_while_delete_commits,
             ),
         ],
+    )
+}
+
+/// Regression tests of the port, not of Lucene.
+pub fn regressions_def() -> Arc<Class> {
+    class(
+        "org.apache.lucene.index.TestRuceneIndexFileDeleterRegressions",
+        vec![test(
+            "testDeletesRunUnderDecRef",
+            test_deletes_run_under_dec_ref,
+        )],
     )
 }
 
@@ -507,7 +518,8 @@ impl Failure for DecRefFailure {
     fn eval(&self, _dir: &MockDirectoryWrapper) -> Result<()> {
         if self.do_fail_exc.load(Ordering::SeqCst)
             && random().next_int_bound(4) == 1
-            && LuceneTestCase::call_stack_contains_method::<IndexFileDeleter>("dec_ref")
+            // Both overloads of `decRef`: `dec_ref_segment_infos` calls it too.
+            && LuceneTestCase::call_stack_contains_method::<IndexFileDeleter>("dec_ref_files")
         {
             return Err(LuceneError::unchecked(
                 "java.lang.RuntimeException",
@@ -614,6 +626,64 @@ fn test_exc_in_dec_ref() -> Result<()> {
     do_fail_exc.store(false, Ordering::SeqCst);
     w.close()?;
     drop(w);
+    dir.close()
+}
+
+/// Counts, without failing, the file deletions the deleter makes on its own
+/// (from a checkpoint, a dropped commit or its close), and those of them that
+/// the hook of `testExcInDecRef` sees.
+#[derive(Default)]
+struct DecRefCounter {
+    do_fail: AtomicBool,
+    deletes: AtomicUsize,
+    under_dec_ref: AtomicUsize,
+}
+
+impl Failure for DecRefCounter {
+    fn eval(&self, _dir: &MockDirectoryWrapper) -> Result<()> {
+        let from_the_deleter = ["delete_commits", "checkpoint", "close"]
+            .iter()
+            .any(|method| LuceneTestCase::call_stack_contains_method::<IndexFileDeleter>(method));
+        if from_the_deleter
+            && LuceneTestCase::call_stack_contains_method::<MockDirectoryWrapper>("delete_file")
+        {
+            self.deletes.fetch_add(1, Ordering::SeqCst);
+            if LuceneTestCase::call_stack_contains_method::<IndexFileDeleter>("dec_ref_files") {
+                self.under_dec_ref.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        Ok(())
+    }
+
+    fn do_fail_flag(&self) -> &AtomicBool {
+        &self.do_fail
+    }
+}
+
+/// `deleteCommits`, `checkpoint` and `close` delete files through
+/// `IndexFileDeleter.decRef` (`IndexFileDeleter.java:425, 503, 586`), the
+/// frame the hook of `testExcInDecRef` looks for. The port called
+/// `FileDeleter` directly there, and the hook named a method that does not
+/// exist, so it never fired.
+fn test_deletes_run_under_dec_ref() -> Result<()> {
+    let dir = mock_directory();
+    let counter = Arc::new(DecRefCounter::default());
+    mock(&dir).fail_on(Arc::clone(&counter) as Arc<dyn Failure>);
+
+    let iwc = mock_iwc();
+    iwc.set_index_deletion_policy(Some(Arc::new(KeepOnlyLastCommitDeletionPolicy)))?;
+    let w = IndexWriter::new(dir.as_directory(), iwc)?;
+    for id in 0..3 {
+        // Each commit drops the previous one, whose `segments_N` is deleted.
+        add_doc(&w, id)?;
+        w.commit()?;
+    }
+    w.close()?;
+    drop(w);
+
+    let deletes = counter.deletes.load(Ordering::SeqCst);
+    Assert::assert_true_msg(&format!("deletes={deletes}"), deletes > 0);
+    assert_equals(&deletes, &counter.under_dec_ref.load(Ordering::SeqCst));
     dir.close()
 }
 

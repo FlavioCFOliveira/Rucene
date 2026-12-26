@@ -198,7 +198,7 @@ impl TestSecrets {
     /// initializer to run.
     ///
     /// Equivalent to `TestSecrets.ensureInitialized(Class)`
-    /// (`TestSecrets.java:52-58`): the owner's static initializer runs — at most
+    /// (`TestSecrets.java:37-43`): the owner's static initializer runs — at most
     /// once, however many threads ask — and calls the matching setter. Java
     /// turns the `IllegalAccessException` of a class it may not initialize
     /// into an `AssertionError`; every owner here is the crate's own, so there

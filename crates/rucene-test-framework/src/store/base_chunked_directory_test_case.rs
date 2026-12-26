@@ -612,7 +612,7 @@ pub trait BaseChunkedDirectoryTestCase: BaseDirectoryTestCase {
 /// `org.junit.internal.ArrayComparisonFailure` whose message is `arrays first
 /// differed at element [i]; ` then its cause's, the element's
 /// `AssertionError` (`expected:<e> but was:<a>`, `Float.toString`).
-fn assert_float_array_equals(expecteds: &[f32], actuals: &[f32]) {
+pub(crate) fn assert_float_array_equals(expecteds: &[f32], actuals: &[f32]) {
     use randomizedtesting::jdk::lang::float_to_string;
     for (i, (&e, &a)) in expecteds.iter().zip(actuals).enumerate() {
         let same = (e.is_nan() && a.is_nan()) || e.to_bits() == a.to_bits();

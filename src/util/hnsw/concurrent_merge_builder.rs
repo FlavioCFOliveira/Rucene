@@ -86,7 +86,7 @@ pub struct HnswConcurrentMergeBuilder {
     num_worker: i32,
     /// `HnswGraphBuilder.randSeed` as the constructor read it, the seed
     /// Java hands each worker it constructs
-    /// (`HnswConcurrentMergeBuilder.java:66-75`).
+    /// (`HnswConcurrentMergeBuilder.java:91-100`).
     rand_seed: u64,
     /// The deferred repair state, or `None` when the reused graph had no
     /// deletes or no graph was reused.
@@ -184,7 +184,7 @@ impl HnswConcurrentMergeBuilder {
             m,
             beam_width,
             hnsw,
-            // `hnswLock = new HnswLock()` (`HnswConcurrentMergeBuilder.java:63`).
+            // `hnswLock = new HnswLock()` (`HnswConcurrentMergeBuilder.java:88`).
             hnsw_lock: Arc::new(HnswLock::new()),
             work_progress: Arc::new(AtomicI32::new(0)),
             initialized_nodes: initialized_nodes.map(Arc::new),

@@ -173,7 +173,7 @@ pub trait Lz4HashTable: Send + Sync {
     /// Whether this table is fully reset: an assertion helper, which panics
     /// (Java's `assert`) on a slot still holding a previous content.
     ///
-    /// Equivalent to `LZ4.HashTable.assertReset()` (`LZ4.java:216`),
+    /// Equivalent to `LZ4.HashTable.assertReset()` (`LZ4.java:221`),
     /// package-private in Java; public here for the port of `LZ4TestCase`.
     fn assert_reset(&self) -> bool;
 }
@@ -249,7 +249,7 @@ impl FastCompressionHashTable {
 impl Lz4HashTable for FastCompressionHashTable {
     fn reset(&mut self, bytes: &[u8], off: usize, len: usize) -> Result<()> {
         // `Objects.checkFromIndexSize(off, len, bytes.length)`
-        // (`LZ4.java:316`, `:412`).
+        // (`LZ4.java:321`, `:417`).
         if off > bytes.len() || len > bytes.len() - off {
             return Err(crate::store::check_from_index_size_ioobe(
                 off as i32,
@@ -283,13 +283,13 @@ impl Lz4HashTable for FastCompressionHashTable {
 
     fn init_dictionary(&mut self, bytes: &[u8], dict_len: usize) {
         // PERF (rmp #679): the table's width is matched once, not per entry;
-        // the same `hashTable.set(h, i)` for every `i` (`LZ4.java:330-337`).
+        // the same `hashTable.set(h, i)` for every `i` (`LZ4.java:335-342`).
         let (base, hash_log) = (self.base, self.hash_log);
         match &mut self.table {
             OffsetTable::U16(table) => {
                 for i in 0..dict_len {
                     let h = lz4_hash(read_native_int(bytes, base + i), hash_log);
-                    // `Table16.set` (`LZ4.java:243-246`).
+                    // `Table16.set` (`LZ4.java:248-251`).
                     debug_assert!(i < 1 << 16);
                     table[h] = i as u16;
                 }
@@ -327,7 +327,7 @@ impl Lz4HashTable for FastCompressionHashTable {
     }
 
     /// Equivalent to `FastCompressionHashTable.assertReset()`
-    /// (`LZ4.java:380-382`).
+    /// (`LZ4.java:385-387`).
     fn assert_reset(&self) -> bool {
         true
     }
@@ -369,11 +369,11 @@ impl HighCompressionHashTable {
         let v = read_native_int(bytes, off);
         let h = lz4_hash_hc(v);
         // Java is `int delta = off - hashTable[h]; if (delta <= 0 || delta >=
-        // MAX_DISTANCE) { delta = MAX_DISTANCE - 1; }` (`LZ4.java:475-484`),
+        // MAX_DISTANCE) { delta = MAX_DISTANCE - 1; }` (`LZ4.java:480-489`),
         // and the subtraction is **signed** for two reasons. The unset slot
         // holds `-1`, and — the one that bites — `reset` deliberately keeps the
         // table when the previous span was shorter than the window
-        // (`LZ4.java:411-431`), so a stale entry can hold an offset *larger*
+        // (`LZ4.java:416-436`), so a stale entry can hold an offset *larger*
         // than `off`. Computing this in `usize`, as this port used to, made
         // that case underflow: a debug build aborted and a release build
         // wrapped. The single guard below covers both, exactly as Java's does.
@@ -390,7 +390,7 @@ impl HighCompressionHashTable {
 
 impl Lz4HashTable for HighCompressionHashTable {
     /// Equivalent to `HighCompressionHashTable.assertReset()`
-    /// (`LZ4.java:500-505`): every chain slot is `(short) 0xFFFF`.
+    /// (`LZ4.java:505-510`): every chain slot is `(short) 0xFFFF`.
     fn assert_reset(&self) -> bool {
         for (i, &slot) in self.chain_table.iter().enumerate() {
             assert!(slot == 0xFFFF, "{i}");
@@ -400,7 +400,7 @@ impl Lz4HashTable for HighCompressionHashTable {
 
     fn reset(&mut self, bytes: &[u8], off: usize, len: usize) -> Result<()> {
         // `Objects.checkFromIndexSize(off, len, bytes.length)`
-        // (`LZ4.java:316`, `:412`).
+        // (`LZ4.java:321`, `:417`).
         if off > bytes.len() || len > bytes.len() - off {
             return Err(crate::store::check_from_index_size_ioobe(
                 off as i32,
@@ -549,7 +549,7 @@ impl Lz4 {
     ) -> Result<()> {
         // `Objects.checkFromIndexSize(dictOff, dictLen, bytes.length)` and
         // `Objects.checkFromIndexSize(dictOff + dictLen, len, bytes.length)`
-        // (`LZ4.java:527-528`).
+        // (`LZ4.java:532-533`).
         if dict_off > bytes.len() || dict_len > bytes.len() - dict_off {
             return Err(crate::store::check_from_index_size_ioobe(
                 dict_off as i32,
@@ -667,7 +667,7 @@ impl Lz4 {
     /// unread bytes when it can, for the 16-byte literal copy below.
     ///
     /// PERF: Java copies a literal run with `readBytes` and a non-overlapping
-    /// match with `System.arraycopy` of `fastLen` bytes (`LZ4.java:105-140`);
+    /// match with `System.arraycopy` of `fastLen` bytes (`LZ4.java:105-145`);
     /// both are short, variable-length copies, which in Rust are `memmove`
     /// calls. When 16 bytes fit before `dest_end`, a literal run of at most 16
     /// bytes and a match whose distance is at least 16 are copied here in
@@ -856,7 +856,7 @@ impl Lz4 {
     }
 }
 
-/// Decodes whole LZ4 sequences of `LZ4.decompress` (`LZ4.java:88-142`) from
+/// Decodes whole LZ4 sequences of `LZ4.decompress` (`LZ4.java:88-147`) from
 /// `src`, the input's unread bytes, into `dest` from `d_off`; `dest_end` lies
 /// inside `dest`.
 ///
@@ -869,7 +869,7 @@ impl Lz4 {
 /// sequence rewrites the same bytes, so the restart is exact.
 ///
 /// PERF: Java reads every token and length byte through `DataInput.readByte`
-/// and copies an overlapping match byte by byte (`LZ4.java:130-134`). Here the
+/// and copies an overlapping match byte by byte (`LZ4.java:135-139`). Here the
 /// cursor stays in a register, and the copies are fixed-size register moves
 /// whenever their bytes stay below `dest_end`:
 /// * a literal run of at most 16 bytes: one 16-byte move;
@@ -1836,7 +1836,7 @@ mod tests {
     /// larger than the current one.
     ///
     /// `HighCompressionHashTable::reset` keeps the hash table whenever the
-    /// previous span was shorter than the 64 KiB window (`LZ4.java:411-431`),
+    /// previous span was shorter than the 64 KiB window (`LZ4.java:416-436`),
     /// so `hashTable[h]` can point *ahead* of the offset being added when the
     /// next span starts over at a lower offset. Java computes
     /// `off - hashTable[h]` in a signed `int` and guards `delta <= 0`; doing it

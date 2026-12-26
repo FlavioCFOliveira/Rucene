@@ -204,7 +204,7 @@ pub fn compiled_automaton_hash(compiled: &CompiledAutomaton) -> i32 {
 
 /// The hash code shared by every automaton query.
 ///
-/// Equivalent to `AutomatonQuery.hashCode()` (`AutomatonQuery.java:156-163`):
+/// Equivalent to `AutomatonQuery.hashCode()` (`AutomatonQuery.java:113-119`):
 /// `super.hashCode()` (the [`multi_term_query_hash`]), then
 /// `compiled.hashCode()` and `term.hashCode()`. `outer` is the query itself,
 /// so that a subclass contributes its own class hash exactly as Java's
@@ -365,8 +365,8 @@ mod census_gap_hash_tests {
     }
 
     /// G-026: `AutomatonQuery.hashCode()` folds `compiled.hashCode()`
-    /// (`AutomatonQuery.java:111-117`), which folds `runAutomaton.hashCode()`
-    /// (`CompiledAutomaton.java:509-517`): `31 * (31 * (31 + alphabetSize) +
+    /// (`AutomatonQuery.java:113-119`), which folds `runAutomaton.hashCode()`
+    /// (`CompiledAutomaton.java:525-533`): `31 * (31 * (31 + alphabetSize) +
     /// points.length) + size` (`RunAutomaton.java:182-189`). Two automata with
     /// the same alphabet, interval count and state count hash alike, as in
     /// Java.

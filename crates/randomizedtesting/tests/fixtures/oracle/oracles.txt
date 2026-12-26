@@ -15,6 +15,8 @@ org.apache.lucene.tests.util.TempFilesOracle
 org.apache.lucene.codecs.simpletext.SimpleTextOracle
 # The test codecs of org.apache.lucene.tests.codecs (asserting, cheapbastard, compressing, cranky, vector)
 org.apache.lucene.tests.codecs.TestCodecsOracle
+# The text of the per-field postings reader and of the KnnVectorsFormats
+org.apache.lucene.tests.codecs.FormatTextOracle
 # The helpers of org.apache.lucene.tests.util (rmp #342)
 org.apache.lucene.tests.util.TestUtilOracle
 # LuceneTestCase.Nightly, SuppressSysoutChecks and StringMockResourceLoader (rmp #445)

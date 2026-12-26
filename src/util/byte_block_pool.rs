@@ -117,7 +117,7 @@ impl TrackingCounter {
 /// An [`Allocator`] that never recycles, but tracks how much RAM is in use.
 ///
 /// Equivalent to `ByteBlockPool.DirectTrackingAllocator`
-/// (`ByteBlockPool.java:84-104`): it charges every block it hands out to its
+/// (`ByteBlockPool.java:85-104`): it charges every block it hands out to its
 /// counter and gives back the bytes of every block it takes back.
 #[derive(Debug)]
 pub struct DirectTrackingAllocator {
@@ -247,7 +247,7 @@ impl ByteBlockPool {
 
     /// Creates an empty pool over `allocator`.
     ///
-    /// Equivalent to `ByteBlockPool(Allocator)` (`ByteBlockPool.java:124-126`).
+    /// Equivalent to `ByteBlockPool(Allocator)` (`ByteBlockPool.java:130-132`).
     pub fn with_allocator(allocator: Box<dyn Allocator>) -> Self {
         Self {
             buffers: Vec::new(),

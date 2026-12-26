@@ -13,7 +13,9 @@ use std::fmt::{self, Debug, Formatter, Write};
 use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use crate::util::attribute::{Attribute, AttributeImpl, AttributeReflector};
+use crate::util::attribute::{
+    cast_target, throw_class_cast, Attribute, AttributeImpl, AttributeReflector,
+};
 use crate::util::byte_block_pool::hash_bytes;
 use crate::util::{ArrayUtil, BytesRef, BytesRefBuilder, UnicodeUtil};
 
@@ -357,7 +359,7 @@ impl CharTermAttribute for CharTermAttributeImpl {
         String::from_utf16_lossy(&self.term_buffer[start..end])
     }
 
-    /// `append(String)` (`CharTermAttributeImpl.java:165-173`):
+    /// `append(String)` (`CharTermAttributeImpl.java:166-173`):
     /// `s.getChars(0, len, resizeBuffer(termLength + len), termLength)`.
     fn append_string(&mut self, s: Option<&str>) {
         let Some(s) = s else {
@@ -573,12 +575,19 @@ impl AttributeImpl for CharTermAttributeImpl {
     /// (`CharTermAttributeImpl.java:263-266`), which copies the term buffer
     /// only: the target's builder is scratch space that `get_bytes_ref`
     /// refills before every read.
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ClassCastException` when `target` is not a
+    /// [`CharTermAttribute`].
     fn copy_to(&self, target: &mut dyn AttributeImpl) {
         // PERF: no UTF-8 re-encoding and no builder allocation per copy
         // (`ShingleFilter` copies every input token at least twice).
-        if let Some(t) = target.as_any_mut().downcast_mut::<CharTermAttributeImpl>() {
-            t.copy_buffer(&self.term_buffer, 0, self.term_length);
-        }
+        cast_target::<dyn CharTermAttribute>(
+            target,
+            "org.apache.lucene.analysis.tokenattributes.CharTermAttribute",
+        )
+        .copy_buffer(&self.term_buffer, 0, self.term_length);
     }
 
     fn reflect_with(&self, reflector: &mut dyn AttributeReflector) {
@@ -623,7 +632,7 @@ impl AttributeImpl for CharTermAttributeImpl {
     ///
     /// Divergence: Java's `other instanceof CharTermAttributeImpl` also accepts
     /// a `PackedTokenAttributeImpl`, which extends it
-    /// (`PackedTokenAttributeImpl.java` line 37). Rust has no implementation
+    /// (`PackedTokenAttributeImpl.java` line 35). Rust has no implementation
     /// inheritance, so the subclass is matched explicitly to keep the same
     /// answer.
     ///
@@ -735,10 +744,19 @@ impl AttributeImpl for OffsetAttributeImpl {
         self.end_offset = 0;
     }
 
+    /// Equivalent to `OffsetAttributeImpl.copyTo(AttributeImpl)`
+    /// (`OffsetAttributeImpl.java:91-94`).
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ClassCastException` when `target` is not a
+    /// [`OffsetAttribute`].
     fn copy_to(&self, target: &mut dyn AttributeImpl) {
-        if let Some(t) = target.as_any_mut().downcast_mut::<OffsetAttributeImpl>() {
-            t.set_offset(self.start_offset, self.end_offset);
-        }
+        cast_target::<dyn OffsetAttribute>(
+            target,
+            "org.apache.lucene.analysis.tokenattributes.OffsetAttribute",
+        )
+        .set_offset(self.start_offset, self.end_offset);
     }
 
     fn reflect_with(&self, reflector: &mut dyn AttributeReflector) {
@@ -872,13 +890,19 @@ impl AttributeImpl for PositionIncrementAttributeImpl {
         self.position_increment = 0;
     }
 
+    /// Equivalent to `PositionIncrementAttributeImpl.copyTo(AttributeImpl)`
+    /// (`PositionIncrementAttributeImpl.java:73-76`).
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ClassCastException` when `target` is not a
+    /// [`PositionIncrementAttribute`].
     fn copy_to(&self, target: &mut dyn AttributeImpl) {
-        if let Some(t) = target
-            .as_any_mut()
-            .downcast_mut::<PositionIncrementAttributeImpl>()
-        {
-            t.set_position_increment(self.position_increment);
-        }
+        cast_target::<dyn PositionIncrementAttribute>(
+            target,
+            "org.apache.lucene.analysis.tokenattributes.PositionIncrementAttribute",
+        )
+        .set_position_increment(self.position_increment);
     }
 
     fn reflect_with(&self, reflector: &mut dyn AttributeReflector) {
@@ -1002,13 +1026,19 @@ impl AttributeImpl for PositionLengthAttributeImpl {
         self.position_length = 1;
     }
 
+    /// Equivalent to `PositionLengthAttributeImpl.copyTo(AttributeImpl)`
+    /// (`PositionLengthAttributeImpl.java:67-70`).
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ClassCastException` when `target` is not a
+    /// [`PositionLengthAttribute`].
     fn copy_to(&self, target: &mut dyn AttributeImpl) {
-        if let Some(t) = target
-            .as_any_mut()
-            .downcast_mut::<PositionLengthAttributeImpl>()
-        {
-            t.set_position_length(self.position_length);
-        }
+        cast_target::<dyn PositionLengthAttribute>(
+            target,
+            "org.apache.lucene.analysis.tokenattributes.PositionLengthAttribute",
+        )
+        .set_position_length(self.position_length);
     }
 
     fn reflect_with(&self, reflector: &mut dyn AttributeReflector) {
@@ -1086,6 +1116,15 @@ pub trait TypeAttribute: Attribute {
     }
 }
 
+/// Java's `target.setType(type)`: the reference is copied, so a constant type
+/// name stays one.
+fn copy_type(type_value: Cow<'static, str>, target: &mut dyn TypeAttribute) {
+    match type_value {
+        Cow::Borrowed(type_value) => target.set_type_static(type_value),
+        Cow::Owned(type_value) => target.set_type(type_value),
+    }
+}
+
 /// Port of `org.apache.lucene.analysis.tokenattributes.TypeAttributeImpl`.
 ///
 /// Default implementation of [`TypeAttribute`].
@@ -1150,10 +1189,21 @@ impl AttributeImpl for TypeAttributeImpl {
         self.type_value = Cow::Borrowed(DEFAULT_TYPE);
     }
 
+    /// Equivalent to `TypeAttributeImpl.copyTo(AttributeImpl)`
+    /// (`TypeAttributeImpl.java:71-74`).
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ClassCastException` when `target` is not a
+    /// [`TypeAttribute`].
     fn copy_to(&self, target: &mut dyn AttributeImpl) {
-        if let Some(t) = target.as_any_mut().downcast_mut::<TypeAttributeImpl>() {
-            t.type_value = self.type_value.clone();
-        }
+        copy_type(
+            self.type_value.clone(),
+            cast_target::<dyn TypeAttribute>(
+                target,
+                "org.apache.lucene.analysis.tokenattributes.TypeAttribute",
+            ),
+        );
     }
 
     fn reflect_with(&self, reflector: &mut dyn AttributeReflector) {
@@ -1519,6 +1569,16 @@ impl AttributeImpl for PackedTokenAttributeImpl {
         self.position_increment = 0;
     }
 
+    /// Equivalent to `PackedTokenAttributeImpl.copyTo(AttributeImpl)`
+    /// (`PackedTokenAttributeImpl.java:224-241`): the fields of another
+    /// packed attribute, or, for any other class, `super.copyTo(target)` and
+    /// then each interface in turn. The interfaces before the first one
+    /// `target` lacks are written.
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ClassCastException` when `target` lacks one of the
+    /// interfaces this attribute implements.
     fn copy_to(&self, target: &mut dyn AttributeImpl) {
         if let Some(t) = target
             .as_any_mut()
@@ -1530,6 +1590,35 @@ impl AttributeImpl for PackedTokenAttributeImpl {
             t.set_position_length(self.position_length);
             t.type_value = self.type_value.clone();
             t.term_frequency = self.term_frequency;
+        } else {
+            self.term.copy_to(target);
+            cast_target::<dyn OffsetAttribute>(
+                target,
+                "org.apache.lucene.analysis.tokenattributes.OffsetAttribute",
+            )
+            .set_offset(self.start_offset, self.end_offset);
+            cast_target::<dyn PositionIncrementAttribute>(
+                target,
+                "org.apache.lucene.analysis.tokenattributes.PositionIncrementAttribute",
+            )
+            .set_position_increment(self.position_increment);
+            cast_target::<dyn PositionLengthAttribute>(
+                target,
+                "org.apache.lucene.analysis.tokenattributes.PositionLengthAttribute",
+            )
+            .set_position_length(self.position_length);
+            copy_type(
+                self.type_value.clone(),
+                cast_target::<dyn TypeAttribute>(
+                    target,
+                    "org.apache.lucene.analysis.tokenattributes.TypeAttribute",
+                ),
+            );
+            cast_target::<dyn TermFrequencyAttribute>(
+                target,
+                "org.apache.lucene.analysis.tokenattributes.TermFrequencyAttribute",
+            )
+            .set_term_frequency(self.term_frequency);
         }
     }
 
@@ -1715,13 +1804,19 @@ impl AttributeImpl for TermFrequencyAttributeImpl {
         self.term_frequency = 1;
     }
 
+    /// Equivalent to `TermFrequencyAttributeImpl.copyTo(AttributeImpl)`
+    /// (`TermFrequencyAttributeImpl.java:72-75`).
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ClassCastException` when `target` is not a
+    /// [`TermFrequencyAttribute`].
     fn copy_to(&self, target: &mut dyn AttributeImpl) {
-        if let Some(t) = target
-            .as_any_mut()
-            .downcast_mut::<TermFrequencyAttributeImpl>()
-        {
-            t.set_term_frequency(self.term_frequency);
-        }
+        cast_target::<dyn TermFrequencyAttribute>(
+            target,
+            "org.apache.lucene.analysis.tokenattributes.TermFrequencyAttribute",
+        )
+        .set_term_frequency(self.term_frequency);
     }
 
     fn reflect_with(&self, reflector: &mut dyn AttributeReflector) {
@@ -1832,10 +1927,19 @@ impl AttributeImpl for KeywordAttributeImpl {
         self.keyword = false;
     }
 
+    /// Equivalent to `KeywordAttributeImpl.copyTo(AttributeImpl)`
+    /// (`KeywordAttributeImpl.java:35-38`).
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ClassCastException` when `target` is not a
+    /// [`KeywordAttribute`].
     fn copy_to(&self, target: &mut dyn AttributeImpl) {
-        if let Some(t) = target.as_any_mut().downcast_mut::<KeywordAttributeImpl>() {
-            t.set_keyword(self.keyword);
-        }
+        cast_target::<dyn KeywordAttribute>(
+            target,
+            "org.apache.lucene.analysis.tokenattributes.KeywordAttribute",
+        )
+        .set_keyword(self.keyword);
     }
 
     fn reflect_with(&self, reflector: &mut dyn AttributeReflector) {
@@ -1944,10 +2048,19 @@ impl AttributeImpl for FlagsAttributeImpl {
         self.flags = 0;
     }
 
+    /// Equivalent to `FlagsAttributeImpl.copyTo(AttributeImpl)`
+    /// (`FlagsAttributeImpl.java:63-66`).
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ClassCastException` when `target` is not a
+    /// [`FlagsAttribute`].
     fn copy_to(&self, target: &mut dyn AttributeImpl) {
-        if let Some(t) = target.as_any_mut().downcast_mut::<FlagsAttributeImpl>() {
-            t.set_flags(self.flags);
-        }
+        cast_target::<dyn FlagsAttribute>(
+            target,
+            "org.apache.lucene.analysis.tokenattributes.FlagsAttribute",
+        )
+        .set_flags(self.flags);
     }
 
     fn reflect_with(&self, reflector: &mut dyn AttributeReflector) {
@@ -2068,10 +2181,19 @@ impl AttributeImpl for PayloadAttributeImpl {
         self.payload = None;
     }
 
+    /// Equivalent to `PayloadAttributeImpl.copyTo(AttributeImpl)`
+    /// (`PayloadAttributeImpl.java:82-85`).
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ClassCastException` when `target` is not a
+    /// [`PayloadAttribute`].
     fn copy_to(&self, target: &mut dyn AttributeImpl) {
-        if let Some(t) = target.as_any_mut().downcast_mut::<PayloadAttributeImpl>() {
-            t.set_payload(self.payload.as_ref().map(BytesRef::deep_copy_of));
-        }
+        cast_target::<dyn PayloadAttribute>(
+            target,
+            "org.apache.lucene.analysis.tokenattributes.PayloadAttribute",
+        )
+        .set_payload(self.payload.as_ref().map(BytesRef::deep_copy_of));
     }
 
     fn reflect_with(&self, reflector: &mut dyn AttributeReflector) {
@@ -2245,9 +2367,22 @@ impl AttributeImpl for BytesTermAttributeImpl {
         self.bytes = None;
     }
 
+    /// Equivalent to `BytesTermAttributeImpl.copyTo(AttributeImpl)`
+    /// (`BytesTermAttributeImpl.java:53-56`), which casts to the class, not to
+    /// the interface.
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ClassCastException` when `target` is not a
+    /// `BytesTermAttributeImpl`.
     fn copy_to(&self, target: &mut dyn AttributeImpl) {
-        if let Some(t) = target.as_any_mut().downcast_mut::<BytesTermAttributeImpl>() {
-            t.bytes = self.bytes.as_ref().map(BytesRef::deep_copy_of);
+        let from = target.impl_type_name();
+        match target.as_any_mut().downcast_mut::<BytesTermAttributeImpl>() {
+            Some(t) => t.bytes = self.bytes.as_ref().map(BytesRef::deep_copy_of),
+            None => throw_class_cast(
+                from,
+                "org.apache.lucene.analysis.tokenattributes.BytesTermAttributeImpl",
+            ),
         }
     }
 
@@ -2361,14 +2496,31 @@ impl SentenceAttribute for SentenceAttributeImpl {
 }
 
 impl AttributeImpl for SentenceAttributeImpl {
+    fn as_sentence_attribute(&self) -> Option<&dyn SentenceAttribute> {
+        Some(self)
+    }
+
+    fn as_sentence_attribute_mut(&mut self) -> Option<&mut dyn SentenceAttribute> {
+        Some(self)
+    }
+
     fn clear(&mut self) {
         self.index = 0;
     }
 
+    /// Equivalent to `SentenceAttributeImpl.copyTo(AttributeImpl)`
+    /// (`SentenceAttributeImpl.java:61-64`).
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ClassCastException` when `target` is not a
+    /// [`SentenceAttribute`].
     fn copy_to(&self, target: &mut dyn AttributeImpl) {
-        if let Some(t) = target.as_any_mut().downcast_mut::<SentenceAttributeImpl>() {
-            t.set_sentence_index(self.index);
-        }
+        cast_target::<dyn SentenceAttribute>(
+            target,
+            "org.apache.lucene.analysis.tokenattributes.SentenceAttribute",
+        )
+        .set_sentence_index(self.index);
     }
 
     fn reflect_with(&self, reflector: &mut dyn AttributeReflector) {

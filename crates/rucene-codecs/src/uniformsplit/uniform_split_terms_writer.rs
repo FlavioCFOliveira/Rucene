@@ -149,8 +149,8 @@ pub struct UniformSplitTermsWriter {
 
     pub(crate) block_encoder: Option<Arc<dyn BlockEncoder>>,
     pub(crate) field_metadata_writer: field_metadata::Serializer,
-    pub(crate) block_output: Option<Box<dyn IndexOutput>>,
-    pub(crate) dictionary_output: Option<Box<dyn IndexOutput>>,
+    pub(crate) block_output: Box<dyn IndexOutput>,
+    pub(crate) dictionary_output: Box<dyn IndexOutput>,
 
     pub(crate) overrides: Option<Arc<dyn TermsWriterOverrides>>,
 }
@@ -280,7 +280,7 @@ impl UniformSplitTermsWriter {
     ) -> Result<Self> {
         let mut block_output: Option<Box<dyn IndexOutput>> = None;
         let mut dictionary_output: Option<Box<dyn IndexOutput>> = None;
-        let opened = (|| -> Result<i32> {
+        let opened = IOUtils::try_block(|| {
             validate_settings(target_num_block_lines, delta_num_lines)?;
             let max_doc = state.segment_info.max_doc()?;
 
@@ -289,10 +289,10 @@ impl UniformSplitTermsWriter {
                 &state.segment_suffix,
                 parameters.terms_blocks_extension,
             );
-            let out =
+            let block_output =
                 block_output.insert(state.directory.create_output(&terms_name, state.context)?);
             write_index_header(
-                out.as_mut(),
+                block_output.as_mut(),
                 parameters.codec_name,
                 parameters.version_current,
                 &state.segment_info.id(),
@@ -314,12 +314,9 @@ impl UniformSplitTermsWriter {
                 &state.segment_suffix,
             )?;
 
-            let out = block_output
-                .as_mut()
-                .ok_or_else(|| LuceneError::illegal_state("the block output is created above"))?;
-            postings_writer.init(out.as_mut(), state)?;
+            postings_writer.init(block_output.as_mut(), state)?;
             Ok(max_doc)
-        })();
+        });
         match opened {
             Ok(max_doc) => Ok(Self {
                 field_infos: state.field_infos.clone(),
@@ -329,8 +326,8 @@ impl UniformSplitTermsWriter {
                 delta_num_lines,
                 block_encoder,
                 field_metadata_writer: field_metadata::Serializer::INSTANCE,
-                block_output,
-                dictionary_output,
+                block_output: block_output.expect("INVARIANT: created above"),
+                dictionary_output: dictionary_output.expect("INVARIANT: created above"),
                 overrides: None,
             }),
             Err(e) => {
@@ -341,34 +338,25 @@ impl UniformSplitTermsWriter {
                     dictionary_output
                         .as_mut()
                         .and_then(|o| IOUtils::closeable(move || o.close())),
+                    IOUtils::closeable(|| postings_writer.close()),
                 ])?;
-                IOUtils::close_while_handling_exception([IOUtils::closeable(|| {
-                    postings_writer.close()
-                })])?;
-                Err(e)
+                Err(e.rethrow())
             }
         }
     }
 
     /// The writer's parts its writing methods borrow at once.
-    pub(crate) fn parts(&mut self) -> Result<WriterParts<'_>> {
-        let (Some(block_output), Some(dictionary_output)) =
-            (self.block_output.as_mut(), self.dictionary_output.as_mut())
-        else {
-            return Err(LuceneError::already_closed(
-                "this UniformSplitTermsWriter is closed",
-            ));
-        };
-        Ok(WriterParts {
+    pub(crate) fn parts(&mut self) -> WriterParts<'_> {
+        WriterParts {
             field_infos: &self.field_infos,
             postings_writer: self.postings_writer.as_mut(),
             max_doc: self.max_doc,
             block_encoder: self.block_encoder.as_deref(),
             field_metadata_writer: self.field_metadata_writer,
-            block_output: block_output.as_mut(),
-            dictionary_output: dictionary_output.as_mut(),
+            block_output: self.block_output.as_mut(),
+            dictionary_output: self.dictionary_output.as_mut(),
             overrides: self.overrides.as_deref(),
-        })
+        }
     }
 }
 
@@ -655,7 +643,7 @@ impl FieldsConsumer for UniformSplitTermsWriter {
     ) -> Result<()> {
         let target_num_block_lines = self.target_num_block_lines;
         let delta_num_lines = self.delta_num_lines;
-        let parts = self.parts()?;
+        let parts = self.parts();
         let block_encoder = parts.block_encoder;
         let (block_output, mut postings, field_infos) = parts.split();
         let mut fields_output = ByteBuffersDataOutput::new();
@@ -704,21 +692,10 @@ impl FieldsConsumer for UniformSplitTermsWriter {
 
     /// Port of `UniformSplitTermsWriter.close()`.
     fn close(&mut self) -> Result<()> {
-        if self.block_output.is_none() && self.dictionary_output.is_none() {
-            // Already closed: the postings writer was closed with the outputs.
-            return Ok(());
-        }
-        let mut block_output = self.block_output.take();
-        let mut dictionary_output = self.dictionary_output.take();
-        let postings_writer = &mut self.postings_writer;
         IOUtils::close([
-            block_output
-                .as_mut()
-                .and_then(|o| IOUtils::closeable(move || o.close())),
-            dictionary_output
-                .as_mut()
-                .and_then(|o| IOUtils::closeable(move || o.close())),
-            IOUtils::closeable(move || postings_writer.close()),
+            IOUtils::closeable(|| self.block_output.close()),
+            IOUtils::closeable(|| self.dictionary_output.close()),
+            IOUtils::closeable(|| self.postings_writer.close()),
         ])
     }
 }

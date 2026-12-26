@@ -678,7 +678,7 @@ fn test_text_field_reader() -> Result<()> {
 }
 
 // TODO (Lucene): testTextFieldTokenStream — "this is pretty expert and crazy,
-// see if we can fix it up later"; commented out in Lucene 10.5.0.
+// see if we can fix it up later"; commented out in Lucene 10.6.1.
 
 /// Port of `testStoredFieldBytes`.
 fn test_stored_field_bytes() -> Result<()> {

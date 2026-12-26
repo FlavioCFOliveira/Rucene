@@ -123,23 +123,24 @@ impl QualityQueriesFinder {
     fn best_terms(&self, field: &str, num_terms: i32) -> Result<Vec<String>> {
         let mut pq = PriorityQueue::new(num_terms.max(0) as usize, TermsDfQueue)?;
         let ir: Arc<dyn IndexReader> = directory_reader::open(Arc::clone(&self.dir))?;
-        let result = (|| -> Result<()> {
-            let threshold = ir.max_doc() / 10; // ignore words too common.
-            if let Some(terms) = MultiTerms::get_terms(&ir, field)? {
-                let mut terms_enum = terms.iterator()?;
-                while terms_enum.next()?.is_some() {
-                    let df = terms_enum.doc_freq()?;
-                    if df < threshold {
-                        let ttxt = terms_enum.term()?.expect("positioned").utf8_to_string()?;
-                        pq.insert_with_overflow(TermDf { word: ttxt, df });
+        rucene::util::IOUtils::try_finally(
+            &mut (),
+            |()| {
+                let threshold = ir.max_doc() / 10; // ignore words too common.
+                if let Some(terms) = MultiTerms::get_terms(&ir, field)? {
+                    let mut terms_enum = terms.iterator()?;
+                    while terms_enum.next()?.is_some() {
+                        let df = terms_enum.doc_freq()?;
+                        if df < threshold {
+                            let ttxt = terms_enum.term()?.expect("positioned").utf8_to_string()?;
+                            pq.insert_with_overflow(TermDf { word: ttxt, df });
+                        }
                     }
                 }
-            }
-            Ok(())
-        })();
-        let closed = ir.close();
-        result?;
-        closed?;
+                Ok(())
+            },
+            |()| ir.close(),
+        )?;
         let mut res = Vec::with_capacity(pq.size());
         let mut i = 0;
         while pq.size() > 0 {

@@ -142,7 +142,7 @@ impl<const N: usize> FloatVector<N> {
 }
 
 /// `PanamaVectorUtilSupport.fma(FloatVector, FloatVector, FloatVector)`
-/// (`PanamaVectorUtilSupport.java:91-97`): `a.fma(b, c)` when
+/// (`PanamaVectorUtilSupport.java:96-102`): `a.fma(b, c)` when
 /// `Constants.HAS_FAST_VECTOR_FMA`, else `a.mul(b).add(c)`.
 #[inline]
 pub(crate) fn fma_vec<const N: usize>(
@@ -158,7 +158,7 @@ pub(crate) fn fma_vec<const N: usize>(
 }
 
 /// `PanamaVectorUtilSupport.fma(float, float, float)`
-/// (`PanamaVectorUtilSupport.java:99-106`): `Math.fma` when
+/// (`PanamaVectorUtilSupport.java:104-111`): `Math.fma` when
 /// `Constants.HAS_FAST_SCALAR_FMA`, else `a * b + c`.
 #[inline]
 pub(crate) fn fma(a: f32, b: f32, c: f32) -> f32 {

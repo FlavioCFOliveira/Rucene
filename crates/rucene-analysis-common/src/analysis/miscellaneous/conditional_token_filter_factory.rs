@@ -121,7 +121,7 @@ impl ConditionalTokenFilterFactory {
     /// `ConditionalTokenFilterFactory.doInform(ResourceLoader)`, whose default
     /// does nothing (a closure returning `Ok(())`).
     ///
-    /// **Divergence from Lucene 10.5.0.** An inner factory is held through an
+    /// **Divergence from Lucene 10.6.1.** An inner factory is held through an
     /// `Arc`; informing it needs the only reference to it (Java mutates the
     /// shared object). The factories this crate builds for
     /// `setInnerFilters` are never shared; an inner factory shared elsewhere

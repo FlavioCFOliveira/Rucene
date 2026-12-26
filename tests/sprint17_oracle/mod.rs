@@ -16,7 +16,7 @@
  */
 
 //! The Java-oracle harness of the sprint-17 modules (rmp #628): Lucene
-//! 10.5.0 `memory`, `facet`, `highlighter`, `spatial3d`, `spatial-extras`,
+//! 10.6.1 `memory`, `facet`, `highlighter`, `spatial3d`, `spatial-extras`,
 //! `benchmark` and `analysis/icu` run side by side with Rucene on one seed, and their dumps are
 //! compared line for line. `replicator` joined them in sprint 24 (rmp #798).
 //!

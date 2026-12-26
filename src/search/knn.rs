@@ -274,7 +274,7 @@ pub struct Seeded {
 /// The methods a subclass of `KnnSearchStrategy.Seeded` overrides.
 ///
 /// Java tests subclass `Seeded` and override `entryPoints()` and
-/// `numberOfEntryPoints()` (`TestSeededKnnByteVectorQuery.java:313-335`);
+/// `numberOfEntryPoints()` (`TestSeededKnnByteVectorQuery.java:315-335`);
 /// the HNSW searcher calls them on the strategy it is handed. An
 /// implementation, installed with [`Seeded::with_overrides`], sees each call;
 /// each provided method is the inherited body: `entryPoints()` returns the

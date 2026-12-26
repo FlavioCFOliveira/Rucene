@@ -170,7 +170,7 @@ impl S2 {
         let s = 0.5 * (sa + sb + sc);
         if s >= 3e-4 {
             let s2 = s * s;
-            let dmin = s - sa.max(sb.max(sc));
+            let dmin = s - java_math::max_f64(sa, java_math::max_f64(sb, sc));
             if dmin < 1e-2 * s * s2 * s2 {
                 let area = Self::girard_area(a, b, c);
                 if dmin < s * (0.1 * area) {
@@ -178,7 +178,8 @@ impl S2 {
                 }
             }
         }
-        4.0 * java_math::atan(java_math::sqrt(0.0f64.max(
+        4.0 * java_math::atan(java_math::sqrt(java_math::max_f64(
+            0.0,
             java_math::tan(0.5 * s)
                 * java_math::tan(0.5 * (s - sa))
                 * java_math::tan(0.5 * (s - sb))
@@ -191,7 +192,7 @@ impl S2 {
         let ab = S2Point::cross_prod(a, b);
         let bc = S2Point::cross_prod(b, c);
         let ac = S2Point::cross_prod(a, c);
-        0.0f64.max(ab.angle(&ac) - ab.angle(&bc) + bc.angle(&ac))
+        java_math::max_f64(0.0, ab.angle(&ac) - ab.angle(&bc) + bc.angle(&ac))
     }
 
     /// `signedArea(S2Point, S2Point, S2Point)`.

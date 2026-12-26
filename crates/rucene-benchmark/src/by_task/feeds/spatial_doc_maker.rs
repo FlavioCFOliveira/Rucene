@@ -49,7 +49,7 @@ static SPATIAL_STRATEGY_CACHE: LazyLock<Mutex<HashMap<i32, Arc<dyn SpatialStrate
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The anonymous `AbstractMap<String, String>` of
-/// `makeSpatialStrategy(Config)` (`SpatialDocMaker.java:72-85`): a `Map`
+/// `makeSpatialStrategy(Config)` (`SpatialDocMaker.java:73-85`): a `Map`
 /// view of `Config` that prefixes keys with "spatial.". `get` reads the
 /// configuration when called, so a by-round value is the one of the round
 /// current at that read; `entrySet()` (and with it `AbstractMap`'s

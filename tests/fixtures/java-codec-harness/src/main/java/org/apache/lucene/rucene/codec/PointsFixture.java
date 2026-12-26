@@ -44,7 +44,7 @@ import org.apache.lucene.store.FSDirectory;
 import org.apache.lucene.util.BytesRef;
 
 /**
- * Writes a single-segment Apache Lucene Core 10.5.0 index whose only content is
+ * Writes a single-segment Apache Lucene Core 10.6.1 index whose only content is
  * point values, so that the resulting {@code .kdd}, {@code .kdi} and
  * {@code .kdm} files depend only on {@code PointValuesWriter}, on
  * {@code Lucene90PointsWriter} and on {@code BKDWriter}.

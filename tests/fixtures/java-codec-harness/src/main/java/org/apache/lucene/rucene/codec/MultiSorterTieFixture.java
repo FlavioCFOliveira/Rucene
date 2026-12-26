@@ -39,7 +39,7 @@ import org.apache.lucene.store.ByteBuffersDirectory;
  * <p>{@code tests/multi_sorter_tie_break.rs} sorts the same readers with Rucene's {@code
  * MultiSorter}.
  *
- * <p>Command-line usage: {@code java -cp lucene-core-10.5.0.jar MultiSorterTieFixture.java}.
+ * <p>Command-line usage: {@code java -cp lucene-core-10.6.1.jar MultiSorterTieFixture.java}.
  */
 public final class MultiSorterTieFixture {
 

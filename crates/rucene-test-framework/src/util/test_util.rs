@@ -1035,7 +1035,7 @@ impl TestUtil {
         if *crate::util::lucene_test_case::VERBOSE {
             system::out_println(&format!(
                 "TestUtil: forcing knn vectors format to:{}",
-                format.name()
+                format.to_java_string()
             ));
         }
         Arc::new(AssertingCodec::with_formats_for_field(

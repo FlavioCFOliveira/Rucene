@@ -30,10 +30,10 @@ import org.apache.lucene.util.bkd.BKDConfig;
 import org.apache.lucene.util.bkd.BKDWriter;
 
 /**
- * Apache Lucene Core 10.5.0 oracle for the {@code BKDWriter.add}/{@code finish} path of rmp #244,
+ * Apache Lucene Core 10.6.1 oracle for the {@code BKDWriter.add}/{@code finish} path of rmp #244,
  * with and without spilling to temporary files.
  *
- * <p>Usage: {@code java -cp lucene-core-10.5.0.jar BkdSpillFixture.java <out-dir>}.
+ * <p>Usage: {@code java -cp lucene-core-10.6.1.jar BkdSpillFixture.java <out-dir>}.
  *
  * <p>For every case of {@link #CASES} the fixture adds {@link #point} for every ordinal to a
  * {@code BKDWriter} whose temporary directory records every {@code createTempOutput} and {@code

@@ -28,6 +28,10 @@ use crate::util::{Bits, InfoStream, NoOutputInfoStream};
 /// if the given doc is not mapped.
 pub type DocMap = Arc<dyn Fn(i32) -> i32 + Send + Sync>;
 
+/// A doc map that only adds a constant, with that constant; `None` for any
+/// other map. The map is kept to recognise it: see [`MergeState::doc_base`].
+type BasedDocMap = Option<(DocMap, i32)>;
+
 /// Helper that builds an identity doc map (no deletions) for a segment of
 /// `max_doc` documents, rebasing by `doc_base`.
 pub fn identity_doc_map(max_doc: i32, doc_base: i32) -> DocMap {
@@ -87,6 +91,10 @@ pub fn deletion_doc_map(max_doc: i32, live_docs: Box<dyn Bits>, doc_base: i32) -
 pub struct MergeState {
     /// Maps document IDs from each source segment to the merged segment.
     pub doc_maps: Vec<DocMap>,
+    /// The maps of [`doc_maps`](Self::doc_maps) that were built for a reader
+    /// without deletions, with their constant; empty when none is known. Read
+    /// through [`doc_base`](Self::doc_base).
+    pub(crate) based_doc_maps: Vec<BasedDocMap>,
     /// Segment info for the newly merged segment.
     ///
     /// Shared, as Java's `segmentInfo` reference is, with every state
@@ -166,6 +174,7 @@ impl MergeState {
     ) -> Self {
         Self {
             doc_maps,
+            based_doc_maps: Vec::new(),
             segment_info: Some(Arc::new(segment_info)),
             merge_field_infos,
             stored_fields_readers: stored_fields_readers
@@ -222,8 +231,19 @@ impl MergeState {
         max_docs: &[i32],
         num_docs: &[i32],
     ) -> Vec<DocMap> {
+        Self::build_based_deletion_doc_maps(live_docs, max_docs, num_docs).0
+    }
+
+    /// [`build_deletion_doc_maps`](Self::build_deletion_doc_maps), with the
+    /// constant of each map of a reader without deletions.
+    fn build_based_deletion_doc_maps(
+        live_docs: &[Option<Box<dyn Bits>>],
+        max_docs: &[i32],
+        num_docs: &[i32],
+    ) -> (Vec<DocMap>, Vec<BasedDocMap>) {
         let mut total_docs = 0i32;
         let mut doc_maps: Vec<DocMap> = Vec::with_capacity(live_docs.len());
+        let mut based_doc_maps = Vec::with_capacity(live_docs.len());
         for i in 0..live_docs.len() {
             let doc_base = total_docs;
             let doc_map: DocMap = match live_docs[i].as_ref() {
@@ -244,10 +264,30 @@ impl MergeState {
                     })
                 }
             };
+            based_doc_maps.push(
+                live_docs[i]
+                    .is_none()
+                    .then(|| (Arc::clone(&doc_map), doc_base)),
+            );
             doc_maps.push(doc_map);
             total_docs += num_docs[i];
         }
-        doc_maps
+        (doc_maps, based_doc_maps)
+    }
+
+    /// The constant that the doc map of source segment `index` adds to every
+    /// document, or `None` when the map does anything else.
+    ///
+    /// PERF: for a reader without deletions Java's map is the lambda
+    /// `docBase + docID` (`MergeState.java:197-206`), which the JIT inlines
+    /// into `DocIDMerger.Sub.nextMappedDoc`. A [`DocMap`] is a boxed closure
+    /// here, so the merge adds the constant itself. [`doc_maps`](Self::doc_maps)
+    /// is public and its maps can be replaced: the constant is only answered
+    /// for the very map it was recorded with.
+    #[doc(hidden)]
+    pub fn doc_base(&self, index: usize) -> Option<i32> {
+        let (map, doc_base) = self.based_doc_maps.get(index)?.as_ref()?;
+        Arc::ptr_eq(map, self.doc_maps.get(index)?).then_some(*doc_base)
     }
 
     /// Builds the doc maps of a merge over `readers`, and reports whether the
@@ -270,21 +310,34 @@ impl MergeState {
         index_sort: Option<&crate::search::Sort>,
         info_stream: &dyn InfoStream,
     ) -> Result<(Vec<DocMap>, bool)> {
-        let deletion_doc_maps = || -> Vec<DocMap> {
+        let (doc_maps, _, needs_index_sort) =
+            Self::build_based_doc_maps(readers, index_sort, info_stream)?;
+        Ok((doc_maps, needs_index_sort))
+    }
+
+    /// [`build_doc_maps_for`](Self::build_doc_maps_for), with the constants
+    /// [`doc_base`](Self::doc_base) answers.
+    fn build_based_doc_maps(
+        readers: &[Arc<dyn CodecReader>],
+        index_sort: Option<&crate::search::Sort>,
+        info_stream: &dyn InfoStream,
+    ) -> Result<(Vec<DocMap>, Vec<BasedDocMap>, bool)> {
+        let deletion_doc_maps = || {
             let live_docs: Vec<Option<Box<dyn Bits>>> = readers
                 .iter()
                 .map(|reader| reader.get_live_docs())
                 .collect();
             let max_docs: Vec<i32> = readers.iter().map(|reader| reader.max_doc()).collect();
             let num_docs: Vec<i32> = readers.iter().map(|reader| reader.num_docs()).collect();
-            Self::build_deletion_doc_maps(&live_docs, &max_docs, &num_docs)
+            Self::build_based_deletion_doc_maps(&live_docs, &max_docs, &num_docs)
         };
         // `if (indexSort == null)` (`MergeState.java:216-219`): the absent
         // index sort is `None`, as `SegmentInfo::index_sort` reports it.
         let Some(index_sort) = index_sort else {
             // No index sort ... we only must map around deletions, and rebase
             // to the merged segment's docID space.
-            return Ok((deletion_doc_maps(), false));
+            let (doc_maps, based_doc_maps) = deletion_doc_maps();
+            return Ok((doc_maps, based_doc_maps, false));
         };
         // Do a merge sort of the incoming leaves.
         let t0 = std::time::Instant::now();
@@ -314,7 +367,8 @@ impl MergeState {
             crate::index::index_sorter::MultiSorter::sort(&sorters, &reverse_muls, &leaves)?
         else {
             // Already sorted so we can switch back to map around deletions.
-            return Ok((deletion_doc_maps(), false));
+            let (doc_maps, based_doc_maps) = deletion_doc_maps();
+            return Ok((doc_maps, based_doc_maps, false));
         };
         if info_stream.is_enabled("SM") {
             info_stream.message(
@@ -325,7 +379,7 @@ impl MergeState {
                 ),
             );
         }
-        Ok((doc_maps, true))
+        Ok((doc_maps, Vec::new(), true))
     }
 
     /// Refuses a merge whose readers do not all carry a sort congruent with
@@ -375,6 +429,7 @@ impl MergeState {
         let n = fields_producers.len();
         Self {
             doc_maps: Vec::new(),
+            based_doc_maps: Vec::new(),
             segment_info: None,
             merge_field_infos: FieldInfos::default(),
             stored_fields_readers: (0..n).map(|_| None).collect(),
@@ -431,7 +486,7 @@ impl MergeState {
     /// (`MergeState.java:103-177`): it checks the readers' index sorts, keeps
     /// the *merge instance* of each producer — the stored-fields,
     /// term-vectors, norms, doc-values, postings, points and vectors readers
-    /// alike — exactly as `MergeState.java:134-168` replaces every non-null
+    /// alike — exactly as `MergeState.java:135-168` replaces every non-null
     /// reader with its `getMergeInstance()`, stamps the merged segment's
     /// `maxDoc` as the sum of the readers' live documents
     /// (`MergeState.java:170-173`), and builds the doc maps from the merged
@@ -440,7 +495,7 @@ impl MergeState {
     /// through instances built for one sequential pass, never through the
     /// ones searches share. The merged field infos are left empty — Java's
     /// `mergeFieldInfos` is `null` here — until `SegmentMerger` builds them
-    /// (`SegmentMerger.java:230-237`).
+    /// (`SegmentMerger.java:232-239`).
     ///
     /// # Errors
     ///
@@ -519,11 +574,12 @@ impl MergeState {
         segment_info.set_max_doc(num_docs)?;
         // `this.docMaps = buildDocMaps(readers, segmentInfo.getIndexSort())`
         // (`MergeState.java:176`).
-        let (doc_maps, needs_index_sort) =
-            Self::build_doc_maps_for(readers, index_sort.as_ref(), info_stream.as_ref())?;
+        let (doc_maps, based_doc_maps, needs_index_sort) =
+            Self::build_based_doc_maps(readers, index_sort.as_ref(), info_stream.as_ref())?;
 
         Ok(Self {
             doc_maps,
+            based_doc_maps,
             segment_info: Some(Arc::new(segment_info)),
             // Java's `null` until `SegmentMerger.mergeFieldInfos()` sets it.
             merge_field_infos: FieldInfos::default(),
@@ -571,6 +627,17 @@ pub trait DocIDMergerSub {
     /// Returns the doc-map used by this sub.
     fn doc_map(&self) -> &DocMap;
 
+    /// The constant that [`doc_map`](Self::doc_map) adds to every document, or
+    /// `None` when the map does anything else or the sub does not know it.
+    ///
+    /// **This has no counterpart in Lucene**: see
+    /// [`MergeState::doc_base`].
+    #[doc(hidden)]
+    #[inline]
+    fn doc_base(&self) -> Option<i32> {
+        None
+    }
+
     /// Returns the current mapped doc ID.
     fn mapped_doc_id(&self) -> i32;
 
@@ -590,7 +657,12 @@ pub trait DocIDMergerSub {
                 self.set_mapped_doc_id(NO_MORE_DOCS);
                 return Ok(NO_MORE_DOCS);
             }
-            let mapped = (self.doc_map())(doc);
+            // PERF: `docMap.get(doc)`, without the dynamic call for a map that
+            // only adds a constant.
+            let mapped = match self.doc_base() {
+                Some(doc_base) => doc_base + doc,
+                None => (self.doc_map())(doc),
+            };
             if mapped != -1 {
                 self.set_mapped_doc_id(mapped);
                 return Ok(mapped);
@@ -609,6 +681,11 @@ impl<T: DocIDMergerSub + ?Sized> DocIDMergerSub for Box<T> {
     #[inline]
     fn doc_map(&self) -> &DocMap {
         (**self).doc_map()
+    }
+
+    #[inline]
+    fn doc_base(&self) -> Option<i32> {
+        (**self).doc_base()
     }
 
     #[inline]
@@ -1091,6 +1168,109 @@ mod tests {
             order.push(sub.mapped_doc_id());
         }
         assert_eq!(order, vec![0, 1, 2, 3]);
+    }
+
+    /// A sub that takes its map and its constant from a merge state, as the
+    /// codecs' subs do.
+    struct StateSub {
+        sub: VecSub,
+        doc_base: Option<i32>,
+    }
+
+    impl DocIDMergerSub for StateSub {
+        fn next_doc(&mut self) -> Result<i32> {
+            self.sub.next_doc()
+        }
+        fn doc_map(&self) -> &DocMap {
+            self.sub.doc_map()
+        }
+        fn doc_base(&self) -> Option<i32> {
+            self.doc_base
+        }
+        fn mapped_doc_id(&self) -> i32 {
+            self.sub.mapped_doc_id()
+        }
+        fn set_mapped_doc_id(&mut self, doc_id: i32) {
+            self.sub.set_mapped_doc_id(doc_id);
+        }
+    }
+
+    /// The merged ids of every document of `state`'s segments, through subs
+    /// that know the constants of `state`, and through subs that do not.
+    fn merged_ids(state: &MergeState) -> (Vec<i32>, Vec<i32>) {
+        let subs = |with_base: bool| -> Vec<StateSub> {
+            (0..state.max_docs.len())
+                .map(|i| StateSub {
+                    sub: VecSub::new(
+                        (0..state.max_docs[i]).collect(),
+                        Arc::clone(&state.doc_maps[i]),
+                    ),
+                    doc_base: with_base.then(|| state.doc_base(i)).flatten(),
+                })
+                .collect()
+        };
+        let ids = |with_base: bool| {
+            let mut merger = DocIDMerger::new(subs(with_base), state.needs_index_sort).unwrap();
+            let mut ids = Vec::new();
+            while let Some(sub) = merger.next_sub().unwrap() {
+                ids.push(sub.mapped_doc_id());
+            }
+            ids
+        };
+        (ids(true), ids(false))
+    }
+
+    /// The maps of `MergeState.buildDeletionDocMaps` (`MergeState.java:180-212`)
+    /// that only add `docBase` answer it, those that go around deletions do
+    /// not, and the merge order is the one the maps give.
+    #[test]
+    fn doc_base_is_known_for_readers_without_deletions_only() {
+        let mut deleted = crate::util::FixedBitSet::new(4);
+        deleted.set(0);
+        deleted.set(2);
+        deleted.set(3);
+        let live_docs: Vec<Option<Box<dyn Bits>>> = vec![None, Some(Box::new(deleted)), None];
+        let (doc_maps, based_doc_maps) =
+            MergeState::build_based_deletion_doc_maps(&live_docs, &[2, 4, 3], &[2, 3, 3]);
+        let mut state = MergeState::from_fields_producers(Vec::new(), vec![2, 4, 3]);
+        state.doc_maps = doc_maps;
+        state.based_doc_maps = based_doc_maps;
+        assert_eq!(
+            (0..4).map(|i| state.doc_base(i)).collect::<Vec<_>>(),
+            vec![Some(0), None, Some(5), None]
+        );
+        assert_eq!(
+            (0..4).map(|d| (state.doc_maps[1])(d)).collect::<Vec<_>>(),
+            vec![2, -1, 3, 4]
+        );
+        let expected: Vec<i32> = (0..8).collect();
+        assert_eq!(merged_ids(&state), (expected.clone(), expected.clone()));
+        assert_eq!(merged_ids(&state.clone()).0, expected);
+    }
+
+    /// `docMaps` is a public field: a constant recorded for one map is never
+    /// used for the map that replaced it, wherever the first one went.
+    #[test]
+    fn a_replaced_doc_map_is_the_one_the_merge_reads() {
+        let live_docs: Vec<Option<Box<dyn Bits>>> = vec![None, None, None];
+        let (doc_maps, based_doc_maps) =
+            MergeState::build_based_deletion_doc_maps(&live_docs, &[2, 2, 2], &[2, 2, 2]);
+        let mut state = MergeState::from_fields_producers(Vec::new(), vec![2, 2, 2]);
+        state.doc_maps = doc_maps;
+        state.based_doc_maps = based_doc_maps;
+        state.needs_index_sort = true;
+
+        state.doc_maps.swap(0, 1);
+        state.doc_maps[2] = Arc::new(|doc: i32| if doc == 0 { -1 } else { 4 });
+        assert_eq!(
+            (0..3).map(|i| state.doc_base(i)).collect::<Vec<_>>(),
+            vec![None; 3]
+        );
+        let expected: Vec<i32> = (0..5).collect();
+        assert_eq!(merged_ids(&state), (expected.clone(), expected));
+
+        state.doc_maps.clear();
+        assert_eq!(state.doc_base(0), None);
     }
 
     #[test]

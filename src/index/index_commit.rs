@@ -323,7 +323,7 @@ fn rollback_all(objects: &[Option<&dyn TwoPhaseCommit>]) {
 ///
 /// # Divergence: the boundary of the rollback guarantee
 ///
-/// Java catches `Throwable` (`TwoPhaseCommitTool.java:96` and `:109`), so
+/// Java catches `Throwable` (`TwoPhaseCommitTool.java:99` and `:114`), so
 /// *anything* thrown by `prepareCommit()` or `commit()` — including unchecked
 /// runtime failures and `Error`s — triggers the rollback of every object.
 ///

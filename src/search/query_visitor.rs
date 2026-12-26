@@ -157,7 +157,7 @@ impl QueryVisitor for EmptyQueryVisitor {
 ///
 /// Equivalent to the visitor returned by
 /// `QueryVisitor.termCollector(Set<Term>)`, which adds every consumed term to
-/// the caller's `Set` (`QueryVisitor.java:79-86`). As in Java the set is the
+/// the caller's `Set` (`QueryVisitor.java:92-99`). As in Java the set is the
 /// caller's choice: any collection that can be extended with terms. Lucene's
 /// callers pass a `java.util.HashSet`, whose iteration order
 /// [`JavaObjectHashSet`](crate::util::java_collections::JavaObjectHashSet)

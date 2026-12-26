@@ -103,7 +103,7 @@ impl DistanceUtils {
         } else if power == f64::from(i32::MAX) || power.is_infinite() {
             //infinite norm?
             for i in 0..vec1.len() {
-                result = f64::max(result, f64::max(vec1[i], vec2[i]));
+                result = java_math::max_f64(result, java_math::max_f64(vec1[i], vec2[i]));
             }
         } else {
             for i in 0..vec1.len() {

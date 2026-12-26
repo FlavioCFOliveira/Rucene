@@ -55,6 +55,11 @@ impl Similarity for SimpleSimilarity {
         "org.apache.lucene.index.TestOmitTf$SimpleSimilarity"
     }
 
+    /// `SimpleSimilarity extends TFIDFSimilarity`.
+    fn as_tfidf_similarity(&self) -> Option<&dyn TFIDFSimilarity> {
+        Some(self)
+    }
+
     fn scorer<'a>(
         &'a self,
         boost: f32,
@@ -432,4 +437,14 @@ fn test_stats() -> Result<()> {
     );
     ir.close()?;
     dir.close()
+}
+
+/// `sim instanceof TFIDFSimilarity` (`IDFValueSource.java:63-72`)
+/// holds for `SimpleSimilarity`: the cast answers the similarity itself.
+#[test]
+fn simple_similarity_is_a_tfidf_similarity() {
+    let sim = SimpleSimilarity;
+    let seen =
+        Similarity::as_tfidf_similarity(&sim).expect("SimpleSimilarity extends TFIDFSimilarity");
+    assert!(std::ptr::addr_eq(seen, &sim));
 }

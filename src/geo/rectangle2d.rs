@@ -8,6 +8,7 @@ use crate::geo::component_tree::ComponentTree;
 use crate::geo::encoding::{GeoEncodingUtils, GeoUtils};
 use crate::geo::geometry::{Rectangle, XYRectangle};
 use crate::index::point_values::Relation;
+use crate::util::java_double_compare;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -139,12 +140,12 @@ impl Rectangle2D {
 
 impl PartialEq for Rectangle2D {
     /// Equivalent to `Rectangle2D.equals(Object)`, which compares with
-    /// `Double.compare`; [`f64::total_cmp`] gives that exact ordering.
+    /// `Double.compare`.
     fn eq(&self, other: &Self) -> bool {
-        self.min_x.total_cmp(&other.min_x).is_eq()
-            && self.max_x.total_cmp(&other.max_x).is_eq()
-            && self.min_y.total_cmp(&other.min_y).is_eq()
-            && self.max_y.total_cmp(&other.max_y).is_eq()
+        java_double_compare(self.min_x, other.min_x).is_eq()
+            && java_double_compare(self.max_x, other.max_x).is_eq()
+            && java_double_compare(self.min_y, other.min_y).is_eq()
+            && java_double_compare(self.max_y, other.max_y).is_eq()
     }
 }
 
@@ -188,10 +189,7 @@ impl Rectangle2D {
 impl Hash for Rectangle2D {
     /// Equivalent to `Rectangle2D.hashCode()`, which hashes the four bounds.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.min_x.to_bits().hash(state);
-        self.max_x.to_bits().hash(state);
-        self.min_y.to_bits().hash(state);
-        self.max_y.to_bits().hash(state);
+        self.hash_code().hash(state);
     }
 }
 

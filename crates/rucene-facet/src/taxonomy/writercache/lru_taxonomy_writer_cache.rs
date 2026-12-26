@@ -44,7 +44,7 @@ pub enum LRUType {
 ///
 /// Equivalent to `org.apache.lucene.facet.taxonomy.writercache.LruTaxonomyWriterCache`.
 /// Java's `synchronized` methods lock the cache's monitor; the port locks
-/// [`cache`](Self::cache), whose `None` is the cache `close()` nulls.
+/// `cache`, whose `None` is the cache `close()` nulls.
 #[derive(Debug)]
 pub struct LruTaxonomyWriterCache {
     cache: Mutex<Option<NameIntCacheLRU>>,

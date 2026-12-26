@@ -246,38 +246,31 @@ impl FieldHighlighter {
         let mut offsets_enums = self
             .field_offset_strategy
             .get_offsets_enum(reader, doc_id, content)?;
-        let result = (|| -> Result<Option<Box<dyn FormattedPassages>>> {
-            let mut passages = self.highlight_offsets_enums(&mut *offsets_enums)?; // and breakIterator & scorer
+        rucene::util::IOUtils::try_with_resource(
+            &mut *offsets_enums,
+            |offsets_enums| {
+                let mut passages = self.highlight_offsets_enums(offsets_enums)?; // and breakIterator & scorer
 
-            // Format the resulting Passages.
-            if passages.is_empty() {
-                // no passages were returned, so ask for a default summary
-                passages = self.get_summary_passages_no_highlight(
-                    if self.max_no_highlight_passages == -1 {
-                        self.max_passages
-                    } else {
-                        self.max_no_highlight_passages
-                    },
-                );
-            }
+                // Format the resulting Passages.
+                if passages.is_empty() {
+                    // no passages were returned, so ask for a default summary
+                    passages = self.get_summary_passages_no_highlight(
+                        if self.max_no_highlight_passages == -1 {
+                            self.max_passages
+                        } else {
+                            self.max_no_highlight_passages
+                        },
+                    );
+                }
 
-            if !passages.is_empty() {
-                Ok(Some(self.passage_formatter.format(&passages, content)?))
-            } else {
-                Ok(None)
-            }
-        })();
-        // try-with-resources: the enum is closed; a close failure is added
-        // to a body failure as suppressed, or thrown.
-        match (result, offsets_enums.close()) {
-            (Ok(v), Ok(())) => Ok(v),
-            (Ok(_), Err(e)) => Err(e),
-            (Err(mut e), Err(c)) => {
-                e.add_suppressed(c);
-                Err(e)
-            }
-            (Err(e), Ok(())) => Err(e),
-        }
+                if !passages.is_empty() {
+                    Ok(Some(self.passage_formatter.format(&passages, content)?))
+                } else {
+                    Ok(None)
+                }
+            },
+            |offsets_enums| offsets_enums.close(),
+        )
     }
 
     /// Called to summarize a document when no highlights were found. By

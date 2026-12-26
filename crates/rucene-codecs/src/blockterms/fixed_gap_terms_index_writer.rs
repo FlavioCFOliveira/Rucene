@@ -72,7 +72,7 @@ impl Shared {
 /// Port of `org.apache.lucene.codecs.blockterms.FixedGapTermsIndexWriter`.
 ///
 /// Java's protected hook `indexedTermPrefixLength` (for codecs that do not
-/// sort in unicode code point order) has no override in Lucene 10.5.0; it is
+/// sort in unicode code point order) has no override in Lucene 10.6.1; it is
 /// the private `indexed_term_prefix_length`.
 pub struct FixedGapTermsIndexWriter {
     shared: Rc<RefCell<Shared>>,
@@ -105,22 +105,22 @@ impl FixedGapTermsIndexWriter {
         let mut out = state
             .directory
             .create_output(&index_file_name, state.context)?;
-        let written = (|| -> Result<()> {
-            write_index_header(
-                out.as_mut(),
-                CODEC_NAME,
-                VERSION_CURRENT,
-                &state.segment_info.id(),
-                &state.segment_suffix,
-            )?;
-            out.write_v_int(term_index_interval)?;
-            out.write_v_int(PackedInts::VERSION_CURRENT)?;
-            out.write_v_int(BLOCKSIZE as i32)
-        })();
-        if let Err(e) = written {
-            IOUtils::close_while_handling_exception([IOUtils::closeable(|| out.close())])?;
-            return Err(e);
-        }
+        IOUtils::try_or_close(
+            out.as_mut(),
+            |out| {
+                write_index_header(
+                    out,
+                    CODEC_NAME,
+                    VERSION_CURRENT,
+                    &state.segment_info.id(),
+                    &state.segment_suffix,
+                )?;
+                out.write_v_int(term_index_interval)?;
+                out.write_v_int(PackedInts::VERSION_CURRENT)?;
+                out.write_v_int(BLOCKSIZE as i32)
+            },
+            |out| out.close(),
+        )?;
         Ok(Self {
             shared: Rc::new(RefCell::new(Shared {
                 out: Some(out),
@@ -320,7 +320,7 @@ impl TermsIndexWriterBase for FixedGapTermsIndexWriter {
         let Some(mut out) = shared.out.take() else {
             return Ok(());
         };
-        let written = (|| -> Result<()> {
+        let written = IOUtils::try_block(|| {
             let dir_start = out.file_pointer();
             let fields: Vec<_> = shared.fields.iter().map(|f| f.borrow()).collect();
             let non_null_field_count = fields.iter().filter(|f| f.num_index_terms > 0).count();
@@ -336,12 +336,12 @@ impl TermsIndexWriterBase for FixedGapTermsIndexWriter {
             // writeTrailer(dirStart)
             out.write_long(dir_start)?;
             write_footer(out.as_mut())
-        })();
+        });
         match written {
             Ok(()) => out.close(),
             Err(e) => {
                 IOUtils::close_while_handling_exception([IOUtils::closeable(|| out.close())])?;
-                Err(e)
+                Err(e.rethrow())
             }
         }
     }

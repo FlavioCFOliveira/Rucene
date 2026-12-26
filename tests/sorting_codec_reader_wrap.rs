@@ -7,7 +7,7 @@
 //! `DocValues.getNumeric`, `getSorted`, `getSortedNumeric` and `getSortedSet`
 //! — and a reader already in order is returned as-is under the new metadata.
 //! `SortingCodecReaderWrapFixture` (`tests/fixtures/java-codec-harness`, run
-//! with `java -cp lucene-core-10.5.0.jar SortingCodecReaderWrapFixture.java`)
+//! with `java -cp lucene-core-10.6.1.jar SortingCodecReaderWrapFixture.java`)
 //! wraps one five-document segment with every sort below and prints the
 //! resulting document order; Rucene must print the same. Two segments of
 //! document blocks, with and without a parent field, cover the block half of

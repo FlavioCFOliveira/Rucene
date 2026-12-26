@@ -321,7 +321,7 @@ pub trait SortedDocValues: DocValuesIterator + Send {
     /// Looks up the binary value for the given ordinal.
     ///
     /// Equivalent to `SortedDocValues.lookupOrd(int)`
-    /// (`SortedDocValues.java:45-53`): the returned [`BytesRef`] is lent from
+    /// (`SortedDocValues.java:46-54`): the returned [`BytesRef`] is lent from
     /// these values and may be reused by the next call, so a caller that keeps
     /// it copies it ([`BytesRef::deep_copy_of`], or into its own
     /// [`BytesRefBuilder`]), as a Java caller
@@ -332,7 +332,7 @@ pub trait SortedDocValues: DocValuesIterator + Send {
     /// like a binary search.
     ///
     /// Equivalent to `SortedDocValues.lookupTerm(BytesRef)`
-    /// (`SortedDocValues.java:69-88`), which reads each probed value through
+    /// (`SortedDocValues.java:70-89`), which reads each probed value through
     /// [`lookup_ord`](Self::lookup_ord).
     fn lookup_term(&mut self, key: &BytesRef) -> Result<i32> {
         let mut low = 0i32;
@@ -1646,7 +1646,7 @@ impl<T: DocIdSetIterator + ?Sized> DocIdSetIterator for Box<T> {
 
     /// Forwarded as every overridable member is: Java calls the iterator's
     /// own `docIDRunEnd()` (`BlockPostingsEnum` overrides it,
-    /// `Lucene104PostingsReader.java:1100-1128`), which the trait default
+    /// `Lucene104PostingsReader.java:1101-1128`), which the trait default
     /// would hide behind the box.
     fn doc_id_run_end(&mut self) -> Result<i32> {
         (**self).doc_id_run_end()
@@ -2104,7 +2104,7 @@ impl SortedSetDocValues for FilterSortedSetDocValues {
 /// Abstract base class implementing a [`DocValuesProducer`] that has no doc values.
 ///
 /// Equivalent to `org.apache.lucene.index.EmptyDocValuesProducer`
-/// (`index/EmptyDocValuesProducer.java:22-70`). Every member throws
+/// (`index/EmptyDocValuesProducer.java:23-69`). Every member throws
 /// `UnsupportedOperationException` there: the class only exists so that an
 /// anonymous subclass overrides the one getter it serves. Here every member
 /// returns [`LuceneErrorKind::UnsupportedOperation`](crate::error::LuceneErrorKind::UnsupportedOperation) for the same reason; a Rust
@@ -3874,7 +3874,7 @@ mod tests {
 
     #[test]
     /// Every member of `EmptyDocValuesProducer` throws
-    /// `UnsupportedOperationException` (`index/EmptyDocValuesProducer.java:28-69`);
+    /// `UnsupportedOperationException` (`index/EmptyDocValuesProducer.java:29-69`);
     /// none hands out values.
     fn empty_doc_values_producer_is_unsupported_throughout() {
         use crate::codecs::doc_values::DocValuesProducer;

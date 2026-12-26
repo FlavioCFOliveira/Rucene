@@ -174,7 +174,10 @@ impl FinishedSegments {
 
     /// Records that `del_gen` finished, advancing the completed watermark over
     /// every consecutive generation that has also finished.
-    fn finished_segment(&self, del_gen: i64) {
+    ///
+    /// Equivalent to `BufferedUpdatesStream.FinishedSegments.finishedSegment(long)`
+    /// (`BufferedUpdatesStream.java:340-355`).
+    fn finished_segment(&self, del_gen: i64, info_stream: &dyn InfoStream) {
         let mut guard = self
             .finished_del_gens
             .lock()
@@ -187,6 +190,15 @@ impl FinishedSegments {
             } else {
                 break;
             }
+        }
+        if info_stream.is_enabled("BD") {
+            info_stream.message(
+                "BD",
+                &format!(
+                    "finished packet delGen={del_gen} now completedDelGen={}",
+                    self.completed_del_gen.load(Ordering::Acquire)
+                ),
+            );
         }
     }
 }
@@ -359,7 +371,7 @@ impl BufferedUpdatesStream {
 
     /// Runs `body` while holding this stream's monitor: Java's
     /// `synchronized (bufferedUpdatesStream) { ... }`, which
-    /// `IndexWriter.tryModifyDocument` takes (`IndexWriter.java:1832-1835`).
+    /// `IndexWriter.tryModifyDocument` takes (`IndexWriter.java:1833-1836`).
     ///
     /// # Errors
     ///
@@ -390,7 +402,8 @@ impl BufferedUpdatesStream {
     ///
     /// Equivalent to `BufferedUpdatesStream.finishedSegment`.
     pub fn finished_segment(&self, del_gen: i64) {
-        self.finished_segments.finished_segment(del_gen);
+        self.finished_segments
+            .finished_segment(del_gen, self.info_stream.as_ref());
     }
 
     /// Records that `packet` has finished being resolved, and drops it.

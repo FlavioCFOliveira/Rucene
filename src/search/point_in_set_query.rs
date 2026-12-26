@@ -268,7 +268,7 @@ struct MergePointVisitor<'a> {
     /// the borrow is never contended.
     cursor: RefCell<MergeCursor>,
     /// `ArrayUtil.getUnsignedComparator(bytesPerDim)`
-    /// (`PointInSetQuery.java:292, 300`).
+    /// (`PointInSetQuery.java:294, 302`).
     comparator: ByteArrayComparator,
 }
 
@@ -412,7 +412,7 @@ struct SinglePointVisitor<'a> {
     num_dims: i32,
     bytes_per_dim: usize,
     /// `ArrayUtil.getUnsignedComparator(bytesPerDim)`
-    /// (`PointInSetQuery.java:388, 394`).
+    /// (`PointInSetQuery.java:390, 396`).
     comparator: ByteArrayComparator,
 }
 
@@ -772,7 +772,7 @@ impl Query for PointInSetQuery {
 
     fn query_hash(&self) -> i32 {
         use crate::util::java_collections::java_string_hash_code;
-        // `PointInSetQuery.hashCode()` (`PointInSetQuery.java:521-528`).
+        // `PointInSetQuery.hashCode()` (`PointInSetQuery.java:523-530`).
         let mut hash = self.class_hash();
         hash = 31i32
             .wrapping_mul(hash)

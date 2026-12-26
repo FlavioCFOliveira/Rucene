@@ -315,9 +315,7 @@ impl MatchRegionRetriever {
         max_hits_per_field: MaxHitsPerField,
     ) -> Result<()> {
         const DEFAULT_MAX_BLOCK_SIZE: usize = 50;
-        let parallelism = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
+        let parallelism = rucene::util::jvm::available_processors()
             .saturating_sub(1)
             .max(1);
         self.highlight_documents_in_blocks(

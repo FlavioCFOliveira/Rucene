@@ -1,7 +1,7 @@
 //! The European Portuguese analysis chain: search insensitive to case,
 //! accents and other diacritics (cedilla, tilde, acute, circumflex).
 //!
-//! [`PortugueseFoldingAnalyzer`] is built only from ported Lucene 10.5.0
+//! [`PortugueseFoldingAnalyzer`] is built only from ported Lucene 10.6.1
 //! components and equals this `CustomAnalyzer`:
 //!
 //! ```java

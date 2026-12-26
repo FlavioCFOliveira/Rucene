@@ -91,6 +91,10 @@ impl SegmentCacheable for DistanceValueSource {
 }
 
 impl DoubleValuesSource for DistanceValueSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.spatial.vector.DistanceValueSource"
+    }
+
     /// Returns the `DoubleValues` used by the function query.
     fn get_values<'a>(
         self: Arc<Self>,

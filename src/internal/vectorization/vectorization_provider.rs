@@ -348,7 +348,7 @@ pub fn get_instance() -> Arc<dyn VectorizationProvider> {
 /// Selects the provider that matches the current runtime.
 ///
 /// Equivalent to the package-private `VectorizationProvider.lookup(boolean)`
-/// (`VectorizationProvider.java:145-218`), which Lucene exposes for its own
+/// (`VectorizationProvider.java:146-218`), which Lucene exposes for its own
 /// tests. The gates run in Java's order, each falling back to
 /// [`DefaultVectorizationProvider`] with Java's warning:
 ///
@@ -364,7 +364,7 @@ pub fn get_instance() -> Arc<dyn VectorizationProvider> {
 ///    `tests.forceintegervectors` half of this gate is not ported, see
 ///    [`PanamaVectorConstants`](super::PanamaVectorConstants));
 /// 5. the Panama provider's constructor, which refuses a preferred vector
-///    size below 128 bits (`PanamaVectorizationProvider.java:75`).
+///    size below 128 bits (`PanamaVectorizationProvider.java:80`).
 ///
 /// **Divergence from Lucene 10.6.1, declared.** Java's first gate refuses
 /// the Panama provider on any VM that is not HotSpot. A Rust binary is not

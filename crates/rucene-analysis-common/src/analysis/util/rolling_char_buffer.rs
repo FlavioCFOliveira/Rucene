@@ -32,7 +32,7 @@ use rucene::util::ArrayUtil;
 /// Equivalent to `org.apache.lucene.analysis.util.RollingCharBuffer`. The
 /// buffer holds UTF-16 units, as Java's `char[]` does.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `reset(Reader)` keeps the
+/// **Divergence from Lucene 10.6.1.** Java's `reset(Reader)` keeps the
 /// reader, and `get(int)` reads from it. Its callers are tokenizers, which
 /// hand it their own `input`; in `rucene` a `Tokenizer` owns its input and
 /// lends it to its logic for the length of each call, so the buffer cannot

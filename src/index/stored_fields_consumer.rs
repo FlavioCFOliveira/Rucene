@@ -272,8 +272,8 @@ impl StoredFieldsConsumer {
             // (`StoredFieldsConsumer.java:112-114`), but
             // `Lucene90CompressingStoredFieldsWriter.close()` nulls
             // `metaStream`, `fieldsStream`, `indexWriter` and `compressor` in
-            // its `finally` (`:166-176`) and its `startDocument()` is empty
-            // (`:181`), so a further document would appear to succeed and only
+            // its `finally` (`:169-179`) and its `startDocument()` is empty
+            // (`:184`), so a further document would appear to succeed and only
             // fail much later with a `NullPointerException` inside `flush`.
             // Rust has to release the writer in order to close it, which would
             // instead let the lazy initialisation build a *second* set of
@@ -475,9 +475,11 @@ impl StoredFieldsConsumer {
                  because \"this.writer\" is null",
             ));
         };
-        let finished = writer.finish(max_doc);
-        crate::util::IOUtils::close([Some(|| writer.close())])?;
-        finished?;
+        crate::util::IOUtils::try_finally(
+            &mut writer,
+            |writer| writer.finish(max_doc),
+            |writer| writer.close(),
+        )?;
         self.copy_attributes_to(segment_info)
     }
 

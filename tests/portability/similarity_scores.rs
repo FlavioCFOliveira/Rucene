@@ -1,4 +1,4 @@
-//! Similarity scores and explanations against Apache Lucene Core 10.5.0
+//! Similarity scores and explanations against Apache Lucene Core 10.6.1
 //! (rmp task #404).
 //!
 //! The scoring corpus is defined by the same integer formulas here and in

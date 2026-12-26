@@ -1,7 +1,7 @@
 //! Port of `lucene/core/src/test/org/apache/lucene/document/column/ColumnBatchTestUtil.java`:
 //! shared helpers for column-batch indexing tests.
 //!
-//! **Divergence from Lucene 10.5.0 (whole module).** Java's columns extend the
+//! **Divergence from Lucene 10.6.1 (whole module).** Java's columns extend the
 //! abstract `Column` hierarchy and `simpleBatch(int, Column...)` takes them as
 //! one varargs array. The port's typed columns are traits
 //! (`rucene::document::column`), so each helper column is a struct holding a
@@ -29,7 +29,7 @@ use rucene::util::BytesRef;
 
 /// A `RuntimeException` a throwing column raises.
 ///
-/// **Divergence from Lucene 10.5.0.** Java throws the one exception instance
+/// **Divergence from Lucene 10.6.1.** Java throws the one exception instance
 /// the test supplied; `LuceneError` is not `Clone`, so the port takes a
 /// factory and raises a fresh, equal error each time.
 pub type ExceptionFactory = Arc<dyn Fn() -> LuceneError + Send + Sync>;
@@ -677,7 +677,7 @@ impl ColumnValues for ContiguousDenseBinaryColumn {
 /// The tuple cursor of [`ContiguousDenseBinaryColumn`]: one reusable
 /// `BytesRef` whose offset moves.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `new BytesRef(packed, 0, width)`
+/// **Divergence from Lucene 10.6.1.** Java's `new BytesRef(packed, 0, width)`
 /// shares `packed`; the port's `BytesRef` owns its buffer, so the cursor's
 /// reference holds a copy of `packed` and moves its offset over it.
 struct ContiguousTuples {
@@ -1057,7 +1057,7 @@ impl ArrayDictionaryColumn {
     /// `new ArrayDictionaryColumn(name, fieldType, dictionary, docIds, ords)`
     /// over a `List<BytesRef>` that may hold `null` (`None`).
     ///
-    /// **Divergence from Lucene 10.5.0.** `DictionaryColumn`'s constructor
+    /// **Divergence from Lucene 10.6.1.** `DictionaryColumn`'s constructor
     /// rejects a `null` entry; the port's dictionary is a `&[BytesRef]` that
     /// cannot hold one, so this constructor runs Java's whole entry loop
     /// (`DictionaryColumn.java:67-85`: empty, then per entry `null` or too

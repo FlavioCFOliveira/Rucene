@@ -1,4 +1,4 @@
-//! Norms portability tests against Apache Lucene Core 10.5.0.
+//! Norms portability tests against Apache Lucene Core 10.6.1.
 //!
 //! Each test drives the Java reference harness
 //! (`tests/fixtures/java-codec-harness`, class `NormsFixture`) to write a

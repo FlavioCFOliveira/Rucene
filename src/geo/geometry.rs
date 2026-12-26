@@ -8,6 +8,7 @@ use crate::geo::component2d::Component2D;
 use crate::geo::encoding::{next_up_f32, GeoUtils, WindingOrder, XYEncodingUtils};
 use crate::geo::simple_geojson_polygon_parser::SimpleGeoJSONPolygonParser;
 use crate::geo::{Circle2D, Line2D, ParseException, Point2D, Polygon2D, Rectangle2D};
+use crate::util::java_math;
 use crate::util::SloppyMath;
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -260,10 +261,10 @@ impl Line {
         for i in 0..lats.len() {
             GeoUtils::check_latitude(lats[i])?;
             GeoUtils::check_longitude(lons[i])?;
-            min_lat = lats[i].min(min_lat);
-            min_lon = lons[i].min(min_lon);
-            max_lat = lats[i].max(max_lat);
-            max_lon = lons[i].max(max_lon);
+            min_lat = java_math::min_f64(lats[i], min_lat);
+            min_lon = java_math::min_f64(lons[i], min_lon);
+            max_lat = java_math::max_f64(lats[i], max_lat);
+            max_lon = java_math::max_f64(lons[i], max_lon);
         }
         Ok(Self {
             lats,
@@ -397,7 +398,7 @@ impl Polygon {
             ));
         }
         if lats[0] != lats[lats.len() - 1] {
-            // `Polygon.java:79-96`.
+            // `Polygon.java:80-96`.
             return Err(LuceneError::illegal_argument(format!(
                 "first and last points of the polygon must be the same (it must close itself): \
                  polyLats[0]={} polyLats[{}]={}",
@@ -407,7 +408,7 @@ impl Polygon {
             )));
         }
         if lons[0] != lons[lons.len() - 1] {
-            // `Polygon.java:79-96`.
+            // `Polygon.java:80-96`.
             return Err(LuceneError::illegal_argument(format!(
                 "first and last points of the polygon must be the same (it must close itself): \
                  polyLons[0]={} polyLons[{}]={}",
@@ -438,10 +439,10 @@ impl Polygon {
         let num_pts = lats.len() - 1;
         let mut j = 0usize;
         for i in 1..num_pts {
-            min_lat = lats[i].min(min_lat);
-            max_lat = lats[i].max(max_lat);
-            min_lon = lons[i].min(min_lon);
-            max_lon = lons[i].max(max_lon);
+            min_lat = java_math::min_f64(lats[i], min_lat);
+            max_lat = java_math::max_f64(lats[i], max_lat);
+            min_lon = java_math::min_f64(lons[i], min_lon);
+            max_lon = java_math::max_f64(lons[i], max_lon);
             // compute signed area
             winding_sum += (lons[j] - lons[num_pts]) * (lats[i] - lats[num_pts])
                 - (lats[j] - lats[num_pts]) * (lons[i] - lons[num_pts]);
@@ -600,10 +601,10 @@ impl Polygon {
 
     /// Returns the bounding box of the outer ring.
     pub fn bounding_box(&self) -> Result<Rectangle> {
-        let min_lat = self.lats.iter().copied().fold(f64::MAX, f64::min);
-        let max_lat = self.lats.iter().copied().fold(f64::MIN, f64::max);
-        let min_lon = self.lons.iter().copied().fold(f64::MAX, f64::min);
-        let max_lon = self.lons.iter().copied().fold(f64::MIN, f64::max);
+        let min_lat = self.lats.iter().copied().fold(f64::MAX, java_math::min_f64);
+        let max_lat = self.lats.iter().copied().fold(f64::MIN, java_math::max_f64);
+        let min_lon = self.lons.iter().copied().fold(f64::MAX, java_math::min_f64);
+        let max_lon = self.lons.iter().copied().fold(f64::MIN, java_math::max_f64);
         Rectangle::new(min_lat, max_lat, min_lon, max_lon)
     }
 
@@ -851,10 +852,10 @@ impl XYLine {
         let mut max_x = -f32::MAX;
         let mut max_y = -f32::MAX;
         for i in 0..xs.len() {
-            min_x = XYEncodingUtils::check_val(xs[i])?.min(min_x);
-            min_y = XYEncodingUtils::check_val(ys[i])?.min(min_y);
-            max_x = xs[i].max(max_x);
-            max_y = ys[i].max(max_y);
+            min_x = java_math::min_f32(XYEncodingUtils::check_val(xs[i])?, min_x);
+            min_y = java_math::min_f32(XYEncodingUtils::check_val(ys[i])?, min_y);
+            max_x = java_math::max_f32(xs[i], max_x);
+            max_y = java_math::max_f32(ys[i], max_y);
         }
         Ok(Self {
             xs,
@@ -1003,10 +1004,10 @@ impl XYPolygon {
         let num_pts = xs.len() - 1;
         let mut j = 0usize;
         for i in 1..num_pts {
-            min_x = XYEncodingUtils::check_val(xs[i])?.min(min_x);
-            max_x = xs[i].max(max_x);
-            min_y = XYEncodingUtils::check_val(ys[i])?.min(min_y);
-            max_y = ys[i].max(max_y);
+            min_x = java_math::min_f32(XYEncodingUtils::check_val(xs[i])?, min_x);
+            max_x = java_math::max_f32(xs[i], max_x);
+            min_y = java_math::min_f32(XYEncodingUtils::check_val(ys[i])?, min_y);
+            max_y = java_math::max_f32(ys[i], max_y);
             // compute signed area
             winding_sum += f64::from(
                 (xs[j] - xs[num_pts]) * (ys[i] - ys[num_pts])
@@ -1289,8 +1290,8 @@ impl Rectangle {
             max_lon = hi;
         } else {
             // a pole is within the distance
-            min_lat = min_lat.max(GeoUtils::min_lat_radians());
-            max_lat = max_lat.min(GeoUtils::max_lat_radians());
+            min_lat = java_math::max_f64(min_lat, GeoUtils::min_lat_radians());
+            max_lat = java_math::min_f64(max_lat, GeoUtils::max_lat_radians());
             min_lon = GeoUtils::min_lon_radians();
             max_lon = GeoUtils::max_lon_radians();
         }
@@ -1365,10 +1366,10 @@ impl Rectangle {
         let mut max_lon = f64::NEG_INFINITY;
 
         for p in polygons {
-            min_lat = p.min_lat().min(min_lat);
-            max_lat = p.max_lat().max(max_lat);
-            min_lon = p.min_lon().min(min_lon);
-            max_lon = p.max_lon().max(max_lon);
+            min_lat = java_math::min_f64(p.min_lat(), min_lat);
+            max_lat = java_math::max_f64(p.max_lat(), max_lat);
+            min_lon = java_math::min_f64(p.min_lon(), min_lon);
+            max_lon = java_math::max_f64(p.max_lon(), max_lon);
         }
 
         Rectangle::new(min_lat, max_lat, min_lon, max_lon)

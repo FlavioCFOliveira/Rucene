@@ -4,7 +4,7 @@
 #![deny(unsafe_code)]
 
 use std::any::{Any, TypeId};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use crate::error::Result;
 use crate::index::{ImpactsEnum, PostingsEnum, SeekStatus, Term, TermState, Terms, TermsEnum};
@@ -26,7 +26,8 @@ use crate::util::{BytesRef, BytesRefBuilder, IOBooleanSupplier, UnicodeUtil};
 #[derive(Debug, Clone)]
 pub struct AutomatonSet {
     /// One compiled automaton per edit distance, from `0` to the maximum.
-    pub automata: Vec<CompiledAutomaton>,
+    /// Shared by reference, as Java's `CompiledAutomaton[]` is.
+    pub automata: Arc<[CompiledAutomaton]>,
     /// The number of code points of the fuzzy term.
     pub term_length: i32,
 }
@@ -62,18 +63,13 @@ pub trait AutomatonAttribute: Attribute {
 ///
 /// Equivalent to the private `FuzzyTermsEnum.AutomatonAttributeImpl`.
 ///
-/// **Divergence from Lucene 10.6.1.** The automata live behind an
-/// `Arc<Mutex<..>>` rather than in a plain field, because this port's
-/// [`CompiledAutomaton`] may hold an
-/// [`NFARunAutomaton`](crate::util::automaton::NFARunAutomaton) whose
-/// determinization cache is a `RefCell`, so it is not `Sync` while an
-/// [`AttributeImpl`] must be. The lock is taken only when the automata are
-/// built and when the enum takes its copy of them, never per term. The `Arc`
-/// makes a clone of the attribute share the automata, which is what Java's
-/// reference semantics give.
+/// A clone copies the reference to the automata held at that moment, as
+/// Java's `clone()` does: the two share the automata, and building or clearing
+/// those of one does not change the other.
 #[derive(Debug, Clone, Default)]
 pub struct AutomatonAttributeImpl {
-    automata: Arc<Mutex<Option<AutomatonSet>>>,
+    automata: Option<Arc<[CompiledAutomaton]>>,
+    term_length: i32,
 }
 
 impl AutomatonAttributeImpl {
@@ -89,45 +85,52 @@ impl AutomatonAttribute for AutomatonAttributeImpl {
     /// Equivalent to `AutomatonAttributeImpl.getAutomata()` together with
     /// `AutomatonAttributeImpl.getTermLength()`.
     fn get_automaton_set(&self) -> Option<AutomatonSet> {
-        self.automata
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.automata.as_ref().map(|automata| AutomatonSet {
+            automata: Arc::clone(automata),
+            term_length: self.term_length,
+        })
     }
 
     fn init(&mut self, builder: &dyn Fn() -> Result<FuzzyAutomatonBuilder>) -> Result<()> {
-        let mut guard = self
-            .automata
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.is_some() {
+        if self.automata.is_some() {
             return Ok(());
         }
         let builder = builder()?;
-        *guard = Some(AutomatonSet {
-            term_length: builder.get_term_length(),
-            automata: builder.build_automaton_set()?,
-        });
+        self.term_length = builder.get_term_length();
+        self.automata = Some(builder.build_automaton_set()?.into());
         Ok(())
     }
 }
 
 impl AttributeImpl for AutomatonAttributeImpl {
     fn clear(&mut self) {
-        *self
-            .automata
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.automata = None;
     }
 
+    /// Equivalent to `AutomatonAttributeImpl.copyTo(AttributeImpl)`
+    /// (`FuzzyTermsEnum.java:411-414`).
+    ///
+    /// # Panics
+    ///
+    /// Always, with Java's `UnsupportedOperationException`.
     fn copy_to(&self, _target: &mut dyn AttributeImpl) {
-        // Java throws `UnsupportedOperationException`; `copy_to` cannot report
-        // an error, so the copy is simply not performed. Nothing captures or
-        // restores the state of this attribute.
+        crate::store::java_nio_file::throw_unchecked(
+            "java.lang.UnsupportedOperationException",
+            None,
+        )
     }
 
+    /// Equivalent to `AutomatonAttributeImpl.reflectWith(AttributeReflector)`
+    /// (`FuzzyTermsEnum.java:406-409`).
+    ///
+    /// # Panics
+    ///
+    /// Always, with Java's `UnsupportedOperationException`.
     fn reflect_with(&self, _reflector: &mut dyn AttributeReflector) {
-        // Java throws `UnsupportedOperationException`; see `copy_to`.
+        crate::store::java_nio_file::throw_unchecked(
+            "java.lang.UnsupportedOperationException",
+            None,
+        )
     }
 
     fn clone_box(&self) -> Box<dyn AttributeImpl> {
@@ -196,13 +199,8 @@ pub struct FuzzyTermsEnum {
     // sometimes has to change.
     actual_enum: Box<dyn TermsEnum>,
     atts: AttributeSource,
-    /// **Divergence from Lucene 10.6.1.** Java shares the `CompiledAutomaton[]`
-    /// with the attribute by reference; this port takes a copy, because the
-    /// attribute has to keep them behind a lock — see
-    /// [`AutomatonAttributeImpl`] — and locking per term would be paid on the
-    /// hot path. Building the automata, which is the expensive part, still
-    /// happens once per rewrite.
-    automata: Vec<CompiledAutomaton>,
+    /// The automata of the [`AutomatonAttribute`], shared by reference.
+    automata: Arc<[CompiledAutomaton]>,
     terms: Arc<dyn Terms>,
     term_length: i32,
     term: Term,
@@ -555,5 +553,57 @@ impl TermsEnum for FuzzyTermsEnum {
 
     fn term(&self) -> Result<Option<&BytesRef>> {
         self.actual_enum.term()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    fn builder(text: &str) -> Result<FuzzyAutomatonBuilder> {
+        FuzzyAutomatonBuilder::new(text, 2, 0, true)
+    }
+
+    /// Java's `AutomatonAttributeImpl` holds `automata` and `termLength` in
+    /// plain fields (`FuzzyTermsEnum.java:376-404`), which `clone()` copies:
+    /// `init` and `clear` on one attribute do not reach the other.
+    #[test]
+    fn a_clone_of_the_automaton_attribute_has_its_own_fields() {
+        let mut original = AutomatonAttributeImpl::new();
+        let mut clone = original.clone();
+        clone.init(&|| builder("lucene")).unwrap();
+        assert!(original.get_automaton_set().is_none());
+        original.init(&|| builder("rust")).unwrap();
+        assert_eq!(original.get_automaton_set().unwrap().term_length, 4);
+        assert_eq!(clone.get_automaton_set().unwrap().term_length, 6);
+
+        // The clone of an initialised attribute refers to the same automata.
+        let mut later = clone.clone();
+        let (ours, theirs) = (
+            clone.get_automaton_set().unwrap(),
+            later.get_automaton_set().unwrap(),
+        );
+        assert_eq!(ours.automata.len(), 3);
+        assert!(Arc::ptr_eq(&ours.automata, &theirs.automata));
+        later.clear();
+        assert!(later.get_automaton_set().is_none());
+        assert!(clone.get_automaton_set().is_some());
+    }
+
+    /// The enums of one rewrite build the automata once and share them.
+    #[test]
+    fn the_automata_are_built_once_per_attribute_source() {
+        let built = Cell::new(0);
+        let build = || {
+            built.set(built.get() + 1);
+            builder("lucene")
+        };
+        let mut atts = AttributeSource::new();
+        let first = shared_automata(&mut atts, &build).unwrap();
+        let second = shared_automata(&mut atts, &build).unwrap();
+        assert_eq!(built.get(), 1);
+        assert!(Arc::ptr_eq(&first.automata, &second.automata));
     }
 }

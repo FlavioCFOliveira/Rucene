@@ -176,7 +176,7 @@ pub(crate) fn f64_to_short(d: f64) -> i16 {
 /// * `Object objectVal(int)` answers the boxed value as a
 ///   [`MutableValueObject`], the closed set of boxes Lucene's functions
 ///   return; `None` stands for `null`.
-/// * `getRangeScorer` and `getScorer` (`FunctionValues.java:213-299`) build a
+/// * `getRangeScorer` and `getScorer` (`FunctionValues.java:206-289`) build a
 ///   [`ValueSourceScorer`] that holds `this`. A default trait method cannot
 ///   move `self` into a returned value, so the overridable part — the
 ///   `ValueSourceScorer` subclass each override instantiates, which decides
@@ -468,7 +468,7 @@ pub trait FunctionValues {
     ///
     /// Equivalent to the four anonymous `ValueSourceScorer`s of
     /// `FunctionValues.getRangeScorer(LeafReaderContext, String, String,
-    /// boolean, boolean)` (`FunctionValues.java:234-299`); an override of
+    /// boolean, boolean)` (`FunctionValues.java:228-289`); an override of
     /// `getRangeScorer` overrides this hook.
     ///
     /// # Errors

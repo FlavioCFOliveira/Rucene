@@ -173,33 +173,32 @@ impl HunspellStemFilterFactory {
 
         let temp_path = create_temp_directory(&Dictionary::get_default_temp_dir()?, "Hunspell")?;
         // try (Directory tempDir = FSDirectory.open(tempPath)) { ... } finally { IOUtils.rm(tempPath); }
-        let loaded = (|| {
-            let temp_dir: Arc<dyn Directory> = Arc::new(FSDirectory::open(temp_path.as_path())?);
-            let streams: Vec<&mut dyn Read> = dictionaries
-                .iter_mut()
-                .map(|stream| stream.as_mut() as &mut dyn Read)
-                .collect();
-            let result = Dictionary::with_dictionaries(
-                Arc::clone(&temp_dir),
-                "hunspell",
-                affix.as_mut(),
-                streams,
-                self.ignore_case,
-            );
-            let closed = temp_dir.close();
-            match (result, closed) {
-                (Ok(dictionary), Ok(())) => Ok(dictionary),
-                (Ok(_), Err(e)) => Err(e),
-                (Err(mut e), Err(suppressed)) => {
-                    e.add_suppressed(suppressed);
-                    Err(e)
-                }
-                (Err(e), Ok(())) => Err(e),
-            }
-        })();
         // an exception from the `finally` replaces the body's
-        IOUtils::rm([temp_path.as_path()])?;
-        loaded
+        IOUtils::try_finally(
+            &mut (),
+            |()| {
+                let temp_dir: Arc<dyn Directory> =
+                    Arc::new(FSDirectory::open(temp_path.as_path())?);
+                let streams: Vec<&mut dyn Read> = dictionaries
+                    .iter_mut()
+                    .map(|stream| stream.as_mut() as &mut dyn Read)
+                    .collect();
+                IOUtils::try_with_resource(
+                    &mut (),
+                    |()| {
+                        Dictionary::with_dictionaries(
+                            Arc::clone(&temp_dir),
+                            "hunspell",
+                            affix.as_mut(),
+                            streams,
+                            self.ignore_case,
+                        )
+                    },
+                    |()| temp_dir.close(),
+                )
+            },
+            |()| IOUtils::rm([temp_path.as_path()]),
+        )
     }
 }
 

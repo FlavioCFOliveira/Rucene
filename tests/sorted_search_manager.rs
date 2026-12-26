@@ -9,7 +9,7 @@
 //! `LeafFieldComparator.java`), which the port now does too.
 //!
 //! `SortedSearchFixture` from `tests/fixtures/java-codec-harness`
-//! (`java -cp lucene-core-10.5.0.jar SortedSearchFixture.java <dir>`) writes a
+//! (`java -cp lucene-core-10.6.1.jar SortedSearchFixture.java <dir>`) writes a
 //! 12-segment index and prints the top 10 documents of
 //! `searcher.search(query, new TopFieldCollectorManager(sort, 10, null, 1000))`
 //! for string, reversed string, missing-last string, long, int, double, float,

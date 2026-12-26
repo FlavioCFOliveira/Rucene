@@ -2426,7 +2426,7 @@ impl ModelBuilder {
         )
     }
 
-    /// One `NFARunAutomaton.DState` (`NFARunAutomaton.java:245-253`): `int[]
+    /// One `NFARunAutomaton.DState` (`NFARunAutomaton.java:247-253`): `int[]
     /// nfaStates`, `int[] transitions` (`null` until first used), `int
     /// hashCode`, `boolean isAccept`, `Transition stepTransition`, `Transition
     /// minimalTransition`, `int computedTransitions`, `int

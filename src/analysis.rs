@@ -30,6 +30,7 @@ use crate::util::atomic_ref_cell::AtomicRefCell;
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt::{Debug, Formatter};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -149,8 +150,8 @@ pub trait CharReader: Debug + Send + Sync {
 pub struct StringCharReader {
     chars: Vec<u16>,
     position: usize,
-    /// Whether `close()` ran: JDK 25's `StringReader` then answers `ready()`
-    /// with `IOException("Stream closed")`.
+    /// Whether `close()` ran: JDK 25's `StringReader` then answers `read`,
+    /// `ready()` and `reset()` with `IOException("Stream closed")`.
     closed: bool,
 }
 
@@ -174,10 +175,28 @@ impl StringCharReader {
             closed: false,
         }
     }
+
+    /// Fails with Java's `IOException("Stream closed")` once closed.
+    ///
+    /// Equivalent to the private `StringReader.ensureOpen()` of JDK 25.
+    fn ensure_open(&self) -> Result<()> {
+        if self.closed {
+            return Err(LuceneError::from(crate::error::LuceneErrorKind::Io(
+                crate::store::java_nio_file::io_exception("Stream closed"),
+            )));
+        }
+        Ok(())
+    }
 }
 
 impl CharReader for StringCharReader {
+    /// `StringReader.read(char[], int, int)` of JDK 25.
+    ///
+    /// # Errors
+    ///
+    /// `IOException("Stream closed")` once closed, for an empty window too.
     fn read(&mut self, buf: &mut [u16]) -> Result<usize> {
+        self.ensure_open()?;
         let remaining = self.chars.len().saturating_sub(self.position);
         let n = remaining.min(buf.len());
         buf[..n].copy_from_slice(&self.chars[self.position..self.position + n]);
@@ -192,7 +211,12 @@ impl CharReader for StringCharReader {
 
     /// `StringReader.reset()`: back to the mark, which is the start of the
     /// string, as no `mark(int)` is modelled.
+    ///
+    /// # Errors
+    ///
+    /// `IOException("Stream closed")` once closed.
     fn reset(&mut self) -> Result<()> {
+        self.ensure_open()?;
         self.position = 0;
         Ok(())
     }
@@ -209,11 +233,7 @@ impl CharReader for StringCharReader {
     ///
     /// `IOException("Stream closed")` once closed.
     fn ready(&mut self) -> Result<bool> {
-        if self.closed {
-            return Err(LuceneError::from(crate::error::LuceneErrorKind::Io(
-                crate::store::java_nio_file::io_exception("Stream closed"),
-            )));
-        }
+        self.ensure_open()?;
         Ok(true)
     }
 }
@@ -410,7 +430,7 @@ pub fn default_token_attribute_factory() -> Arc<dyn AttributeFactory> {
 /// implementation `XImpl` of each attribute interface `X`.
 ///
 /// Equivalent to `AttributeFactory.DEFAULT_ATTRIBUTE_FACTORY`
-/// (`AttributeFactory.java:66-95`). Java finds the class `X.getName() +
+/// (`AttributeFactory.java:56`). Java finds the class `X.getName() +
 /// "Impl"` by reflection the first time an interface is asked for; Rust has
 /// no reflection, so every implementation `lucene-core` defines is registered
 /// up front under its interface (and under its own type, the key a
@@ -466,14 +486,14 @@ pub fn default_attribute_factory() -> Arc<dyn AttributeFactory> {
 }
 
 /// The message of the `IllegalStateException` Java's `ILLEGAL_STATE_READER`
-/// throws on every read (`Tokenizer.java:117-126`).
+/// throws on every read (`Tokenizer.java:115-118`).
 const ILLEGAL_STATE_READER_MESSAGE: &str = "TokenStream contract violation: reset()/close() call missing, reset() called multiple times, or subclass does not call super.reset(). Please see Javadocs of TokenStream class for more information about the correct consuming workflow.";
 
 /// The reader a [`Tokenizer`] holds while it has no real input: every read
 /// fails with Java's contract-violation message, and closing does nothing.
 ///
 /// Equivalent to the private `Tokenizer.ILLEGAL_STATE_READER`
-/// (`Tokenizer.java:113-127`).
+/// (`Tokenizer.java:111-123`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct IllegalStateReader;
 
@@ -519,10 +539,21 @@ pub trait TokenizerLogic: Debug + Send + Sync {
         Ok(())
     }
 
-    /// Called when the tokenizer is closed.
+    /// Called when the tokenizer is closed, once its input has been: what a
+    /// Java subclass runs after `super.close()`. It does not run when the
+    /// input fails to close; see [`close_finally`](Self::close_finally).
     fn close(&mut self, _reader: &mut dyn CharReader) -> Result<()> {
         Ok(())
     }
+
+    /// The `finally` block of the subclass's `close()`: what must run whether
+    /// the rest of the close succeeds or fails.
+    ///
+    /// The default does nothing. [`close`](Self::close) is the code a Java
+    /// subclass runs after `super.close()`, which a failed `super.close()`
+    /// skips; a subclass that wraps both in `try { … } finally { … }`
+    /// (`PatternTokenizer.java:143-150`) puts the block here.
+    fn close_finally(&mut self) {}
 
     /// Called by [`Tokenizer::set_reader`] once the new reader has been
     /// accepted, before it is put in place by `reset`.
@@ -559,6 +590,10 @@ impl<T: TokenizerLogic + ?Sized> TokenizerLogic for Box<T> {
 
     fn close(&mut self, reader: &mut dyn CharReader) -> Result<()> {
         (**self).close(reader)
+    }
+
+    fn close_finally(&mut self) {
+        (**self).close_finally();
     }
 
     fn set_reader_test_point(&mut self) -> Result<()> {
@@ -725,17 +760,27 @@ impl<T: TokenizerLogic> TokenStream for Tokenizer<T> {
     }
 
     /// `Tokenizer.close()`: `input.close(); inputPending = input =
-    /// ILLEGAL_STATE_READER;`, and then the logic's close, which, like a Java
-    /// subclass's code after `super.close()`, sees the illegal reader.
+    /// ILLEGAL_STATE_READER;` (`Tokenizer.java:64-69`), and then the logic's
+    /// close, which, like a Java subclass's code after `super.close()`, sees
+    /// the illegal reader.
+    ///
+    /// When the input fails to close, both readers stay in place and the
+    /// logic's close is skipped: another `close()` closes the input again,
+    /// and [`set_reader`](Tokenizer::set_reader) reports the missing close
+    /// until one succeeds. The logic's `finally` block
+    /// ([`TokenizerLogic::close_finally`]) runs in every case, a panic of the
+    /// input or of the logic included.
     fn close(&mut self) -> Result<()> {
-        let closed = match self.input.as_mut() {
-            Some(reader) => reader.close(),
-            None => Ok(()),
-        };
-        self.input = None;
-        self.input_pending = None;
-        closed?;
-        self.logic.close(&mut IllegalStateReader)
+        let closed = catch_unwind(AssertUnwindSafe(|| {
+            if let Some(reader) = self.input.as_mut() {
+                reader.close()?;
+            }
+            self.input = None;
+            self.input_pending = None;
+            self.logic.close(&mut IllegalStateReader)
+        }));
+        self.logic.close_finally();
+        closed.unwrap_or_else(|payload| resume_unwind(payload))
     }
 
     fn attribute_source(&self) -> &AttributeSource {
@@ -1033,7 +1078,7 @@ impl SharedTokenStream {
     /// analyzer's reused components itself (`Field.java:465-498`,
     /// `Analyzer.java:153-198`), so every value of a field is inverted
     /// through the one object `IndexingChain` keeps in its `tokenStream`
-    /// (`IndexingChain.java:1908`); here that object is this wrapper. A reused
+    /// (`IndexingChain.java:1917`); here that object is this wrapper. A reused
     /// wrapper's view of the shared attributes is first brought up to date,
     /// so it is exactly the view a new wrapper would build, or rebuilt when
     /// the attributes were removed since.
@@ -1134,7 +1179,7 @@ impl StringTokenStream {
     /// Creates a stream that will emit `value` as a single token whose end
     /// offset is `value.length()`, over the default token attribute factory.
     ///
-    /// Equivalent to `Field.StringTokenStream` (`Field.java:592-635`).
+    /// Equivalent to `Field.StringTokenStream` (`Field.java:544-591`).
     pub fn new(value: String) -> Result<Self> {
         let length = value.encode_utf16().count() as i32;
         let mut stream = Self::new_with_factory(default_token_attribute_factory(), value, length)?;
@@ -1161,7 +1206,7 @@ impl StringTokenStream {
     /// single token with the offsets `0` and `length`.
     ///
     /// Equivalent to `Analyzer.StringTokenStream(AttributeFactory, String,
-    /// int)` (`Analyzer.java:540-575`).
+    /// int)` (`Analyzer.java:513-549`).
     pub fn new_with_factory(
         attribute_factory: Arc<dyn AttributeFactory>,
         value: String,
@@ -1259,7 +1304,7 @@ impl BinaryTokenStream {
     /// Sets the binary value.
     ///
     /// Equivalent to `Field.BinaryTokenStream.setValue(BytesRef)`
-    /// (`Field.java:517-519`).
+    /// (`Field.java:518-519`).
     pub fn set_value(&mut self, value: BytesRef) {
         self.value = value;
     }
@@ -1927,23 +1972,28 @@ pub trait Analyzer: Debug + Send + Sync {
         };
 
         // Apply char filters and read the filtered text into a string.
-        let filtered_text = (|| -> Result<String> {
-            let mut reader = self
-                .init_reader_for_normalization(field_name, Box::new(StringCharReader::new(text)));
-            let mut buffer = [0u16; 64];
-            let mut builder = Vec::new();
-            loop {
-                let n = reader.read(&mut buffer)?;
-                if n == 0 {
-                    break;
+        // The `StringReader` of Java's try-with-resources is moved into the
+        // char filters here, so closing them closes it.
+        let mut reader =
+            self.init_reader_for_normalization(field_name, Box::new(StringCharReader::new(text)));
+        let filtered_text = crate::util::IOUtils::try_with_resource(
+            &mut reader,
+            |reader| {
+                let mut buffer = [0u16; 64];
+                let mut builder = Vec::new();
+                loop {
+                    let n = reader.read(&mut buffer)?;
+                    if n == 0 {
+                        break;
+                    }
+                    builder.extend_from_slice(&buffer[..n]);
                 }
-                builder.extend_from_slice(&buffer[..n]);
-            }
-            reader.close()?;
-            // A Rust `String` cannot hold a lone surrogate, which becomes
-            // U+FFFD (see `utf16_to_string`).
-            Ok(character_utils::utf16_to_string(&builder))
-        })()
+                // A Rust `String` cannot hold a lone surrogate, which becomes
+                // U+FFFD (see `utf16_to_string`).
+                Ok(character_utils::utf16_to_string(&builder))
+            },
+            |reader| reader.close(),
+        )
         .map_err(wrap_io)?;
 
         (|| -> Result<BytesRef> {
@@ -1954,6 +2004,7 @@ pub trait Analyzer: Debug + Send + Sync {
                 text.encode_utf16().count() as i32,
             )?);
             let mut token_stream = self.normalize_token_stream(field_name, string_stream);
+            crate::util::IOUtils::try_with_resource(&mut token_stream, |token_stream| {
             token_stream
                 .attribute_source_mut()
                 .add_attribute_interface::<dyn TermToBytesRefAttribute>()?;
@@ -1980,8 +2031,8 @@ pub trait Analyzer: Debug + Send + Sync {
                 )));
             }
             token_stream.end()?;
-            token_stream.close()?;
             Ok(term)
+            }, |token_stream| token_stream.close())
         })()
         .map_err(wrap_io)
     }
@@ -2188,7 +2239,7 @@ pub trait DelegatingAnalyzerWrapperLogic: Debug + Send + Sync {
 /// other analyzer to the fallback strategy.
 ///
 /// Equivalent to the private `DelegatingAnalyzerWrapper.DelegatingReuseStrategy`
-/// (`DelegatingAnalyzerWrapper.java:76-111`).
+/// (`DelegatingAnalyzerWrapper.java:72-102`).
 ///
 /// Java's `analyzer == wrapper` test compares the analyzer passed in with the
 /// wrapper the strategy was built for. A Rust strategy is owned by exactly one
@@ -2235,7 +2286,7 @@ impl ReuseStrategy for DelegatingReuseStrategy {
     }
 
     /// Equivalent to `DelegatingReuseStrategy.setReusableComponents(Analyzer, String,
-    /// TokenStreamComponents)` (`DelegatingAnalyzerWrapper.java:94-105`).
+    /// TokenStreamComponents)` (`DelegatingAnalyzerWrapper.java:91-101`).
     fn set_reusable_components(
         &self,
         state: &AnalyzerState,
@@ -2374,6 +2425,7 @@ impl Analyzer for DelegatingAnalyzerWrapper {
 #[cfg(test)]
 mod tests {
     use std::any::TypeId;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::error::LuceneErrorKind;
@@ -2630,7 +2682,7 @@ mod tests {
 
     /// Java's `Tokenizer.reset()` cannot fail: without a reader it installs
     /// `ILLEGAL_STATE_READER`, and the first read throws its message
-    /// (`Tokenizer.java:94-127`; oracle row `mis 0 nochecks.noreader` of
+    /// (`Tokenizer.java:99-123`; oracle row `mis 0 nochecks.noreader` of
     /// `analysis_mocks.tsv`).
     #[test]
     fn tokenizer_reset_without_a_reader_fails_on_the_first_read() {
@@ -2653,6 +2705,7 @@ mod tests {
     #[derive(Debug, Default)]
     struct CountingLogic {
         closes: usize,
+        finallys: usize,
     }
 
     impl TokenizerLogic for CountingLogic {
@@ -2681,6 +2734,109 @@ mod tests {
             self.closes += 1;
             Ok(())
         }
+
+        fn close_finally(&mut self) {
+            self.finallys += 1;
+        }
+    }
+
+    /// A reader whose first `failures` closes fail, counting every close.
+    #[derive(Debug)]
+    struct FailingClose {
+        failures: usize,
+        panics: bool,
+        closes: Arc<AtomicUsize>,
+    }
+
+    impl CharReader for FailingClose {
+        fn read(&mut self, _buf: &mut [u16]) -> Result<usize> {
+            Ok(0)
+        }
+
+        fn close(&mut self) -> Result<()> {
+            if self.closes.fetch_add(1, Ordering::Relaxed) < self.failures {
+                assert!(!self.panics, "close panicked");
+                return Err(LuceneError::illegal_state("close failed"));
+            }
+            Ok(())
+        }
+    }
+
+    /// `Tokenizer.close()` is `input.close(); inputPending = input =
+    /// ILLEGAL_STATE_READER;` (`Tokenizer.java:64-69`): a failed close leaves
+    /// the input in place, so `setReader` reports the missing close and the
+    /// next `close()` closes the input again. The subclass's code after
+    /// `super.close()` is skipped, its `finally` block is not.
+    #[test]
+    fn a_failed_close_keeps_the_input_until_a_close_succeeds() {
+        for panics in [false, true] {
+            let closes = Arc::new(AtomicUsize::new(0));
+            let mut tokenizer = Tokenizer::new(CountingLogic::default());
+            tokenizer
+                .set_reader(Box::new(FailingClose {
+                    failures: 2,
+                    panics,
+                    closes: Arc::clone(&closes),
+                }))
+                .unwrap();
+            tokenizer.reset().unwrap();
+
+            for failed in 1..=2 {
+                let closed = catch_unwind(AssertUnwindSafe(|| tokenizer.close()));
+                assert_eq!(closed.is_err(), panics);
+                assert!(closed.is_err() || closed.is_ok_and(|closed| closed.is_err()));
+                assert_eq!(closes.load(Ordering::Relaxed), failed);
+                assert_eq!(tokenizer.logic().closes, 0);
+                assert_eq!(tokenizer.logic().finallys, failed);
+                match tokenizer.set_reader(Box::new(StringCharReader::new("ab"))) {
+                    Err(ref error)
+                        if let LuceneErrorKind::IllegalState { message, .. } = &error.kind =>
+                    {
+                        assert_eq!(
+                            message,
+                            "TokenStream contract violation: close() call missing"
+                        )
+                    }
+                    other => panic!("expected the contract violation, got {other:?}"),
+                }
+            }
+
+            tokenizer.close().unwrap();
+            assert_eq!(closes.load(Ordering::Relaxed), 3);
+            assert_eq!(tokenizer.logic().closes, 1);
+            assert_eq!(tokenizer.logic().finallys, 3);
+            tokenizer
+                .set_reader(Box::new(StringCharReader::new("ab")))
+                .unwrap();
+        }
+    }
+
+    /// JDK 25's `StringReader` checks `ensureOpen()` first in `read`,
+    /// `ready` and `reset`; `markSupported` and `close` do not.
+    #[test]
+    fn a_closed_string_reader_answers_stream_closed() {
+        fn assert_stream_closed<T: Debug>(result: Result<T>) {
+            match result {
+                Err(ref error) if let LuceneErrorKind::Io(io) = &error.kind => {
+                    assert_eq!(
+                        crate::store::java_nio_file::java_to_string(io),
+                        "java.io.IOException: Stream closed"
+                    )
+                }
+                other => panic!("expected an IOException, got {other:?}"),
+            }
+        }
+        let mut reader = StringCharReader::new("ab");
+        let mut buf = [0u16; 1];
+        assert_eq!(reader.read(&mut buf).unwrap(), 1);
+        reader.close().unwrap();
+        assert_stream_closed(reader.read(&mut buf));
+        assert_stream_closed(reader.read(&mut []));
+        assert_stream_closed(reader.ready());
+        assert_stream_closed(reader.reset());
+        assert!(reader.mark_supported());
+        reader.close().unwrap();
+        assert_stream_closed(reader.read(&mut buf));
     }
 
     /// `Tokenizer.close()` runs whatever the reader state (Java's subclass

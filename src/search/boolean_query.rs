@@ -51,11 +51,15 @@ impl ClauseSets {
     fn add(&mut self, clause: &BooleanClause) {
         let key = QueryKey::new(Arc::clone(clause.query()));
         match clause.occur() {
-            Occur::MUST => self.must.add(key),
+            Occur::MUST => {
+                self.must.add(key);
+            }
             Occur::FILTER => {
                 self.filter.insert(key);
             }
-            Occur::SHOULD => self.should.add(key),
+            Occur::SHOULD => {
+                self.should.add(key);
+            }
             Occur::MUST_NOT => {
                 self.must_not.insert(key);
             }
@@ -429,7 +433,7 @@ impl BooleanQuery {
     }
 
     /// Equivalent to the private `BooleanQuery.computeHashCode()`
-    /// (`BooleanQuery.java:735-741`): `Objects.hash(minimumNumberShouldMatch,
+    /// (`BooleanQuery.java:745-751`): `Objects.hash(minimumNumberShouldMatch,
     /// clauseSets)`, `1` instead of `0`.
     ///
     /// `clauseSets.hashCode()` is `EnumMap.hashCode()`, the sum over the four
@@ -477,7 +481,7 @@ fn unwrap_boosts(query: &Arc<dyn Query>) -> (Arc<dyn Query>, f64) {
 /// iteration order of the map Java builds.
 ///
 /// Equivalent to the `Map<Query, Double>` the two boost-deduplication steps of
-/// `BooleanQuery.rewrite` build (`BooleanQuery.java:428-438`, `:458-468`): a
+/// `BooleanQuery.rewrite` build (`BooleanQuery.java:438-448`, `:470-478`): a
 /// `java.util.HashMap`, filled with `put(query, getOrDefault(query, 0d) +
 /// boost)` and then walked through `entrySet()`, reproduced by a
 /// [`JavaObjectHashMap`] over [`QueryKey`].
@@ -1060,7 +1064,7 @@ impl Query for BooleanQuery {
 
     fn query_hash(&self) -> i32 {
         // Java caches the code and asserts it is not zero
-        // (`BooleanQuery.java:745-752`); the port recomputes it every call.
+        // (`BooleanQuery.java:755-762`); the port recomputes it every call.
         let hash_code = self.compute_hash_code();
         debug_assert!(hash_code != 0);
         hash_code

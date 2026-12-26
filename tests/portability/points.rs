@@ -2,7 +2,7 @@
 //!
 //! Every test drives the same document table through Rucene's indexing chain
 //! and through a Java harness that indexes the identical documents with Apache
-//! Lucene Core 10.5.0, then asserts three ways:
+//! Lucene Core 10.6.1, then asserts three ways:
 //!
 //! 1. the `.kdd`, `.kdi` and `.kdm` files the two sides write are **byte for
 //!    byte identical**;
@@ -1109,7 +1109,7 @@ fn the_codec_takes_the_mutable_fast_path() {
     // asks the tree for `PointTree::as_mutable` and, when it answers `Some`,
     // hands it to `BKDWriter::write_field` instead of replaying it through
     // `BKDWriter::add`. That is this port's `values instanceof MutablePointTree`
-    // (`Lucene90PointsWriter.java:157`). If the flushing tree ever stopped
+    // (`Lucene90PointsWriter.java:159`). If the flushing tree ever stopped
     // answering `Some`, every byte-identity test above would still pass —
     // through the slower path, and no longer through the one Lucene takes — so
     // the branch is pinned here rather than left implicit.

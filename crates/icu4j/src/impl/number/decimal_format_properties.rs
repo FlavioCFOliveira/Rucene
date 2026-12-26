@@ -272,8 +272,8 @@ fn compact_custom_data_to_string(m: &CompactCustomData) -> String {
 ///
 /// **Divergence.** Java's reflective members (`toStringBare`,
 /// `readObjectImpl`, `writeObjectImpl` walk `getDeclaredFields()`, which
-/// HotSpot answers in declaration order) walk [`field_values`]
-/// (Self::field_values), the instance fields in declaration order; the static
+/// HotSpot answers in declaration order) walk
+/// [`field_values`](Self::field_values), the instance fields in declaration order; the static
 /// fields `DEFAULT` and `serialVersionUID` always equal themselves, so
 /// `toStringBare` never prints them and the port leaves them out.
 #[derive(Debug, Clone)]

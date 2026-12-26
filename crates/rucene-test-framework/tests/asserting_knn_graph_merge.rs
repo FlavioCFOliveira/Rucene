@@ -18,7 +18,7 @@
 //! rmp #513: an HNSW merge reuses the graph of every source reader that is an
 //! `HnswGraphProvider`, `AssertingKnnVectorsReader` included, exactly as
 //! Lucene 10.6.1 does (`IncrementalHnswGraphMerger.addReader`,
-//! `IncrementalHnswGraphMerger.java:85-121`).
+//! `IncrementalHnswGraphMerger.java:110-148`).
 //!
 //! Two segments of 300 and 200 two-dimensional float vectors are written and
 //! force-merged, once by Rucene and once by Lucene 10.6.1 (the program

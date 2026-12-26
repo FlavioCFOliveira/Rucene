@@ -33,7 +33,7 @@
 //! stores the docs-with-field set in the `IndexedDISI` encoding, followed by the
 //! packed norm values for only the documents that have a value. The layout is
 //! byte-for-byte that of Apache Lucene Core 10.6.1; see
-//! `codecs/lucene90/Lucene90NormsConsumer.java:88-127`.
+//! `codecs/lucene90/Lucene90NormsConsumer.java:90-127`.
 //!
 //! # Norms are signed
 //!
@@ -76,11 +76,11 @@ const VERSION_CURRENT: i32 = VERSION_START;
 /// stream at all, i.e. when every document has a value or none has.
 ///
 /// Java writes the literal `(short) -1` in both branches
-/// (`Lucene90NormsConsumer.java:103`, `:109`).
+/// (`Lucene90NormsConsumer.java:109`, `:114`).
 const NO_JUMP_TABLE: i16 = -1;
 
 /// Written as `dense_rank_power` in the same two branches
-/// (`Lucene90NormsConsumer.java:104`, `:110`).
+/// (`Lucene90NormsConsumer.java:110`, `:115`).
 const NO_DENSE_RANK_POWER: i8 = -1;
 
 // -----------------------------------------------------------------------------
@@ -208,7 +208,7 @@ impl Lucene90NormsConsumer {
         mut data: Option<&mut Box<dyn IndexOutput>>,
         mut meta: Option<&mut Box<dyn IndexOutput>>,
     ) -> Result<()> {
-        let written = (|| -> Result<()> {
+        let written = IOUtils::try_block(|| {
             if let Some(meta) = meta.as_deref_mut() {
                 meta.write_int(-1)?; // write EOF marker
                 codec_util::write_footer(meta.as_mut())?; // write checksum
@@ -217,13 +217,13 @@ impl Lucene90NormsConsumer {
                 codec_util::write_footer(data.as_mut())?; // write checksum
             }
             Ok(())
-        })();
+        });
         let closeables = [data, meta].map(|o| o.map(|o| move || o.close()));
         match written {
             Ok(()) => IOUtils::close(closeables),
             Err(error) => {
                 IOUtils::close_while_handling_exception(closeables)?;
-                Err(error)
+                Err(error.rethrow())
             }
         }
     }
@@ -288,7 +288,7 @@ impl NormsConsumer for Lucene90NormsConsumer {
             // A field whose norms are all equal stores the value in the
             // metadata instead of the data file. For a field with no documents
             // at all `min` is still `Long.MAX_VALUE`, which is exactly what
-            // Java writes (`Lucene90NormsConsumer.java:123`); nothing ever
+            // Java writes (`Lucene90NormsConsumer.java:132`); nothing ever
             // reads it back, because `docs_with_field_offset` is `-2`.
             self.meta.write_long(min)?;
         } else {
@@ -465,27 +465,27 @@ impl Lucene90NormsProducer {
         let mut norms = IntObjectHashMap::new();
         // Java puts **both** the header check and the entry parse inside one
         // `try`, and verifies the footer in the matching `finally` with
-        // whatever they threw (`Lucene90NormsProducer.java:49-64`). Rust has no
-        // `finally`: the two are run into one outcome, which is then matched
-        // on, and `check_footer_with_prior` makes the same choice Java's
-        // two-argument `checkFooter` does about which of the two failures
-        // explains the file.
-        let parsed = match codec_util::check_index_header(
-            meta.as_mut(),
-            METADATA_CODEC,
-            VERSION_START,
-            VERSION_CURRENT,
-            &state.segment_info.id(),
-            &state.segment_suffix,
-        ) {
-            Ok(version) => {
-                read_fields(meta.as_mut(), state.field_infos, &mut norms).map(|()| version)
-            }
-            Err(error) => Err(error),
-        };
-        let parsed = codec_util::check_footer_after(meta.as_mut(), parsed);
+        // whatever they threw (`Lucene90NormsProducer.java:65-81`).
         // The try-with-resources closes `in` on every exit.
-        let version = crate::store::close_after(meta.as_mut(), parsed)?;
+        let version = IOUtils::try_with_resource(
+            &mut meta,
+            |meta| {
+                let parsed = IOUtils::try_block(|| {
+                    let version = codec_util::check_index_header(
+                        meta.as_mut(),
+                        METADATA_CODEC,
+                        VERSION_START,
+                        VERSION_CURRENT,
+                        &state.segment_info.id(),
+                        &state.segment_suffix,
+                    )?;
+                    read_fields(meta.as_mut(), state.field_infos, &mut norms)?;
+                    Ok(version)
+                });
+                codec_util::check_footer_after(meta.as_mut(), parsed)
+            },
+            |meta| meta.close(),
+        )?;
 
         let data_name = segment_file_name(
             &state.segment_info.name,
@@ -500,33 +500,33 @@ impl Lucene90NormsProducer {
                 .with_hints(&[crate::store::FileTypeHint::Data.shared()])
                 .as_ref(),
         )?;
-        let checked = (|| -> Result<()> {
-            let version2 = codec_util::check_index_header(
-                data.as_mut(),
-                DATA_CODEC,
-                VERSION_START,
-                VERSION_CURRENT,
-                &state.segment_info.id(),
-                &state.segment_suffix,
-            )?;
-            if version != version2 {
-                // `Lucene90NormsProducer.java:96-98`: no space after the comma.
-                return Err(LuceneError::corrupt_index(
-                    format!("Format versions mismatch: meta={version},data={version2}"),
-                    data.to_java_string(),
-                ));
-            }
-            // Cheap structural check of the data footer; the actual checksum is
-            // verified by `check_integrity` on demand.
-            codec_util::retrieve_checksum(data.as_mut())?;
-            Ok(())
-        })();
-        if let Err(error) = checked {
-            // `IOUtils.closeWhileHandlingException(this.data)`
-            // (`Lucene90NormsProducer.java:108-112`).
-            IOUtils::close_while_handling_exception([Some(|| data.close())])?;
-            return Err(error);
-        }
+        // `IOUtils.closeWhileHandlingException(this.data)` when a check fails
+        // (`Lucene90NormsProducer.java:108-112`).
+        IOUtils::try_or_close(
+            &mut data,
+            |data| {
+                let version2 = codec_util::check_index_header(
+                    data.as_mut(),
+                    DATA_CODEC,
+                    VERSION_START,
+                    VERSION_CURRENT,
+                    &state.segment_info.id(),
+                    &state.segment_suffix,
+                )?;
+                if version != version2 {
+                    // `Lucene90NormsProducer.java:96-98`: no space after the comma.
+                    return Err(LuceneError::corrupt_index(
+                        format!("Format versions mismatch: meta={version},data={version2}"),
+                        data.to_java_string(),
+                    ));
+                }
+                // Cheap structural check of the data footer; the actual checksum is
+                // verified by `check_integrity` on demand.
+                codec_util::retrieve_checksum(data.as_mut())?;
+                Ok(())
+            },
+            |data| data.close(),
+        )?;
 
         Ok(Self {
             norms,
@@ -1020,7 +1020,7 @@ impl RandomAccessInput for SharedRandomAccessSlice {
 
 /// The anonymous `IndexInput("docs")` of
 /// `Lucene90NormsProducer.getDisiInput` on a merge instance
-/// (`Lucene90NormsProducer.java:290-355`): keeps its own offset over the
+/// (`Lucene90NormsProducer.java:291-355`): keeps its own offset over the
 /// shared docs-with-field input, seeking it before each read, and supports
 /// only what `IndexedDISI` uses.
 ///
@@ -1821,7 +1821,7 @@ impl NumericDocValues for SparseNormsIterator {
 /// **Internal deviation from Lucene 10.6.1, no observable difference**
 /// (rmp #689): Java's `TermScorer` holds `NumericDocValues norms` and the
 /// JIT inlines the monomorphic `advanceExact` and `longValue` calls
-/// (`TermScorer.java:119-127`); the values and errors are the iterator's
+/// (`TermScorer.java:96-114`); the values and errors are the iterator's
 /// own, read by the same methods.
 pub(crate) enum TypedNorms {
     /// A [`SparseNormsIterator`].

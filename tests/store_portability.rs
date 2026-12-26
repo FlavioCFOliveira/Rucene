@@ -1,4 +1,4 @@
-//! Store-layer portability tests against Apache Lucene Core 10.5.0.
+//! Store-layer portability tests against Apache Lucene Core 10.6.1.
 //!
 //! These tests verify that Rucene's in-heap and filesystem-backed Directory
 //! implementations produce byte-identical output and matching CRC-32 checksums

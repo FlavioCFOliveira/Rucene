@@ -29,6 +29,7 @@ use crate::index::segment_reader::SegmentReader;
 use crate::index::Term;
 use crate::store::{Directory, DEFAULT_IO_CONTEXT};
 use crate::util::java_collections::JavaHashSet;
+use crate::util::reentrant_lock::ReentrantLock;
 use crate::util::{IOUtils, Thrown};
 
 // -----------------------------------------------------------------------------
@@ -410,18 +411,14 @@ impl StandardDirectoryReader {
     ) -> Result<Arc<dyn DirectoryReader>> {
         let readers = Self::create_segment_readers(&infos, None, executor)?;
         let to_close = readers.clone();
-        match StandardDirectoryReader::new(
-            directory,
-            readers,
-            infos,
-            None,
-            leaf_sorter,
-            false,
-            false,
-        ) {
+        // The sorting of the leaves runs the caller's comparator, which may
+        // panic.
+        let opened = IOUtils::try_block(|| {
+            StandardDirectoryReader::new(directory, readers, infos, None, leaf_sorter, false, false)
+        });
+        match opened {
             Ok(reader) => Ok(reader.into_shared()),
-            Err(t) => Err(crate::util::IOUtils::close_while_suppressing_exceptions(
-                t,
+            Err(thrown) => Err(thrown.rethrow_closing(
                 to_close
                     .iter()
                     .map(|reader| Some(|| IndexReader::close(reader.as_ref()))),
@@ -473,7 +470,7 @@ impl StandardDirectoryReader {
         let mut infos_upto = 0usize;
         // Equivalent to the `try` of Java's method: on any failure every reader
         // already opened must still be released before the error escapes.
-        let collected: Result<()> = (|| {
+        let collected = IOUtils::try_block(|| {
             for i in 0..num_segments {
                 // NOTE: important that we use infos not segment_infos here, so
                 // that we are passing the actual instance of
@@ -493,31 +490,34 @@ impl StandardDirectoryReader {
                 }
             }
             Ok(())
-        })();
-        if let Err(error) = collected {
-            return Err(Self::dec_ref_while_suppressing_exception(error, &readers));
+        });
+        if let Err(thrown) = collected {
+            return Err(Self::dec_ref_while_suppressing(thrown, &readers));
         }
 
         // `writer.incRefDeleter(segmentInfos)`. The writer calls this method
         // while holding its own lock, as Java does (`IndexWriter.java:593-609`),
         // and that lock is not reentrant here, so the writer hands in the
         // increment to run under the hold it already has.
-        if let Err(error) = inc_ref_deleter(&segment_infos) {
-            return Err(Self::dec_ref_while_suppressing_exception(error, &readers));
+        if let Err(thrown) = IOUtils::try_block(|| inc_ref_deleter(&segment_infos)) {
+            return Err(Self::dec_ref_while_suppressing(thrown, &readers));
         }
 
-        let leaf_sorter = writer.leaf_sorter();
-        match StandardDirectoryReader::new(
-            dir,
-            readers.clone(),
-            segment_infos,
-            Some(writer),
-            leaf_sorter,
-            apply_all_deletes,
-            write_all_deletes,
-        ) {
+        let opened = IOUtils::try_block(|| {
+            let leaf_sorter = writer.leaf_sorter();
+            StandardDirectoryReader::new(
+                dir,
+                readers.clone(),
+                segment_infos,
+                Some(writer),
+                leaf_sorter,
+                apply_all_deletes,
+                write_all_deletes,
+            )
+        });
+        match opened {
             Ok(reader) => Ok(reader.into_shared()),
-            Err(error) => Err(Self::dec_ref_while_suppressing_exception(error, &readers)),
+            Err(thrown) => Err(Self::dec_ref_while_suppressing(thrown, &readers)),
         }
     }
 
@@ -599,7 +599,7 @@ impl StandardDirectoryReader {
                     // `RuntimeException`, which it then drops to unwrap the
                     // IOException: they are dropped with it.
                     for reader in &readers {
-                        let _ = reader.dec_ref();
+                        let _ = IOUtils::try_block(|| reader.dec_ref());
                     }
                     // Unwrap IOExceptions.
                     return Err(cause);
@@ -855,7 +855,7 @@ impl StandardDirectoryReader {
     ///
     /// Equivalent to the `SegmentReader`s behind `reader.leaves()` that
     /// `ReaderPool`'s constructor enrols when a writer opens on this reader's
-    /// commit (`ReaderPool.java:87-111`).
+    /// commit (`ReaderPool.java:90-115`).
     pub(crate) fn segment_readers(&self) -> &[Arc<SegmentReader>] {
         &self.segment_readers
     }
@@ -1588,7 +1588,7 @@ impl ReaderCommit {
     /// `SegmentInfos`, i.e. once a near-real-time reader can be opened from a
     /// writer that has never committed — and note that Java would not reach it
     /// even then, because its `SegmentInfos.generation`/`lastGeneration` fields
-    /// default to `0` (`SegmentInfos.java:132-133`, no initialiser) where
+    /// default to `0` (`SegmentInfos.java:143-144`, no initialiser) where
     /// Rucene's [`SegmentInfos::new`] starts them at `-1`.
     fn new(
         reader: Option<Arc<StandardDirectoryReader>>,
@@ -1681,7 +1681,12 @@ impl IndexCommit for ReaderCommit {
 /// `cacheKey` object, created with the reader.
 struct DirectoryReaderCacheHelper {
     key: CacheKey,
+    /// Java's `readerClosedListeners`, a `CopyOnWriteArraySet`
+    /// (`StandardDirectoryReader.java:652`): locked only to read or to change
+    /// it, never while a listener runs.
     listeners: Mutex<Vec<Arc<dyn ClosedListener>>>,
+    /// The monitor of that set, which only the notification holds.
+    monitor: ReentrantLock,
     /// The owning reader's `ensureOpen()`, which `addClosedListener` calls
     /// first (`StandardDirectoryReader.java:664-667`); `None` only for the
     /// unit tests' detached helpers.
@@ -1694,7 +1699,11 @@ impl Debug for DirectoryReaderCacheHelper {
             .field("key", &self.key)
             .field(
                 "listener_count",
-                &self.listeners.lock().map_or(0, |g| g.len()),
+                &self
+                    .listeners
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .len(),
             )
             .finish()
     }
@@ -1705,20 +1714,25 @@ impl DirectoryReaderCacheHelper {
         Self {
             key: CacheKey::new(),
             listeners: Mutex::new(Vec::new()),
+            monitor: ReentrantLock::default(),
             reader,
         }
     }
 
+    /// The body of `StandardDirectoryReader.notifyReaderClosedListeners()`
+    /// (`StandardDirectoryReader.java:670-675`): under the monitor of the set,
+    /// every listener of a snapshot of it runs; the first error is returned
+    /// with the later ones suppressed into it. A listener added meanwhile is
+    /// not called.
     fn notify_closed_listeners(&self) -> Result<()> {
-        let guard = self
+        let _monitor = self.monitor.lock();
+        let snapshot = self
             .listeners
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // `IOUtils.applyToAll(readerClosedListeners, l -> l.onClose(cacheHelper.getKey()))`
-        // (`StandardDirectoryReader.java:670-674`): every listener runs; the
-        // first error is returned with the later ones suppressed into it.
-        crate::util::IOUtils::apply_to_all(guard.iter().map(Some).collect(), |l| {
-            l.on_close(self.key.clone())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        crate::util::IOUtils::apply_to_all(snapshot.into_iter().map(Some).collect(), |listener| {
+            listener.on_close(self.key.clone())
         })
     }
 }
@@ -1739,9 +1753,11 @@ impl CacheHelper for DirectoryReaderCacheHelper {
         if let Some(reader) = &self.reader {
             reader.ensure_open_unchecked();
         }
-        if let Ok(mut listeners) = self.listeners.lock() {
-            add_closed_listener_to_set(&mut listeners, listener);
-        }
+        let mut listeners = self
+            .listeners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        add_closed_listener_to_set(&mut listeners, listener);
     }
 }
 
@@ -2156,7 +2172,7 @@ pub fn list_commits(directory: Arc<dyn Directory>) -> Result<Vec<Arc<dyn IndexCo
         // Java does *not* filter `segments.gen` out here, unlike
         // `SegmentInfos.getLastCommitGeneration`: the legacy file reaches
         // `generationFromSegmentsFileName`, which rejects it with
-        // `IllegalArgumentException` (`SegmentInfos.java:246-249`). That is
+        // `IllegalArgumentException` (`SegmentInfos.java:257-260`). That is
         // deliberate — it is how Lucene reports "this looks like a pre-4.0
         // index" instead of silently listing a partial set of commits — so
         // Rucene lets the same error surface.
@@ -2234,6 +2250,35 @@ mod tests {
         }
     }
 
+    /// Regression test: a listener added after a thread panicked while it held
+    /// the lock of the set was lost. Java has no poisoned locks.
+    #[test]
+    fn a_listener_is_added_despite_a_poisoned_lock() {
+        #[derive(Debug, Default)]
+        struct Counting(std::sync::atomic::AtomicUsize);
+        impl ClosedListener for Counting {
+            fn on_close(&self, _key: CacheKey) -> Result<()> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let helper = Arc::new(DirectoryReaderCacheHelper::new(None));
+        let poisoning = Arc::clone(&helper);
+        std::thread::spawn(move || {
+            let _listeners = poisoning.listeners.lock().unwrap();
+            panic!("poisons the lock");
+        })
+        .join()
+        .unwrap_err();
+        assert!(helper.listeners.is_poisoned());
+
+        let listener = Arc::new(Counting::default());
+        helper.add_closed_listener(Arc::clone(&listener) as Arc<dyn ClosedListener>);
+        helper.notify_closed_listeners().unwrap();
+        assert_eq!(listener.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     /// `BaseCompositeReader.docFreq`, `totalTermFreq`, `getSumDocFreq` and
     /// `getDocCount` sum the segments' values after `ensureOpen()`
     /// (`BaseCompositeReader.java:196-245`).
@@ -2281,7 +2326,7 @@ mod tests {
     }
 
     /// Reopening an NRT reader on a commit of another directory throws, in
-    /// `FindSegmentsFile.run(commit)` (`SegmentInfos.java:787-792`, reached
+    /// `FindSegmentsFile.run(commit)` (`SegmentInfos.java:838-843`, reached
     /// through `doOpenFromWriter` -> `doOpenFromCommit`),
     /// `IOException("the specified commit does not match the specified
     /// Directory")`.
@@ -2623,7 +2668,7 @@ mod tests {
         // `DirectoryReader.listCommits` does not filter it out
         // (`DirectoryReader.java:459-460`), so it reaches
         // `generationFromSegmentsFileName`, which rejects it
-        // (`SegmentInfos.java:246-249`). Silently skipping it would list a
+        // (`SegmentInfos.java:257-260`). Silently skipping it would list a
         // partial set of commits instead of reporting the old index.
         {
             let mut out = dir

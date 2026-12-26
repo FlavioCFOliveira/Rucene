@@ -295,7 +295,7 @@ pub fn min_segment_size_predicate(min_size: i32) -> LeavesToCache {
             return false;
         }
         let (top_level_max_doc, num_leaves) = top_level_stats(context);
-        let average_total_docs = top_level_max_doc / num_leaves.max(1) as i32;
+        let average_total_docs = top_level_max_doc / num_leaves as i32;
         max_doc * 2 > average_total_docs
     })
 }
@@ -1470,7 +1470,11 @@ impl ConstantScoreWeightImpl for CachingWrapperWeightImpl {
         // If the lock is already busy, prefer the uncached version over
         // waiting.
         let cached = match self.state.cache.try_read() {
-            Err(_) => return self.inner.scorer_supplier(context),
+            Err(std::sync::TryLockError::WouldBlock) => return self.inner.scorer_supplier(context),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                self.state
+                    .get(&poisoned.into_inner(), &self.query, &reader_key)
+            }
             Ok(guard) => self.state.get(&guard, &self.query, &reader_key),
         };
 
@@ -1551,7 +1555,11 @@ impl ConstantScoreWeightImpl for CachingWrapperWeightImpl {
         // If the lock is already busy, prefer the uncached version over
         // waiting.
         let cached = match self.state.cache.try_read() {
-            Err(_) => return self.inner.count(context),
+            Err(std::sync::TryLockError::WouldBlock) => return self.inner.count(context),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                self.state
+                    .get(&poisoned.into_inner(), &self.query, &reader_key)
+            }
             Ok(guard) => self.state.get(&guard, &self.query, &reader_key),
         };
         match cached {

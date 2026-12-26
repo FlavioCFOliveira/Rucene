@@ -603,7 +603,7 @@ impl DocValuesScorerSource for SortedNumericRangeSource {
     }
 
     /// Equivalent to `SortedNumericDocValuesRangeQuery…scorerSupplier`
-    /// (`SortedNumericDocValuesRangeQuery.java:123-160`): after the two
+    /// (`SortedNumericDocValuesRangeQuery.java:123-162`): after the two
     /// counting short cuts, a single-valued field whose leaf is sorted by it
     /// first, densely, is served by a [`SortedSkipperScorerSupplier`].
     fn scorer_supplier(
@@ -699,7 +699,7 @@ impl SortedNumericRangeSource {
 ///
 /// Equivalent to the anonymous `SortedSkipperScorerSupplier` subclass of
 /// `getScorerSupplierFromDensePrimarySort(NumericDocValues, DocValuesSkipper,
-/// SortField)` (`SortedNumericDocValuesRangeQuery.java:193-219`).
+/// SortField)` (`SortedNumericDocValuesRangeQuery.java:197-221`).
 struct NumericSkipperRange {
     lower_value: i64,
     upper_value: i64,
@@ -743,7 +743,7 @@ impl SkipperRangeSource for NumericSkipperRange {
 ///
 /// Equivalent to the anonymous `SortedSkipperScorerSupplier` subclass of
 /// `getScorerSupplierFromDensePrimarySort(SortedDocValues, SortedSetDocValues,
-/// DocValuesSkipper, SortField)` (`SortedSetDocValuesRangeQuery.java:198-234`):
+/// DocValuesSkipper, SortField)` (`SortedSetDocValuesRangeQuery.java:199-235`):
 /// the ordinal bounds are looked up once, on first use.
 struct OrdinalSkipperRange {
     range: SortedSetRangeSource,
@@ -1252,7 +1252,7 @@ impl DocValuesScorerSource for SortedSetRangeSource {
     }
 
     /// Equivalent to `SortedSetDocValuesRangeQuery…scorerSupplier`
-    /// (`SortedSetDocValuesRangeQuery.java:110-169`): a single-valued field
+    /// (`SortedSetDocValuesRangeQuery.java:112-169`): a single-valued field
     /// whose leaf is sorted by it first, densely, is served by a
     /// [`SortedSkipperScorerSupplier`]; every other leaf by a supplier that
     /// looks the ordinals up when its iterator is asked for, and that costs

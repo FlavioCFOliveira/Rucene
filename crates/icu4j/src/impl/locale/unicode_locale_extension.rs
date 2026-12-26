@@ -12,8 +12,8 @@ use crate::r#impl::locale::language_tag::LanguageTag;
 /// The Unicode locale extension (`u`): attributes and keywords.
 ///
 /// Equivalent to `com.ibm.icu.impl.locale.UnicodeLocaleExtension`, a
-/// subclass of `Extension` (see [`Extension::Unicode`]
-/// (crate::r#impl::locale::extension::Extension::Unicode)). The attribute
+/// subclass of `Extension` (see
+/// [`Extension::Unicode`](crate::impl::locale::extension::Extension::Unicode)). The attribute
 /// and keyword sets hold validated ASCII strings, so the byte order of the
 /// sorted collections is Java's `String` order.
 #[derive(Debug, Clone, PartialEq, Eq)]

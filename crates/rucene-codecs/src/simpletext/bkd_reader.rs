@@ -40,10 +40,24 @@ impl SharedDataIn {
         self.clone_input()
     }
 
+    /// `dataIn.close()`.
+    pub(super) fn close(&self) -> Result<()> {
+        let input = self
+            .input
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        match input {
+            Some(mut input) => input.close(),
+            None => Ok(()),
+        }
+    }
+
     fn clone_input(&self) -> Result<Box<dyn IndexInput>> {
-        let guard = self.input.lock().map_err(|_| {
-            LuceneError::illegal_state("points input lock was poisoned".to_string())
-        })?;
+        let guard = self
+            .input
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match guard.as_ref() {
             Some(input) => input.clone_input(),
             None => Err(LuceneError::already_closed("this IndexInput is closed")),

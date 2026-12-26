@@ -1359,6 +1359,58 @@ mod tests {
         assert!(checked >= 6, "the golden file must carry sort vectors");
     }
 
+    /// Pairs of a key and a payload, compared by the key alone.
+    struct PairSorter<'a> {
+        pairs: &'a mut [(i32, i64)],
+        pivot: i32,
+    }
+
+    impl PivotOps for PairSorter<'_> {
+        fn swap(&mut self, i: usize, j: usize) {
+            self.pairs.swap(i, j);
+        }
+
+        fn set_pivot(&mut self, i: usize) {
+            self.pivot = self.pairs[i].0;
+        }
+
+        fn compare_pivot(&mut self, j: usize) -> i32 {
+            self.pivot.cmp(&self.pairs[j].0) as i32
+        }
+    }
+
+    /// A comparator that ties tells the arrangement from a mere sort: any
+    /// correct sort reproduces the `sort_out` vectors, but only `IntroSorter`'s
+    /// own swaps leave the payloads of equal keys in the order of the
+    /// `tie_out` vectors, which
+    /// `tests/fixtures/sprint25-oracle/IntroSortTiesOracle.java` records.
+    #[test]
+    fn intro_sort_leaves_equal_keys_in_the_order_lucene_leaves_them() {
+        let mut with_ties = 0;
+        for (tags, expected) in golden_lines("tie_out ") {
+            let (n, modulus) = (tag(&tags, "n="), tag(&tags, "mod="));
+            let mut pairs: Vec<(i32, i64)> =
+                golden_input(n, modulus).into_iter().zip(0_i64..).collect();
+            let mut stable = pairs.clone();
+            stable.sort_by_key(|(key, _)| *key);
+            intro_sort(
+                &mut PairSorter {
+                    pairs: &mut pairs,
+                    pivot: 0,
+                },
+                0,
+                n as usize,
+            );
+            let payloads: Vec<i64> = pairs.iter().map(|(_, payload)| *payload).collect();
+            assert_eq!(payloads, expected, "n={n} mod={modulus}");
+            with_ties += usize::from(pairs != stable);
+        }
+        assert!(
+            with_ties >= 3,
+            "the vectors must tell Lucene's arrangement from a stable sort's"
+        );
+    }
+
     #[test]
     fn intro_select_leaves_the_arrangement_lucene_leaves() {
         let mut checked = 0;

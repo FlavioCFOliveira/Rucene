@@ -218,7 +218,7 @@ impl StandardTokenizerLogic {
     // into the owned stage's per-token step, as the JIT inlines
     // `StandardTokenizer.incrementToken` into the analysis chain. The reader
     // is the stage's own `ReusableStringReader`, so `correctOffset`'s
-    // `input instanceof CharFilter` test (`Tokenizer.java:94-98`), asked
+    // `input instanceof CharFilter` test (`Tokenizer.java:79-83`), asked
     // once for both offsets, is a constant; the scanner step
     // (`get_next_token`) stays one out-of-line call.
     #[inline(always)]
@@ -1005,7 +1005,7 @@ mod tests {
     }
 
     /// UAX #29 rule WB12 keeps `123.45` whole (`MidNumLet` between digits),
-    /// as Lucene 10.5.0's `StandardTokenizer` does: `Price 0 5 <ALPHANUM>`,
+    /// as Lucene 10.6.1's `StandardTokenizer` does: `Price 0 5 <ALPHANUM>`,
     /// `123.45 8 14 <NUM>`.
     #[test]
     fn tokenizes_numbers() {

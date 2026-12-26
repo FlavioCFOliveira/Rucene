@@ -25,7 +25,7 @@
 //! writes (`function_oracle::function_index`: three segments, deleted
 //! documents, documents without a value).
 //!
-//! For each source Lucene 10.5.0 and Rucene must give the same query
+//! For each source Lucene 10.6.1 and Rucene must give the same query
 //! `toString()`, class tree, count, hits with bit-exact `float` scores and
 //! `explain` of every document, and the same `FunctionValues` of every
 //! document (`values` records: every getter's value, floats as bits, or the

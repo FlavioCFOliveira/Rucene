@@ -67,7 +67,7 @@ pub struct SegmentMerger {
     /// Builds the merged field infos over the index's global field numbers.
     ///
     /// Equivalent to `SegmentMerger.fieldInfosBuilder`
-    /// (`SegmentMerger.java:51, 73`). A field reaches the global numbers only
+    /// (`SegmentMerger.java:53, 75`). A field reaches the global numbers only
     /// when [`merge_field_infos`](Self::merge_field_infos) adds it, which
     /// [`merge`](Self::merge) does once the merge is known to write a segment.
     field_infos_builder: FieldInfosBuilder,
@@ -83,7 +83,7 @@ impl SegmentMerger {
     /// numbered by `field_numbers`.
     ///
     /// Equivalent to the `SegmentMerger` constructor
-    /// (`SegmentMerger.java:55-96`), which registers no field: `field_numbers`
+    /// (`SegmentMerger.java:57-98`), which registers no field: `field_numbers`
     /// is Java's `fieldNumbers`, the index's global field numbers, only handed
     /// to the builder here.
     ///
@@ -103,7 +103,7 @@ impl SegmentMerger {
         intra_merge_task_executor: Option<Arc<dyn Executor>>,
         one_merge: Option<OneMerge>,
     ) -> Result<Self> {
-        // `SegmentMerger.java:65-68`.
+        // `SegmentMerger.java:67-70`.
         if context.context() != Context::Merge {
             let got = match context.context() {
                 Context::Merge => "MERGE",
@@ -115,12 +115,12 @@ impl SegmentMerger {
             )));
         }
         // `this.fieldInfosBuilder = new FieldInfos.Builder(fieldNumbers)`
-        // (`SegmentMerger.java:73`).
+        // (`SegmentMerger.java:75`).
         let field_infos_builder = FieldInfosBuilder::new(field_numbers);
         // `new MergeState(readers, segmentInfo, infoStream,
-        // intraMergeTaskExecutor, oneMerge)` (`SegmentMerger.java:74-75`): its
+        // intraMergeTaskExecutor, oneMerge)` (`SegmentMerger.java:76-77`): its
         // merged field infos stay empty, Java's `null`, until
-        // `mergeFieldInfos()` (`SegmentMerger.java:230-237`).
+        // `mergeFieldInfos()` (`SegmentMerger.java:232-239`).
         let mut merge_state = MergeState::from_readers(
             readers,
             segment_info,
@@ -129,7 +129,7 @@ impl SegmentMerger {
             one_merge,
         )?;
 
-        // `SegmentMerger.java:76-89`: the merged segment's minimum version is
+        // `SegmentMerger.java:78-91`: the merged segment's minimum version is
         // the oldest of its sources', or unknown as soon as one source does
         // not know its own.
         let mut min_version = Some(Version::LATEST);
@@ -154,7 +154,7 @@ impl SegmentMerger {
             "The min version should be set by SegmentMerger for merged segments"
         );
         segment_info.set_min_version(min_version);
-        // `SegmentMerger.java:90-95`: `getIndexSort() != null`.
+        // `SegmentMerger.java:92-97`: `getIndexSort() != null`.
         if let Some(index_sort) = segment_info.index_sort() {
             if merge_state.info_stream.is_enabled("SM") {
                 merge_state
@@ -233,7 +233,7 @@ impl SegmentMerger {
     ///
     /// Equivalent to `SegmentMerger.merge()`. The merged field infos are built
     /// first, which registers every merged field in the global field numbers
-    /// (`SegmentMerger.java:115-119`); the phase order is then Lucene's:
+    /// (`SegmentMerger.java:117-121`); the phase order is then Lucene's:
     /// stored fields, norms, postings, doc values, points, vectors, term
     /// vectors, then the field infos.
     pub fn merge(&mut self) -> Result<()> {
@@ -263,7 +263,7 @@ impl SegmentMerger {
         }
 
         // `mergeTerms` always runs; it creates the postings consumer only when
-        // the merged field infos have postings (`SegmentMerger.java:210-228`).
+        // the merged field infos have postings (`SegmentMerger.java:212-230`).
         let has_norms_for_terms = has_norms;
         self.merge_with_logging(
             move |merger| merger.merge_terms(has_norms_for_terms),
@@ -305,7 +305,7 @@ impl SegmentMerger {
             self.segment_info(),
             &*self.context,
         )?;
-        // try-with-resources (`SegmentMerger.java:246-251`): the writer is
+        // try-with-resources (`SegmentMerger.java:248-253`): the writer is
         // closed on every exit; a failed merge keeps its own error, with the
         // close's failure suppressed into it.
         IOUtils::try_with_resource(
@@ -324,7 +324,7 @@ impl SegmentMerger {
             self.segment_info(),
             &*self.context,
         )?;
-        // try-with-resources (`SegmentMerger.java:259-266`): the writer is
+        // try-with-resources (`SegmentMerger.java:261-268`): the writer is
         // closed on every exit; a failed merge keeps its own error, with the
         // close's failure suppressed into it.
         IOUtils::try_with_resource(
@@ -344,7 +344,7 @@ impl SegmentMerger {
     fn merge_norms(&mut self) -> Result<()> {
         let state = self.segment_write_state();
         let mut consumer = self.codec.norms_format().norms_consumer(&state)?;
-        // try-with-resources (`SegmentMerger.java:202-207`).
+        // try-with-resources (`SegmentMerger.java:204-209`).
         IOUtils::try_with_resource(
             &mut consumer,
             |consumer| consumer.merge(self.merge_state()),
@@ -358,7 +358,7 @@ impl SegmentMerger {
     fn merge_doc_values(&mut self) -> Result<()> {
         let state = self.segment_write_state();
         let mut consumer = self.codec.doc_values_format().fields_consumer(&state)?;
-        // try-with-resources (`SegmentMerger.java:186-191`).
+        // try-with-resources (`SegmentMerger.java:188-193`).
         IOUtils::try_with_resource(
             &mut consumer,
             |consumer| consumer.merge(self.merge_state()),
@@ -372,7 +372,7 @@ impl SegmentMerger {
     fn merge_points(&mut self) -> Result<()> {
         let state = self.segment_write_state();
         let mut writer = self.codec.points_format().fields_writer(&state)?;
-        // try-with-resources (`SegmentMerger.java:194-199`).
+        // try-with-resources (`SegmentMerger.java:196-201`).
         IOUtils::try_with_resource(
             &mut writer,
             |writer| writer.merge(self.merge_state()),
@@ -450,7 +450,7 @@ impl SegmentMerger {
     /// Merges the postings, supplying the norms the terms writer needs.
     ///
     /// Equivalent to `SegmentMerger.mergeTerms(SegmentWriteState,
-    /// SegmentReadState)` (`SegmentMerger.java:210-228`): the merged
+    /// SegmentReadState)` (`SegmentMerger.java:212-230`): the merged
     /// segment's own norms, just written by the norms phase, are read through
     /// their merge instance — the postings writer takes a fresh iterator over
     /// it for each term and reads only that term's documents — and the
@@ -542,7 +542,7 @@ impl SegmentMerger {
     /// registering each field in the index's global field numbers.
     ///
     /// Equivalent to the private `SegmentMerger.mergeFieldInfos()`
-    /// (`SegmentMerger.java:230-237`): every field of every reader is added to
+    /// (`SegmentMerger.java:232-239`): every field of every reader is added to
     /// the builder, in reader order, and the result becomes
     /// `mergeState.mergeFieldInfos`.
     ///
@@ -563,7 +563,7 @@ impl SegmentMerger {
     /// Writes the merged field infos.
     ///
     /// Equivalent to the private overload `SegmentMerger.mergeFieldInfos(
-    /// SegmentWriteState, SegmentReadState)` (`SegmentMerger.java:179-184`);
+    /// SegmentWriteState, SegmentReadState)` (`SegmentMerger.java:181-186`);
     /// Rust has no overloading, so it carries its own name.
     fn write_merged_field_infos(&mut self) -> Result<()> {
         self.codec.field_infos_format().write(
@@ -776,7 +776,7 @@ mod tests {
     }
 
     /// Regression (#437): every consumer the merger opens is closed as by
-    /// Java's try-with-resources (`SegmentMerger.java:202-207`, JLS 14.20.3.1).
+    /// Java's try-with-resources (`SegmentMerger.java:204-209`, JLS 14.20.3.1).
     /// A failed merge is thrown with the close's failure suppressed into it,
     /// instead of the close failure being dropped; a close failure after a
     /// successful merge is thrown alone.
@@ -951,7 +951,7 @@ mod tests {
     }
 
     /// A merger refuses any context but a merge one, with Java's message
-    /// (`SegmentMerger.java:65-68`); the merge context is accepted.
+    /// (`SegmentMerger.java:67-70`); the merge context is accepted.
     #[test]
     fn a_merger_needs_a_merge_context() {
         let (_dir, infos) = stored_only_segments(2);
@@ -998,7 +998,7 @@ mod tests {
     /// and builds their doc maps (`MergeState.java:170-176`), refusing a
     /// segment whose `maxDoc` is already set as `SegmentInfo.setMaxDoc` does
     /// (`SegmentInfo.java:197-203`); the merged field infos stay empty, Java's
-    /// `null`, until `mergeFieldInfos()` (`SegmentMerger.java:230-237`).
+    /// `null`, until `mergeFieldInfos()` (`SegmentMerger.java:232-239`).
     #[test]
     fn the_merge_state_stamps_max_doc_and_builds_the_doc_maps() {
         let (_dir, infos) = stored_only_segments(3);
@@ -1034,8 +1034,65 @@ mod tests {
         }
     }
 
+    /// A merge reads the doc maps that are in `mergeState.docMaps` when it
+    /// runs: replaced ones decide the order of the merged documents, although
+    /// the state knows the constant that each original map adds.
+    #[test]
+    fn a_merge_follows_replaced_doc_maps() {
+        for replaced in [false, true] {
+            let (_dir, infos) = stored_only_segments(3);
+            let readers: Vec<Arc<dyn CodecReader>> = infos
+                .iter()
+                .map(|info| reader_with_min_version(info, Some(Version::LATEST), 10))
+                .collect();
+            let target: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+            let mut merger = merger_over(&readers, &target);
+            let state = &mut merger.merge_state;
+            assert_eq!(
+                (0..3).map(|i| state.doc_base(i)).collect::<Vec<_>>(),
+                vec![Some(0), Some(1), Some(2)]
+            );
+            if replaced {
+                state.doc_maps = (0..3)
+                    .map(|i| Arc::new(move |doc: i32| 2 - i + doc) as crate::index::merge::DocMap)
+                    .collect();
+                state.needs_index_sort = true;
+            }
+            merger.merge().unwrap();
+
+            let merged = SegmentCommitInfo::new(
+                merger.into_segment_info(),
+                0,
+                0,
+                -1,
+                -1,
+                -1,
+                crate::util::StringHelper::random_id(),
+            )
+            .unwrap();
+            let reader = SegmentReader::new(merged, 10, &*DEFAULT_IO_CONTEXT).unwrap();
+            let stored_fields = reader.stored_fields().unwrap();
+            let ids: Vec<String> = (0..3)
+                .map(|doc| {
+                    stored_fields
+                        .document(doc)
+                        .unwrap()
+                        .get("id")
+                        .unwrap()
+                        .to_string()
+                })
+                .collect();
+            let expected = if replaced {
+                ["doc-2", "doc-1", "doc-0"]
+            } else {
+                ["doc-0", "doc-1", "doc-2"]
+            };
+            assert_eq!(ids, expected);
+        }
+    }
+
     /// A merge into a sorted segment reports the sort on the `SM` component
-    /// with Java's text (`SegmentMerger.java:90-95`); an unsorted one reports
+    /// with Java's text (`SegmentMerger.java:92-97`); an unsorted one reports
     /// nothing there. The sources are written under the same sort, as
     /// `MergeState`'s constructor requires (`MergeState.java:110, 253-268`),
     /// and their `id` has the sorted doc values the `STRING` sorter reads
@@ -1123,7 +1180,7 @@ mod tests {
     /// `DocValues.getSorted` (`SortField.java:604-606`), which refuses a field
     /// the reader knows without sorted doc values with
     /// `IllegalStateException` and reads an absent one as empty values
-    /// (`DocValues.java:206-222, 273-281`). Measured against
+    /// (`DocValues.java:214-230, 281-289`). Measured against
     /// `lucene-core-10.5.0.jar` (`oracle7/Probe16.java`, case A): both
     /// `getDocComparator` and `getComparableProviders` throw `unexpected
     /// docvalues type NONE for field 'stored' (expected=SORTED). Re-index with
@@ -1181,7 +1238,7 @@ mod tests {
 
     /// The merged segment records the oldest `minVersion` of its sources, and
     /// the merger leaves that value on both the merge state and the segment it
-    /// returns (`SegmentMerger.java:76-89`).
+    /// returns (`SegmentMerger.java:78-91`).
     #[test]
     fn the_merged_segment_records_the_oldest_source_min_version() {
         let (_dir, infos) = stored_only_segments(3);
@@ -1210,7 +1267,7 @@ mod tests {
     }
 
     /// rmp #232 (c): a merge creates the postings consumer only when the
-    /// merged field infos have postings (`SegmentMerger.java:222-226`), so
+    /// merged field infos have postings (`SegmentMerger.java:224-228`), so
     /// merging stored-only segments writes no terms dictionary; segments with
     /// an indexed field (the positive control) do get one.
     #[test]
@@ -1263,7 +1320,7 @@ mod tests {
     /// and on the one the merger hands back.
     ///
     /// Java passes `mergeState.segmentInfo` to the stored-fields format, which
-    /// records its mode there (`SegmentMerger.java:247-249`,
+    /// records its mode there (`SegmentMerger.java:249-251`,
     /// `Lucene90StoredFieldsFormat.java:142`).
     #[test]
     fn the_merge_state_and_the_codec_writers_share_one_segment_info() {
@@ -1323,10 +1380,10 @@ mod tests {
 
     /// A segment without a vector field answers "absent" for it through its
     /// per-field reader, search and merge instances alike — Java's `null`
-    /// (`PerFieldKnnVectorsFormat.java:285-303`) — and a search over it
-    /// collects nothing (`PerFieldKnnVectorsFormat.java:304-326`). The
+    /// (`PerFieldKnnVectorsFormat.java:286-315`) — and a search over it
+    /// collects nothing (`PerFieldKnnVectorsFormat.java:316-338`). The
     /// scalar-quantized merge relies on the first answer to skip that segment
-    /// (`Lucene104ScalarQuantizedVectorsWriter.java:404-406, 449-452`).
+    /// (`Lucene104ScalarQuantizedVectorsWriter.java:588-590, 633-636`).
     #[test]
     fn a_segment_without_a_vector_field_answers_absent_for_it() {
         let _ = crate::codecs::register_codec("Lucene104", crate::codecs::Lucene104Codec::new());
@@ -1390,7 +1447,7 @@ mod tests {
     /// `getMergeInstance()` with a copy whose formats are their own merge
     /// instances (`PerFieldPostingsFormat.java:276-294`,
     /// `PerFieldDocValuesFormat.java:263-279`,
-    /// `PerFieldKnnVectorsFormat.java:243-250`), and the block-tree terms and
+    /// `PerFieldKnnVectorsFormat.java:244-251`), and the block-tree terms and
     /// points readers inherit the `return this` of their base classes
     /// (`FieldsProducer.java:50-53`, `PointsReader.java:56-58`).
     #[test]

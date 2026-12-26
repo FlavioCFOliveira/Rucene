@@ -283,7 +283,7 @@ fn push_normalized(sb: &mut String, text: &str) {
 /// Equivalent to `org.apache.lucene.benchmark.byTask.tasks.WriteLineDocTask`
 /// (`public class WriteLineDocTask extends PerfTask`): a task which writes
 /// documents, one line per document. Each line is in the following format:
-/// title <TAB> date <TAB> body. The output of this task can be consumed by
+/// `title <TAB> date <TAB> body`. The output of this task can be consumed by
 /// `LineDocSource` and is intended to save the IO overhead of opening a file
 /// per document to be indexed.
 ///

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! The `META-INF/services` files of `lucene-test-framework` 10.5.0.
+//! The `META-INF/services` files of `lucene-test-framework` 10.6.1.
 //!
 //! Java finds `AssertingCodec`, `MockRandomPostingsFormat`, ... because
 //! `lucene-test-framework.jar` carries

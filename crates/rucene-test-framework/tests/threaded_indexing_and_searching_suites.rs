@@ -50,8 +50,8 @@ use rucene::index::terms::Term;
 use rucene::index::IndexReader;
 use rucene::search::controlled_real_time_reopen_thread::ControlledRealTimeReopenThread;
 use rucene::search::{
-    Executor, IndexSearcher, ManagedSearcher, PruneByAge, SearcherFactory, SearcherLifetimeManager,
-    SearcherManager, TermQuery,
+    Executor, IndexSearcher, ManagedSearcher, PruneByAge, Query, QueryCachingPolicy,
+    SearcherFactory, SearcherLifetimeManager, SearcherManager, TermQuery,
 };
 use rucene::store::NRTCachingDirectory;
 use rucene::util::BytesRef;
@@ -69,7 +69,8 @@ mod suite_seeds;
 mod threaded_nrt_threads;
 use suite_seeds::run_suite;
 use threaded_nrt_threads::{
-    executor, nrt_threads_class, nrt_threads_members, suppress_codecs, NrtThreads, ThreadedInstance,
+    executor, nrt_threads_class, nrt_threads_members_with_set_up, nrt_threads_set_up,
+    suppress_codecs, NrtThreads, ThreadedInstance,
 };
 
 /// `new TermQuery(new Term("body", "united"))`.
@@ -885,7 +886,7 @@ mod crt {
 
     /// `LatchedIndexWriter extends IndexWriter`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java subclasses `IndexWriter` and
+    /// **Divergence from Lucene 10.6.1.** Java subclasses `IndexWriter` and
     /// overrides `updateDocument`; Rucene's `IndexWriter` is a concrete
     /// type, so this wrapper holds the writer and adds the latch handshake
     /// to the `updateDocument` calls the test makes through it. The
@@ -1338,18 +1339,52 @@ fn controlled_real_time_class() -> Arc<Class> {
 /// The rows `TestThreadedSuiteDraws` records: `<method>\tnext\t<long>`.
 static DRAWS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// The caching policy `TestThreadedSuiteDraws.setUp()` installs.
+///
+/// `LuceneTestCase.MAYBE_CACHE_POLICY` draws from `random()` once per segment
+/// a query runs on, and `doSearching` searches on the test thread
+/// (`smokeTestSearcher`) the segments the indexing threads have flushed by
+/// then. Traced in Lucene: on DEADBEEF and on `1`, the runs that gave other
+/// `next` values differ only in the number of those draws. With this policy,
+/// every run of Lucene gives the same rows.
+#[derive(Debug)]
+struct NoDrawCachingPolicy;
+
+impl QueryCachingPolicy for NoDrawCachingPolicy {
+    fn on_use(&self, _query: &dyn Query) {}
+
+    fn should_cache(&self, _query: &dyn Query) -> Result<bool> {
+        Ok(false)
+    }
+}
+
+/// The caching policy of the class environment, `classPolicy`.
+static CLASS_POLICY: Mutex<Option<Arc<dyn QueryCachingPolicy>>> = Mutex::new(None);
+
 /// `TestThreadedSuiteDraws` of `BaseFormatSuitesOracle`: the members of
-/// `TestNRTThreads`, recording the next `random().nextLong()` after each
+/// `TestNRTThreads`, under [`NoDrawCachingPolicy`], recording the next `random().nextLong()` after each
 /// test (in `tearDown`, before `super.tearDown()`) and after the class.
 fn draws_class() -> Arc<Class> {
-    nrt_threads_members(
+    nrt_threads_members_with_set_up(
         Class::builder("org.apache.lucene.tests.index.TestThreadedSuiteDraws")
             .extends(&threaded::class()),
+        |case| {
+            nrt_threads_set_up(case);
+            *CLASS_POLICY.lock().unwrap_or_else(|e| e.into_inner()) =
+                IndexSearcher::get_default_query_caching_policy();
+            IndexSearcher::set_default_query_caching_policy(Some(Arc::new(NoDrawCachingPolicy)));
+        },
     )
     .method(
         Method::new("tearDown")
             .throws(&["java.lang.Exception"])
             .body(|_inst: &mut ThreadedInstance<NrtThreads>| {
+                IndexSearcher::set_default_query_caching_policy(
+                    CLASS_POLICY
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take(),
+                );
                 DRAWS.lock().unwrap().push(format!(
                     "{}\tnext\t{}",
                     LuceneTestCase::get_test_name().unwrap_or_default(),
@@ -2455,26 +2490,12 @@ static SUITES: Mutex<()> = Mutex::new(());
 /// `threaded_draws.tsv` (`BaseFormatSuitesOracle`) must be equal, run under
 /// the JVM system properties the fixture records.
 ///
-/// Two rows are left out: the `next` rows of `testNRTThreads` on DEADBEEF and
-/// on `1`. Java itself does not reproduce them: in 8 Java runs (5 at once on
-/// all cores, 3 pinned to 1, 1 and 2 cores) DEADBEEF gave 6 different values,
-/// and `1` gave -6132905986733097946 seven times and -9113230656829955279
-/// once (on 2 cores); the Rust runs give values from the same sets. The
-/// cause is inferred, not traced: the merged-segment warmer `runTest`
-/// installs (`ThreadedIndexingAndSearchingTestCase.java:538-562`) calls
-/// `newSearcher(reader, false)`, which draws from `random()` of whichever
-/// thread runs the merge, the main thread or an indexing thread, depending
-/// on timing. The test still runs, and its failure and `#counts` rows are
-/// still compared.
+/// Both engines run it under a query caching policy without draws
+/// ([`NoDrawCachingPolicy`]).
 #[test]
 fn test_threaded_suite_draws_match_lucene() {
     let _one = SUITES.lock().unwrap_or_else(|e| e.into_inner());
-    suite_draws::assert_draws_match_excluding(
-        "threaded_draws.tsv",
-        draws_class,
-        &DRAWS,
-        &[("DEADBEEF", "testNRTThreads"), ("1", "testNRTThreads")],
-    );
+    suite_draws::assert_draws_match("threaded_draws.tsv", draws_class, &DRAWS);
 }
 
 #[test]

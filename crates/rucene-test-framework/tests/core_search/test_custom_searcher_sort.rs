@@ -245,7 +245,7 @@ struct RandomGen {
 
 impl RandomGen {
     fn new(random: Arc<dyn Random>) -> Self {
-        // **Divergence from Lucene 10.5.0.** Java's calendar resolves the
+        // **Divergence from Lucene 10.6.1.** Java's calendar resolves the
         // local fields with the full `GregorianCalendar` machinery; this
         // computes the same instant from the default zone's offsets.
         let zone = LuceneTestCase::get_default_time_zone();

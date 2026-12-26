@@ -158,7 +158,7 @@ impl BinarySortField {
 
     /// Returns this sort field as a [`SortField`].
     ///
-    /// Java's `BinarySortField` *is* a `SortField` (`BinarySortField.java:42`);
+    /// Java's `BinarySortField` *is* a `SortField` (`BinarySortField.java:52`);
     /// this port composes one, and this borrow is the upcast.
     pub fn sort_field(&self) -> &SortField {
         &self.sort_field

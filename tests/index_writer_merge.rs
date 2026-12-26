@@ -1,14 +1,14 @@
 //! Segment merges driven by `IndexWriter`, end to end.
 //!
 //! Three merge-path defects kept every merge from producing a correct segment,
-//! and these tests pin the repaired path against Apache Lucene Core 10.5.0:
+//! and these tests pin the repaired path against Apache Lucene Core 10.6.1:
 //!
 //! * **rmp #213.** `SegmentMerger` never recorded the merged segment's
-//!   `minVersion` (`SegmentMerger.java:76-89`), so committing *any* merge
+//!   `minVersion` (`SegmentMerger.java:78-91`), so committing *any* merge
 //!   failed in `SegmentInfos::apply_merge_changes` with "All segments must
 //!   record the minVersion for indices created on or after Lucene 7".
 //! * **rmp #215.** `MergeState` held the readers' search instances instead of
-//!   their merge instances (`MergeState.java:134-168`). The stored-fields bulk
+//!   their merge instances (`MergeState.java:135-168`). The stored-fields bulk
 //!   copy only works on a merge instance — `isLoaded` refuses anything else —
 //!   so the first test below also covers it.
 //! * **rmp #200.** The vector writers walked the segments themselves instead of
@@ -743,9 +743,9 @@ fn force_merge_turns_two_commits_into_one_segment_with_every_document() {
 ///
 /// During a merge Lucene mutates one `SegmentInfo`, shared by `IndexWriter`,
 /// `SegmentMerger`, `MergeState` and every codec writer: `setMaxDoc`
-/// (`MergeState.java:173`), `minVersion` (`SegmentMerger.java:89`), the
+/// (`MergeState.java:173`), `minVersion` (`SegmentMerger.java:91`), the
 /// stored-fields mode attribute (`Lucene90StoredFieldsFormat.java:142`) and the
-/// files (`IndexWriter.java:5404`, `Lucene99SegmentInfoFormat.java:176`). The
+/// files (`IndexWriter.java:5750`, `Lucene99SegmentInfoFormat.java:176`). The
 /// expected values were measured on a real Lucene 10.5.0 `IndexWriter` running
 /// the same two commits and `forceMerge(1)`: `maxDoc=2 minVersion=10.5.0
 /// compound=false`, `attributes={Lucene90StoredFieldsFormat.mode=BEST_SPEED}`,
@@ -1046,7 +1046,7 @@ fn knn_hits(dir: &Arc<dyn Directory>, query: Arc<dyn Query>) -> Vec<(i32, u32)> 
 
 /// A merge whose segment is large enough for a graph builds it in the second
 /// phase and writes Lucene's graph and metadata: the deferred work of
-/// `Lucene99HnswVectorsWriter.mergeOneField` (`Lucene99HnswVectorsWriter.java:423-461`),
+/// `Lucene99HnswVectorsWriter.mergeOneField` (`Lucene99HnswVectorsWriter.java:437-501`),
 /// through the flat vectors' own scorer.
 #[test]
 fn a_merged_segment_large_enough_gets_lucenes_hnsw_graph() {
@@ -1061,9 +1061,10 @@ fn a_merged_segment_large_enough_gets_lucenes_hnsw_graph() {
 }
 
 /// Merging into the HNSW scalar-quantized format builds the float field's
-/// graph through the quantized reader's `getRandomVectorScorerSupplierForMerge`
-/// and the byte field's through the flat scorer
-/// (`Lucene99HnswVectorsWriter.java:436-453`), and writes Lucene's files.
+/// graph with the scorer the flat writer prepared, or else with the quantized
+/// reader's `getRandomVectorScorerSupplierForMerge`, and the byte field's
+/// through the flat scorer
+/// (`Lucene99HnswVectorsWriter.java:457-473, 485-501`), and writes Lucene's files.
 ///
 /// The sources are written with the flat scalar-quantized format, as the
 /// fixture's `sq-then-hnswsq` case does by switching formats before
@@ -1135,7 +1136,7 @@ fn retarget_first_vemq_entry(dir: &dyn Directory, name: &str, from: i32, to: i32
 /// 10.5.0 fails `forceMerge` on that index with `IndexOutOfBoundsException:
 /// Index 0 out of bounds for length 0` from `MergedFloat32VectorValues.dimension()`
 /// (`KnnVectorsWriter.java:440`), called by `Lucene99FlatVectorsWriter.writeVectorData`
-/// (`:340`) (`SqMergeProbe` on the auditor's index). The merge runs into the
+/// (`:345`) (`SqMergeProbe` on the auditor's index). The merge runs into the
 /// flat scalar-quantized format and into the HNSW one, whose writer must not
 /// be left unusable.
 #[test]
@@ -1162,7 +1163,7 @@ fn a_merged_field_no_source_holds_fails_the_merge_without_a_panic() {
             // Under `ConcurrentMergeScheduler` the merge thread records the
             // tragedy and then closes the writer, and a `close` racing between
             // the two fails, in Lucene too (`IndexWriter.tragicEvent`,
-            // `IndexWriter.java:5868-5884`).
+            // `IndexWriter.java:6214-6230`).
             config
                 .set_merge_scheduler(Some(Arc::new(SerialMergeScheduler::new())))
                 .unwrap();
@@ -1241,7 +1242,7 @@ impl rucene::util::InfoStream for RecordingInfoStream {
 
 /// The scalar-quantized merge reports each float field's vector count on the
 /// `QVEC` component with Java's text
-/// (`Lucene104ScalarQuantizedVectorsWriter.java:333-336`). For this merge
+/// (`Lucene104ScalarQuantizedVectorsWriter.java:369-372`). For this merge
 /// Lucene 10.5.0 reports `Vectors' count:6` for `f` and `Vectors' count:3` for
 /// `s`, and nothing for the byte field `b` (`QvecProbe`).
 #[test]
@@ -1281,9 +1282,9 @@ fn the_quantized_merge_reports_each_fields_vector_count() {
 
 /// Segments that do not share their vector fields merge: the second segment's
 /// per-field reader answers "absent" for `v2`, Java's `null`
-/// (`PerFieldKnnVectorsFormat.java:285-293`), and the scalar-quantized writer
+/// (`PerFieldKnnVectorsFormat.java:286-294`), and the scalar-quantized writer
 /// skips it when it combines the centroids
-/// (`Lucene104ScalarQuantizedVectorsWriter.java:404-406, 449-452`).
+/// (`Lucene104ScalarQuantizedVectorsWriter.java:588-590, 633-636`).
 /// Lucene 10.5.0 merges the same two segments into one whose `v2` holds two
 /// vectors (`SqProbe`).
 #[test]
@@ -1620,8 +1621,8 @@ const LUCENE_FLUSHES: &[(&str, bool, &[FileSummary])] = &[
 ///
 /// The HNSW and scalar-quantized writers add each field to their flat writer
 /// and keep the field writer it returns, as Java's do
-/// (`Lucene99HnswVectorsWriter.java:194-207`,
-/// `Lucene104ScalarQuantizedVectorsWriter.java:118-129`), so the flat writer
+/// (`Lucene99HnswVectorsWriter.java:208-221`,
+/// `Lucene104ScalarQuantizedVectorsWriter.java:133-144`), so the flat writer
 /// writes the raw vectors at its own flush, sorted when the segment is, and
 /// the scalar-quantized writer quantizes the vectors that buffer holds,
 /// against the centroid of the running sums its field writer kept.
@@ -1658,10 +1659,10 @@ fn a_flush_writes_lucenes_vector_files_with_every_format() {
 /// rmp #222: a segment flushed with `Lucene104HnswScalarQuantizedVectorsFormat`
 /// (`Lucene104HnswBinaryQuantizedVectorsFormat` on disk) reads its own float
 /// vectors back. `Lucene99HnswVectorsReader.getFloatVectorValues` delegates
-/// to its flat reader (`Lucene99HnswVectorsReader.java:240-243`), the
+/// to its flat reader (`Lucene99HnswVectorsReader.java:281-283`), the
 /// `Lucene104ScalarQuantizedVectorsReader`, which pairs the raw vectors its
 /// delegate holds with the quantized ones
-/// (`Lucene104ScalarQuantizedVectorsReader.java:230-275`): every document
+/// (`Lucene104ScalarQuantizedVectorsReader.java:249-314`): every document
 /// of `f` and `c` answers the vector it was indexed with.
 #[test]
 fn a_hnsw_quantized_segment_reads_every_float_vector_back() {

@@ -917,7 +917,7 @@ pub fn get_range_query<P: QueryParserBaseOps + ?Sized>(
     let locale = this.query_parser_base().locale.clone();
     let time_zone = this.query_parser_base().time_zone.clone();
     // `DateFormat.getDateInstance(DateFormat.SHORT, locale)` dereferences a
-    // `null` locale (`QueryParserBase.java:510`), outside the `try` blocks.
+    // `null` locale (`QueryParserBase.java:469`), outside the `try` blocks.
     let locale = crate::javacc::nn_owned(locale)?;
     let df = date_format::get_date_instance(date_format::SHORT, &locale)?;
     df.set_lenient(true);
@@ -949,7 +949,7 @@ pub fn get_range_query<P: QueryParserBaseOps + ?Sized>(
             // the time is set to the latest possible time of that date to
             // really include all documents:
             // `Calendar.getInstance(timeZone, locale)` dereferences a `null`
-            // time zone (`QueryParserBase.java:527`), inside the `try`.
+            // time zone (`QueryParserBase.java:486`), inside the `try`.
             let time_zone = crate::javacc::nn(time_zone.as_ref())?;
             let mut cal = Calendar::get_instance(time_zone, &locale)?;
             cal.set_time(d2);
@@ -1581,7 +1581,7 @@ pub fn escape(s: &str) -> String {
 /// The `CommonQueryParserConfiguration` methods of Java's
 /// `QueryParserBase`, for every classic parser. None of them fails; the
 /// locale, the time zone and the rewrite method are stored as given, `None`
-/// for Java's `null` (`QueryParserBase.java:262-293`), and the parser throws
+/// for Java's `null` (`QueryParserBase.java:261-292`), and the parser throws
 /// the `NullPointerException` where it uses them.
 impl<T: QueryParserBaseOps + ?Sized> CommonQueryParserConfiguration for T {
     fn set_allow_leading_wildcard(&mut self, allow_leading_wildcard: bool) -> Result<()> {

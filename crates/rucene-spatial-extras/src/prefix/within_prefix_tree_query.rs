@@ -25,6 +25,7 @@ use rucene::error::{LuceneError, Result};
 use rucene::index::LeafReaderContext;
 use rucene::search::{IndexSearcher, Query, QueryVisitor, ScoreMode, Weight};
 use rucene::util::doc_id_set::BitDocIdSet;
+use rucene::util::java_math;
 use rucene::util::FixedBitSet;
 use spatial4j::distance::distance_utils::DistanceUtils;
 use spatial4j::shape::shape::Shape;
@@ -146,10 +147,10 @@ impl WithinPrefixTreeQuery {
             } else {
                 // restrict to world bounds
                 let world = ctx.get_world_bounds();
-                new_min_x = new_min_x.max(world.get_min_x());
-                new_max_x = new_max_x.min(world.get_max_x());
-                new_min_y = new_min_y.max(world.get_min_y());
-                new_max_y = new_max_y.min(world.get_max_y());
+                new_min_x = java_math::max_f64(new_min_x, world.get_min_x());
+                new_max_x = java_math::min_f64(new_max_x, world.get_max_x());
+                new_min_y = java_math::max_f64(new_min_y, world.get_min_y());
+                new_max_y = java_math::min_f64(new_max_y, world.get_max_y());
             }
             Ok(ctx
                 .get_shape_factory()
@@ -342,5 +343,43 @@ impl Query for WithinPrefixTreeQuery {
 
     fn java_class_name(&self) -> &'static str {
         "org.apache.lucene.spatial.prefix.WithinPrefixTreeQuery"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prefix::tree::quad_prefix_tree::QuadPrefixTree;
+    use spatial4j::context::spatial_context_factory::{
+        SpatialContextFactory, SpatialContextFactoryOps,
+    };
+    use spatial4j::shape::r#impl::rectangle_impl::RectangleImpl;
+
+    /// The bounds `WithinPrefixTreeQuery.bufferShape(shape, 2)` of Lucene
+    /// 10.6.1 returns, read by reflection.
+    #[test]
+    fn a_buffered_empty_shape_stays_empty() {
+        let mut factory = SpatialContextFactory::new();
+        factory.geo = false;
+        factory.world_bounds = Some(RectangleImpl::new(0.0, 100.0, 0.0, 100.0, None));
+        let ctx = factory.new_spatial_context().unwrap();
+        for ((min, max), expected) in [
+            ((f64::NAN, f64::NAN), "[NaN, NaN, NaN, NaN]"),
+            ((5.0, 5.0), "[3.0, 7.0, 3.0, 7.0]"),
+            ((2.0, 98.0), "[0.0, 100.0, 0.0, 100.0]"),
+            ((2.0, 2.0), "[0.0, 4.0, 0.0, 4.0]"),
+        ] {
+            let shape: Arc<dyn Shape> = RectangleImpl::new(min, max, min, max, Some((&ctx).into()));
+            let grid = QuadPrefixTree::new(Arc::clone(&ctx), 5);
+            let query = WithinPrefixTreeQuery::new(shape, "f", grid, 3, 1, 2.0).unwrap();
+            let buffered = query.buffered_query_shape.unwrap().get_bounding_box();
+            let bounds = [
+                buffered.get_min_x(),
+                buffered.get_max_x(),
+                buffered.get_min_y(),
+                buffered.get_max_y(),
+            ];
+            assert_eq!(format!("{bounds:?}"), expected);
+        }
     }
 }

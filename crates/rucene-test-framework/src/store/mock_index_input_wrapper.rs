@@ -240,6 +240,10 @@ impl MockIndexInputWrapper {
     /// mask double-close bugs); the first unregisters a non-clone from its
     /// directory and runs `maybeThrowDeterministicException`, then closes the
     /// delegate.
+    // Inlined, so that `close` is a frame of its own: an optimised build turns
+    // a call at the end of `close` into a jump, and a `Failure` that asks
+    // `callStackContainsAnyOf("close")` would not see it.
+    #[inline(always)]
     pub(crate) fn close_impl(&mut self) -> Result<()> {
         if self.ctl.closed.swap(true, Ordering::SeqCst) {
             if self.parent.is_none() {

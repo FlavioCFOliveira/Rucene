@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test classes of Lucene 10.5.0
+//! Port of the test classes of Lucene 10.6.1
 //! `lucene/queryparser/src/test/org/apache/lucene/queryparser/surround/query/`
 //! that rmp task #492 lists, each run as a suite by the ported runner:
 //! `Test01Exceptions`, `Test02Boolean`, `Test03Distance`, `TestSrndQuery`;

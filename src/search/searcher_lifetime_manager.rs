@@ -3,13 +3,13 @@
 
 #![deny(unsafe_code)]
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use crate::error::{LuceneError, Result};
 use crate::search::searcher_manager::ManagedSearcher;
+use crate::util::java_collections::JavaConcurrentLongHashMap;
 
 /// Nanoseconds in a second, as a `double`.
 ///
@@ -25,7 +25,6 @@ struct SearcherTracker {
     searcher: Arc<ManagedSearcher>,
     record_time_sec: f64,
     version: i64,
-    closed: AtomicBool,
 }
 
 impl SearcherTracker {
@@ -39,7 +38,6 @@ impl SearcherTracker {
             searcher,
             record_time_sec,
             version,
-            closed: AtomicBool::new(false),
         })
     }
 
@@ -53,13 +51,11 @@ impl SearcherTracker {
 
     /// Releases the reference this tracker holds.
     ///
-    /// Equivalent to the `synchronized SearcherTracker.close()`; the
-    /// `AtomicBool` plays the role of the monitor, so that a double close
-    /// cannot over-decrement.
+    /// Equivalent to the `synchronized SearcherTracker.close()`
+    /// (`SearcherLifetimeManager.java:113-115`), whose monitor `dec_ref`,
+    /// atomic itself, does not need. The manager closes a tracker once: it
+    /// removes it from its map first, under its prune lock.
     fn close(&self) -> Result<()> {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return Ok(());
-        }
         self.searcher.reader().dec_ref()
     }
 }
@@ -142,7 +138,10 @@ impl Pruner for PruneByAge {
 #[derive(Debug)]
 pub struct SearcherLifetimeManager {
     closed: AtomicBool,
-    searchers: Mutex<HashMap<i64, Arc<SearcherTracker>>>,
+    /// Java's `ConcurrentHashMap<Long, SearcherTracker>`, whose iteration order
+    /// is the order in which [`close`](SearcherLifetimeManager::close) closes
+    /// the searchers.
+    searchers: Mutex<JavaConcurrentLongHashMap<Arc<SearcherTracker>>>,
     prune_lock: Mutex<()>,
     epoch: Instant,
 }
@@ -160,7 +159,7 @@ impl SearcherLifetimeManager {
     pub fn new() -> Self {
         Self {
             closed: AtomicBool::new(false),
-            searchers: Mutex::new(HashMap::new()),
+            searchers: Mutex::new(JavaConcurrentLongHashMap::new()),
             prune_lock: Mutex::new(()),
             epoch: Instant::now(),
         }
@@ -199,7 +198,7 @@ impl SearcherLifetimeManager {
             .searchers
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        match searchers.get(&version) {
+        match searchers.get(version) {
             None => {
                 let tracker = SearcherTracker::new(Arc::clone(searcher), self.now_sec())?;
                 searchers.insert(version, Arc::new(tracker));
@@ -235,7 +234,7 @@ impl SearcherLifetimeManager {
             .searchers
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(tracker) = searchers.get(&version) {
+        if let Some(tracker) = searchers.get(version) {
             if tracker.searcher.reader().try_inc_ref() {
                 return Ok(Some(Arc::clone(&tracker.searcher)));
             }
@@ -294,7 +293,7 @@ impl SearcherLifetimeManager {
                 self.searchers
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&tracker.version);
+                    .remove(tracker.version);
                 tracker.close()?;
             }
             last_record_time_sec = Some(tracker.record_time_sec);
@@ -330,7 +329,7 @@ impl SearcherLifetimeManager {
             // a double close.
             let trackers: Vec<Arc<SearcherTracker>> = searchers.values().map(Arc::clone).collect();
             for tracker in &trackers {
-                searchers.remove(&tracker.version);
+                searchers.remove(tracker.version);
             }
             trackers
         };
@@ -392,5 +391,25 @@ mod searcher_tracker_compare_to_tests {
         for tracker in &trackers {
             tracker.close().unwrap();
         }
+    }
+
+    /// `SearcherTracker.close()` is `searcher.getIndexReader().decRef()` and
+    /// nothing else: every call releases a reference.
+    #[test]
+    fn searcher_tracker_close_releases_a_reference_at_every_call() {
+        let _ = crate::codecs::register_codec("Lucene104", crate::codecs::Lucene104Codec::new());
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new())
+            .unwrap()
+            .close()
+            .unwrap();
+        let reader = crate::index::directory_reader::open(dir).unwrap();
+        let searcher = Arc::new(get_searcher(&DefaultSearcherFactory, reader, None).unwrap());
+        let tracker = SearcherTracker::new(Arc::clone(&searcher), 1.0).unwrap();
+        assert_eq!(searcher.reader().get_ref_count(), 2);
+        tracker.close().unwrap();
+        assert_eq!(searcher.reader().get_ref_count(), 1);
+        tracker.close().unwrap();
+        assert_eq!(searcher.reader().get_ref_count(), 0);
     }
 }

@@ -2175,7 +2175,7 @@ impl FacetsCollectorOverrides for AssertingFacetsCollector {
         &self,
         collector: &mut FacetsCollector,
         context: &LeafReaderContext,
-    ) -> Result<()> {
+    ) -> CollectionResult<()> {
         java_assert(self.has_finished_last_leaf.load(Ordering::SeqCst))?;
         self.has_finished_last_leaf.store(false, Ordering::SeqCst);
         collector.super_do_set_next_reader(context)

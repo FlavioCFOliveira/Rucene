@@ -456,7 +456,7 @@ impl FixedLengthArcsBuffer {
     /// (`FSTCompiler.java:1203-1206`): Java returns the `byte[]` itself, which
     /// the caller both reads and writes —
     /// `writeNodeForDirectAddressingOrContinuous` copies arcs into it
-    /// (`FSTCompiler.java:1105-1130`). Rust separates the shared borrow from
+    /// (`FSTCompiler.java:727-788`). Rust separates the shared borrow from
     /// the unique one, so the one Java accessor becomes two.
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         &mut self.bytes

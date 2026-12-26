@@ -646,21 +646,16 @@ impl BlockReader {
     ///
     /// # Errors
     ///
-    /// `ClassCastException` (an `AssertionError` panic under `-ea`) for a
-    /// state that is not a `BlockTermState`: `termState.copyFrom(state)`
-    /// casts it.
+    /// None.
+    ///
+    /// # Panics
+    ///
+    /// With `ClassCastException` (an `AssertionError` under `-ea`) for a state
+    /// that is not a `BlockTermState`: `termState.copyFrom(state)` casts it.
     pub fn seek_exact_state(&mut self, term: &BytesRef, state: &dyn TermState) -> Result<()> {
         self.term_state_forced = true;
         self.term_state_set = true;
-        let other = state.as_any().downcast_ref::<BlockTermState>();
-        debug_assert!(other.is_some(), "can not copy from a foreign TermState");
-        let other = other.ok_or_else(|| {
-            LuceneError::unchecked(
-                "java.lang.ClassCastException",
-                "class cannot be cast to class org.apache.lucene.codecs.BlockTermState",
-            )
-        })?;
-        self.scratch_term_state.copy_from(other);
+        TermState::copy_from(&mut self.scratch_term_state, state);
         // `forcedTerm.copyBytes(term)`: `growNoCopy(length)`.
         let length = term.slice().len();
         if self.forced_term_capacity < length {
@@ -834,7 +829,7 @@ impl BlockReader {
 
     /// Port of `BlockReader.initializeBlockReadLazily()`.
     ///
-    /// **Divergence from Lucene 10.5.0: the serializer factories are
+    /// **Divergence from Lucene 10.6.1: the serializer factories are
     /// inlined.** Java calls the protected factories
     /// `createBlockHeaderSerializer()`, `createBlockLineSerializer()` and
     /// `createDeltaBaseTermStateSerializer()` here (`BlockReader.java:415-419`,

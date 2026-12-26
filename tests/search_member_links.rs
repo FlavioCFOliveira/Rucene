@@ -1,7 +1,7 @@
 //! Links between `search` members that task #269 block 5 ported, each checked
 //! where its Java caller makes it observable.
 //!
-//! Every test names the Lucene 10.5.0 source of the link it pins; the Java
+//! Every test names the Lucene 10.6.1 source of the link it pins; the Java
 //! citations are relative to `lucene/core/src/java/org/apache/lucene/`.
 
 use std::cell::RefCell;
@@ -637,7 +637,7 @@ fn a_fuzzy_terms_enum_prepares_seeks_on_the_enum_it_wraps() {
 
 // ---------------------------------------------------------------------------
 // LiveIndexWriterConfig: similarity = IndexSearcher.getDefaultSimilarity()
-// (index/LiveIndexWriterConfig.java:129).
+// (index/LiveIndexWriterConfig.java:135).
 // ---------------------------------------------------------------------------
 
 #[test]

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test classes of the per-language packages of Lucene 10.5.0
+//! Port of the test classes of the per-language packages of Lucene 10.6.1
 //! `lucene/analysis/common/src/test` that rmp tasks #468 (`ca`, `da`, `nl`,
 //! `fr`, `gl`, `de`, `it`, `no`, `pt`, `es`, `sv`), #469 (`br`, `el`, `id`,
 //! `ga`, `ro`, `tr`), #470 (`hy`, `eu`, `bg`, `cz`, `et`, `fi`, `hu`, `lv`,

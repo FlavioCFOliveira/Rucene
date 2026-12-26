@@ -21,7 +21,7 @@ import org.apache.lucene.util.Counter;
 import org.apache.lucene.util.RamUsageEstimator;
 
 /**
- * Prints the two different numbers Lucene 10.5.0 reports about the memory of a
+ * Prints the two different numbers Lucene 10.6.1 reports about the memory of a
  * {@link ByteBlockPool}, so the Rust port asserts against measured values
  * rather than against its own arithmetic.
  *

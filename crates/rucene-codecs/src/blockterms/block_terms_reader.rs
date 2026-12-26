@@ -34,7 +34,7 @@ use rucene::index::{
 use rucene::store::{IndexInput, SharedIndexInput};
 use rucene::util::attribute::AttributeSource;
 use rucene::util::java_collections::java_compare_to;
-use rucene::util::{BytesRef, RamUsageEstimator};
+use rucene::util::{BytesRef, IOUtils, RamUsageEstimator};
 
 use crate::java_util::{array_index_out_of_bounds, OwnedArrayInput, TermBuilder};
 
@@ -95,7 +95,7 @@ impl BlockTermsReader {
         mut postings_reader: Box<dyn PostingsReaderBase>,
         state: &SegmentReadState<'_>,
     ) -> Result<Self> {
-        let opened = Self::open(postings_reader.as_mut(), state);
+        let opened = IOUtils::try_block(|| Self::open(postings_reader.as_mut(), state));
         match opened {
             Ok((input, fields, field_names)) => Ok(Self {
                 shared: Some(Arc::new(Shared {
@@ -108,12 +108,13 @@ impl BlockTermsReader {
                 field_names,
             }),
             Err(e) => {
-                let postings = postings_reader.close();
-                let index = index_reader.close();
                 // A `finally` that throws replaces the exception of its `try`.
-                index?;
-                postings?;
-                Err(e)
+                IOUtils::try_finally(
+                    &mut (),
+                    |()| postings_reader.close(),
+                    |()| index_reader.close(),
+                )?;
+                Err(e.rethrow())
             }
         }
     }
@@ -133,11 +134,11 @@ impl BlockTermsReader {
             TERMS_EXTENSION,
         );
         let mut input = state.directory.open_input(&filename, state.context)?;
-        match Self::read(postings_reader, state, input.as_mut()) {
+        match IOUtils::try_block(|| Self::read(postings_reader, state, input.as_mut())) {
             Ok((fields, field_names)) => Ok((input, fields, field_names)),
             Err(e) => {
                 input.close()?;
-                Err(e)
+                Err(e.rethrow())
             }
         }
     }
@@ -312,12 +313,21 @@ impl FieldsProducer for BlockTermsReader {
         // try { try { IOUtils.close(indexReader) } finally { indexReader = null;
         // IOUtils.close(in) } } finally { IOUtils.close(postingsReader) }
         // (`BlockTermsReader.java:191-205`), whoever else shares them.
-        let index = shared.index_reader.close();
-        shared.index_reader_nulled.store(true, Ordering::SeqCst);
-        let input = shared.input.close();
-        let postings = shared.postings_reader.close();
         // A `finally` that throws replaces the exception of its `try`.
-        postings.and(input).and(index)
+        IOUtils::try_finally(
+            &mut (),
+            |()| {
+                IOUtils::try_finally(
+                    &mut (),
+                    |()| shared.index_reader.close(),
+                    |()| {
+                        shared.index_reader_nulled.store(true, Ordering::SeqCst);
+                        shared.input.close()
+                    },
+                )
+            },
+            |()| shared.postings_reader.close(),
+        )
     }
 }
 
@@ -426,12 +436,12 @@ fn target_byte(target: &BytesRef, i: i32) -> Result<i32> {
 /// Port of the private inner class `FieldReader.SegmentTermsEnum`: iterates
 /// through terms in this field.
 ///
-/// **Divergence from Lucene 10.5.0: `FieldAndTerm` and the `fieldTerm`
+/// **Divergence from Lucene 10.6.1: `FieldAndTerm` and the `fieldTerm`
 /// field are omitted.** Java declares the private class `FieldAndTerm`
 /// ("Used as key for the terms cache", `BlockTermsReader.java:70-97`), keeps
 /// one in `fieldTerm` (`:307`) and only assigns `fieldTerm.field =
 /// fieldInfo.name` in the constructor (`:350`); nothing reads it, and no terms
-/// cache exists in 10.5.0. The dead class and field have no observable
+/// cache exists in 10.6.1. The dead class and field have no observable
 /// effect, so the port leaves them out.
 struct SegmentTermsEnum {
     shared: Arc<Shared>,
@@ -924,18 +934,15 @@ impl TermsEnum for SegmentTermsEnum {
     }
 
     fn seek_term_state(&mut self, target: &BytesRef, other_state: &dyn TermState) -> Result<()> {
-        let other = other_state.as_any().downcast_ref::<BlockTermState>();
-        debug_assert!(other.is_some());
-        debug_assert!(!self.do_ord || other.is_some_and(|o| o.ord < self.field.num_terms));
-        // `state.copyFrom(otherState)`: `BlockTermState.copyFrom` casts the
-        // state, which throws without `-ea` for another kind.
-        let other = other.ok_or_else(|| {
-            LuceneError::unchecked(
-                "java.lang.ClassCastException",
-                "class cannot be cast to class org.apache.lucene.codecs.BlockTermState",
-            )
-        })?;
-        self.state.copy_from(other);
+        debug_assert!(other_state.as_any().is::<BlockTermState>());
+        debug_assert!(
+            !self.do_ord
+                || other_state
+                    .as_any()
+                    .downcast_ref::<BlockTermState>()
+                    .is_some_and(|other| other.ord < self.field.num_terms)
+        );
+        TermState::copy_from(&mut self.state, other_state);
         self.seek_pending = true;
         self.index_is_current = false;
         self.term.copy_bytes(target.slice());

@@ -313,7 +313,7 @@ pub struct IndexReaderCore {
     /// The top-level context [`IndexReader::get_context`] answers.
     ///
     /// Equivalent to the `readerContext` field of `LeafReader`
-    /// (`LeafReader.java:51`) and of `CompositeReader`
+    /// (`LeafReader.java:52`) and of `CompositeReader`
     /// (`CompositeReader.java:49`), held weakly: see
     /// [`IndexReader::get_context`] for why.
     reader_context: Mutex<ReaderContextCache>,
@@ -802,7 +802,7 @@ pub trait IndexReader: Send + Sync + Debug + Display + 'static {
     /// reader implements — so the split is between the two `build_context`
     /// bodies rather than between two `getContext` overrides. The context is
     /// built once and answered again on every later call, as both Java
-    /// implementations do (`LeafReader.java:51, 59-62`,
+    /// implementations do (`LeafReader.java:52, 60-63`,
     /// `CompositeReader.java:49, 93-102`): `reader.leaves()` hands out the
     /// leaf contexts an [`IndexSearcher`](crate::search::IndexSearcher) over
     /// the same reader holds.
@@ -824,10 +824,10 @@ pub trait IndexReader: Send + Sync + Debug + Display + 'static {
     ///
     /// [`LuceneErrorKind::AlreadyClosed`] from `ensureOpen()`, which both Java
     /// implementations call first (`CompositeReader.java:93-94`,
-    /// `LeafReader.java:59-60`): `this IndexReader is closed` when this reader
+    /// `LeafReader.java:60-61`): `this IndexReader is closed` when this reader
     /// is closed, and `this IndexReader cannot be used anymore as one of its
     /// child readers was closed` when a child reader this one was registered
-    /// with as a parent was closed (`IndexReader.java:170-182, 268-280`).
+    /// with as a parent was closed (`IndexReader.java:270-279, 268-280`).
     fn get_context(self: Arc<Self>) -> Result<Arc<dyn IndexReaderContext>> {
         self.ensure_open()?;
         let reader = Arc::as_ptr(&self).cast::<()>();

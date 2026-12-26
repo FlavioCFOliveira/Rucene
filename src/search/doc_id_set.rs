@@ -25,7 +25,7 @@ use crate::util::{Accountable, Bits, MatchAllBits};
 pub trait DocIdSet: Accountable {
     /// Returns an iterator over the documents in this set, or `None` (Java's
     /// `null`) when the set says that no document matches
-    /// (`DocIdSet.java:75-80`).
+    /// (`DocIdSet.java:82`).
     ///
     /// # Errors
     ///

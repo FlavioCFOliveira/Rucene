@@ -18,12 +18,13 @@
 //! The type declared in `DictionaryEntryWriter.java`, of the Java package
 //! `org.apache.lucene.analysis.morph`.
 
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 
 use rucene::codecs::codec_util::write_header;
 use rucene::error::{LuceneError, Result};
 use rucene::store::java_nio_file::{Files, OutputStreamWriter, Path};
 use rucene::store::{DataOutput, OutputStreamDataOutput};
+use rucene::util::{IOUtils, Thrown};
 
 use crate::jdk::byte_buffer::ByteBuffer;
 
@@ -44,14 +45,22 @@ pub(crate) fn write_file(
 ) -> Result<()> {
     let os = Files::new_output_stream(path, &[])?;
     let bos = BufWriter::with_capacity(BUFFERED_OUTPUT_STREAM_SIZE, OutputStreamWriter(os));
-    let mut out = OutputStreamDataOutput::new(bos);
-    body(&mut out)?;
-    let bos = out.into_inner();
-    let OutputStreamWriter(mut os) = bos
-        .into_inner()
-        .map_err(|e| LuceneError::from(e.into_error()))?;
-    os.close()?;
-    Ok(())
+    let mut out = Some(OutputStreamDataOutput::new(bos));
+    IOUtils::try_with_resource(
+        &mut out,
+        |out| body(out.as_mut().expect("INVARIANT: taken only by the close")),
+        |out| {
+            let out = out.take().expect("INVARIANT: closed once");
+            let mut bos = out.into_inner();
+            // `FilterOutputStream.close()`: a failure to close the file replaces
+            // a failure to flush.
+            let flushed = IOUtils::try_block(|| bos.flush().map_err(LuceneError::from));
+            // `into_parts` drops the buffer without writing it again.
+            let (OutputStreamWriter(mut os), _) = bos.into_parts();
+            os.close()?;
+            flushed.map_err(Thrown::rethrow)
+        },
+    )
 }
 
 /// `Files.createDirectories(path.getParent())`.

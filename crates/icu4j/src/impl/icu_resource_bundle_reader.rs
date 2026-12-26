@@ -1060,7 +1060,7 @@ enum ContainerKind {
 ///
 /// Equivalent to `ICUResourceBundleReader.Container` (package-private) and
 /// its subclasses `Array`, `Array32`, `Array16`, `Table`, `Table1632`,
-/// `Table16` and `Table32`, distinguished by [`ContainerKind`].
+/// `Table16` and `Table32`, distinguished by `ContainerKind`.
 ///
 /// Equivalent to `com.ibm.icu.impl.ICUResourceBundleReader.Array`
 /// (package-private, `ICUResourceBundleReader.java:977-988`).

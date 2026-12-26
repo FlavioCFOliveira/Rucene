@@ -14,6 +14,7 @@ use std::sync::{Arc, Weak};
 
 use rucene::error::Result;
 use rucene::util::java_fmt::double_to_string;
+use rucene::util::java_math;
 
 use crate::context::spatial_context::{SpatialContext, SpatialContextRef};
 use crate::distance::distance_utils::DistanceUtils;
@@ -405,9 +406,19 @@ impl Shape for RectangleImpl {
         );
         let rect = if ctx.is_geo() {
             if max_y + distance >= 90.0 {
-                ctx.make_rectangle(-180.0, 180.0, (-90.0f64).max(min_y - distance), 90.0)?
+                ctx.make_rectangle(
+                    -180.0,
+                    180.0,
+                    java_math::max_f64(-90.0, min_y - distance),
+                    90.0,
+                )?
             } else if min_y - distance <= -90.0 {
-                ctx.make_rectangle(-180.0, 180.0, -90.0, 90.0f64.min(max_y + distance))?
+                ctx.make_rectangle(
+                    -180.0,
+                    180.0,
+                    -90.0,
+                    java_math::min_f64(90.0, max_y + distance),
+                )?
             } else {
                 let lat_distance = distance;
                 let closest_to_pole_y = if max_y.abs() > min_y.abs() {
@@ -433,10 +444,10 @@ impl Shape for RectangleImpl {
             }
         } else {
             let world_bounds = ctx.get_world_bounds();
-            let new_min_x = world_bounds.get_min_x().max(min_x - distance);
-            let new_max_x = world_bounds.get_max_x().min(max_x + distance);
-            let new_min_y = world_bounds.get_min_y().max(min_y - distance);
-            let new_max_y = world_bounds.get_max_y().min(max_y + distance);
+            let new_min_x = java_math::max_f64(world_bounds.get_min_x(), min_x - distance);
+            let new_max_x = java_math::min_f64(world_bounds.get_max_x(), max_x + distance);
+            let new_min_y = java_math::max_f64(world_bounds.get_min_y(), min_y - distance);
+            let new_max_y = java_math::min_f64(world_bounds.get_max_y(), max_y + distance);
             ctx.make_rectangle(new_min_x, new_max_x, new_min_y, new_max_y)?
         };
         Ok(rect)

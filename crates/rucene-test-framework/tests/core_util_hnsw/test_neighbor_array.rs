@@ -521,7 +521,7 @@ impl<F: FnMut(i32) -> f32> RandomVectorScorer for TestRandomVectorScorer<F> {
 
 /// The `null` scorer of `neighbors.sort(null)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java passes `null`; Rucene's
+/// **Divergence from Lucene 10.6.1.** Java passes `null`; Rucene's
 /// `NeighborArray::sort` takes a scorer, so the port passes one whose every
 /// call throws the `NullPointerException` dereferencing Java's `null` would.
 fn null_scorer() -> impl RandomVectorScorer {

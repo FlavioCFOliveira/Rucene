@@ -322,7 +322,7 @@ impl Weight for DisjunctionMaxWeight {
             let explanation = weight.explain(context, doc)?;
             if explanation.is_match() {
                 matched = true;
-                let score = f64::from(explanation.value().float_value());
+                let score = explanation.value().double_value();
                 subs_on_match.push(explanation);
                 if score >= max {
                     other_sum += max;

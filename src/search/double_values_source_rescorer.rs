@@ -35,9 +35,11 @@ pub trait DoubleValuesSourceRescorerImpl: Send + Sync {
     /// Names this combination, for the explanation text.
     ///
     /// Equivalent to the `getClass()` Java interpolates into
-    /// "combined score from firstPass and DoubleValuesSource=... using ...".
+    /// "combined score from firstPass and DoubleValuesSource=... using ...",
+    /// whose text is `class` and the name of the class. The default names the
+    /// implementing Rust type, the counterpart of the Java subclass.
     fn combiner_name(&self) -> String {
-        "DoubleValuesSourceRescorer".to_string()
+        format!("class {}", std::any::type_name::<Self>())
     }
 }
 
@@ -176,8 +178,8 @@ impl<I: DoubleValuesSourceRescorerImpl> Rescorer for DoubleValuesSourceRescorer<
             double_values_match.value().double_value(),
         );
         let desc = format!(
-            "combined score from firstPass and DoubleValuesSource={} using {}",
-            source.to_source_string(),
+            "combined score from firstPass and DoubleValuesSource=class {} using {}",
+            source.java_class_name(),
             self.inner.combiner_name()
         );
         Ok(Explanation::matched(score, desc, vec![first, second]))

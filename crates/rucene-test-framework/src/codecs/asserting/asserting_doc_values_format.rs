@@ -378,7 +378,7 @@ impl DocValuesProducer for AssertingDocValuesProducer {
         let values = self.r#in.get_sorted(field)?;
         java_assert!(values.is_some());
         // Assertions disabled: the constructor's `in.getValueCount()`
-        // (`AssertingLeafReader.java:988`) dereferences the `null`.
+        // (`AssertingLeafReader.java:1004`) dereferences the `null`.
         let values = values.ok_or_else(|| {
             LuceneError::null_pointer_with_message(
                 "Cannot invoke \"org.apache.lucene.index.SortedDocValues.getValueCount()\" \
@@ -523,7 +523,7 @@ mod tests {
 
     /// A `null` `values` local NPEs at its first call with the JDK's helpful
     /// message, as `AssertingDocValuesConsumer.add*Field` does
-    /// (`AssertingDocValuesFormat.java:79-176`; local names from the 10.5.0
+    /// (`AssertingDocValuesFormat.java:79-176`; local names from the 10.6.1
     /// jar's `LocalVariableTable`).
     #[test]
     fn null_values_are_helpful_null_pointer_exceptions() {

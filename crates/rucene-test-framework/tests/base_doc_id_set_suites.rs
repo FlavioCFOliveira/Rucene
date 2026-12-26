@@ -475,7 +475,7 @@ impl DocIdSet for NullIteratorSet {
     }
 }
 
-/// `BaseDocIdSetTestCase.java:127-143`: with a `null` iterator both the
+/// `BaseDocIdSetTestCase.java:135-151`: with a `null` iterator both the
 /// `nextDoc` and the `nextDoc`/`advance` sections only assert that the bit
 /// set is empty.
 fn null_iterator_class() -> Arc<Class> {

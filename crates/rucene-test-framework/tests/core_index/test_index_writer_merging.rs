@@ -434,7 +434,7 @@ fn test_force_merge_deletes_with_observer() -> Result<()> {
     Assert::assert_true_msg("Should have scheduled merges", observer.num_merges() > 0);
     Assert::assert_true_msg(
         "Merges should complete within 30 seconds",
-        observer.await_timeout(Duration::from_millis(30_000)),
+        observer.await_timeout(Duration::from_millis(30_000))?,
     );
     assert_equals_msg(
         Some("All merges should be completed after await() returns true"),
@@ -488,7 +488,7 @@ fn test_merge_observer_await_with_timeout() -> Result<()> {
     let observer = iw.force_merge_deletes_with(false)?;
     Assert::assert_true_msg(
         "Merges should complete within 30 seconds",
-        observer.await_timeout(Duration::from_millis(30_000)),
+        observer.await_timeout(Duration::from_millis(30_000))?,
     );
     assert_equals_msg(
         Some("All merges should be completed after await() returns true"),
@@ -549,7 +549,7 @@ fn test_merge_observer_await_timeout() -> Result<()> {
         merge_started.await_();
         Assert::assert_false_msg(
             "await should timeout",
-            observer.await_timeout(Duration::from_millis(10)),
+            observer.await_timeout(Duration::from_millis(10))?,
         );
         allow_merge_to_finish.count_down();
     }
@@ -570,7 +570,7 @@ fn test_force_merge_deletes_blocking_with_observer() -> Result<()> {
 
     let observer = iw.force_merge_deletes_with(true)?;
     Assert::assert_true_msg("Should have completed merges", observer.num_merges() > 0);
-    Assert::assert_true_msg("await should return true immediately", observer.r#await());
+    Assert::assert_true_msg("await should return true immediately", observer.r#await()?);
 
     assert_equals(&5, &iw.get_doc_stats()?.max_doc);
     assert_equals(&5, &iw.get_doc_stats()?.num_docs);
@@ -592,9 +592,9 @@ fn test_blocking_mode_with_no_merges() -> Result<()> {
     assert_equals_msg(Some("Should have zero merges"), &0, &observer.num_merges());
     Assert::assert_true_msg(
         "await with timeout should return true",
-        observer.await_timeout(Duration::from_secs(1)),
+        observer.await_timeout(Duration::from_secs(1))?,
     );
-    Assert::assert_true_msg("await should return true", observer.r#await());
+    Assert::assert_true_msg("await should return true", observer.r#await()?);
 
     let future = observer.await_async();
     Assert::assert_true_msg("Future should be done", future.is_done());

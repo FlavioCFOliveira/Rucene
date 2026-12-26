@@ -12,8 +12,8 @@
 
 use std::collections::HashMap;
 use std::fmt::{Debug, Display, Formatter};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use crate::codecs::compound::CompoundDirectory;
 use crate::codecs::doc_values::{
@@ -49,7 +49,8 @@ use crate::search::knn::KnnCollector;
 use crate::search::AcceptDocs;
 use crate::store::{Directory, IOContext, READONCE_IO_CONTEXT};
 use crate::util::bit_set::LiveDocs;
-use crate::util::{Bits, DenseLiveDocs, RefCount, RefCountRelease, SparseLiveDocs};
+use crate::util::reentrant_lock::ReentrantLock;
+use crate::util::{Bits, IOUtils, RefCount, RefCountRelease};
 
 // -----------------------------------------------------------------------------
 // SegmentCoreReaders
@@ -72,7 +73,13 @@ pub struct SegmentCoreReaders {
     ref_count: AtomicI32,
     /// Java's `coreCacheKey`, created with the core.
     core_cache_key: CacheKey,
+    /// The `LinkedHashSet` of Java's `coreClosedListeners`
+    /// (`SegmentCoreReaders.java:71-72`). Locked only to read or to change it,
+    /// never while a listener runs.
     core_closed_listeners: Mutex<Vec<Arc<dyn ClosedListener>>>,
+    /// The monitor of the `Collections.synchronizedSet` around that set, which
+    /// both `add` and the notification hold.
+    core_closed_monitor: ReentrantLock,
 }
 
 impl Debug for SegmentCoreReaders {
@@ -129,9 +136,10 @@ impl SegmentCoreReaders {
             ref_count: AtomicI32::new(1),
             core_cache_key: CacheKey::new(),
             core_closed_listeners: Mutex::new(Vec::new()),
+            core_closed_monitor: ReentrantLock::default(),
         };
 
-        let result: Result<()> = (|| {
+        let result = IOUtils::try_block(|| {
             let cfs_dir = core.cfs_dir(shared_dir);
 
             core.core_field_infos =
@@ -211,15 +219,15 @@ impl SegmentCoreReaders {
             }
 
             Ok(())
-        })();
+        });
 
-        let success = result.is_ok();
-        if !success {
-            // Close any readers that were successfully opened before the
-            // failure. This mirrors Java's try/finally cleanup.
-            let _ = core.dec_ref();
+        if let Err(thrown) = result {
+            // Java's `finally { if (!success) decRef(); }`: closes any readers
+            // that were opened before the failure; what it throws replaces the
+            // failure (`SegmentCoreReaders.java:147-151`).
+            core.dec_ref()?;
+            return Err(thrown.map_error(wrap).rethrow());
         }
-        result.map_err(wrap)?;
         Ok(core)
     }
 
@@ -313,27 +321,15 @@ impl SegmentCoreReaders {
         let rc = self.ref_count.fetch_sub(1, Ordering::SeqCst) - 1;
         if rc == 0 {
             // `try (Closeable finalizer = this::notifyCoreClosedListeners) {
-            // IOUtils.close(...); }` (`SegmentCoreReaders.java:170-181`): the
+            // IOUtils.close(...); }` (`SegmentCoreReaders.java:169-182`): the
             // producers close first and the listeners are notified after,
-            // however the closing ends — with an error, or with the panic
-            // that is the port's form of an unchecked throwable. A failure to
-            // close wins, the listeners' failure then being suppressed.
-            let closed =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.close_producers()));
-            let notified = if matches!(closed, Ok(Ok(()))) {
-                self.notify_core_closed_listeners()
-            } else {
-                // The finalizer's failure, error or panic, is suppressed.
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.notify_core_closed_listeners()
-                }))
-                .unwrap_or(Ok(()))
-            };
-            match closed {
-                Ok(closed) => closed?,
-                Err(payload) => std::panic::resume_unwind(payload),
-            }
-            return notified;
+            // however the closing ends. A failure to close wins, the
+            // listeners' failure being suppressed into it.
+            return IOUtils::try_with_resource(
+                &mut (),
+                |()| self.close_producers(),
+                |()| self.notify_core_closed_listeners(),
+            );
         } else if rc < 0 {
             return Err(LuceneError::illegal_state(format!(
                 "too many decRef calls: refCount is {rc} after decrement"
@@ -356,7 +352,6 @@ impl SegmentCoreReaders {
     /// and `checkIntegrity()` reaches the closed postings first. The producers
     /// are therefore closed in place, never taken out of their slots.
     fn close_producers(&self) -> Result<()> {
-        use crate::util::IOUtils;
         IOUtils::close([
             IOUtils::closeable(|| close_lock_shared(&self.fields, |producer| producer.close())),
             IOUtils::closeable(|| {
@@ -376,17 +371,37 @@ impl SegmentCoreReaders {
         ])
     }
 
+    /// Equivalent to `SegmentCoreReaders.notifyCoreClosedListeners()`
+    /// (`SegmentCoreReaders.java:203-207`): under the monitor of the set, every
+    /// listener runs; the first error is returned with the later ones
+    /// suppressed into it.
+    ///
+    /// # Panics
+    ///
+    /// The unchecked `ConcurrentModificationException` when a listener added
+    /// another one and is not the last: the iterator of the `LinkedHashSet`
+    /// fails on its next step. The listeners left do not run, and what the
+    /// earlier ones threw is lost.
     fn notify_core_closed_listeners(&self) -> Result<()> {
-        let guard = self
-            .core_closed_listeners
+        let _monitor = self.core_closed_monitor.lock();
+        let listeners = self.lock_core_closed_listeners().clone();
+        // The set only grows, so its size stands for the `modCount`.
+        let expected_size = listeners.len();
+        IOUtils::close(listeners.into_iter().map(|listener| {
+            if self.lock_core_closed_listeners().len() != expected_size {
+                crate::store::java_nio_file::throw_unchecked(
+                    "java.util.ConcurrentModificationException",
+                    None,
+                );
+            }
+            Some(move || listener.on_close(self.core_cache_key.clone()))
+        }))
+    }
+
+    fn lock_core_closed_listeners(&self) -> MutexGuard<'_, Vec<Arc<dyn ClosedListener>>> {
+        self.core_closed_listeners
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // `IOUtils.applyToAll(coreClosedListeners, l -> l.onClose(cacheHelper.getKey()))`
-        // (`SegmentCoreReaders.java:203-207`): every listener runs; the first
-        // error is returned with the later ones suppressed into it.
-        crate::util::IOUtils::apply_to_all(guard.iter().map(Some).collect(), |listener| {
-            listener.on_close(self.core_cache_key.clone())
-        })
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -450,14 +465,13 @@ impl CacheHelper for SegmentCoreReaders {
 
     /// The `addClosedListener` of the same anonymous `CacheHelper`, which
     /// adds to the `coreClosedListeners` set (`SegmentCoreReaders.java:194-196`).
+    ///
+    /// The set is a `Collections.synchronizedSet`: while the listeners are
+    /// being notified, the notifying thread may add one, which is not called,
+    /// and any other thread waits until the notification ends.
     fn add_closed_listener(&self, listener: Arc<dyn ClosedListener>) {
-        {
-            let mut listeners = self
-                .core_closed_listeners
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            add_closed_listener_to_set(&mut listeners, listener);
-        }
+        let _monitor = self.core_closed_monitor.lock();
+        add_closed_listener_to_set(&mut self.lock_core_closed_listeners(), listener);
     }
 }
 
@@ -624,7 +638,7 @@ impl SegmentDocValues {
     /// the producer and removes it from the cache.
     ///
     /// Equivalent to the `synchronized` `SegmentDocValues.decRef(LongArrayList)`
-    /// (`SegmentDocValues.java:82-90`), which applies `decRef()` to every
+    /// (`SegmentDocValues.java:78-86`), which applies `decRef()` to every
     /// generation with `IOUtils.applyToAll`.
     ///
     /// # Errors
@@ -847,7 +861,7 @@ impl SegmentDocValuesProducer {
             dv_gens: Vec::new(),
         };
 
-        let result: Result<()> = (|| {
+        let result = IOUtils::try_block(|| {
             for fi in all_infos.iter() {
                 if fi.doc_values_type == DocValuesType::NONE {
                     continue;
@@ -867,16 +881,17 @@ impl SegmentDocValuesProducer {
                 dv_producers_by_field.insert(fi.number, producers);
             }
             Ok(())
-        })();
+        });
 
-        if let Err(mut error) = result {
+        if let Err(mut thrown) = result {
             // Mirror Java's try/catch: if opening any per-generation producer
             // fails, decrement reference counts for the producers we already
             // opened so that they are closed and removed from the cache.
-            if let Err(suppressed) = seg_doc_values.dec_ref(&opener.dv_gens) {
-                error.add_suppressed(suppressed);
+            if let Err(suppressed) = IOUtils::try_block(|| seg_doc_values.dec_ref(&opener.dv_gens))
+            {
+                thrown.add_suppressed(suppressed);
             }
-            return Err(error);
+            return Err(thrown.rethrow());
         }
         Ok(Self {
             seg_doc_values: Arc::clone(seg_doc_values),
@@ -1341,12 +1356,12 @@ impl SegmentReader {
         )?);
         let seg_doc_values = Arc::new(SegmentDocValues::new());
 
-        let result: Result<Self> = {
+        let result = {
             let core_readers = Arc::clone(&core_readers);
             let seg_doc_values = Arc::clone(&seg_doc_values);
             let original_si_for_closure = original_si.clone();
 
-            (|| {
+            IOUtils::try_block(|| {
                 let field_infos =
                     Self::init_field_infos(&original_si_for_closure, &core_readers, context)?;
 
@@ -1415,16 +1430,18 @@ impl SegmentReader {
                     reader_cache_helper,
                     core_cache_helper,
                 })
-            })()
+            })
         };
 
-        let success = result.is_ok();
-        if !success {
-            // Mirror Java's try/finally: if anything after core creation fails,
-            // release the core reference so producers and the CFS reader close.
-            let _ = core_readers.dec_ref();
-        }
-        result
+        result.map_err(|thrown| {
+            // Java's `finally { if (!success) doClose(); }`: releases the core
+            // reference so producers and the CFS reader close; what it throws
+            // replaces the failure (`SegmentReader.java:115-124`).
+            match core_readers.dec_ref() {
+                Ok(()) => thrown.rethrow(),
+                Err(error) => error,
+            }
+        })
     }
 
     /// Creates a new `SegmentReader` that shares the core readers and doc-values
@@ -1498,12 +1515,12 @@ impl SegmentReader {
         let core_readers = Arc::clone(&parent.core_readers);
         let seg_doc_values = Arc::clone(&parent.seg_doc_values);
 
-        let result: Result<Self> = {
+        let result = {
             let core_readers = Arc::clone(&core_readers);
             let seg_doc_values = Arc::clone(&seg_doc_values);
             let original_si_for_closure = original_si.clone();
 
-            (|| {
+            IOUtils::try_block(|| {
                 let field_infos = Self::init_field_infos(
                     &original_si_for_closure,
                     &core_readers,
@@ -1549,15 +1566,17 @@ impl SegmentReader {
                     reader_cache_helper,
                     core_cache_helper,
                 })
-            })()
+            })
         };
 
-        let success = result.is_ok();
-        if !success {
-            // Release the shared core reference acquired above.
-            let _ = core_readers.dec_ref();
-        }
-        result
+        result.map_err(|thrown| {
+            // `finally { if (!success) doClose(); }`: releases the shared core
+            // reference acquired above (`SegmentReader.java:163-167`).
+            match core_readers.dec_ref() {
+                Ok(()) => thrown.rethrow(),
+                Err(error) => error,
+            }
+        })
     }
 
     fn init_field_infos(
@@ -1809,7 +1828,7 @@ impl LeafReader for SegmentReader {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(reader) = guard.as_ref() {
             // `TermVectorsReader` extends `TermVectors`, so the codec reader
-            // itself is the caller's `TermVectors` (`CodecReader.java:107-114`).
+            // itself is the caller's `TermVectors` (`CodecReader.java:108-115`).
             Ok(reader.clone_reader()?)
         } else {
             Ok(Box::new(crate::index::leaf_reader::EmptyTermVectors))
@@ -1824,22 +1843,25 @@ impl LeafReader for SegmentReader {
         self.max_doc
     }
 
-    /// `CodecReader.storedFields()`, `final` (`CodecReader.java:86-104`):
+    /// `CodecReader.storedFields()`, `final` (`CodecReader.java:87-105`):
     /// a view over the clone [`get_fields_reader`](SegmentReader::get_fields_reader)
     /// answers, which checks the document bounds before it dispatches.
     fn stored_fields(&self) -> Result<Box<dyn StoredFields>> {
         crate::index::codec_reader::final_members::stored_fields(self)
     }
 
+    /// Equivalent to `SegmentReader.doClose()` (`SegmentReader.java:219-231`):
+    /// the doc values are released in a `finally`, so that they are released
+    /// however the core closes, and their failure replaces the core's.
     fn do_close(&self) -> Result<()> {
-        let core_result = self.core_readers.dec_ref();
-        let dv_result = if let Some(ref gens) = self.doc_values_gens {
-            self.seg_doc_values.dec_ref(gens)
-        } else {
-            Ok(())
-        };
-        core_result?;
-        dv_result
+        IOUtils::try_finally(
+            &mut (),
+            |()| self.core_readers.dec_ref(),
+            |()| match &self.doc_values_gens {
+                Some(gens) => self.seg_doc_values.dec_ref(gens),
+                None => Ok(()),
+            },
+        )
     }
 
     /// Tells everything registered on this reader's own cache helper that the
@@ -2106,7 +2128,7 @@ impl LeafReader for SegmentReader {
     }
 
     /// Equivalent to `CodecReader.getPointValues(String)`
-    /// (`CodecReader.java:221-231`), which calls `ensureOpen()` before it
+    /// (`CodecReader.java:222-232`), which calls `ensureOpen()` before it
     /// looks at the field.
     fn get_point_values(&self, field: &str) -> Result<Option<Box<dyn IndexPointValues>>> {
         self.ensure_open()?;
@@ -2277,7 +2299,7 @@ impl Bits for SharedBits {
     }
 
     /// Forwards to the wrapped bits' `try_get`, so that an error they raise
-    /// (`ExitableDirectoryReader.java:359-387`, whose `get` throws through
+    /// (`ExitableDirectoryReader.java:370-398`, whose `get` throws through
     /// every wrapper that delegates to it) is not swallowed here.
     fn try_get(&self, index: usize) -> Result<bool> {
         self.0.try_get(index)
@@ -2305,40 +2327,32 @@ impl Bits for SharedBits {
         self.0.bits_as_any()
     }
 
-    /// Java's `liveDocs instanceof LiveDocs` sees the shared bits themselves:
-    /// the `SparseLiveDocs` or `DenseLiveDocs` `Lucene90LiveDocsFormat`
-    /// reads (`Lucene90LiveDocsFormat.java:108-128`) are [`LiveDocs`], so the
-    /// handle answers as a [`SharedLiveDocs`] over them.
+    /// Java's `liveDocs instanceof LiveDocs` sees the shared bits themselves,
+    /// so the handle answers as a [`SharedLiveDocs`] over them when they are
+    /// the [`LiveDocs`] of any codec.
     fn into_live_docs(self: Box<Self>) -> Option<Box<dyn LiveDocs>> {
-        SharedLiveDocs::live_docs_of(self.0.as_ref())?;
+        self.0.as_live_docs()?;
         Some(Box::new(SharedLiveDocs(self.0)))
+    }
+
+    fn as_live_docs(&self) -> Option<&dyn LiveDocs> {
+        self.0.as_live_docs()
     }
 }
 
-/// A [`SharedBits`] handle whose shared bits are [`LiveDocs`] (the
-/// `SparseLiveDocs` or `DenseLiveDocs` of a segment), answering as them.
+/// A [`SharedBits`] handle whose shared bits are [`LiveDocs`], answering as
+/// them.
 ///
 /// Rust cannot narrow the shared `Arc<dyn Bits>` to a `dyn LiveDocs`, so each
-/// call reaches the concrete live docs through [`Bits::bits_as_any`].
+/// call reaches the live docs through [`Bits::as_live_docs`].
 struct SharedLiveDocs(Arc<dyn Bits>);
 
 impl SharedLiveDocs {
-    /// The live docs `bits` are, when they are one of the two `LiveDocs`
-    /// implementations.
-    fn live_docs_of(bits: &dyn Bits) -> Option<&dyn LiveDocs> {
-        let any = bits.bits_as_any()?;
-        if let Some(sparse) = any.downcast_ref::<SparseLiveDocs>() {
-            return Some(sparse);
-        }
-        any.downcast_ref::<DenseLiveDocs>()
-            .map(|dense| dense as &dyn LiveDocs)
-    }
-
-    /// The shared live docs; [`SharedBits::into_live_docs`] builds this
-    /// handle only over bits [`live_docs_of`](Self::live_docs_of) accepts.
+    /// The shared live docs.
     fn live_docs(&self) -> &dyn LiveDocs {
-        Self::live_docs_of(self.0.as_ref())
-            .expect("a SharedLiveDocs is only built over SparseLiveDocs or DenseLiveDocs")
+        self.0
+            .as_live_docs()
+            .expect("INVARIANT: SharedBits::into_live_docs only wraps LiveDocs")
     }
 }
 
@@ -2368,6 +2382,10 @@ impl Bits for SharedLiveDocs {
     }
 
     fn into_live_docs(self: Box<Self>) -> Option<Box<dyn LiveDocs>> {
+        Some(self)
+    }
+
+    fn as_live_docs(&self) -> Option<&dyn LiveDocs> {
         Some(self)
     }
 
@@ -2408,8 +2426,12 @@ impl LiveDocs for SharedLiveDocs {
 #[derive(Clone)]
 struct SegmentReaderCacheHelper {
     key: CacheKey,
+    /// Java's `readerClosedListeners`, a `CopyOnWriteArraySet`
+    /// (`SegmentReader.java:321`): locked only to read or to change it, never
+    /// while a listener runs.
     listeners: Arc<Mutex<Vec<Arc<dyn ClosedListener>>>>,
-    closed: Arc<AtomicBool>,
+    /// The monitor of that set, which only the notification holds.
+    monitor: Arc<ReentrantLock>,
     /// The owning reader's `ensureOpen()`.
     reader: EnsureOpen,
 }
@@ -2417,7 +2439,6 @@ struct SegmentReaderCacheHelper {
 impl Debug for SegmentReaderCacheHelper {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SegmentReaderCacheHelper")
-            .field("closed", &self.closed.load(Ordering::SeqCst))
             .finish_non_exhaustive()
     }
 }
@@ -2427,23 +2448,23 @@ impl SegmentReaderCacheHelper {
         Self {
             key: CacheKey::new(),
             listeners: Arc::new(Mutex::new(Vec::new())),
-            closed: Arc::new(AtomicBool::new(false)),
+            monitor: Arc::new(ReentrantLock::default()),
             reader,
         }
     }
 
+    /// The body of `SegmentReader.notifyReaderClosedListeners()`
+    /// (`SegmentReader.java:323-328`): under the monitor of the set, every
+    /// listener of a snapshot of it runs; the first error is returned with the
+    /// later ones suppressed into it. A listener added meanwhile is not called.
     fn notify_closed_listeners(&self) -> Result<()> {
-        if self.closed.swap(true, Ordering::SeqCst) {
-            return Ok(());
-        }
-        let guard = self
+        let _monitor = self.monitor.lock();
+        let snapshot = self
             .listeners
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // `IOUtils.applyToAll(readerClosedListeners, l -> l.onClose(readerCacheHelper.getKey()))`
-        // (`SegmentReader.java:323-327`): every listener runs; the first error
-        // is returned with the later ones suppressed into it.
-        crate::util::IOUtils::apply_to_all(guard.iter().map(Some).collect(), |listener| {
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        IOUtils::apply_to_all(snapshot.into_iter().map(Some).collect(), |listener| {
             listener.on_close(self.key.clone())
         })
     }
@@ -2455,7 +2476,7 @@ impl CacheHelper for SegmentReaderCacheHelper {
     }
 
     /// Equivalent to the anonymous helper's `addClosedListener`
-    /// (`SegmentReader.java:338-343`): `ensureOpen()` on the reader, then the
+    /// (`SegmentReader.java:339-343`): `ensureOpen()` on the reader, then the
     /// listener is recorded.
     ///
     /// # Panics
@@ -2475,7 +2496,7 @@ impl CacheHelper for SegmentReaderCacheHelper {
 
 /// Wrapper around the core cache helper used by `SegmentReader`.
 ///
-/// Equivalent to `SegmentReader.coreCacheHelper` (`SegmentReader.java:350-369`),
+/// Equivalent to `SegmentReader.coreCacheHelper` (`SegmentReader.java:351-368`),
 /// which wraps the core's helper "to add ensureOpen() calls that make sure
 /// users do not register closed listeners on closed indices".
 #[derive(Clone, Debug)]
@@ -2497,7 +2518,7 @@ impl CacheHelper for SegmentReaderCoreCacheHelper {
     }
 
     /// `ensureOpen()` on the reader, then the core helper's
-    /// `addClosedListener` (`SegmentReader.java:362-367`).
+    /// `addClosedListener` (`SegmentReader.java:363-367`).
     ///
     /// # Panics
     ///
@@ -2684,6 +2705,7 @@ mod tests {
     use crate::store::{Directory, IOContext, DEFAULT_IO_CONTEXT};
     use crate::util::{FixedBitSet, Version};
     use std::collections::HashSet;
+    use std::sync::atomic::AtomicBool;
 
     #[test]
     fn segment_reader_exposes_identity() {
@@ -2698,7 +2720,7 @@ mod tests {
         assert_eq!(LeafReader::max_doc(&reader), 7);
         assert_eq!(LeafReader::num_docs(&reader), 7);
         // `getSegmentInfo()` returns `si`, the reader's `si.clone()`
-        // (`SegmentReader.java:72`): a copy, not the caller's object.
+        // (`SegmentReader.java:83`): a copy, not the caller's object.
         assert!(!reader.get_segment_info().same_object(&info));
         assert_eq!(reader.get_segment_info().info.name, info.info.name);
         assert!(!reader.has_deletions());
@@ -3818,7 +3840,7 @@ mod tests {
     /// segment, never the instance a search shares.
     ///
     /// Lucene's `MergeState` constructor replaces each non-null producer with
-    /// its `getMergeInstance()` (`MergeState.java:134-168`): norms, doc values,
+    /// its `getMergeInstance()` (`MergeState.java:135-168`): norms, doc values,
     /// stored fields, term vectors, postings, points and vectors alike. Every
     /// producer of the recording codec marks the wrapper its
     /// `get_merge_instance` returns, so each of the seven slots must hold a
@@ -4003,7 +4025,7 @@ mod tests {
     fn the_codec_reader_is_the_term_vectors_and_receives_the_prefetch_hint() {
         // Java's `TermVectorsReader` *extends* `TermVectors`, so `CodecReader`
         // hands the codec reader itself to the caller and a prefetch reaches
-        // the format's own override (`CodecReader.java:107-114`).
+        // the format's own override (`CodecReader.java:108-115`).
         let prefetched = Arc::new(std::sync::Mutex::new(Vec::new()));
         let reader: Box<dyn TermVectorsReader> = Box::new(CountingPrefetchReader {
             prefetched: Arc::clone(&prefetched),
@@ -4076,7 +4098,7 @@ mod segment_doc_values_ref_count_tests {
         BinaryDocValues, NumericDocValues, SortedDocValues, SortedNumericDocValues,
         SortedSetDocValues,
     };
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     /// A producer that counts its closes and fails them while `fail` is set.
     #[derive(Debug)]
@@ -4302,7 +4324,7 @@ mod core_close_order_tests {
     /// throws `this FieldsReader is closed`; `getTermVectorsReader()` clones the
     /// closed term-vectors reader, whose closed `.tvd` input throws
     /// `Already closed.`; `checkIntegrity()` reaches the closed postings first
-    /// (`CodecReader.java:294-332`). Measured against `lucene-core-10.5.0.jar`
+    /// (`CodecReader.java:301-339`). Measured against `lucene-core-10.5.0.jar`
     /// by `IndexWrappersOracle` (`core_filter_codec wrapper_closed.*`).
     #[test]
     fn a_closed_core_keeps_its_closed_producers() -> Result<()> {

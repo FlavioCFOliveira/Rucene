@@ -2,13 +2,13 @@
 //! #189 ported or confirmed under another name.
 //!
 //! Every assertion here is anchored on a value produced by **Apache Lucene Core
-//! 10.5.0 itself**: the fixture `tests/fixtures/java-codec-harness`, class
+//! 10.6.1 itself**: the fixture `tests/fixtures/java-codec-harness`, class
 //! `org.apache.lucene.util.RuceneMemberContractsFixture`, drives the real
 //! classes and prints what they compute. It lives inside Lucene's own package
 //! because `ByteBlockPool.setBytesRef` is package-private; the other
 //! package-private members it measures are reached reflectively.
 //!
-//! | Lucene 10.5.0 | Rucene |
+//! | Lucene 10.6.1 | Rucene |
 //! |---|---|
 //! | `AfterEffect`, `BasicModel`, `Distribution`, `Independence`, `Lambda`, `Normalization`, `SimilarityBase`, `Axiomatic` `toString` and the six `AxiomaticF*.toString` | `Display` of each implementor |
 //! | `IntArrayList`/`LongArrayList` `clone`, `iterator`, `toString` | `Clone`, `iter`, `Display` |
@@ -781,7 +781,7 @@ fn pattern_errors_carry_java_messages() {
 // ---------------------------------------------------------------------------
 
 /// `getCollectors()` returns the collectors the manager created, and they are
-/// the very collectors the search filled (`TopFieldCollectorManager.java:173-198`):
+/// the very collectors the search filled (`TopFieldCollectorManager.java:196-198`):
 /// their hit counts add up to the reduced total, and `reduce` has drained
 /// their queues through `topDocs()`, as Java's does on the same objects. A
 /// collector created afterwards is recorded too, and collecting into it shows
@@ -852,7 +852,7 @@ fn top_field_collector_manager_returns_the_collectors_it_created() {
 
 /// The entry set of a modifiable map replaces values through `setValue`,
 /// returning the old one; an unmodifiable map's entry set refuses both
-/// `setValue` and `clear` (`CharArrayMap.java:322-324,455-460,505-509,598-601`).
+/// `setValue` and `clear` (`CharArrayMap.java:323-325,456-461,506-510,599-602`).
 /// Java's `unmodifiableMap` shares the arrays of the map it wraps, so its
 /// rows are taken before the modifiable map is cleared; this port's
 /// `unmodifiable_map` takes the map, so it is given a copy.

@@ -23,13 +23,13 @@
 //!    it, keeps an equal hint once and refuses a second hint of one type.
 //! 3. That `withHints` leaves the receiver untouched, `DEFAULT` and `READONCE`
 //!    included, which is what "immutable and thread-safe"
-//!    (`IOContext.java:29`) has to mean in practice.
+//!    (`IOContext.java:31`) has to mean in practice.
 //! 4. `DefaultIOContext`'s rejection of two hints of one type, and of the same
 //!    hint twice — Java reaches those two rejections by different routes (the
 //!    explicit grouping check, and `Set.of`), and both are an
 //!    `IllegalArgumentException`.
 //! 5. The `hints(Class)` filter, a default method with no caller anywhere in
-//!    Lucene 10.5.0 and therefore no other way to find out whether the port
+//!    Lucene 10.6.1 and therefore no other way to find out whether the port
 //!    got it right.
 //! 6. `MMapDirectory.ADVISE_BY_CONTEXT` and `MMapDirectory.PRELOAD_HINT`, the
 //!    only two places in Lucene's store layer that read a context's hints, over
@@ -44,7 +44,7 @@
 //!    exist.
 //! 7. `Constants.DEFAULT_READADVICE`, whose value is `NORMAL` — not the
 //!    `RANDOM` that `IOContext.DEFAULT`'s own javadoc claims
-//!    (`IOContext.java:48`). The javadoc is stale; the code is the contract.
+//!    (`IOContext.java:52`). The javadoc is stale; the code is the contract.
 //!
 //! # What this test does not cover
 //!
@@ -340,7 +340,7 @@ fn io_context_matches_lucene_1061() {
     let merge_info = MergeInfo::new(100, 1024, false, 1);
     let flush_info = FlushInfo::new(10, 512);
 
-    // ---- IOContext.merge(MergeInfo), IOContext.java:64 ---------------------
+    // ---- IOContext.merge(MergeInfo), IOContext.java:68 ---------------------
     let merge = merge_io_context(merge_info);
     assert_accessors(&m, "merge", merge.as_ref());
     let mi = merge
@@ -357,7 +357,7 @@ fn io_context_matches_lucene_1061() {
         m.one("merge.merge_max_num_segments")
     );
 
-    // ---- IOContext.flush(FlushInfo), IOContext.java:95 ---------------------
+    // ---- IOContext.flush(FlushInfo), IOContext.java:112 ---------------------
     let flush = flush_io_context(flush_info);
     assert_accessors(&m, "flush", flush.as_ref());
     let fi = flush
@@ -431,7 +431,7 @@ fn io_context_matches_lucene_1061() {
     assert_accessors(&m, "readonce_hinted", readonce_hinted.as_ref());
     assert_accessors(&m, "readonce_after", &*READONCE_IO_CONTEXT);
 
-    // ---- the hints(Class) filter, IOContext.java:136 -----------------------
+    // ---- the hints(Class) filter, IOContext.java:163-165 -----------------------
     let filtered: Vec<String> = hints_of::<DataAccessHint>(default_hinted.as_ref())
         .iter()
         .map(|h| match h {
@@ -462,7 +462,7 @@ fn io_context_matches_lucene_1061() {
             Arc::new(DataAccessHint::Sequential),
         ])
         .is_err(),
-        "two hints of one type must be rejected, as DefaultIOContext.java:30-37 rejects them"
+        "two hints of one type must be rejected, as DefaultIOContext.java:32-42 rejects them"
     );
     assert_eq!("true", m.one("same_hint_twice.threw"));
     assert!(

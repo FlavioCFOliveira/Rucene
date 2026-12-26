@@ -26,14 +26,14 @@ pub struct CharArrayMap<V> {
     /// Java expresses the same thing with a subclass,
     /// `CharArrayMap.UnmodifiableCharArrayMap`, whose `put`, `clear` and
     /// `remove` throw `UnsupportedOperationException`
-    /// (`CharArrayMap.java` lines 562-601). Rust has no implementation
+    /// (`CharArrayMap.java` lines 563-602). Rust has no implementation
     /// inheritance, so the port carries the distinction in a field, and
     /// [`is_unmodifiable`](Self::is_unmodifiable) stands in for Java's
     /// `instanceof UnmodifiableCharArrayMap` test.
     unmodifiable: bool,
     /// Whether this map is `CharArrayMap.EMPTY_MAP`, the `EmptyCharArrayMap`
     /// singleton [`empty_map`](Self::empty_map) stands for: Java's `copy`
-    /// answers that same instance for it (`CharArrayMap.java:538`).
+    /// answers that same instance for it (`CharArrayMap.java:539`).
     empty_map: bool,
 }
 
@@ -56,7 +56,7 @@ impl<V> CharArrayMap<V> {
 
     /// Creates a map from the entries of `c`.
     ///
-    /// Equivalent to `CharArrayMap(Map, boolean)` (`CharArrayMap.java:80-83`):
+    /// Equivalent to `CharArrayMap(Map, boolean)` (`CharArrayMap.java:77-82`):
     /// `this(c.size(), ignoreCase)`, then `putAll(c)`. Java's map keys are
     /// stored by their `toString()`; here they are strings.
     pub fn from_map<K, I>(c: I, ignore_case: bool) -> Self
@@ -115,7 +115,7 @@ impl<V> CharArrayMap<V> {
     where
         V: Clone,
     {
-        // `if (map == EMPTY_MAP) return emptyMap();` (`CharArrayMap.java:538`).
+        // `if (map == EMPTY_MAP) return emptyMap();` (`CharArrayMap.java:539`).
         if self.empty_map {
             return Self::empty_map();
         }
@@ -135,7 +135,7 @@ impl<V> CharArrayMap<V> {
     ///
     /// Equivalent to `CharArrayMap.emptyMap()`, whose `EMPTY_MAP` is an
     /// `EmptyCharArrayMap`, itself an `UnmodifiableCharArrayMap`
-    /// (`CharArrayMap.java` lines 608-611).
+    /// (`CharArrayMap.java` lines 609-612).
     pub fn empty_map() -> Self {
         let mut map = Self::new(0, false);
         map.unmodifiable = true;
@@ -175,7 +175,7 @@ impl<V> CharArrayMap<V> {
     /// Returns the hash Lucene computes for a key.
     ///
     /// Equivalent to `CharArrayMap.getHashCode(char[], int, int)`
-    /// (`CharArrayMap.java:266-279`), the hash `get_slot`
+    /// (`CharArrayMap.java:267-280`), the hash `get_slot`
     /// probes from: when the map ignores case, a `31 * h + c` walk over the
     /// code points (`Character.codePointAt(text, i, stop)`, so a lone
     /// surrogate is a code point of its own), each replaced by
@@ -214,7 +214,7 @@ impl<V> CharArrayMap<V> {
 
     /// Returns a live view of the map's keys.
     ///
-    /// Equivalent to `CharArrayMap.keySet()` (`CharArrayMap.java:339-371`):
+    /// Equivalent to `CharArrayMap.keySet()` (`CharArrayMap.java:340-372`):
     /// a `CharArraySet` over this very map, whose `add` overloads throw
     /// `UnsupportedOperationException` so that no key can be added without a
     /// value, and whose other operations (`size`, `contains`, iteration,
@@ -228,7 +228,7 @@ impl<V> CharArrayMap<V> {
     ///
     /// Java's package-private `originalKeySet()` — `return super.keySet()`,
     /// "helper for CharArraySet to not produce endless recursion"
-    /// (`CharArrayMap.java:334-337`) — has no counterpart: this port's
+    /// (`CharArrayMap.java:335-338`) — has no counterpart: this port's
     /// [`CharArraySet::iter`](crate::analysis::CharArraySet::iter) walks the
     /// map's slots through [`CharArrayMap::iter`] and never consults
     /// `key_set`, so the cycle the Java helper breaks cannot form.
@@ -246,7 +246,7 @@ impl<V> CharArrayMap<V> {
 
     /// Returns a live view of the map's entries.
     ///
-    /// Equivalent to `CharArrayMap.entrySet()` (`CharArrayMap.java:325-331`),
+    /// Equivalent to `CharArrayMap.entrySet()` (`CharArrayMap.java:327-332`),
     /// which builds the view once with [`create_entry_set`](Self::create_entry_set).
     /// The view borrows the map for the reason [`key_set`](Self::key_set)
     /// does; its [`EntrySet::iterator`] does not, so the map stays usable
@@ -258,9 +258,9 @@ impl<V> CharArrayMap<V> {
     /// Returns a view of the entries through which their values can be
     /// replaced.
     ///
-    /// Equivalent to `CharArrayMap#createEntrySet` (`CharArrayMap.java:322-324`),
+    /// Equivalent to `CharArrayMap#createEntrySet` (`CharArrayMap.java:323-325`),
     /// which builds the `EntrySet` that `entrySet()` returns, together with
-    /// its override in `UnmodifiableCharArrayMap` (`CharArrayMap.java:598-601`):
+    /// its override in `UnmodifiableCharArrayMap` (`CharArrayMap.java:599-602`):
     /// Java picks `EntrySet(true)` or `EntrySet(false)` by subclass, this port
     /// by [`is_unmodifiable`](Self::is_unmodifiable), so the entries of an
     /// unmodifiable map refuse [`MapEntry::set_value`] exactly as Java's refuse
@@ -297,7 +297,7 @@ impl<V> CharArrayMap<V> {
     /// Equivalent to `CharArrayMap.get(char[], int, int)`.
     pub fn get_chars(&self, text: &[u16], off: usize, len: usize) -> Option<&V> {
         // `EmptyCharArrayMap.get(char[], int, int)` and `containsKey(char[],
-        // int, int)` answer without hashing (`CharArrayMap.java:614-617`).
+        // int, int)` answer without hashing (`CharArrayMap.java:615-618`).
         if self.empty_map {
             return None;
         }
@@ -338,7 +338,7 @@ impl<V> CharArrayMap<V> {
     /// Panics when the map is unmodifiable, where Java's
     /// `UnmodifiableCharArrayMap.put(...)` throws `UnsupportedOperationException`.
     ///
-    /// Equivalent to `CharArrayMap.put(char[], V)` (`CharArrayMap.java:185-208`),
+    /// Equivalent to `CharArrayMap.put(char[], V)` (`CharArrayMap.java:186-209`),
     /// which lower-cases the key with `CharacterUtils.toLowerCase` first when
     /// the map ignores case, on the caller's array: "If ignoreCase is true for
     /// this Set, the text array will be directly modified." Java then keeps
@@ -373,7 +373,7 @@ impl<V> CharArrayMap<V> {
     /// Refuses a write to an unmodifiable map.
     ///
     /// Java's `UnmodifiableCharArrayMap` overrides throw
-    /// `new UnsupportedOperationException()` (`CharArrayMap.java:562-601`).
+    /// `new UnsupportedOperationException()` (`CharArrayMap.java:563-602`).
     /// The port's write methods do not return `Result`, so that unchecked
     /// exception is thrown as a panic carrying the Java class.
     fn assert_modifiable(&self) {
@@ -388,7 +388,7 @@ impl<V> CharArrayMap<V> {
     /// Returns the table slot for `text`, whether occupied or not.
     ///
     /// Equivalent to the private `CharArrayMap.getSlot(char[], int, int)`
-    /// (`CharArrayMap.java:136-149`): probe from
+    /// (`CharArrayMap.java:137-150`): probe from
     /// [`get_hash_code`](Self::get_hash_code) of the text as given, stepping by
     /// `((code >> 8) + code) | 1`, until an empty slot or a key
     /// [`equals`](Self::equals) accepts.
@@ -410,7 +410,7 @@ impl<V> CharArrayMap<V> {
     /// Returns whether the lookup `text` matches the stored `key`.
     ///
     /// Equivalent to the private `CharArrayMap.equals(char[], int, int, char[])`
-    /// (`CharArrayMap.java:230-246`): the UTF-16 lengths must agree, and every
+    /// (`CharArrayMap.java:231-247`): the UTF-16 lengths must agree, and every
     /// code point of `text`, lower-cased with `Character.toLowerCase(int)` when
     /// the map ignores case, must equal the stored key's code point at the
     /// same index (stored keys are already lower-cased); otherwise every unit
@@ -467,7 +467,7 @@ impl<'a, V> IntoIterator for &'a CharArrayMap<V> {
 /// A live view of the keys of a [`CharArrayMap`].
 ///
 /// Equivalent to the anonymous `CharArraySet` subclass `CharArrayMap.keySet()`
-/// returns (`CharArrayMap.java:339-371`): a set over the map itself whose `add`
+/// returns (`CharArrayMap.java:340-372`): a set over the map itself whose `add`
 /// overloads throw `UnsupportedOperationException`.
 #[derive(Debug)]
 pub struct KeySet<'a, V> {
@@ -528,7 +528,7 @@ impl<V> KeySet<'_, V> {
     /// Refuses to add `text`: a key cannot be added without a value.
     ///
     /// Equivalent to the `add(String)`, `add(CharSequence)` and `add(Object)`
-    /// overrides of the view (`CharArrayMap.java:345-358`).
+    /// overrides of the view (`CharArrayMap.java:346-359`).
     ///
     /// # Errors
     ///
@@ -542,7 +542,7 @@ impl<V> KeySet<'_, V> {
     /// Refuses to add the `len` characters of `text` starting at `off`.
     ///
     /// Equivalent to the `add(char[])` override of the view
-    /// (`CharArrayMap.java:360-363`).
+    /// (`CharArrayMap.java:361-364`).
     ///
     /// # Errors
     ///
@@ -619,7 +619,7 @@ impl<V: std::fmt::Display> std::fmt::Display for Values<'_, V> {
 /// The entries of a [`CharArrayMap`], with the right to replace their values
 /// when the map is modifiable.
 ///
-/// Equivalent to `CharArrayMap.EntrySet` (`CharArrayMap.java:471-512`).
+/// Equivalent to `CharArrayMap.EntrySet` (`CharArrayMap.java:472-513`).
 /// `remove(Object)`, which Java refuses unconditionally, has no counterpart.
 #[derive(Debug)]
 pub struct EntrySet<'a, V> {
@@ -698,7 +698,7 @@ impl<V: std::fmt::Display> std::fmt::Display for EntrySet<'_, V> {
 /// character arrays.
 ///
 /// Equivalent to the public `CharArrayMap.EntryIterator`
-/// (`CharArrayMap.java:374-431`). Java's inner class reads the `keys` and
+/// (`CharArrayMap.java:375-432`). Java's inner class reads the `keys` and
 /// `values` arrays of its enclosing map; here each method takes that map,
 /// so the iterator holds only its position and the map can be read and
 /// written between two calls, as in Java.
@@ -825,7 +825,7 @@ impl EntryIterator {
 
 /// One entry of a [`CharArrayMap`], designated by its slot.
 ///
-/// Equivalent to the private `CharArrayMap.MapEntry` (`CharArrayMap.java:433-469`),
+/// Equivalent to the private `CharArrayMap.MapEntry` (`CharArrayMap.java:434-470`),
 /// an inner class holding the slot `pos`; each method takes the enclosing
 /// map Java's inner class reads.
 #[derive(Clone, Copy, Debug)]
@@ -852,7 +852,7 @@ impl MapEntry {
 
     /// Replaces the value, returning the previous one.
     ///
-    /// Equivalent to `MapEntry.setValue(V)` (`CharArrayMap.java:455-460`).
+    /// Equivalent to `MapEntry.setValue(V)` (`CharArrayMap.java:456-461`).
     ///
     /// # Errors
     ///

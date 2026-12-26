@@ -16,8 +16,12 @@
  */
 
 //! What [`IndexReader::dec_ref`] raises and runs when closing fails (rmp #804),
-//! and what a [`ReferenceManager`] does when a listener refreshes it again (rmp
-//! #803), each compared with Lucene 10.6.1
+//! and which failures a [`SegmentReader`](rucene::index::SegmentReader) reports
+//! when several occur (rmp #807 and #861); which ones the flush of a segment
+//! reports when the postings and the close of the norms fail (rmp #865); what
+//! happens when a closed listener adds another
+//! one (rmp #808); and what a [`ReferenceManager`] does when a listener
+//! refreshes it again (rmp #803). Each is compared with Lucene 10.6.1
 //! (`tests/fixtures/sprint25-oracle/ReaderCloseAndRefreshOracle.java`, which
 //! prints the same lines).
 
@@ -31,14 +35,21 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
+use rucene::document::{Document, NumericDocValuesField, Store, TextField};
 use rucene::error::{LuceneError, Result};
 use rucene::index::{
-    CacheHelper, IndexReader, IndexReaderContext, IndexReaderCore, StoredFields, Term, TermVectors,
+    directory_reader, filter_reader::FilterCodecReader, index_writer::IndexWriter, CacheHelper,
+    CacheKey, ClosedListener, IndexReader, IndexReaderContext, IndexReaderCore, IndexWriterConfig,
+    StoredFields, Term, TermVectors,
 };
 use rucene::search::reference_manager::{
     ManagedReference, ReferenceManager, RefreshListener, RefreshSource,
 };
 use rucene::store::java_nio_file::throw_unchecked;
+use rucene::store::{
+    BufferedChecksumIndexInput, ByteBuffersDirectory, DataInput, Directory, IOContext, IndexInput,
+    IndexOutput, Lock,
+};
 use rucene::util::concurrent::panic_to_error;
 use rucene_test_framework::util::java_exceptions::java_throwable;
 
@@ -226,14 +237,15 @@ fn state(reader: &IndexReaderCore) -> String {
     }
 }
 
-fn dec_ref(reader: &HookedReader, log: &Log) {
-    let error = match catch_unwind(AssertUnwindSafe(|| reader.dec_ref())) {
-        Ok(Ok(())) => return log.line("decRef completed"),
+/// Runs `action` and logs how it ended.
+fn attempt(name: &str, action: impl FnOnce() -> Result<()>, log: &Log) {
+    let error = match catch_unwind(AssertUnwindSafe(action)) {
+        Ok(Ok(())) => return log.line(format!("{name} completed")),
         Ok(Err(e)) => e,
         Err(payload) => panic_to_error(payload.as_ref()),
     };
     let thrown = java_throwable(&error);
-    log.line(format!("decRef threw {thrown}"));
+    log.line(format!("{name} threw {thrown}"));
     for suppressed in thrown.suppressed() {
         log.line(format!("  suppressed {suppressed}"));
     }
@@ -258,13 +270,13 @@ fn close_once(do_close: Failure, listeners: Failure) -> Vec<String> {
     let child = HookedReader::new(step("doClose", do_close), step("listeners", listeners));
     child.core().register_parent_core(&parent).unwrap();
     log.line(format!("before: parent {}", state(&parent)));
-    dec_ref(&child, &log);
+    attempt("decRef", || child.dec_ref(), &log);
     log.line(format!(
         "after: refCount {}, parent {}",
         child.get_ref_count(),
         state(&parent)
     ));
-    dec_ref(&child, &log);
+    attempt("decRef", || child.dec_ref(), &log);
     log.lines()
 }
 
@@ -337,6 +349,556 @@ fn closing_a_reader_fails_as_in_lucene() {
         .flatten()
         .collect();
     assert_eq!(rust, oracle("close"));
+}
+
+// ---------------------------------------------------------------------------
+// SegmentReader.doClose()
+// ---------------------------------------------------------------------------
+
+/// Indexes one segment, not compound, with a numeric doc value.
+fn index(dir: &Arc<dyn Directory>) {
+    let config = IndexWriterConfig::new();
+    config.set_use_compound_file(false).unwrap();
+    let writer = IndexWriter::new(Arc::clone(dir), config).unwrap();
+    let mut document = Document::new();
+    document.add(NumericDocValuesField::new("price", 1));
+    writer.add_document(&document).unwrap();
+    writer.close().unwrap();
+}
+
+/// A directory that fails the creation of a file of the postings, and the
+/// close of the stored fields, a producer of the core, of the doc values and
+/// of the norms.
+struct CloseFailingDirectory {
+    inner: ByteBuffersDirectory,
+    producer: Failure,
+    doc_values: Failure,
+    postings: Failure,
+    norms: Failure,
+    log: Log,
+}
+
+impl CloseFailingDirectory {
+    fn new(log: &Log) -> Self {
+        Self {
+            inner: ByteBuffersDirectory::new(),
+            producer: Failure::None,
+            doc_values: Failure::None,
+            postings: Failure::None,
+            norms: Failure::None,
+            log: log.clone(),
+        }
+    }
+}
+
+impl Directory for CloseFailingDirectory {
+    fn list_all(&self) -> Result<Vec<String>> {
+        self.inner.list_all()
+    }
+
+    fn delete_file(&self, name: &str) -> Result<()> {
+        self.inner.delete_file(name)
+    }
+
+    fn file_length(&self, name: &str) -> Result<i64> {
+        self.inner.file_length(name)
+    }
+
+    fn create_output(&self, name: &str, context: &dyn IOContext) -> Result<Box<dyn IndexOutput>> {
+        if name.ends_with(".doc") {
+            self.postings.raise("postings")?;
+        }
+        self.inner.create_output(name, context)
+    }
+
+    fn create_temp_output(
+        &self,
+        prefix: &str,
+        suffix: &str,
+        context: &dyn IOContext,
+    ) -> Result<Box<dyn IndexOutput>> {
+        self.inner.create_temp_output(prefix, suffix, context)
+    }
+
+    fn sync(&self, names: &[&str]) -> Result<()> {
+        self.inner.sync(names)
+    }
+
+    fn sync_metadata(&self) -> Result<()> {
+        self.inner.sync_metadata()
+    }
+
+    fn rename(&self, source: &str, dest: &str) -> Result<()> {
+        self.inner.rename(source, dest)
+    }
+
+    fn open_input(&self, name: &str, context: &dyn IOContext) -> Result<Box<dyn IndexInput>> {
+        let input = self.inner.open_input(name, context)?;
+        let (name, failure) = if name.ends_with(".fdt") {
+            ("producer", self.producer)
+        } else if name.ends_with(".dvd") {
+            ("docValues", self.doc_values)
+        } else if name.ends_with(".nvd") {
+            ("norms", self.norms)
+        } else {
+            return Ok(input);
+        };
+        Ok(Box::new(FailingCloseInput {
+            inner: input,
+            name,
+            failure,
+            log: self.log.clone(),
+        }))
+    }
+
+    fn open_checksum_input(&self, name: &str) -> Result<Box<BufferedChecksumIndexInput>> {
+        self.inner.open_checksum_input(name)
+    }
+
+    fn obtain_lock(&self, name: &str) -> Result<Box<dyn Lock>> {
+        self.inner.obtain_lock(name)
+    }
+
+    fn close(&self) -> Result<()> {
+        self.inner.close()
+    }
+
+    fn get_pending_deletions(&self) -> Result<std::collections::HashSet<String>> {
+        self.inner.get_pending_deletions()
+    }
+}
+
+/// An input that fails once it has closed the one it wraps.
+struct FailingCloseInput {
+    inner: Box<dyn IndexInput>,
+    name: &'static str,
+    failure: Failure,
+    log: Log,
+}
+
+impl DataInput for FailingCloseInput {
+    fn to_java_string(&self) -> std::borrow::Cow<'_, str> {
+        self.inner.to_java_string()
+    }
+
+    fn read_byte(&mut self) -> Result<u8> {
+        self.inner.read_byte()
+    }
+
+    fn read_bytes(&mut self, b: Option<&mut [u8]>, offset: usize, len: usize) -> Result<()> {
+        self.inner.read_bytes(b, offset, len)
+    }
+
+    fn skip_bytes(&mut self, num_bytes: i64) -> Result<()> {
+        self.inner.skip_bytes(num_bytes)
+    }
+}
+
+impl IndexInput for FailingCloseInput {
+    fn close(&mut self) -> Result<()> {
+        self.inner.close()?;
+        self.log.line(format!("{} closed", self.name));
+        self.failure.raise(self.name)
+    }
+
+    fn file_pointer(&self) -> Result<i64> {
+        self.inner.file_pointer()
+    }
+
+    fn length(&self) -> i64 {
+        self.inner.length()
+    }
+
+    fn seek(&mut self, pos: i64) -> Result<()> {
+        self.inner.seek(pos)
+    }
+
+    fn slice(
+        &self,
+        slice_description: &str,
+        offset: i64,
+        length: i64,
+    ) -> Result<Box<dyn IndexInput>> {
+        self.inner.slice(slice_description, offset, length)
+    }
+
+    fn clone_input(&self) -> Result<Box<dyn IndexInput>> {
+        self.inner.clone_input()
+    }
+
+    fn resource_description(&self) -> &str {
+        self.inner.resource_description()
+    }
+}
+
+/// Closes a segment reader of which a producer of the core, a closed listener
+/// of the core, and the doc values fail as given; the lines the oracle prints.
+fn close_segment_once(producer: Failure, listener: Failure, doc_values: Failure) -> Vec<String> {
+    let log = Log::default();
+    log.line(format!(
+        "case producer={} listener={} docValues={}",
+        producer.name(),
+        listener.name(),
+        doc_values.name()
+    ));
+    let dir: Arc<dyn Directory> = Arc::new(CloseFailingDirectory {
+        producer,
+        doc_values,
+        ..CloseFailingDirectory::new(&log)
+    });
+    index(&dir);
+    let reader = directory_reader::open(dir).unwrap();
+    let leaf = IndexReader::leaves(reader).unwrap()[0].leaf_reader();
+    let listener_log = log.clone();
+    leaf.get_core_cache_helper()
+        .unwrap()
+        .add_closed_listener(Listener::shared("listener", move || {
+            listener_log.line("listener runs");
+            listener.raise("listener")
+        }));
+    attempt("decRef", || leaf.as_index_reader().dec_ref(), &log);
+    log.lines()
+}
+
+#[test]
+fn a_doc_values_failure_replaces_the_failure_of_the_core() {
+    let lines = close_segment_once(Failure::None, Failure::Io, Failure::Io);
+    assert_eq!(
+        lines[1..],
+        [
+            "producer closed",
+            "listener runs",
+            "docValues closed",
+            "decRef threw java.io.IOException: docValues",
+        ]
+    );
+}
+
+#[test]
+fn a_panic_in_the_core_still_releases_the_doc_values() {
+    let lines = close_segment_once(Failure::None, Failure::Runtime, Failure::None);
+    assert_eq!(
+        lines[1..],
+        [
+            "producer closed",
+            "listener runs",
+            "docValues closed",
+            "decRef threw java.lang.IllegalStateException: listener",
+        ]
+    );
+}
+
+/// Every combination of failures of a producer of the core, of a listener of
+/// the core and of the doc values.
+#[test]
+fn closing_a_segment_reader_fails_as_in_lucene() {
+    let mut rust = Vec::new();
+    for producer in Failure::ALL {
+        for listener in Failure::ALL {
+            for doc_values in Failure::ALL {
+                rust.extend(close_segment_once(producer, listener, doc_values));
+            }
+        }
+    }
+    assert_eq!(rust, oracle("segment-close"));
+}
+
+// ---------------------------------------------------------------------------
+// IndexingChain.flush(): the norms producer
+// ---------------------------------------------------------------------------
+
+/// Flushes a segment with norms of which the postings and the close of the
+/// norms producer fail as given; the lines the oracle prints.
+fn flush_once(postings: Failure, norms: Failure) -> Vec<String> {
+    let log = Log::default();
+    log.line(format!(
+        "case postings={} norms={}",
+        postings.name(),
+        norms.name()
+    ));
+    let dir: Arc<dyn Directory> = Arc::new(CloseFailingDirectory {
+        postings,
+        norms,
+        ..CloseFailingDirectory::new(&log)
+    });
+    let config = IndexWriterConfig::new();
+    config.set_use_compound_file(false).unwrap();
+    let writer = IndexWriter::new(dir, config).unwrap();
+    let mut document = Document::new();
+    document.add(TextField::new("text", "a".to_string(), Store::NO).unwrap());
+    writer.add_document(&document).unwrap();
+    attempt("flush", || writer.flush(), &log);
+    writer.rollback().unwrap();
+    log.lines()
+}
+
+#[test]
+fn a_norms_close_failure_is_suppressed_into_the_postings_failure() {
+    let lines = flush_once(Failure::Io, Failure::Io);
+    assert_eq!(
+        lines[1..],
+        [
+            "norms closed",
+            "flush threw java.io.IOException: postings",
+            "  suppressed java.io.IOException: norms",
+        ]
+    );
+}
+
+#[test]
+fn a_panic_in_the_postings_still_closes_the_norms() {
+    let lines = flush_once(Failure::Runtime, Failure::Io);
+    assert_eq!(
+        lines[1..],
+        [
+            "norms closed",
+            "flush threw java.lang.IllegalStateException: postings",
+            "  suppressed java.io.IOException: norms",
+        ]
+    );
+}
+
+/// Every combination of failures of the postings and of the close of the
+/// norms.
+#[test]
+fn flushing_the_postings_fails_as_in_lucene() {
+    let rust: Vec<String> = Failure::ALL
+        .into_iter()
+        .flat_map(|postings| Failure::ALL.map(|norms| flush_once(postings, norms)))
+        .flatten()
+        .collect();
+    assert_eq!(rust, oracle("norms-close"));
+}
+
+// ---------------------------------------------------------------------------
+// CacheHelper.addClosedListener(ClosedListener) from a listener
+// ---------------------------------------------------------------------------
+
+/// A closed listener that runs a closure.
+struct Listener {
+    name: &'static str,
+    action: Step,
+}
+
+impl Listener {
+    fn shared(
+        name: &'static str,
+        action: impl Fn() -> Result<()> + Send + Sync + 'static,
+    ) -> Arc<dyn ClosedListener> {
+        Arc::new(Self {
+            name,
+            action: Box::new(action),
+        })
+    }
+
+    /// One that logs its name, then runs `action`.
+    fn logging(
+        name: &'static str,
+        log: &Log,
+        action: impl Fn() -> Result<()> + Send + Sync + 'static,
+    ) -> Arc<dyn ClosedListener> {
+        let log = log.clone();
+        Self::shared(name, move || {
+            log.line(format!("{name} runs"));
+            action()
+        })
+    }
+}
+
+impl Debug for Listener {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+impl ClosedListener for Listener {
+    fn on_close(&self, _key: CacheKey) -> Result<()> {
+        (self.action)()
+    }
+}
+
+/// Whose listeners are notified.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Core,
+    Segment,
+    Directory,
+}
+
+impl Kind {
+    const ALL: [Self; 3] = [Self::Core, Self::Segment, Self::Directory];
+}
+
+/// What the listeners of a case do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Case {
+    LastAdds,
+    FirstAdds,
+    FirstAddsAndFails,
+    FirstAddsAKnownOne,
+    AnotherThreadAdds,
+    AddsWhileTheReaderCloses,
+}
+
+impl Case {
+    const ALL: [Self; 6] = [
+        Self::LastAdds,
+        Self::FirstAdds,
+        Self::FirstAddsAndFails,
+        Self::FirstAddsAKnownOne,
+        Self::AnotherThreadAdds,
+        Self::AddsWhileTheReaderCloses,
+    ];
+}
+
+/// The name of the Java constant of a Rust variant.
+fn constant(variant: impl Debug) -> String {
+    let mut name = String::new();
+    for c in format!("{variant:?}").chars() {
+        if c.is_uppercase() && !name.is_empty() {
+            name.push('_');
+        }
+        name.push(c.to_ascii_uppercase());
+    }
+    name
+}
+
+/// Notifies listeners one of which adds another; the lines the oracle prints.
+fn notify_once(kind: Kind, case: Case) -> Vec<String> {
+    bounded(move || {
+        let log = Log::default();
+        log.line(format!("case {} {}", constant(kind), constant(case)));
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        index(&dir);
+        let reader = directory_reader::open(dir).unwrap();
+        let leaf = IndexReader::leaves(Arc::clone(&reader)).unwrap()[0].leaf_reader();
+        let helper: Arc<dyn CacheHelper> = Arc::from(
+            match kind {
+                Kind::Core => leaf.get_core_cache_helper(),
+                Kind::Segment => leaf.get_reader_cache_helper(),
+                Kind::Directory => reader.get_reader_cache_helper(),
+            }
+            .unwrap(),
+        );
+        let threads: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>> = Arc::default();
+        let plain = Listener::logging("plain", &log, || Ok(()));
+        let added = Listener::logging("added", &log, || Ok(()));
+        let adding = {
+            let (log, helper, threads) = (log.clone(), Arc::clone(&helper), Arc::clone(&threads));
+            let plain = Arc::clone(&plain);
+            Listener::logging("adding", &log.clone(), move || {
+                let added = Arc::clone(&added);
+                match case {
+                    Case::AnotherThreadAdds => {
+                        let (sender, receiver) = mpsc::channel();
+                        let helper = Arc::clone(&helper);
+                        threads.lock().unwrap().push(std::thread::spawn(move || {
+                            helper.add_closed_listener(added);
+                            let _ = sender.send(());
+                        }));
+                        let returned = receiver.recv_timeout(Duration::from_secs(1)).is_ok();
+                        log.line(format!(
+                            "another thread {}",
+                            if returned { "returned" } else { "waits" }
+                        ));
+                    }
+                    Case::FirstAddsAKnownOne => helper.add_closed_listener(Arc::clone(&plain)),
+                    _ => helper.add_closed_listener(added),
+                }
+                log.line("adding returned");
+                match case {
+                    Case::FirstAddsAndFails => Failure::Io.raise("adding"),
+                    _ => Ok(()),
+                }
+            })
+        };
+        if case == Case::LastAdds {
+            helper.add_closed_listener(plain);
+            helper.add_closed_listener(adding);
+        } else {
+            helper.add_closed_listener(adding);
+            helper.add_closed_listener(plain);
+        }
+
+        let notified = match kind {
+            Kind::Directory => reader as Arc<dyn IndexReader>,
+            _ => Arc::clone(&leaf).as_index_reader(),
+        };
+        if case == Case::AddsWhileTheReaderCloses {
+            attempt("close", || notified.dec_ref(), &log);
+            return log.lines();
+        }
+        if kind == Kind::Core {
+            // Closes the core of a reader that stays open.
+            let filter = FilterCodecReader::new(Arc::clone(&leaf).as_codec_reader().unwrap());
+            attempt("notify", || filter.dec_ref(), &log);
+        } else {
+            attempt("notify", || notified.notify_reader_closed_listeners(), &log);
+            attempt(
+                "notify again",
+                || notified.notify_reader_closed_listeners(),
+                &log,
+            );
+        }
+        for thread in threads.lock().unwrap().drain(..) {
+            thread.join().unwrap();
+            log.line("another thread ended");
+        }
+        log.lines()
+    })
+}
+
+/// The set of a core is a `LinkedHashSet`: the thread that notifies its
+/// listeners may add one, and the iteration goes on only when it was over.
+#[test]
+fn a_listener_of_a_core_may_add_another_one() {
+    assert_eq!(
+        notify_once(Kind::Core, Case::LastAdds)[1..],
+        [
+            "plain runs",
+            "adding runs",
+            "adding returned",
+            "notify completed",
+        ]
+    );
+    assert_eq!(
+        notify_once(Kind::Core, Case::FirstAdds)[1..],
+        [
+            "adding runs",
+            "adding returned",
+            "notify threw java.util.ConcurrentModificationException",
+        ]
+    );
+}
+
+/// The set of a reader is a `CopyOnWriteArraySet`: a listener added during the
+/// notification, by any thread, is called by the next one only.
+#[test]
+fn a_listener_of_a_reader_may_add_another_one() {
+    for kind in [Kind::Segment, Kind::Directory] {
+        for case in [Case::FirstAdds, Case::AnotherThreadAdds] {
+            let lines = notify_once(kind, case);
+            let first = lines
+                .iter()
+                .position(|line| line == "notify completed")
+                .expect("the first notification completes");
+            assert!(!lines[..first].contains(&"added runs".to_string()));
+            assert!(lines[first..].contains(&"added runs".to_string()));
+            assert!(!lines.contains(&"another thread waits".to_string()));
+        }
+    }
+}
+
+/// Every case, for the listeners of a core, of a segment reader and of a
+/// directory reader.
+#[test]
+fn a_listener_adds_another_one_as_in_lucene() {
+    let rust: Vec<String> = Kind::ALL
+        .into_iter()
+        .flat_map(|kind| Case::ALL.map(|case| notify_once(kind, case)))
+        .flatten()
+        .collect();
+    assert_eq!(rust, oracle("listeners"));
 }
 
 // ---------------------------------------------------------------------------

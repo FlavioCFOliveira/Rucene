@@ -19,7 +19,7 @@
 //! `ca da nl fr gl de it no pt es sv`, #469 `br el id ga ro tr`, #470 `hy eu
 //! bg cz et fi hu lv lt ru sr`, #471 `ar bn hi in ne fa ckb ta te`): every
 //! analyzer, filter, char filter and factory of the 43 packages analyses
-//! the same inputs on Lucene 10.5.0 and Rucene through the harness of #446
+//! the same inputs on Lucene 10.6.1 and Rucene through the harness of #446
 //! ([`analysis_oracle`]), and every token attribute is compared.
 //!
 //! **Specs.** Each analyzer through its three public constructors (no

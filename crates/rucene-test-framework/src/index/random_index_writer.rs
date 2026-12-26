@@ -1028,7 +1028,7 @@ mod tests {
     /// A primary that is neither an `IOException` nor a `RuntimeException`
     /// (here an `AssertionError`) is thrown as `new AssertionError(primary)`:
     /// message `primary.toString()`, cause the primary
-    /// (`RandomIndexWriter.java:405-409`).
+    /// (`RandomIndexWriter.java:406-411`).
     #[test]
     fn error_primary_is_wrapped_in_a_new_assertion_error() {
         let payload = {

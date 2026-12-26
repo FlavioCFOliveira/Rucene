@@ -482,7 +482,7 @@ impl HnswBuilder for InitializedHnswGraphBuilder {
     }
 
     /// Equivalent to `InitializedHnswGraphBuilder.addGraphNode(int)`
-    /// (`InitializedHnswGraphBuilder.java:446-452`): a node the initializer
+    /// (`InitializedHnswGraphBuilder.java:486-492`): a node the initializer
     /// graph already placed is not added again. Java dereferences
     /// `initializedNodes` unconditionally; the builder `initGraph` creates has
     /// none and never adds a node, and here an absent set skips nothing.

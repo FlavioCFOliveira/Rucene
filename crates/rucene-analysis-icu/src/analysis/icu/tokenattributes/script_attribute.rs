@@ -54,10 +54,10 @@ pub trait ScriptAttribute: Attribute {
 /// `(ScriptAttribute) att`: the cast an attribute source makes to hand out
 /// the interface.
 ///
-/// **Divergence from Lucene 10.5.0.** Java casts any class implementing the
+/// **Divergence from Lucene 10.6.1.** Java casts any class implementing the
 /// interface; Rust cannot cast a `dyn AttributeImpl` to another trait
 /// object, so the cast succeeds for [`ScriptAttributeImpl`], the one
-/// implementation of the interface Lucene 10.5.0 ships (the closed set the
+/// implementation of the interface Lucene 10.6.1 ships (the closed set the
 /// test framework's `Att` casts through, for the same reason).
 impl AttributeInterface for dyn ScriptAttribute {
     fn cast(att: &dyn AttributeImpl) -> Option<&Self> {

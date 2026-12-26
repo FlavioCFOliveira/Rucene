@@ -10,10 +10,10 @@
 //! source file keeps the ICU copyright line.
 //!
 //! The module tree mirrors the Java packages below `com.ibm.icu`:
-//! `com.ibm.icu.impl` is the module [`r#impl`], `com.ibm.icu.text`
+//! `com.ibm.icu.impl` is the module [`r#impl`](crate::impl), `com.ibm.icu.text`
 //! [`text`], `com.ibm.icu.util` [`util`], `com.ibm.icu.lang` [`lang`].
 //! Each Java source file is one module, named in snake_case
-//! (`ICUBinary.java` is [`r#impl::icu_binary`]); a nested Java type is
+//! (`ICUBinary.java` is [`r#impl::icu_binary`](crate::impl::icu_binary)); a nested Java type is
 //! declared in the module of its source file.
 //!
 //! **Divergence.** Java's `String`, `CharSequence`, `StringBuilder`,

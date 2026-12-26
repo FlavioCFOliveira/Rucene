@@ -549,7 +549,23 @@ impl CompiledAutomaton {
     }
 }
 
+/// The hash code of the object an NFA automaton is: `Object.hashCode()`, which
+/// `NFARunAutomaton` inherits.
+///
+/// **Divergence from Lucene 10.6.1.** The JVM draws an identity hash at random;
+/// this port substitutes the address of the shared automaton, which is stable
+/// for the life of the object and the same for every handle on it.
+fn nfa_identity_hash_code(nfa: &Arc<NFARunAutomaton>) -> i32 {
+    // Heap addresses are aligned: the low bits say nothing.
+    (Arc::as_ptr(nfa) as usize >> 4) as i32
+}
+
 impl PartialEq for CompiledAutomaton {
+    /// Equivalent to `CompiledAutomaton.equals(Object)`
+    /// (`CompiledAutomaton.java:535-551`). `NFARunAutomaton` does not override
+    /// `equals`, so two automata compiled as NFAs are equal only when they
+    /// share the one `NFARunAutomaton`, as the clones of a compiled automaton
+    /// do.
     fn eq(&self, other: &Self) -> bool {
         if self.automaton_type != other.automaton_type {
             return false;
@@ -558,7 +574,11 @@ impl PartialEq for CompiledAutomaton {
             AutomatonType::Single => self.term == other.term,
             AutomatonType::Normal => {
                 self.run_automaton == other.run_automaton
-                    && self.nfa_run_automaton == other.nfa_run_automaton
+                    && match (&self.nfa_run_automaton, &other.nfa_run_automaton) {
+                        (Some(nfa), Some(other_nfa)) => Arc::ptr_eq(nfa, other_nfa),
+                        (None, None) => true,
+                        _ => false,
+                    }
             }
             _ => true,
         }
@@ -568,7 +588,7 @@ impl PartialEq for CompiledAutomaton {
 impl Eq for CompiledAutomaton {}
 
 impl CompiledAutomaton {
-    /// Java's `CompiledAutomaton.hashCode()` (`CompiledAutomaton.java:506-514`):
+    /// Java's `CompiledAutomaton.hashCode()` (`CompiledAutomaton.java:524-532`):
     /// a `31 * result` chain from `1` over `runAutomaton.hashCode()`,
     /// `nfaRunAutomaton.hashCode()`, `term.hashCode()` and `type.hashCode()`,
     /// each `0` when `null`.
@@ -576,11 +596,11 @@ impl CompiledAutomaton {
     /// `runAutomaton` and `term` hash as in Java (the `BytesRef` seeded from
     /// `StringHelper.GOOD_FAST_HASH_SEED`). `NFARunAutomaton` and the
     /// `AUTOMATON_TYPE` constant do not override `hashCode()`, so their Java
-    /// hashes are JVM identity hashes, unreproducible in Java itself; the
-    /// stable stand-ins of
+    /// hashes are JVM identity hashes, unreproducible in Java itself. The
+    /// address of the shared automaton replaces the first, as [`PartialEq`]
+    /// compares it by identity, and the stable stand-in of
     /// [`java_identity_hash_code_stand_in`](crate::util::java_collections::java_identity_hash_code_stand_in)
-    /// replace them (consistent with [`PartialEq`], which compares the NFA
-    /// automata by value).
+    /// replaces the second.
     pub fn hash_code(&self) -> i32 {
         use crate::util::java_collections::java_identity_hash_code_stand_in;
         const PRIME: i32 = 31;
@@ -590,11 +610,11 @@ impl CompiledAutomaton {
                 .as_ref()
                 .map_or(0, |run_automaton| run_automaton.hash_code()),
         );
-        result = PRIME
-            .wrapping_mul(result)
-            .wrapping_add(self.nfa_run_automaton.as_ref().map_or(0, |_| {
-                java_identity_hash_code_stand_in("org.apache.lucene.util.automaton.NFARunAutomaton")
-            }));
+        result = PRIME.wrapping_mul(result).wrapping_add(
+            self.nfa_run_automaton
+                .as_ref()
+                .map_or(0, nfa_identity_hash_code),
+        );
         result = PRIME
             .wrapping_mul(result)
             .wrapping_add(self.term.as_ref().map_or(0, BytesRef::hash_code));
@@ -640,7 +660,7 @@ impl std::hash::Hash for CompiledAutomaton {
             AutomatonType::Single => self.term.hash(state),
             AutomatonType::Normal => {
                 self.run_automaton.hash(state);
-                self.nfa_run_automaton.hash(state);
+                self.nfa_run_automaton.as_ref().map(Arc::as_ptr).hash(state);
             }
             _ => {}
         }
@@ -672,7 +692,7 @@ impl Accountable for CompiledAutomaton {
     ///
     /// Equivalent to
     /// `org.apache.lucene.util.automaton.CompiledAutomaton#ramBytesUsed`
-    /// (`CompiledAutomaton.java:537-545`): the shallow size of the class plus
+    /// (`CompiledAutomaton.java:553-561`): the shallow size of the class plus
     /// `commonSuffixRef`, `runAutomaton`, `nfaRunAutomaton`, `term` and
     /// `transition`. As Java's own comment records, `automaton` is *not* charged
     /// here — it is already accounted for through `runAutomaton.ramBytesUsed()`.

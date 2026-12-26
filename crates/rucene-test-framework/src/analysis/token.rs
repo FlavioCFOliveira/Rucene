@@ -50,7 +50,7 @@ use rucene::util::BytesRef;
 ///
 /// Equivalent to `org.apache.lucene.tests.analysis.Token`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `Token` extends
+/// **Divergence from Lucene 10.6.1.** Java's `Token` extends
 /// `PackedTokenAttributeImpl`; Rust has no implementation inheritance, so the
 /// packed implementation is a field every inherited member delegates to. A
 /// `Token` is therefore not found by a lookup of `PackedTokenAttributeImpl`
@@ -370,7 +370,7 @@ impl AttributeImpl for Token {
         // `super.copyTo(target)` first, then the casts
         // `((FlagsAttribute) target)` and `((PayloadAttribute) target)`, each
         // throwing `ClassCastException` when the target lacks the interface.
-        // **Divergence from Lucene 10.5.0** (`Token.java:183-187`): the
+        // **Divergence from Lucene 10.6.1** (`Token.java:183-187`): the
         // message names the target by its Rust type, as an `AttributeImpl`
         // carries no Java class name.
         self.packed.copy_to(target);

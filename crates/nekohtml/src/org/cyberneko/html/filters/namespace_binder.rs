@@ -37,11 +37,11 @@ use crate::org::cyberneko::html::html_component::HTMLComponent;
 use crate::org::cyberneko::html::html_elements;
 use crate::org::cyberneko::html::xercesbridge::xerces_bridge;
 
-/// XHTML 1.0 namespace URI (http://www.w3.org/1999/xhtml).
+/// XHTML 1.0 namespace URI (`http://www.w3.org/1999/xhtml`).
 pub const XHTML_1_0_URI: &str = "http://www.w3.org/1999/xhtml";
-/// XML namespace URI (http://www.w3.org/XML/1998/namespace).
+/// XML namespace URI (`http://www.w3.org/XML/1998/namespace`).
 pub const XML_URI: &str = "http://www.w3.org/XML/1998/namespace";
-/// XMLNS namespace URI (http://www.w3.org/2000/xmlns/).
+/// XMLNS namespace URI (`http://www.w3.org/2000/xmlns/`).
 pub const XMLNS_URI: &str = "http://www.w3.org/2000/xmlns/";
 /// Namespaces.
 pub const NAMESPACES: &str = "http://xml.org/sax/features/namespaces";
@@ -69,7 +69,7 @@ pub const NAMES_UPPERCASE: i16 = 1;
 pub const NAMES_LOWERCASE: i16 = 2;
 
 /// This filter binds namespaces if namespace processing is turned on by
-/// setting the feature "http://xml.org/sax/features/namespaces" is set to
+/// setting the feature `http://xml.org/sax/features/namespaces` is set to
 /// `true`.
 ///
 /// Equivalent to `org.cyberneko.html.filters.NamespaceBinder` (a

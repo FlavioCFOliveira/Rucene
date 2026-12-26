@@ -67,10 +67,6 @@ impl fmt::Debug for SimpleTextTermVectorsReader {
     }
 }
 
-fn poisoned<T>(_: T) -> LuceneError {
-    LuceneError::illegal_state("term vectors reader lock was poisoned".to_string())
-}
-
 fn closed() -> LuceneError {
     LuceneError::already_closed("this TermVectorsReader is closed")
 }
@@ -120,7 +116,10 @@ impl SimpleTextTermVectorsReader {
     /// file in entirety up-front and save the offsets so we can seek to the
     /// data later.
     fn read_index(&mut self, max_doc: i32) -> Result<()> {
-        let state = self.state.get_mut().map_err(poisoned)?;
+        let state = self
+            .state
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = state.as_mut().ok_or_else(closed)?;
         // Java wraps `in` itself; a clone at the same (initial) position reads
         // the same bytes, and `get` seeks `in` before every read anyway.
@@ -160,7 +159,10 @@ impl TermVectors for SimpleTextTermVectorsReader {
         let offset = *offsets
             .get(usize::try_from(doc).unwrap_or(usize::MAX))
             .ok_or_else(|| array_index_out_of_bounds(i64::from(doc), offsets.len()))?;
-        let mut guard = self.state.lock().map_err(poisoned)?;
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = guard.as_mut().ok_or_else(closed)?;
         let input = state.input.as_mut();
         let scratch = &mut state.scratch;
@@ -325,7 +327,10 @@ impl TermVectorsReader for SimpleTextTermVectorsReader {
     /// `AlreadyClosedException("this TermVectorsReader is closed")`
     /// (`SimpleTextTermVectorsReader.java:212-218`).
     fn clone_reader(&self) -> Result<Box<dyn TermVectorsReader>> {
-        let guard = self.state.lock().map_err(poisoned)?;
+        let guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = guard.as_ref().ok_or_else(closed)?;
         let state = ReaderState {
             input: state.input.clone_input()?,
@@ -338,7 +343,11 @@ impl TermVectorsReader for SimpleTextTermVectorsReader {
     }
 
     fn close(&mut self) -> Result<()> {
-        let state = self.state.get_mut().map_err(poisoned)?.take();
+        let state = self
+            .state
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         self.offsets = None;
         match state {
             Some(mut state) => state.input.close(),

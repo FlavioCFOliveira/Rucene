@@ -67,7 +67,7 @@ use crate::util::ByteArrayComparator;
 use crate::util::BytesRef;
 use crate::{
     codecs::codec_util::{
-        check_footer, check_footer_with_prior, check_header,
+        check_footer, check_footer_with_thrown, check_header,
         footer_length as codec_util_footer_length, write_footer, write_header,
     },
     error::{LuceneError, LuceneErrorKind, Result},
@@ -78,8 +78,8 @@ use crate::{
         READONCE_IO_CONTEXT,
     },
     util::{
-        ArrayUtil, BitUtil, DocBaseBitSetIterator, FixedBitSet, IntsRef, MathUtil, NumericUtils,
-        PriorityQueue, PriorityQueueComparator,
+        ArrayUtil, BitUtil, DocBaseBitSetIterator, FixedBitSet, IOUtils, IntsRef, MathUtil,
+        NumericUtils, PriorityQueue, PriorityQueueComparator, Thrown,
     },
 };
 
@@ -492,52 +492,6 @@ pub trait PointReader {
     fn close(&mut self) -> Result<()>;
 }
 
-/// The `try (PointReader reader = ...)` of a [`PointReader`]: an early exit
-/// (an error returned with `?`, or a panic) closes the reader, its own
-/// failure dropped as Java suppresses it under the one in flight; the normal
-/// exit closes it through [`close`](Self::close), whose failure is returned.
-pub(crate) struct PointReaderResource<'a>(Option<Box<dyn PointReader + 'a>>);
-
-impl<'a> PointReaderResource<'a> {
-    pub(crate) fn new(reader: Box<dyn PointReader + 'a>) -> Self {
-        Self(Some(reader))
-    }
-
-    /// Closes the reader at the end of the `try` block.
-    pub(crate) fn close(mut self) -> Result<()> {
-        match self.0.take() {
-            Some(mut reader) => reader.close(),
-            None => Ok(()),
-        }
-    }
-}
-
-impl<'a> std::ops::Deref for PointReaderResource<'a> {
-    type Target = dyn PointReader + 'a;
-
-    fn deref(&self) -> &Self::Target {
-        self.0
-            .as_deref()
-            .expect("INVARIANT: the reader is taken only by close")
-    }
-}
-
-impl std::ops::DerefMut for PointReaderResource<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.0
-            .as_deref_mut()
-            .expect("INVARIANT: the reader is taken only by close")
-    }
-}
-
-impl Drop for PointReaderResource<'_> {
-    fn drop(&mut self) {
-        if let Some(mut reader) = self.0.take() {
-            let _ = reader.close();
-        }
-    }
-}
-
 /// Sink that appends point values and later exposes a [`PointReader`].
 ///
 /// Equivalent to `org.apache.lucene.util.bkd.PointWriter`.
@@ -553,6 +507,8 @@ pub trait PointWriter {
     fn append(&mut self, value: &PointValue) -> Result<()>;
 
     /// Returns a reader over the half-open range `[start, start + length)`.
+    ///
+    /// The writer must be closed first, which is only asserted, as in Java.
     fn get_reader(&mut self, start: usize, length: usize) -> Result<Box<dyn PointReader + '_>>;
 
     /// Returns the number of points written so far.
@@ -819,7 +775,10 @@ impl PointWriter for HeapPointWriter {
         // (`HeapPointWriter.java:218`): a closed heap writer hands out as many
         // readers as its caller asks for, as `BKDWriter.finish` does for the
         // slices of its closed root writer (`BKDWriter.java:1878-1918`).
-        self.close()?;
+        debug_assert!(
+            self.closed,
+            "point writer is still open and trying to get a reader"
+        );
         debug_assert!(
             start + length <= self.size,
             "start={start} length={length} docIDs.length={}",
@@ -899,7 +858,7 @@ pub struct OfflinePointWriter {
     name: String,
     count: usize,
     closed: bool,
-    /// Java's `expectedCount` (`OfflinePointWriter.java:37`): the number of
+    /// Java's `expectedCount` (`OfflinePointWriter.java:39`): the number of
     /// points the writer will hold, or `0` when unknown; only the assertions
     /// read it.
     expected_count: u64,
@@ -963,7 +922,7 @@ impl PointWriter for OfflinePointWriter {
     }
 
     /// Equivalent to both `OfflinePointWriter.append` overloads
-    /// (`OfflinePointWriter.java:55-88`); Java only asserts the writer's
+    /// (`OfflinePointWriter.java:56-88`); Java only asserts the writer's
     /// state, so this port checks it with `debug_assert!`.
     fn append(&mut self, value: &PointValue) -> Result<()> {
         debug_assert!(!self.closed, "Point writer is already closed");
@@ -989,7 +948,10 @@ impl PointWriter for OfflinePointWriter {
     }
 
     fn get_reader(&mut self, start: usize, length: usize) -> Result<Box<dyn PointReader + '_>> {
-        self.close()?;
+        debug_assert!(
+            self.closed,
+            "point writer is still open and trying to get a reader"
+        );
         debug_assert!(
             start + length <= self.count,
             "start={start} length={length} count={}",
@@ -1016,11 +978,17 @@ impl PointWriter for OfflinePointWriter {
     /// can verify its checksum.
     fn close(&mut self) -> Result<()> {
         if !self.closed {
-            let footer = write_footer(self.out.as_mut());
-            let closed = self.out.close();
-            self.closed = true;
-            footer?;
-            closed?;
+            // `finally { out.close(); closed = true; }`: a failure to close
+            // replaces the footer's.
+            IOUtils::try_finally(
+                self,
+                |writer| write_footer(writer.out.as_mut()),
+                |writer| {
+                    writer.out.close()?;
+                    writer.closed = true;
+                    Ok(())
+                },
+            )?;
         }
         Ok(())
     }
@@ -1049,15 +1017,21 @@ impl OfflinePointWriter {
         let bytes_per_doc = self.config.bytes_per_doc() as usize;
         let mut records = Vec::with_capacity(count);
         {
-            let mut reader = PointReaderResource::new(self.get_reader(0, count)?);
-            while reader.next()? {
-                let value = reader.point_value().clone();
-                let mut record = vec![0u8; bytes_per_doc];
-                record[..value.packed.len()].copy_from_slice(&value.packed);
-                BitUtil::write_be_int(&mut record, value.packed.len(), value.doc_id);
-                records.push(record);
-            }
-            reader.close()?;
+            let mut reader = self.get_reader(0, count)?;
+            IOUtils::try_with_resource(
+                &mut reader,
+                |reader| {
+                    while reader.next()? {
+                        let value = reader.point_value().clone();
+                        let mut record = vec![0u8; bytes_per_doc];
+                        record[..value.packed.len()].copy_from_slice(&value.packed);
+                        BitUtil::write_be_int(&mut record, value.packed.len(), value.doc_id);
+                        records.push(record);
+                    }
+                    Ok(())
+                },
+                |reader| reader.close(),
+            )?;
         }
         records.sort_by(|a, b| {
             let packed_len = self.config.packed_bytes_length() as usize;
@@ -1074,13 +1048,18 @@ impl OfflinePointWriter {
         let mut sorted_out = self
             .temp_dir
             .create_output(&sorted_name, &*DEFAULT_IO_CONTEXT)?;
-        for record in &records {
-            sorted_out.write_bytes(record, 0, record.len())?;
-        }
-        // Same layout as an `OfflinePointWriter` file: the records, then the
-        // codec footer the reader expects.
-        write_footer(sorted_out.as_mut())?;
-        sorted_out.close()?;
+        IOUtils::try_with_resource(
+            &mut sorted_out,
+            |sorted_out| {
+                for record in &records {
+                    sorted_out.write_bytes(record, 0, record.len())?;
+                }
+                // Same layout as an `OfflinePointWriter` file: the records, then the
+                // codec footer the reader expects.
+                write_footer(sorted_out.as_mut())
+            },
+            |sorted_out| sorted_out.close(),
+        )?;
 
         let buf = vec![0u8; bytes_per_doc];
         Ok(Box::new(OfflinePointReader::new(
@@ -1170,9 +1149,29 @@ impl PointReader for OfflinePointReader {
             let max_point_on_heap = self.buffer.len() / self.config.bytes_per_doc() as usize;
             let to_read = self.count_left.min(max_point_on_heap);
             let bytes = to_read * self.config.bytes_per_doc() as usize;
-            self.in_
+            match self
+                .in_
                 .as_input()
-                .read_bytes(Some(&mut self.buffer), 0, bytes)?;
+                .read_bytes(Some(&mut self.buffer), 0, bytes)
+            {
+                Ok(()) => {}
+                // `catch (EOFException eofe) { assert countLeft == -1; return
+                // false; }` (`OfflinePointReader.java:125-130`). `countLeft` is
+                // never -1, so the assertion fails whenever the file ends early;
+                // without assertions the points just end.
+                Err(error)
+                    if matches!(error.kind(), LuceneErrorKind::Io(e)
+                        if e.kind() == std::io::ErrorKind::UnexpectedEof) =>
+                {
+                    debug_assert!(
+                        false,
+                        "java.lang.AssertionError: countLeft == {}, not -1",
+                        self.count_left
+                    );
+                    return Ok(false);
+                }
+                Err(error) => return Err(error),
+            }
             self.points_in_buffer = to_read - 1;
             self.count_left -= to_read;
             self.offset = 0;
@@ -1192,16 +1191,19 @@ impl PointReader for OfflinePointReader {
     /// Verifies the footer when the whole file was read through a checksum
     /// input, then closes it (`OfflinePointReader.java:145-155`).
     fn close(&mut self) -> Result<()> {
-        let checked = match self.in_ {
-            OfflineInput::Checksum(ref mut input) if self.count_left == 0 && !self.checked => {
-                self.checked = true;
-                check_footer(input.as_mut()).map(|_| ())
-            }
-            _ => Ok(()),
-        };
-        let closed = self.in_.as_input().close();
-        checked?;
-        closed
+        IOUtils::try_finally(
+            self,
+            |reader| match reader.in_ {
+                OfflineInput::Checksum(ref mut input)
+                    if reader.count_left == 0 && !reader.checked =>
+                {
+                    reader.checked = true;
+                    check_footer(input.as_mut()).map(|_| ())
+                }
+                _ => Ok(()),
+            },
+            |reader| reader.in_.as_input().close(),
+        )
     }
 }
 
@@ -1457,15 +1459,17 @@ impl DocIdsWriter {
     /// `BPV_24` layouts. `out` is Java's `docIDs` array — in `BKDReader` the
     /// reused `int[maxPointsInLeafNode]` of its scratch iterator — and its
     /// length is also that of `DocIdsWriter`'s own `scratch`
-    /// (`int[maxPointsInLeafNode]`, `DocIdsWriter.java:42,58`). `count` is the
-    /// leaf's unchecked `int`: a write outside either array is the
+    /// (`int[maxPointsInLeafNode]`, `DocIdsWriter.java:42,64`). `count` is the
+    /// leaf's unchecked `int`: a store outside either array is the
     /// `ArrayIndexOutOfBoundsException` Java throws there, after the value it
-    /// stores was read; a negative count reads nothing in the loops it bounds.
+    /// stores was read; a bulk `readInts` outside either array is the
+    /// `IndexOutOfBoundsException` of the input, before anything was read; a
+    /// negative count reads nothing in the loops it bounds.
     ///
     /// # Errors
     ///
-    /// The I/O error of a read, the `ArrayIndexOutOfBoundsException` above,
-    /// and `IOException("Unsupported number of bits per value: " + bpv)` for
+    /// The I/O error of a read, the two unchecked exceptions above, and
+    /// `IOException("Unsupported number of bits per value: " + bpv)` for
     /// an unknown encoding.
     pub fn read_doc_ids(
         in_: &mut dyn IndexInput,
@@ -1516,8 +1520,9 @@ impl DocIdsWriter {
     ///
     /// # Errors
     ///
-    /// The I/O error of a read, `ArrayIndexOutOfBoundsException` for a write
-    /// outside the arrays, and `IOException("Unsupported number of bits per
+    /// The I/O error of a read, `ArrayIndexOutOfBoundsException` for a store
+    /// outside the arrays, `IndexOutOfBoundsException` for a bulk read outside
+    /// them, and `IOException("Unsupported number of bits per
     /// value: …")` for an unknown encoding.
     pub fn read_doc_ids_visitor(
         in_: &mut dyn IndexInput,
@@ -1861,24 +1866,13 @@ impl DocIdsWriter {
 
     /// `in.readInts(dst, 0, count)` (`DocIdsWriter.java:315,345,381,436,529`).
     ///
-    /// A run that fits `dst` is read with one [`DataInput::read_ints`] call,
-    /// as Java's single `readInts` call copies it
-    /// (`MemorySegmentIndexInput.java:231-242`). Any other count keeps this
-    /// port's element-by-element read, so a corrupt count fails exactly as it
-    /// did: an `ArrayIndexOutOfBoundsException` at the first index past
-    /// `dst`, after the values before it were stored.
-    ///
-    /// [`DataInput::read_ints`]: crate::store::DataInput::read_ints
+    /// `count` comes from the leaf unchecked. One that `dst` does not hold
+    /// fails as the input's `readInts` does: with the
+    /// `IndexOutOfBoundsException` of its range check, except that a
+    /// `BufferedIndexInput` reads nothing for a negative count.
     fn read_ints_into(in_: &mut dyn IndexInput, dst: &mut [i32], count: i32) -> Result<()> {
-        if count > 0 && count as usize <= dst.len() {
-            // PERF: one bulk read instead of one dynamic `read_int` per value.
-            return in_.read_ints(Some(dst), 0, count as usize);
-        }
-        for i in 0..count.max(0) {
-            let value = in_.read_int()?;
-            int_array_store(dst, i, value)?;
-        }
-        Ok(())
+        // PERF: one bulk read instead of one dynamic `read_int` per value.
+        crate::store::read_ints_java(in_, dst, 0, count)
     }
 
     fn read_legacy_delta_vints(
@@ -2304,7 +2298,7 @@ impl BKDReader {
     /// compressed-dimension byte precedes the actual value bounds.
     ///
     /// Equivalent to `BKDReader.visitDocValuesWithCardinality`
-    /// (`BKDReader.java:801-860`).
+    /// (`BKDReader.java:818-883`).
     fn visit_leaf_with_cardinality(
         leaf_in: &mut Box<dyn IndexInput>,
         config: &BKDConfig,
@@ -2369,7 +2363,7 @@ impl BKDReader {
     /// value bounds precede the compressed-dimension byte.
     ///
     /// Equivalent to `BKDReader.visitDocValuesNoCardinality`
-    /// (`BKDReader.java:747-799`).
+    /// (`BKDReader.java:760-816`).
     fn visit_leaf_no_cardinality(
         leaf_in: &mut Box<dyn IndexInput>,
         config: &BKDConfig,
@@ -2427,7 +2421,7 @@ impl BKDReader {
     ///
     /// Equivalent to the `readMinMax` + `visitor.compare` block shared by
     /// `BKDReader.visitDocValuesNoCardinality` and
-    /// `BKDReader.visitDocValuesWithCardinality` (`BKDReader.java:759-786`),
+    /// `BKDReader.visitDocValuesWithCardinality` (`BKDReader.java:786-788,851-853`),
     /// over the tree's reused `scratchMinIndexPackedValue` and
     /// `scratchMaxIndexPackedValue`.
     fn refine_relation_with_leaf_bounds(
@@ -2951,7 +2945,7 @@ impl BKDPointTree {
             let dim_off = split_dim * bytes_per_dim;
             if suffix > 0 {
                 let start = dim_off + prefix;
-                // `splitValuesStack[level][startPos]` (`BKDReader.java:739-741`)
+                // `splitValuesStack[level][startPos]` (`BKDReader.java:731-733`)
                 // with no check of its own: a start outside the packed index
                 // value raises `ArrayIndexOutOfBoundsException`. The
                 // `negativeDeltas` read before it cannot fail first: it is
@@ -3381,7 +3375,7 @@ fn byte_array_store(array: &mut [u8], index: i32, value: u8) -> Result<()> {
 }
 
 /// `scratchIntsRef.ints = scratchIterator.docIDs; scratchIntsRef.length =
-/// count; visitor.visit(scratchIntsRef)` (`BKDReader.java:781-784`).
+/// count; visitor.visit(scratchIntsRef)` (`BKDReader.java:793-795`).
 ///
 /// **Divergence from Lucene 10.6.1.** Java's `IntsRef` takes any `int`
 /// length; this port's `usize` length cannot carry a negative one, which
@@ -3435,7 +3429,7 @@ fn read_common_prefixes(
     Ok(())
 }
 
-/// Equivalent to `BKDReader.readCompressedDim` (`BKDReader.java:972-981`).
+/// Equivalent to `BKDReader.readCompressedDim` (`BKDReader.java:973-981`).
 fn read_compressed_dim(in_: &mut dyn IndexInput, version: i32, config: &BKDConfig) -> Result<i8> {
     let compressed_dim = in_.read_byte()? as i8;
     if compressed_dim < -2
@@ -3453,7 +3447,7 @@ fn read_compressed_dim(in_: &mut dyn IndexInput, version: i32, config: &BKDConfi
 /// Reads the leaf's actual value bounds, one min/max pair per index dimension,
 /// skipping the common prefix of each dimension.
 ///
-/// Equivalent to `BKDReader.readMinMax` (`BKDReader.java:862-871`): the
+/// Equivalent to `BKDReader.readMinMax` (`BKDReader.java:885-895`): the
 /// lengths `bytesPerDim - prefix` are Java `int`s, negative after a corrupt
 /// prefix, and go to the input as they are.
 fn read_min_max(
@@ -3505,7 +3499,7 @@ fn visit_unique_raw_doc_values(
     visitor.visit_iterator_with_value(&mut iter, scratch_packed)
 }
 
-/// Equivalent to `BKDReader.visitSparseRawDocValues` (`BKDReader.java:873-895`):
+/// Equivalent to `BKDReader.visitSparseRawDocValues` (`BKDReader.java:898-924`):
 /// each run's length is read unchecked and handed to the reused scratch
 /// iterator, so a run past the block visits stale doc IDs or walks off the
 /// array, and the trailing check reports a total that does not add up.
@@ -4328,11 +4322,12 @@ impl BKDWriter {
         }
         self.finished = true;
 
-        let mut point_writer = self
-            .point_writer
-            .take()
-            .expect("INVARIANT: add created the point writer before counting a point");
-        point_writer.close()?;
+        // `pointWriter.close(); … pointWriter = null;` (`BKDWriter.java:943-947`):
+        // when closing fails the writer is still this one's, and
+        // [`close`](Self::close) closes its file again before deleting it.
+        const COUNTED: &str = "INVARIANT: add created the point writer before counting a point";
+        self.point_writer.as_mut().expect(COUNTED).close()?;
+        let point_writer = self.point_writer.take().expect(COUNTED);
         let points = PathSlice::of(point_writer, 0, self.point_count);
         // Clean up pointers: from here on the slices own the spill file.
         self.temp_input_name = None;
@@ -4372,33 +4367,40 @@ impl BKDWriter {
         let data_start_fp = data_out.file_pointer();
         let mut parent_splits = vec![0i32; self.config.num_index_dims as usize];
         let mut spare_doc_ids = vec![0i32; self.config.max_points_in_leaf_node as usize];
-        let result = self.build_path_slice(
-            0,
-            num_leaves,
-            points,
-            data_out,
-            &mut radix_selector,
-            self.min_packed_value.clone(),
-            self.max_packed_value.clone(),
-            &mut parent_splits,
-            &mut split_packed_values,
-            &mut split_dimension_values,
-            &mut leaf_block_fps,
-            num_leaves,
-            &mut spare_doc_ids,
-        );
+        let result = IOUtils::try_block(|| {
+            self.build_path_slice(
+                0,
+                num_leaves,
+                points,
+                data_out,
+                &mut radix_selector,
+                self.min_packed_value.clone(),
+                self.max_packed_value.clone(),
+                &mut parent_splits,
+                &mut split_packed_values,
+                &mut split_dimension_values,
+                &mut leaf_block_fps,
+                num_leaves,
+                &mut spare_doc_ids,
+            )?;
+            // Java's `try` ends after these assertions
+            // (`BKDWriter.java:1009-1017`), so one that fails deletes the
+            // temporary files too.
+            debug_assert!(parent_splits.iter().all(|&splits| splits == 0));
+            debug_assert_eq!(leaf_block_fps.len(), num_leaves as usize);
+            // If no exception, we should have cleaned everything up.
+            debug_assert!(self.tracking_dir.get_created_files().is_empty());
+            Ok(())
+        });
         if let Err(error) = result {
             // `IOUtils.deleteFilesIgnoringExceptions(tempDir,
             // tempDir.getCreatedFiles())` (`BKDWriter.java:1017-1021`).
-            for name in self.tracking_dir.get_created_files() {
-                let _ = self.temp_dir.delete_file(&name);
-            }
-            return Err(error);
+            IOUtils::delete_files_ignoring_exceptions_in(
+                self.temp_dir.as_ref(),
+                self.tracking_dir.get_created_files(),
+            );
+            return Err(error.rethrow());
         }
-        debug_assert!(parent_splits.iter().all(|&splits| splits == 0));
-        debug_assert_eq!(leaf_block_fps.len(), num_leaves as usize);
-        // If no exception, we should have cleaned everything up.
-        debug_assert!(self.tracking_dir.get_created_files().is_empty());
 
         Ok(Some(self.make_writer(
             split_dimension_values,
@@ -4446,14 +4448,14 @@ impl BKDWriter {
     /// into the error that is reported.
     ///
     /// Returning the error rather than a `Result` mirrors
-    /// [`check_footer_with_prior`] and the fact that Java's method only ever
-    /// exists to be thrown.
+    /// [`check_footer_with_thrown`] and the fact that Java's method only ever
+    /// exists to be thrown. A panic is resumed, unless the footer is corrupt.
     ///
     /// Equivalent to `org.apache.lucene.util.bkd.BKDWriter#verifyChecksum`
     /// (`BKDWriter.java:1563-1583`).
     fn verify_checksum(
         &self,
-        prior_exception: LuceneError,
+        prior_exception: Thrown,
         writer: &mut dyn PointWriter,
     ) -> LuceneError {
         // TODO (Lucene's own): this could always validate the checksum while
@@ -4470,10 +4472,15 @@ impl BKDWriter {
                 // `try (ChecksumIndexInput in = ...)`: closed on every exit.
                 return match self.temp_dir.open_checksum_input(&temp_file_name) {
                     Ok(mut input) => {
-                        let error = check_footer_with_prior(&mut *input, prior_exception);
-                        // A failure closing it is suppressed into `error` in Java, dropped
-                        // here (see `close_after`).
-                        let _ = input.close();
+                        let Err(error) = IOUtils::try_with_resource(
+                            input.as_mut(),
+                            |input| {
+                                Err::<std::convert::Infallible, _>(
+                                    check_footer_with_thrown(input, prior_exception).rethrow(),
+                                )
+                            },
+                            |input| input.close(),
+                        );
                         error
                     }
                     Err(open_error) => open_error,
@@ -4481,7 +4488,7 @@ impl BKDWriter {
             }
         }
         // We are reading from heap; nothing to add.
-        prior_exception
+        prior_exception.rethrow()
     }
 
     /// Pulls a partition back into heap once the point count is low enough
@@ -4501,26 +4508,30 @@ impl BKDWriter {
             .as_any_mut()
             .downcast_mut::<OfflinePointWriter>()
             .map(|offline| offline.name.clone());
-        let result = (|| -> Result<HeapPointWriter> {
-            let mut heap = HeapPointWriter::new(self.config.clone(), count)?;
-            let mut reader = PointReaderResource::new(source.get_reader(0, count)?);
-            for _ in 0..count {
-                let has_next = reader.next()?;
-                debug_assert!(has_next);
-                heap.append(reader.point_value())?;
-            }
-            // `OfflinePointWriter.destroy()`, whose failure Java's `catch`
-            // hands to `verifyChecksum`; the `try`-with-resources still closes
-            // the reader, its own failure suppressed under the first.
-            let destroyed = match offline_name.as_ref() {
-                Some(name) => self.temp_dir.delete_file(name),
-                None => Ok(()),
-            };
-            let closed = reader.close();
-            destroyed?;
-            closed?;
-            Ok(heap)
-        })();
+        let result = IOUtils::try_block(|| {
+            let mut reader = source.get_reader(0, count)?;
+            IOUtils::try_with_resource(
+                &mut reader,
+                |reader| {
+                    let mut heap = HeapPointWriter::new(self.config.clone(), count)?;
+                    for _ in 0..count {
+                        let has_next = reader.next()?;
+                        debug_assert!(has_next);
+                        heap.append(reader.point_value())?;
+                    }
+                    // `OfflinePointWriter.destroy()`, whose failure Java's `catch`
+                    // hands to `verifyChecksum`.
+                    if let Some(name) = offline_name.as_ref() {
+                        self.temp_dir.delete_file(name)?;
+                    }
+                    // The `try`-with-resources closes the heap writer, which holds no
+                    // resource and cannot fail to close, then the reader.
+                    heap.close()?;
+                    Ok(heap)
+                },
+                |reader| reader.close(),
+            )
+        });
         match result {
             Ok(heap) => {
                 if offline_name.is_none() {
@@ -4528,7 +4539,7 @@ impl BKDWriter {
                 }
                 Ok(heap)
             }
-            Err(error) => Err(self.verify_checksum(error, source)),
+            Err(thrown) => Err(self.verify_checksum(thrown, source)),
         }
     }
 
@@ -4782,7 +4793,7 @@ impl BKDWriter {
     /// tree that is not mutable. It differs from
     /// [`build_mutable`](Self::build_mutable) as Java's two methods do: a leaf
     /// counts every one of its points for the byte-cardinality census
-    /// (`:1968`) and is sorted with `BKDRadixSelector.heapRadixSort`, and an
+    /// (`:1972`) and is sorted with `BKDRadixSelector.heapRadixSort`, and an
     /// inner node is partitioned with `BKDRadixSelector.select`, which writes
     /// a partition that does not fit in heap to a temporary file.
     #[allow(clippy::too_many_arguments)]
@@ -5030,30 +5041,34 @@ impl BKDWriter {
         max: &mut [u8],
     ) -> Result<()> {
         let mut writer = slice.writer.borrow_mut();
-        let mut reader = PointReaderResource::new(
-            writer.get_reader(slice.start as usize, slice.count as usize)?,
-        );
-        if !reader.next()? {
-            return reader.close();
-        }
-        let index_len = self.config.packed_index_bytes_length() as usize;
-        let bytes_per_dim = self.config.bytes_per_dim as usize;
-        let first = &reader.point_value().packed;
-        min[..index_len].copy_from_slice(&first[..index_len]);
-        max[..index_len].copy_from_slice(&first[..index_len]);
-        while reader.next()? {
-            let value = &reader.point_value().packed;
-            for dim in 0..self.config.num_index_dims as usize {
-                let start = dim * bytes_per_dim;
-                let end = start + bytes_per_dim;
-                if value[start..end] < min[start..end] {
-                    min[start..end].copy_from_slice(&value[start..end]);
-                } else if value[start..end] > max[start..end] {
-                    max[start..end].copy_from_slice(&value[start..end]);
+        let mut reader = writer.get_reader(slice.start as usize, slice.count as usize)?;
+        IOUtils::try_with_resource(
+            &mut reader,
+            |reader| {
+                if !reader.next()? {
+                    return Ok(());
                 }
-            }
-        }
-        reader.close()
+                let index_len = self.config.packed_index_bytes_length() as usize;
+                let bytes_per_dim = self.config.bytes_per_dim as usize;
+                let first = &reader.point_value().packed;
+                min[..index_len].copy_from_slice(&first[..index_len]);
+                max[..index_len].copy_from_slice(&first[..index_len]);
+                while reader.next()? {
+                    let value = &reader.point_value().packed;
+                    for dim in 0..self.config.num_index_dims as usize {
+                        let start = dim * bytes_per_dim;
+                        let end = start + bytes_per_dim;
+                        if value[start..end] < min[start..end] {
+                            min[start..end].copy_from_slice(&value[start..end]);
+                        } else if value[start..end] > max[start..end] {
+                            max[start..end].copy_from_slice(&value[start..end]);
+                        }
+                    }
+                }
+                Ok(())
+            },
+            |reader| reader.close(),
+        )
     }
 
     /// Recomputes the exact per-index-dimension bounds of `[from, to)` into
@@ -5124,7 +5139,7 @@ impl BKDWriter {
     /// sorted.
     ///
     /// Equivalent to the inline run-counting loop of Java's `MutablePointTree`
-    /// build (`BKDWriter.java:1718-1740`). Java compares whole dimensions; this
+    /// build (`BKDWriter.java:1719-1740`). Java compares whole dimensions; this
     /// skips the prefix every value of the leaf shares in each dimension, which
     /// is the same test for those values. The heap path calls
     /// [`HeapPointWriter::compute_cardinality`], as Java does
@@ -5236,18 +5251,26 @@ impl BKDWriter {
     /// `finally` raises over a failure to close it, and otherwise that one.
     pub fn close(&mut self) -> Result<()> {
         self.finished = true;
-        if let Some(name) = self.temp_input_name.take() {
-            let closed = match self
-                .point_writer
-                .as_mut()
-                .and_then(|w| w.as_any_mut().downcast_mut::<OfflinePointWriter>())
-            {
-                Some(offline) => offline.out.close(),
-                None => Ok(()),
-            };
-            let deleted = self.temp_dir.delete_file(&name);
-            deleted?;
-            closed?;
+        if let Some(name) = self.temp_input_name.clone() {
+            IOUtils::try_finally(
+                self,
+                |writer| match writer
+                    .point_writer
+                    .as_mut()
+                    .and_then(|w| w.as_any_mut().downcast_mut::<OfflinePointWriter>())
+                {
+                    Some(offline) => offline.out.close(),
+                    None => Ok(()),
+                },
+                // `tempDir.deleteFile(tempInput.getName()); tempInput = null;`:
+                // a file that could not be deleted is tried again by the next
+                // `close`.
+                |writer| {
+                    writer.temp_dir.delete_file(&name)?;
+                    writer.temp_input_name = None;
+                    Ok(())
+                },
+            )?;
         }
         Ok(())
     }
@@ -5739,7 +5762,7 @@ impl OneDimensionBKDWriter {
         }
 
         // `assert (lastDocID = docID) >= 0`: only assign when asserts are
-        // enabled (`BKDWriter.java:773`).
+        // enabled (`BKDWriter.java:772`).
         if cfg!(debug_assertions) {
             self.last_doc_id = doc_id;
             debug_assert!(self.last_doc_id >= 0);
@@ -6929,6 +6952,37 @@ mod tests {
         assert_eq!(decoded, doc_ids, "BITSET_IDS round-trip failed");
     }
 
+    /// `getReader` of both point writers starts with `assert closed : "point
+    /// writer is still open and trying to get a reader"`
+    /// (`HeapPointWriter.java`, `OfflinePointWriter.java`): it does not close
+    /// the writer for its caller.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_reader_over_an_open_point_writer_trips_the_assertion() {
+        let config = BKDConfig::of(1, 1, 4, 512).unwrap();
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let writers: [Box<dyn PointWriter>; 2] = [
+            Box::new(HeapPointWriter::new(config.clone(), 1).unwrap()),
+            Box::new(OfflinePointWriter::new(config, dir, "bkd", "t", 0).unwrap()),
+        ];
+        for mut writer in writers {
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = writer.get_reader(0, 0);
+            }))
+            .expect_err("the writer is open");
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(ToString::to_string)
+                .or_else(|| payload.downcast_ref::<String>().cloned());
+            assert_eq!(
+                message.as_deref(),
+                Some("point writer is still open and trying to get a reader")
+            );
+            writer.close().unwrap();
+            writer.get_reader(0, 0).unwrap();
+        }
+    }
+
     #[test]
     fn heap_point_writer_reader_round_trip() {
         let config = BKDConfig::of(1, 1, 4, 512).unwrap();
@@ -6938,6 +6992,7 @@ mod tests {
             BitUtil::write_le_int(&mut packed, 0, i * 10);
             writer.append(&PointValue::new(packed, i)).unwrap();
         }
+        writer.close().unwrap();
         let mut reader = writer.get_reader(2, 5).unwrap();
         let mut seen = 0;
         while reader.next().unwrap() {
@@ -7067,7 +7122,7 @@ mod tests {
         // Round 2, item 6: `OfflinePointWriter.close` writes the codec footer
         // (`OfflinePointWriter.java:109-119`); an `OfflinePointReader` over
         // the whole file reads it through a checksum and verifies it at close,
-        // one over a slice does not (`OfflinePointReader.java:58-96, 145-155`);
+        // one over a slice does not (`OfflinePointReader.java:59-95, 145-155`);
         // and `BKDWriter.verifyChecksum` folds a corrupt checksum into the
         // error it reports (`BKDWriter.java:1563-1583`).
         let config = BKDConfig::of(2, 2, 4, 8).unwrap();
@@ -7112,7 +7167,7 @@ mod tests {
         }
         let prior = || LuceneError::illegal_state("prior".to_string());
         assert!(
-            matches!(&(writer.verify_checksum(prior(), &mut offline)).kind, LuceneErrorKind::IllegalState { message: ref m, .. } if m == "prior")
+            matches!(&(writer.verify_checksum(Thrown::Error(prior()), &mut offline)).kind, LuceneErrorKind::IllegalState { message: ref m, .. } if m == "prior")
         );
 
         // Flip one record byte behind the tracking wrapper's back.
@@ -7132,7 +7187,7 @@ mod tests {
             matches!(read_all(&mut offline, 0, 10), Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::CorruptIndex { .. }))
         );
         read_all(&mut offline, 1, 9).expect("a slice is read without its checksum");
-        match writer.verify_checksum(prior(), &mut offline) {
+        match writer.verify_checksum(Thrown::Error(prior()), &mut offline) {
             // `CodecUtil.checkFooter(in, priorE)`: the corruption, its message
             // Lucene's; the prior exception is only suppressed into it.
             ref __lerr if let LuceneErrorKind::CorruptIndex { message, .. } = &__lerr.kind => {
@@ -7290,6 +7345,222 @@ mod tests {
         let heap = writer.switch_to_heap(&mut offline).expect("switch to heap");
         assert_eq!(heap.count(), 10);
         assert!(!dir.inner.list_all().unwrap().contains(&offline.name));
+    }
+
+    /// A writer whose points go to a `spill` file in `dir`.
+    fn spilling_writer(dir: &Arc<RefusingDeleteDirectory>) -> BKDWriter {
+        let config = BKDConfig::of(1, 1, 4, 8).unwrap();
+        let mut writer = BKDWriter::new_default(
+            100,
+            Arc::clone(dir) as Arc<dyn Directory>,
+            "bkd",
+            config,
+            0.001,
+            1_000,
+        )
+        .unwrap();
+        for i in 0..20u8 {
+            writer.add(&[0, 0, 0, i], i32::from(i)).unwrap();
+        }
+        assert_eq!(
+            dir.inner.list_all().unwrap().len(),
+            1,
+            "the points are spilled"
+        );
+        writer
+    }
+
+    /// `tempInput = null` follows `tempDir.deleteFile` (`BKDWriter.java:1552-1555`):
+    /// after a failed delete the next `close()` deletes the spill file.
+    #[test]
+    fn close_deletes_the_spill_file_a_failed_close_left() {
+        let dir = refusing_directory(true);
+        let mut writer = spilling_writer(&dir);
+        let error = writer.close().expect_err("the delete was refused");
+        assert!(error.to_string().contains("refused"), "{error}");
+        assert_eq!(dir.inner.list_all().unwrap().len(), 1);
+
+        dir.refuse.store(false, std::sync::atomic::Ordering::SeqCst);
+        writer.close().unwrap();
+        assert!(dir.inner.list_all().unwrap().is_empty());
+        writer.close().expect("nothing is left to close");
+    }
+
+    /// `catch (EOFException eofe) { assert countLeft == -1; return false; }`
+    /// (`OfflinePointReader.java:125-130`), on a file truncated after the
+    /// reader was built: the assertion fails where assertions run, and the
+    /// points end early where they do not.
+    #[test]
+    fn offline_point_reader_ends_at_the_end_of_a_truncated_file() {
+        const POINTS: i32 = 1_000;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir: Arc<dyn Directory> =
+            Arc::new(crate::store::NIOFSDirectory::open(tmp.path()).unwrap());
+        let config = BKDConfig::of(1, 1, 4, 8).unwrap();
+        let mut offline = offline_with_points(&config, dir, POINTS);
+        let path = tmp.path().join(&offline.name);
+        let read_all = |reader: &mut Box<dyn PointReader + '_>| {
+            let mut count = 0;
+            let outcome = IOUtils::try_block(|| {
+                while reader.next()? {
+                    count += 1;
+                }
+                Ok(())
+            });
+            (count, outcome)
+        };
+
+        // Positive control: the whole file gives every point.
+        let mut reader = offline.get_reader(0, POINTS as usize).unwrap();
+        let (count, outcome) = read_all(&mut reader);
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(count, POINTS);
+        reader.close().unwrap();
+        drop(reader);
+
+        let mut reader = offline.get_reader(0, POINTS as usize).unwrap();
+        let length = std::fs::metadata(&path).unwrap().len();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(length / 2)
+            .unwrap();
+        let (count, outcome) = read_all(&mut reader);
+        assert!((1..POINTS).contains(&count), "{count} points");
+        if cfg!(debug_assertions) {
+            let Err(Thrown::Panic(payload)) = outcome else {
+                panic!("the assertion fails, not {outcome:?}");
+            };
+            let text = crate::util::concurrent::panic_text(payload.as_ref());
+            assert!(text.contains("countLeft"), "{text}");
+        } else {
+            assert!(outcome.is_ok(), "{outcome:?}");
+        }
+        // Points are left, so the footer is not checked.
+        reader.close().unwrap();
+    }
+
+    /// `assert tempDir.getCreatedFiles().isEmpty()` is inside the `try` of
+    /// `finish` (`BKDWriter.java:1013`): when it fails, the `finally` deletes
+    /// the files it found.
+    #[test]
+    fn finish_deletes_the_temporary_files_its_assertion_finds() {
+        let dir = refusing_directory(false);
+        let config = BKDConfig::of(1, 1, 4, 8).unwrap();
+        let mut writer = BKDWriter::new_default(
+            100,
+            Arc::clone(&dir) as Arc<dyn Directory>,
+            "bkd",
+            config,
+            16.0,
+            20,
+        )
+        .unwrap();
+        for i in 0..20u8 {
+            writer.add(&[0, 0, 0, i], i32::from(i)).unwrap();
+        }
+        let mut left = writer
+            .temp_dir
+            .create_temp_output("bkd", "left", &*DEFAULT_IO_CONTEXT)
+            .unwrap();
+        left.close().unwrap();
+        assert_eq!(dir.inner.list_all().unwrap().len(), 1);
+
+        let mut data = MockIndexOutput::new("data", "data.bin");
+        let outcome = IOUtils::try_block(|| writer.finish(&mut data).map(|_| ()));
+        if cfg!(debug_assertions) {
+            assert!(matches!(outcome, Err(Thrown::Panic(_))), "{outcome:?}");
+            assert!(dir.inner.list_all().unwrap().is_empty());
+        } else {
+            // Without assertions nothing fails, in Java too.
+            assert!(outcome.is_ok(), "{outcome:?}");
+            assert_eq!(dir.inner.list_all().unwrap().len(), 1);
+        }
+    }
+
+    /// An output whose first `close()` fails; counts the calls.
+    struct FailingFirstClose {
+        inner: Box<dyn IndexOutput>,
+        closes: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl crate::store::DataOutput for FailingFirstClose {
+        fn write_byte(&mut self, b: u8) -> Result<()> {
+            self.inner.write_byte(b)
+        }
+
+        fn write_bytes(&mut self, b: &[u8], offset: usize, len: usize) -> Result<()> {
+            self.inner.write_bytes(b, offset, len)
+        }
+    }
+
+    impl IndexOutput for FailingFirstClose {
+        fn close(&mut self) -> Result<()> {
+            if self
+                .closes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                == 0
+            {
+                return Err(LuceneError::from(LuceneErrorKind::Io(
+                    std::io::Error::other("the first close failed"),
+                )));
+            }
+            self.inner.close()
+        }
+
+        fn file_pointer(&self) -> i64 {
+            self.inner.file_pointer()
+        }
+
+        fn checksum(&self) -> Result<i64> {
+            self.inner.checksum()
+        }
+
+        fn resource_description(&self) -> &str {
+            self.inner.resource_description()
+        }
+
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+    }
+
+    /// `finish` clears `pointWriter` and `tempInput` only after
+    /// `pointWriter.close()` (`BKDWriter.java:943-947`): when that fails,
+    /// `close()` closes the spill file again and deletes it.
+    #[test]
+    fn close_closes_the_spill_file_finish_failed_to_close() {
+        let dir = refusing_directory(false);
+        let mut writer = spilling_writer(&dir);
+        let closes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let offline = writer
+            .point_writer
+            .as_mut()
+            .and_then(|w| w.as_any_mut().downcast_mut::<OfflinePointWriter>())
+            .expect("the points are spilled");
+        let inner = std::mem::replace(
+            &mut offline.out,
+            Box::new(MockIndexOutput::new("unused", "unused")),
+        );
+        offline.out = Box::new(FailingFirstClose {
+            inner,
+            closes: Arc::clone(&closes),
+        });
+
+        let mut data = MockIndexOutput::new("data", "data.bin");
+        let Err(error) = writer.finish(&mut data) else {
+            panic!("the spill file fails to close");
+        };
+        assert!(
+            error.to_string().contains("the first close failed"),
+            "{error}"
+        );
+        assert_eq!(closes.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        writer.close().unwrap();
+        assert_eq!(closes.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(dir.inner.list_all().unwrap().is_empty());
     }
 
     #[test]
@@ -8817,7 +9088,7 @@ mod census_gap_tests {
     }
 
     /// G-422: Java's messages for `verifyParams`, a second `finish`, and
-    /// `checkMaxLeafNodeCount` (`BKDWriter.java:215-219, 939-941, 917-924`).
+    /// `checkMaxLeafNodeCount` (`BKDWriter.java:216-219, 939-941, 917-924`).
     #[test]
     fn gap_g422_writer_messages_as_java() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());

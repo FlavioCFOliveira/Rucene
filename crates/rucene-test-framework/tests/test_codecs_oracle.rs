@@ -1,7 +1,7 @@
 //! Oracle parity of the test codecs of `org.apache.lucene.tests.codecs`
 //! (rmp #340: `asserting`, `cheapbastard`, `compressing`, `vector`; rmp #341:
 //! `cranky`, `blockterms`, `bloom`, `mockrandom`, `ramonly`, `uniformsplit` and
-//! the service files) against Apache Lucene 10.5.0.
+//! the service files) against Apache Lucene 10.6.1.
 //!
 //! The Java oracle (`org.apache.lucene.tests.codecs.TestCodecsOracle`, in the
 //! workspace harness `crates/randomizedtesting/tests/fixtures/oracle/`)
@@ -15,7 +15,10 @@
 //!   byte for byte once Lucene's segment id is replaced by Rucene's.
 //! * `testcodecs_misuse.tsv`: the error class and message each misuse of an
 //!   `Asserting` object raises, on the `nocfs` index Lucene wrote with
-//!   `AssertingCodec`.
+//!   `AssertingCodec`. This file, `testcodecs_ramonly_reads.tsv` and
+//!   `testcodecs_ramonly_corpus.tsv` hold what a JVM with `-ea` gave; the
+//!   `_da.tsv` file next to each holds what a JVM with `-da` gave, and is the
+//!   one a build without debug assertions is compared with (rmp #887).
 //! * `testcodecs_cranky_draws.tsv`: the bound of every `random.nextInt(bound)`
 //!   a `CrankyCodec` over `Lucene104Codec` draws while writing the `nocfs`
 //!   corpus (a random that never draws 0).
@@ -343,6 +346,13 @@ fn outcome(f: impl FnOnce() -> Result<()>) -> (String, String) {
             }
         }
     }
+}
+
+/// The rows of `<name>.tsv`, or of `<name>_da.tsv` in a build without debug
+/// assertions.
+fn mode_rows(name: &str) -> Vec<Vec<String>> {
+    let mode = if cfg!(debug_assertions) { "" } else { "_da" };
+    rows(&format!("{name}{mode}.tsv"))
 }
 
 fn positioned(leaf: &dyn LeafReader, field: &str) -> Result<Box<dyn rucene::index::TermsEnum>> {
@@ -674,7 +684,7 @@ fn asserting_misuse_raises_lucenes_errors() {
     std::fs::create_dir_all(&scratch).unwrap();
     write_files(&nocfs, &java_files(PREFIX, "Asserting/nocfs"));
     let actual = misuses(&nocfs, &scratch);
-    let expected: Vec<(String, (String, String))> = rows("testcodecs_misuse.tsv")
+    let expected: Vec<(String, (String, String))> = mode_rows("testcodecs_misuse")
         .into_iter()
         .map(|r| (r[0].clone(), (r[1].clone(), r[2].clone())))
         .collect();
@@ -682,23 +692,6 @@ fn asserting_misuse_raises_lucenes_errors() {
     let mut mismatches = Vec::new();
     for (a, e) in actual.iter().zip(&expected) {
         assert_eq!(a.0, e.0, "misuse order");
-        if a.0 == "livedocs as LiveDocs get beyond length" {
-            // Core defect (out of this task's scope): `SegmentReader`'s
-            // `SharedBits` handle does not forward `Bits::into_live_docs`, so
-            // `getLiveDocsWithDeletedIterator()` never finds the `LiveDocs`
-            // Lucene finds (`LeafReader.java:409-412`). The asserting
-            // `LiveDocs` is checked on the format itself instead
-            // (`asserting_live_docs_format_hands_out_live_docs`).
-            assert_eq!(
-                a.1,
-                (
-                    "java.lang.IllegalStateException".to_string(),
-                    "no LiveDocs".to_string()
-                ),
-                "the SharedBits defect is fixed: compare with Lucene again"
-            );
-            continue;
-        }
         if a.1 != e.1 {
             mismatches.push(format!("{}: Rucene {:?}, Lucene {:?}", a.0, a.1, e.1));
         }
@@ -1037,7 +1030,7 @@ fn asserting_live_docs_format_hands_out_live_docs() {
         .expect("Lucene90's live docs are LiveDocs");
     assert_eq!(live.deleted_count(), sci.get_del_count());
     let max_doc = sci.info.max_doc().unwrap();
-    let expected = rows("testcodecs_misuse.tsv")
+    let expected = mode_rows("testcodecs_misuse")
         .into_iter()
         .find(|r| r[0] == "livedocs as LiveDocs get beyond length")
         .unwrap();
@@ -1234,7 +1227,9 @@ fn postings_formats_read_what_lucene_reads() {
 /// delegate, and the `MockRandom` segments whose seed picks the block tree)
 /// checks Java's `assert state != -1` with `debug_assert!`, a panic where
 /// Lucene under `-ea` throws the `AssertionError` its trace lists. The trace
-/// lists the panic as that error, and requires it on both sides.
+/// lists the panic as that error, and requires it on both sides. Without
+/// `debug_assertions` the port is compared with the trace of Lucene under `-da`
+/// (`enum_rows`), which lists the exceptions met past the assertion (rmp #884).
 const LUCENE103_INTERSECT_PANIC: &str = "assertion failed: state != -1";
 
 #[test]
@@ -1245,11 +1240,7 @@ fn postings_formats_enum_trace_matches_lucenes() {
     for oracle in &POSTINGS_ORACLES {
         let _serial = rot13_serial(oracle);
         for case in ["nocfs", "cfs", "edge"] {
-            let expected: Vec<String> = rows(&format!("{}_enum.tsv", oracle.prefix))
-                .into_iter()
-                .filter(|r| r[0] == case)
-                .map(|r| r[1].clone())
-                .collect();
+            let expected = enum_rows(oracle.prefix, case);
             let java_dir = TempDir::new(&format!("{}-enum-java-{case}", oracle.prefix));
             write_files(&java_dir.0, &java_files(oracle.prefix, case));
             let rust_dir = TempDir::new(&format!("{}-enum-rust-{case}", oracle.prefix));
@@ -1781,7 +1772,7 @@ fn ram_only_matches_lucene() {
     let java = java_files("testcodecs_ramonly", "ramonly");
     let compared = assert_same_files("ramonly", &java, &read_dir(&tmp.0), |_| false);
     assert!(compared > 0);
-    let java_reads: Vec<String> = rows("testcodecs_ramonly_reads.tsv")
+    let java_reads: Vec<String> = mode_rows("testcodecs_ramonly_reads")
         .into_iter()
         .map(|r| r[1..].join("\t"))
         .collect();
@@ -1850,7 +1841,7 @@ fn ram_only_matches_lucene() {
         Ok(())
     });
     corpus.push(format!("advance\t{class}\t{message}"));
-    let java: Vec<String> = rows("testcodecs_ramonly_corpus.tsv")
+    let java: Vec<String> = mode_rows("testcodecs_ramonly_corpus")
         .iter()
         .map(|r| mask_identity(&r.join("\t")))
         .collect();

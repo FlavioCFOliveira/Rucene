@@ -1,7 +1,7 @@
 // Prints, one per line in sorted order, ASCIIFoldingFilter.foldToASCII of
 // every word of PortugueseAnalyzer.getDefaultStopSet() (Lucene's
 // snowball/portuguese_stop.txt): the stop file of the pt-PT chain of
-// rucene-cli-base, derived by Lucene 10.5.0 itself for the analysis oracle
+// rucene-cli-base, derived by Lucene 10.6.1 itself for the analysis oracle
 // test (tests/analysis_oracle_pt.rs).
 
 import java.util.TreeSet;

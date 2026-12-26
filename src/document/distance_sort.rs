@@ -35,6 +35,7 @@ use crate::index::{DocValues, LeafReader, LeafReaderContext, SortedNumericDocVal
 use crate::search::field_comparator::{SlotComparator, SortValue};
 use crate::search::scorable::Scorable;
 use crate::search::{MissingValue, SortField, SortFieldType};
+use crate::util::java_math;
 use crate::util::sloppy_math::SloppyMath;
 
 /// The second half of the haversine calculation, converting a sort key back
@@ -693,7 +694,9 @@ impl XYPointDistanceComparator {
                 let doc_y = f64::from(XYEncodingUtils::decode((encoded & 0xFFFF_FFFF) as i32));
                 let diff_x = self.x - doc_x;
                 let diff_y = self.y - doc_y;
-                min_value = min_value.min((diff_x * diff_x + diff_y * diff_y).sqrt());
+                // `Math.min`, unlike `f64::min`, keeps the NaN of a NaN origin.
+                min_value =
+                    java_math::min_f64(min_value, (diff_x * diff_x + diff_y * diff_y).sqrt());
             }
         }
         Ok(min_value)
@@ -1132,7 +1135,7 @@ impl std::fmt::Display for XYPointSortField {
 /// Orders two doubles the way `Double.compare(double, double)` does: `NaN` is
 /// greater than everything, and `-0.0` sorts before `0.0`.
 fn compare_doubles(a: f64, b: f64) -> std::cmp::Ordering {
-    a.total_cmp(&b)
+    crate::util::java_double_compare(a, b)
 }
 
 /// Turns an ordering into the `-1`/`0`/`1` a Java comparator returns.

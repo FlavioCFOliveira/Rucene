@@ -19,7 +19,7 @@
 //! [`analysis_oracle`]): `StandardAnalyzer` (lucene-core) and
 //! `WhitespaceAnalyzer` (this module), as analyzers, as a `CustomAnalyzer`
 //! chain and as a factory chain, analyse the standard corpus (the fixed edge
-//! cases and 300 seeded random inputs) identically on Lucene 10.5.0 and
+//! cases and 300 seeded random inputs) identically on Lucene 10.6.1 and
 //! Rucene; and the comparison fails, at the right token, on a perturbed Rust
 //! dump and on a Rust spec that builds a different analyzer (positive
 //! controls).

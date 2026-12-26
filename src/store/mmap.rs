@@ -139,7 +139,7 @@ pub(crate) fn map_private(file: &fs::File, offset: u64, len: usize) -> io::Resul
 ///
 /// Equivalent to `MMapDirectory.DEFAULT_MAX_CHUNK_SIZE`, which Java assigns
 /// from `PROVIDER.getDefaultMaxChunkSize()` in a static initializer
-/// (`MMapDirectory.java:427-430`).
+/// (`MMapDirectory.java:430-433`).
 pub static DEFAULT_MAX_CHUNK_SIZE: LazyLock<usize> =
     LazyLock::new(|| MMapDirectory::lookup_provider().get_default_max_chunk_size() as usize);
 
@@ -252,12 +252,12 @@ impl MMapDirectory {
     ///
     /// Equivalent to `((ConcurrentHashMap<?, ?>) attachment).size()`, which
     /// `TestMMapDirectory.testArenas` reads through the package-private
-    /// `MMapDirectory.attachment` field (`MMapDirectory.java:107`).
+    /// `MMapDirectory.attachment` field (`MMapDirectory.java:187`).
     pub fn shared_arena_count(&self) -> usize {
         self.attachment
             .lock()
-            .map(|arenas| arenas.len())
-            .unwrap_or(0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     /// Returns the shared arena the directory currently keeps for `group`, if
@@ -479,7 +479,7 @@ impl Directory for MMapDirectory {
     /// provider.
     ///
     /// Equivalent to `MMapDirectory.openInput(String, IOContext)`
-    /// (`MMapDirectory.java:311-328`).
+    /// (`MMapDirectory.java:311-330`).
     fn open_input(&self, name: &str, context: &dyn IOContext) -> Result<Box<dyn IndexInput>> {
         self.inner.ensure_open()?;
         self.inner.ensure_can_read(name)?;
@@ -627,7 +627,7 @@ mod tests {
         );
     }
 
-    /// Java builds a clone from the same `String` (`MemorySegmentIndexInput.java:570-584`)
+    /// Java builds a clone from the same `String` (`MemorySegmentIndexInput.java:573-588`)
     /// and a slice without a description from `toString()` itself
     /// (`IndexInput.java:144-151`), and `toString()` returns that field
     /// (`IndexInput.java:98-100`): the port shares the one description and
@@ -715,7 +715,7 @@ mod tests {
     }
 
     /// `MMapDirectory.openInput` hands the file to `PROVIDER.openInput` with
-    /// the directory's `chunkSizePower` (`MMapDirectory.java:311-328`), so an
+    /// the directory's `chunkSizePower` (`MMapDirectory.java:311-330`), so an
     /// input is a memory-segment input mapped in chunks of
     /// `getMaxChunkSize()` bytes, the configured maximum rounded down to a
     /// power of two (`MMapDirectory.java:250-258`).
@@ -830,7 +830,7 @@ mod tests {
     }
 
     /// The default maximum chunk size is the provider's
-    /// (`MMapDirectory.java:427-430`).
+    /// (`MMapDirectory.java:430-433`).
     #[test]
     fn default_max_chunk_size_is_the_providers() {
         assert_eq!(
@@ -838,7 +838,7 @@ mod tests {
             MMapDirectory::lookup_provider().get_default_max_chunk_size()
         );
         // `Constants.JRE_IS_64BIT ? (1L << 34) : (1L << 28)`
-        // (`MemorySegmentIndexInputProvider.java:93`).
+        // (`MemorySegmentIndexInputProvider.java:91`).
         #[cfg(target_pointer_width = "64")]
         assert_eq!(*DEFAULT_MAX_CHUNK_SIZE, 1usize << 34);
         #[cfg(not(target_pointer_width = "64"))]

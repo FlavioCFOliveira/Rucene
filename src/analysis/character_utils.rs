@@ -21,7 +21,7 @@ pub struct CharacterBuffer {
     buffer: Vec<u16>,
     offset: usize,
     length: usize,
-    /// `lastTrailingHighSurrogate` (`CharacterUtils.java:218`): the high
+    /// `lastTrailingHighSurrogate` (`CharacterUtils.java:234`): the high
     /// surrogate that ended the last full buffer, `0` for none.
     last_trailing_high_surrogate: u16,
 }
@@ -82,7 +82,7 @@ pub fn new_character_buffer(buffer_size: usize) -> Result<CharacterBuffer> {
 /// in place.
 ///
 /// Equivalent to `CharacterUtils.toLowerCase(char[], int, int)`
-/// (`CharacterUtils.java:53-61`): `i += Character.toChars(
+/// (`CharacterUtils.java:54-95`): `i += Character.toChars(
 /// Character.toLowerCase(Character.codePointAt(buffer, i, limit)), buffer,
 /// i)`, Unicode's *simple* lowercase mapping, one code point for one, so
 /// U+0130 becomes `i` and U+1E9E becomes U+00DF; a lone surrogate is a code
@@ -142,7 +142,7 @@ pub fn simple_case_fold(buffer: &mut [u16], offset: usize, limit: usize) {
 /// in place.
 ///
 /// Equivalent to `CharacterUtils.toUpperCase(char[], int, int)`
-/// (`CharacterUtils.java:71-79`), with `Character.toUpperCase(int)`, the
+/// (`CharacterUtils.java:105-113`), with `Character.toUpperCase(int)`, the
 /// simple mapping: U+00DF stays U+00DF.
 pub fn to_upper_case(buffer: &mut [u16], offset: usize, limit: usize) {
     debug_assert!(buffer.len() >= limit);
@@ -226,7 +226,7 @@ fn is_low_surrogate(unit: u16) -> bool {
 /// `dest`.
 ///
 /// Equivalent to `CharacterUtils.toCodePoints(char[], int, int, int[], int)`
-/// (`CharacterUtils.java:85-97`): each code point is
+/// (`CharacterUtils.java:119-131`): each code point is
 /// `Character.codePointAt(src, srcOff + i, srcOff + srcLen)`, a surrogate
 /// pair inside the range joined, any other unit (a lone surrogate included)
 /// taken as is. Java's `IllegalArgumentException` for a negative `srcLen`
@@ -271,7 +271,7 @@ pub fn to_code_points(
 /// `dest`.
 ///
 /// Equivalent to `CharacterUtils.toChars(int[], int, int, char[], int)`
-/// (`CharacterUtils.java:104-113`), with `Character.toChars(int, char[],
+/// (`CharacterUtils.java:138-147`), with `Character.toChars(int, char[],
 /// int)` for each code point.
 ///
 /// # Errors
@@ -314,7 +314,7 @@ pub fn to_chars(
 /// Fills `buffer` with characters read from `reader`.
 ///
 /// Equivalent to `CharacterUtils.fill(CharacterBuffer, Reader, int)`
-/// (`CharacterUtils.java:140-174`): tries to read `num_chars` UTF-16 units
+/// (`CharacterUtils.java:174-208`): tries to read `num_chars` UTF-16 units
 /// into the buffer, from offset `0`, after the high surrogate the previous
 /// call held back. A full buffer that ends with a high surrogate holds it
 /// back for the next call, so the buffer then has `num_chars - 1` units.
@@ -365,7 +365,7 @@ pub fn fill(
     Ok(result)
 }
 
-/// `readFully(Reader, char[], int, int)` (`CharacterUtils.java:181-191`)
+/// `readFully(Reader, char[], int, int)` (`CharacterUtils.java:215-225`)
 /// into `buffer`'s storage.
 fn read_fully(
     buffer: &mut CharacterBuffer,

@@ -245,7 +245,7 @@ fn test_empty_competitive_iterator_optimization_and_hits_threshold_reached() -> 
 
 /// `leafComparator.setScorer(null)`.
 ///
-/// **Divergence from Lucene 10.5.0.** `setScorer` takes a `&mut dyn
+/// **Divergence from Lucene 10.6.1.** `setScorer` takes a `&mut dyn
 /// Scorable`, which cannot be null; the numeric leaf comparator only tests
 /// `scorer instanceof Scorer`, which is false both for `null` and for this
 /// scorable, so the comparator takes the same branch (`maxDoc` as the

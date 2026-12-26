@@ -3308,7 +3308,7 @@ pub trait SpatialMatcher: std::fmt::Debug + Send + Sync {
 /// Java's suppliers, it does not override `bulkScorer()`, so a bulk scorer
 /// over this supplier is
 /// `ScorerSupplier`'s default `DefaultBulkScorer` over `get(Long.MAX_VALUE)`
-/// (`ScorerSupplier.java:46-48`): the scorer's `ConstantScoreScorer`
+/// (`ScorerSupplier.java:44-46`): the scorer's `ConstantScoreScorer`
 /// collected one document at a time, never a `ConstantScoreScorerSupplier`'s
 /// window-by-window bulk scorer.
 pub struct SpatialIteratorSupplier<M: SpatialMatcher> {

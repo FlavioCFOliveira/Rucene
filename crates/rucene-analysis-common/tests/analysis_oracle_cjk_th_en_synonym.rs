@@ -23,8 +23,7 @@
 //! combinations with and without `outputUnigrams`; the Solr and WordNet
 //! synonym formats with `expand`, `ignoreCase`, `tokenizerFactory` and
 //! `analyzer`; the word2vec factory over Lucene's test model), analyses the
-//! same corpus on Lucene (10.6.1 for Thai, whose package changed there; 10.5.0
-//! for the rest) and Rucene through the harness of #446
+//! same corpus on Lucene 10.6.1 and Rucene through the harness of #446
 //! ([`analysis_oracle`]), and every token attribute is compared. The corpus
 //! is the harness's standard one (fixed edge cases and seeded random
 //! inputs) plus inputs that reach each task's filters.

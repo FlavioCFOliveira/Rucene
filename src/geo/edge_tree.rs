@@ -411,10 +411,8 @@ impl EdgeTree {
         edges.sort_by(|left, right| {
             let left = left.as_ref().expect("INVARIANT: no edge taken yet");
             let right = right.as_ref().expect("INVARIANT: no edge taken yet");
-            // Java compares with `Double.compare`, whose ordering is IEEE 754
-            // totalOrder; `f64::total_cmp` is exactly that.
-            match left.low.total_cmp(&right.low) {
-                Ordering::Equal => left.max.total_cmp(&right.max),
+            match crate::util::java_double_compare(left.low, right.low) {
+                Ordering::Equal => crate::util::java_double_compare(left.max, right.max),
                 other => other,
             }
         });

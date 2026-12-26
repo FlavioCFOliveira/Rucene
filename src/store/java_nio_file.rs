@@ -287,6 +287,17 @@ pub fn java_class_of(error: &io::Error) -> &str {
     }
 }
 
+/// [`java_class_of`] as a `'static` name, for a caller that keeps the name
+/// after `error` is gone.
+pub(crate) fn java_static_class_of(error: &io::Error) -> &'static str {
+    match java_exception_of(error).map(|exception| &exception.class) {
+        Some(Cow::Borrowed(class)) => class,
+        Some(Cow::Owned(class)) => crate::util::concurrent::intern_class_name(class),
+        None if error.kind() == io::ErrorKind::UnexpectedEof => EOF_EXCEPTION,
+        None => IO_EXCEPTION,
+    }
+}
+
 /// `getMessage()` of the `IOException` `error` stands for:
 /// [`JavaIoException::get_message`] when it carries one, the error's text
 /// otherwise.
@@ -333,7 +344,7 @@ pub fn io_exception(message: impl Into<String>) -> io::Error {
 /// `new IOException(message, cause)`: an `IOException` whose `getCause()` is
 /// `cause` — read back with [`java_cause_of`] — such as the one
 /// `IndexWriter.forceMerge` throws for a failed background merge
-/// (`IndexWriter.java:2259-2260`).
+/// (`IndexWriter.java:2311-2312`).
 pub fn io_exception_with_cause(
     message: impl Into<String>,
     cause: Option<crate::error::LuceneError>,

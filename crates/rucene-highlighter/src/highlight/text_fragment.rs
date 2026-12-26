@@ -18,6 +18,7 @@
 //! Port of `TextFragment.java`, of the Java package
 //! `org.apache.lucene.search.highlight`.
 
+use rucene::util::java_math;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -99,7 +100,7 @@ impl TextFragment {
         };
         let mut state = lock(&self.state);
         state.text_end_pos = end;
-        state.score = state.score.max(score2);
+        state.score = java_math::max_f32(state.score, score2);
     }
 
     /// Returns true if this fragment follows the one passed.

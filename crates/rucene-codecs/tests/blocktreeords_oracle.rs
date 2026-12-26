@@ -1,5 +1,5 @@
 //! Oracle parity of `org.apache.lucene.codecs.blocktreeords` (rmp #335:
-//! `BlockTreeOrdsPostingsFormat`) against Apache Lucene 10.5.0.
+//! `BlockTreeOrdsPostingsFormat`) against Apache Lucene 10.6.1.
 //!
 //! The Java oracle (`PostingsFormatOracle`, in the workspace harness
 //! `crates/randomizedtesting/tests/fixtures/oracle/`) writes the corpus of

@@ -16,7 +16,7 @@
  */
 
 //! The fragments/passages portability test of `lucene/highlighter` (rmp
-//! #629): `HighlighterOracle.java fragments` (Lucene 10.5.0) and Rucene, from
+//! #629): `HighlighterOracle.java fragments` (Lucene 10.6.1) and Rucene, from
 //! one seed, index the same twelve texts and give, for the same eight
 //! queries (term, phrase, two-term disjunction), the same hits and score
 //! bits and the same output of `Highlighter`, `FastVectorHighlighter`,
@@ -30,8 +30,9 @@ use std::sync::Arc;
 
 use randomizedtesting::jdk::random::{JdkRandom, Random};
 use rucene::analysis::standard::StandardAnalyzer;
-use rucene::analysis::Analyzer;
+use rucene::analysis::{Analyzer, SharedTokenStream, TokenStream};
 use rucene::document::{Document, Field, FieldType, TextField};
+use rucene::error::Result;
 use rucene::index::directory_reader;
 use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
@@ -42,9 +43,16 @@ use rucene::search::phrase_query::PhraseQuery;
 use rucene::search::query::Query;
 use rucene::search::{IndexSearcher, TermQuery};
 use rucene::store::{ByteBuffersDirectory, Directory};
+use rucene::util::java_fmt::float_to_string;
+use rucene_highlighter::highlight::gradient_formatter::GradientFormatter;
 use rucene_highlighter::highlight::highlighter::Highlighter;
 use rucene_highlighter::highlight::query_scorer::QueryScorer;
+use rucene_highlighter::highlight::query_term_scorer::QueryTermScorer;
+use rucene_highlighter::highlight::scorer::Scorer;
 use rucene_highlighter::highlight::simple_fragmenter::SimpleFragmenter;
+use rucene_highlighter::highlight::text_fragment::TextFragment;
+use rucene_highlighter::highlight::weighted_span_term::WeightedSpanTerm;
+use rucene_highlighter::highlight::weighted_term::WeightedTerm;
 use rucene_highlighter::matchhighlight::field_value_highlighters::FieldValueHighlighters;
 use rucene_highlighter::matchhighlight::match_highlighter::MatchHighlighter;
 use rucene_highlighter::matchhighlight::passage_formatter::PassageFormatter;
@@ -198,6 +206,110 @@ fn highlighter_fragments_oracle() {
         println!("seed {seed}: {lines} lines");
         sprint17_oracle::assert_same(&java, &rust);
     }
+}
+
+/// `HighlighterOracle.nan`'s scorer: one score per fragment, in order.
+#[derive(Debug)]
+struct FragmentScores {
+    scores: [f32; 2],
+    fragment: Option<usize>,
+}
+
+impl Scorer for FragmentScores {
+    fn init(&mut self, token_stream: Box<dyn TokenStream>) -> Result<Box<dyn TokenStream>> {
+        Ok(token_stream)
+    }
+
+    fn start_fragment(&mut self, _new_fragment: &TextFragment) {
+        self.fragment = Some(self.fragment.map_or(0, |fragment| fragment + 1));
+    }
+
+    fn get_token_score(&mut self) -> Result<f32> {
+        Ok(0.0)
+    }
+
+    fn get_fragment_score(&self) -> f32 {
+        self.scores[self.fragment.unwrap()]
+    }
+}
+
+fn floats(values: &[f32]) -> String {
+    let values: Vec<String> = values.iter().map(|v| float_to_string(*v)).collect();
+    format!("[{}]", values.join(", "))
+}
+
+/// The largest weight, the colour of a score and the score of merged fragments
+/// are what `Math.max` and `Math.min` give for a NaN.
+#[test]
+fn highlighter_nan_oracle() {
+    let mut rust = String::new();
+    let lists: [&[f32]; 6] = [
+        &[f32::NAN, 1.0],
+        &[1.0, f32::NAN],
+        &[2.0, 1.0],
+        &[-0.0, 0.0],
+        &[0.0, -0.0],
+        &[-0.0],
+    ];
+    for weights in lists {
+        let named = || {
+            weights
+                .iter()
+                .enumerate()
+                .map(|(i, w)| (*w, format!("t{i}")))
+        };
+        let spans = named().map(|(weight, term)| WeightedSpanTerm::new(weight, term));
+        let terms = named().map(|(weight, term)| WeightedTerm::new(weight, term));
+        let span = QueryScorer::from_weighted_span_terms(spans.collect()).get_max_term_weight();
+        let term = QueryTermScorer::from_weighted_terms(terms.collect()).get_max_term_weight();
+        rust.push_str(&format!(
+            "weights {} {} {}\n",
+            floats(weights),
+            float_to_string(span),
+            float_to_string(term)
+        ));
+    }
+    for max_score in [2.0, f32::NAN, 0.0, f32::INFINITY] {
+        for score in [1.0, 3.0, f32::NAN] {
+            let formatter = GradientFormatter::new(
+                max_score,
+                Some("#102030"),
+                Some("#F0E0D0"),
+                Some("#000000"),
+                Some("#FFFFFF"),
+            )
+            .unwrap();
+            rust.push_str(&format!(
+                "colors {} {} {} {}\n",
+                float_to_string(max_score),
+                float_to_string(score),
+                formatter.get_foreground_color_string(score),
+                formatter.get_background_color_string(score)
+            ));
+        }
+    }
+    for scores in [[f32::NAN, 1.0], [1.0, f32::NAN], [1.0, 2.0]] {
+        let mut highlighter = Highlighter::new(Box::new(FragmentScores {
+            scores,
+            fragment: None,
+        }));
+        highlighter.set_text_fragmenter(Box::new(SimpleFragmenter::with_fragment_size(5)));
+        let text = "aaaa bbbb";
+        let analyzer = StandardAnalyzer::new();
+        let tokens = analyzer.token_stream_from_str("f", text).unwrap();
+        let fragments = highlighter
+            .get_best_text_fragments(Box::new(SharedTokenStream::new(tokens)), text, true, 2)
+            .unwrap();
+        for fragment in fragments {
+            rust.push_str(&format!(
+                "merged {} {} {fragment}\n",
+                floats(&scores),
+                float_to_string(fragment.get_score())
+            ));
+        }
+    }
+    let java = sprint17_oracle::run(Module::Highlighter, "nan", 0, &[]);
+    sprint17_oracle::assert_same(&java, &rust);
 }
 
 /// Positive control: one changed fragment fails the comparison.

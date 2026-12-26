@@ -1,5 +1,5 @@
 //! Portability tests for `TokenStreamToAutomaton` against Apache Lucene Core
-//! 10.5.0.
+//! 10.6.1.
 //!
 //! The Java harness (`TokenStreamToAutomatonFixture`) converts scripted token
 //! graphs — linear runs, synonyms with position lengths, holes, a token

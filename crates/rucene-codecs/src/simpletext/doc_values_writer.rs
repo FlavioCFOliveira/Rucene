@@ -27,7 +27,7 @@ use rucene::index::{
 };
 use rucene::search::{DocIdSetIterator, NO_MORE_DOCS};
 use rucene::store::IndexOutput;
-use rucene::util::BytesRef;
+use rucene::util::{BytesRef, IOUtils};
 
 use super::field_infos_format::enum_name;
 use super::util;
@@ -769,7 +769,7 @@ impl DocValuesConsumer for SimpleTextDocValuesWriter {
             // the failed assertion is an `AssertionError` (no message) thrown
             // inside the `try`, so `data` is still closed (while handling
             // exceptions) before it propagates.
-            let result = (|| {
+            let result = IOUtils::try_block(|| {
                 if cfg!(debug_assertions) && self.fields_seen.is_empty() {
                     return Err(LuceneError::from(LuceneErrorKind::AssertionError(
                         String::new(),
@@ -779,11 +779,15 @@ impl DocValuesConsumer for SimpleTextDocValuesWriter {
                 self.write_bytes(END)?;
                 self.newline()?;
                 util::write_checksum(self.data()?)
-            })();
+            });
             let mut data = self.data.take().expect("INVARIANT: checked above");
-            let closed = data.close();
-            result?;
-            closed?;
+            match result {
+                Ok(()) => data.close()?,
+                Err(thrown) => {
+                    IOUtils::close_while_handling_exception([Some(|| data.close())])?;
+                    return Err(thrown.rethrow());
+                }
+            }
         }
         Ok(())
     }
@@ -904,7 +908,7 @@ mod tests {
 
     /// Regression (rmp #526): a producer answering `null` makes the first
     /// `values.nextDoc()` throw `NullPointerException`
-    /// (`SimpleTextDocValuesWriter.java:93-104`); the port invented an
+    /// (`SimpleTextDocValuesWriter.java:111-119`); the port invented an
     /// `IllegalStateException`. Once closed, writes fail in
     /// `SimpleTextUtil.write` on the `null` output.
     #[test]

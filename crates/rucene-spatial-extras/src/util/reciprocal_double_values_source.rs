@@ -80,6 +80,10 @@ impl SegmentCacheable for ReciprocalDoubleValuesSource {
 }
 
 impl DoubleValuesSource for ReciprocalDoubleValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.spatial.util.ReciprocalDoubleValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,

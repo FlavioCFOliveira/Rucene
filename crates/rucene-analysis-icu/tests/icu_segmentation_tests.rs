@@ -16,7 +16,7 @@
  */
 
 //! Port of the `org.apache.lucene.analysis.icu.segmentation` test classes of
-//! Lucene 10.5.0 `lucene/analysis/icu/src/test`, each run as a suite by the
+//! Lucene 10.6.1 `lucene/analysis/icu/src/test`, each run as a suite by the
 //! ported runner: `TestCharArrayIterator`, `TestICUTokenizer`,
 //! `TestICUTokenizerCJK`, `TestICUTokenizerFactory`, `TestMyanmarSyllable`
 //! and `TestWithCJKBigramFilter`.

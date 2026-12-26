@@ -51,7 +51,7 @@ pub struct DisjunctionDISIApproximation {
     doc: i32,
     /// The reused buffer [`doc_id_run_end`](DocIdSetIterator::doc_id_run_end)
     /// collects the heap's top list into. Java walks the `DisiWrapper.next`
-    /// chain and allocates nothing (`DisjunctionDISIApproximation.java:194-198`).
+    /// chain and allocates nothing (`DisjunctionDISIApproximation.java:226-230`).
     top_list_scratch: Vec<usize>,
     /// The window [`into_array`](DocIdSetIterator::into_array) loads, allocated
     /// on its first use.
@@ -93,7 +93,7 @@ impl DisjunctionDISIApproximation {
     /// least two clauses.
     pub fn new(sub_iterators: Vec<DisiWrapper>, lead_cost: i64) -> Self {
         // `wrappers[lastIdx]` with `lastIdx == -1`
-        // (`DisjunctionDISIApproximation.java:85-86`).
+        // (`DisjunctionDISIApproximation.java:91-92`).
         assert!(
             !sub_iterators.is_empty(),
             "java.lang.ArrayIndexOutOfBoundsException: Index -1 out of bounds for length 0"
@@ -407,7 +407,7 @@ impl DocIdSetIterator for DisjunctionDISIApproximation {
     /// Trades off longer run detection for a cheaper per-doc call: only the
     /// heap-led clauses that are already positioned on the current doc are
     /// inspected, and the greatest of their `docIDRunEnd()` is taken
-    /// (`DisjunctionDISIApproximation.java:189-201`).
+    /// (`DisjunctionDISIApproximation.java:221-233`).
     fn doc_id_run_end(&mut self) -> Result<i32> {
         // `super.docIDRunEnd()`: `docID() + 1`.
         let mut max_doc_id_run_end = self.doc + 1;

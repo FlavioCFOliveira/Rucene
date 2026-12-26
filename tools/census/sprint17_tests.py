@@ -7,14 +7,13 @@ ported in sprint 24) the script counts, from the Lucene clone, the JUnit test
 classes and test methods exactly as Lucene's build runs them, and matches each
 one against the Rust port under ``crates/rucene-<module>/tests``.
 
-The default clone is Lucene 10.5.0, the release sprint 17 ported.
-``replicator`` is a port of Lucene 10.6.1: run it with
-``--lucene /tmp/lucene1061/lucene``.
+The default clone is Lucene 10.6.1, the release the port follows.
 
-What counts as a Java test (Lucene 10.5.0):
+What counts as a Java test (Lucene 10.6.1):
 
-* **Classes.** ``gradle/testing/defaults-tests.gradle:202-204`` disables class
-  scanning and runs ``include '**/Test*.class'`` / ``exclude '**/*$*'``: a
+* **Classes.** ``TestsAndRandomizationPlugin.java:647-649`` (in
+  ``build-tools/build-infra``) disables class scanning and runs
+  ``include("**/Test*.class")`` / ``exclude("**/*$*")``: a
   top-level class whose simple name starts with ``Test``. Abstract classes and
   classes without a runnable method are not suites.
 * **Methods.** ``LuceneTestCase`` runs ``LuceneJUnit3MethodProvider`` (a method
@@ -40,7 +39,7 @@ named only in documentation does not count.
 
 Usage::
 
-    tools/census/sprint17_tests.py [--lucene /tmp/lucene1050/lucene]
+    tools/census/sprint17_tests.py [--lucene /tmp/lucene1061/lucene]
                                    [--json OUT] [MODULE ...]
 
 Exit status 0 when every runnable Java class and method has a Rust port in the
@@ -446,7 +445,7 @@ def census_module(module, lucene, repo):
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--lucene", default="/tmp/lucene1050/lucene")
+    ap.add_argument("--lucene", default="/tmp/lucene1061/lucene")
     ap.add_argument("--repo", default=os.path.normpath(os.path.join(here, "..", "..")))
     ap.add_argument("--json", help="write the full census as JSON to this path")
     ap.add_argument("--verbose", action="store_true", help="print the per-class table")

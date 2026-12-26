@@ -7,7 +7,9 @@
 use std::any::{Any, TypeId};
 use std::sync::OnceLock;
 
-use crate::util::attribute::{Attribute, AttributeImpl, AttributeReflector, AttributeSource};
+use crate::util::attribute::{
+    cast_target, Attribute, AttributeImpl, AttributeReflector, AttributeSource,
+};
 
 /// The boost a term carries when no other value was set.
 ///
@@ -80,14 +82,28 @@ impl BoostAttribute for BoostAttributeImpl {
 }
 
 impl AttributeImpl for BoostAttributeImpl {
+    fn as_boost_attribute(&self) -> Option<&dyn BoostAttribute> {
+        Some(self)
+    }
+
+    fn as_boost_attribute_mut(&mut self) -> Option<&mut dyn BoostAttribute> {
+        Some(self)
+    }
+
     fn clear(&mut self) {
         self.boost = DEFAULT_BOOST;
     }
 
+    /// Equivalent to `BoostAttributeImpl.copyTo(AttributeImpl)`
+    /// (`BoostAttributeImpl.java:46-48`).
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ClassCastException` when `target` is not a
+    /// [`BoostAttribute`].
     fn copy_to(&self, target: &mut dyn AttributeImpl) {
-        if let Some(t) = target.as_any_mut().downcast_mut::<BoostAttributeImpl>() {
-            t.set_boost(self.boost);
-        }
+        cast_target::<dyn BoostAttribute>(target, "org.apache.lucene.search.BoostAttribute")
+            .set_boost(self.boost);
     }
 
     fn reflect_with(&self, reflector: &mut dyn AttributeReflector) {

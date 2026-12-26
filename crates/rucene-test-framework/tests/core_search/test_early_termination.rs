@@ -77,7 +77,7 @@ fn early_termination_set_up(f: &mut EarlyTermination) -> Result<()> {
 
 /// The anonymous `SimpleCollector` of `testEarlyTermination`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java throws
+/// **Divergence from Lucene 10.6.1.** Java throws
 /// `CollectionTerminatedException` from `doSetNextReader`; Rucene's
 /// `SimpleCollectorImpl::do_set_next_reader` returns a `LuceneError`, which
 /// cannot carry that signal, so the collector implements `Collector`

@@ -49,7 +49,7 @@ pub const NO_MORE_POSITIONS: i32 = i32::MAX;
 /// implementation overrides with the text its Java class renders; the default
 /// rendering of `Spans.toString()` is [`spans_to_string`].
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `asTwoPhaseIterator()`
+/// **Divergence from Lucene 10.6.1.** Java's `asTwoPhaseIterator()`
 /// (`Spans.java:88-90`) returns a new object that holds the approximation and
 /// calls back into the spans. A
 /// Rust object cannot alias the spans it views, so the view is a borrow of the
@@ -225,7 +225,7 @@ const TWO_PHASE_INVARIANT: &str =
 
 /// A shared handle on one [`Spans`] object.
 ///
-/// **This has no counterpart in Lucene 10.5.0.** Java keeps several references
+/// **This has no counterpart in Lucene 10.6.1.** Java keeps several references
 /// to the same spans: a `ConjunctionSpans`
 /// holds its sub-spans both in its `subSpans` array and inside the
 /// `ConjunctionDISI` that intersects them, and the disjunction of
@@ -447,7 +447,7 @@ impl Spans for SharedSpans {
 
 /// The approximation of the two-phase view of a [`SharedSpans`].
 ///
-/// **This has no counterpart in Lucene 10.5.0.** It is the object
+/// **This has no counterpart in Lucene 10.6.1.** It is the object
 /// `spans.asTwoPhaseIterator().approximation()` returns, reached through the
 /// shared handle: every call borrows the spans and forwards to the
 /// approximation of their two-phase view.
@@ -569,7 +569,7 @@ impl DocIdSetIterator for SharedSpansApproximation {
 
 /// The two-phase view of a [`SharedSpans`].
 ///
-/// **This has no counterpart in Lucene 10.5.0.** It is the
+/// **This has no counterpart in Lucene 10.6.1.** It is the
 /// `TwoPhaseIterator` that `spans.asTwoPhaseIterator()` returns, reached
 /// through the shared handle, so that it can be stored — in a conjunction, in a
 /// [`SpanDisiWrapper`](crate::spans::span_disi_wrapper::SpanDisiWrapper) — beside

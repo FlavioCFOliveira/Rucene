@@ -154,7 +154,7 @@ pub trait DirectoryReaderWrapper: Send + Sync {
     /// answers `getReaderCacheHelper()` with `null`, as
     /// `TestDemoParallelLeafReader.ParallelLeafDirectoryReader` does
     /// (`TestDemoParallelLeafReader.java:259-262`) and
-    /// `TestLRUQueryCache.DummyDirectoryReader` (`TestLRUQueryCache.java:1555-1558`).
+    /// `TestLRUQueryCache.DummyDirectoryReader` (`TestLRUQueryCache.java:1561-1564`).
     /// It takes precedence over
     /// [`uses_delegating_cache_helper`](Self::uses_delegating_cache_helper).
     /// The default is `false`.
@@ -286,7 +286,7 @@ fn delegating_cache_helper(
 ///
 /// As in Java, the filter is an `IndexReader` of its own, with its own
 /// [`IndexReaderCore`]: `BaseCompositeReader`'s constructor registers it as a
-/// parent of each wrapped leaf (`BaseCompositeReader.java:86`), the members
+/// parent of each wrapped leaf (`BaseCompositeReader.java:87`), the members
 /// `BaseCompositeReader` declares `final` call `ensureOpen()` on it, and its
 /// `doClose()` closes the wrapped reader (`in.close()`,
 /// `FilterDirectoryReader.java:161-164`).
@@ -369,7 +369,7 @@ impl FilterDirectoryReader {
         // delegate's. `true` selects the `CorruptIndexException` a
         // `DirectoryReader` raises when the leaves hold too many documents,
         // rather than the `IllegalArgumentException` a hand-assembled
-        // `MultiReader` gets (`BaseCompositeReader.java:88-101`).
+        // `MultiReader` gets (`BaseCompositeReader.java:90-101`).
         let sub_readers: Vec<Arc<dyn IndexReader>> = wrapped_leaves
             .iter()
             .map(|leaf| Arc::clone(leaf).as_index_reader())
@@ -658,7 +658,7 @@ impl DirectoryReader for FilterDirectoryReader {
 /// makes a `RuntimeException` so it can escape an iterator method that declares
 /// no checked exception. Rust returns it as an error like any other.
 ///
-/// The message is Java's (`ExitableDirectoryReader.java:441-914`):
+/// The message is Java's (`ExitableDirectoryReader.java:452-925`):
 /// `"The request took too long to " + action + ". Timeout: " + queryTimeout +
 /// ", " + label + "=" + object`, where `action` is e.g. `"iterate over doc
 /// values"`, `label` names the iterated object (`DocValues`, `TermsEnum`,
@@ -680,7 +680,7 @@ pub fn exiting_reader_error(
 /// Raised when the current thread is found interrupted inside a reader.
 ///
 /// Equivalent to the `else if (Thread.interrupted())` branch of every
-/// `ExitableDirectoryReader` check (`ExitableDirectoryReader.java:446-914`),
+/// `ExitableDirectoryReader` check (`ExitableDirectoryReader.java:457-925`),
 /// which throws `ExitingReaderException` with the message `"Interrupted while
 /// " + action + ". " + label + "=" + object`, where `action` is e.g.
 /// `"iterating over doc values"` and `object` the `toString()` of what is
@@ -754,7 +754,7 @@ impl ExitableDirectoryReaderWrapper {
 
 impl DirectoryReaderWrapper for ExitableDirectoryReaderWrapper {
     /// Port of `ExitableDirectoryReader.toString()`
-    /// (`ExitableDirectoryReader.java:960-963`), which renders the *delegate*
+    /// (`ExitableDirectoryReader.java:971-974`), which renders the *delegate*
     /// rather than the wrapped leaves `CompositeReader.toString()` would.
     /// Measured against `lucene-core-10.5.0.jar`.
     fn reader_to_string(&self, reader: &FilterDirectoryReader) -> String {
@@ -875,7 +875,7 @@ impl ExitableCheck {
     /// As [`check_and_throw`](Self::check_and_throw), for a check whose two
     /// messages render different objects: `ExitablePointTree.checkAndThrow()`
     /// names `pointValues` on timeout and the tree `in` on interrupt
-    /// (`ExitableDirectoryReader.java:719-729`).
+    /// (`ExitableDirectoryReader.java:730-740`).
     ///
     /// # Errors
     ///
@@ -1712,7 +1712,7 @@ impl ExitablePointTree {
 
     /// Equivalent to `ExitablePointTree.checkAndThrow()`, whose timeout
     /// message names `pointValues` and whose interrupted message names the
-    /// wrapped tree `in` (`ExitableDirectoryReader.java:719-729`).
+    /// wrapped tree `in` (`ExitableDirectoryReader.java:730-740`).
     fn check_and_throw(&self) -> Result<()> {
         self.check
             .check_and_throw_objects(&|| self.point_values.to_string(), &|| {
@@ -2035,7 +2035,7 @@ impl Bits for ExitableBits {
     }
 
     /// Equivalent to the anonymous `Bits.get(int)` of
-    /// `ExitableAcceptDocs.bits()` (`ExitableDirectoryReader.java:371-377`):
+    /// `ExitableAcceptDocs.bits()` (`ExitableDirectoryReader.java:382-388`):
     /// one call in [`MAX_CALLS_BEFORE_QUERY_TIMEOUT_CHECK`] checks the timeout
     /// and raises the exiting-reader error, before the wrapped bits answer.
     ///
@@ -2435,7 +2435,7 @@ impl DocIdSetIterator for ExitableBinaryDocValues {
     /// Equivalent to the anonymous `FilterBinaryDocValues.advance(int)`, which
     /// — alone among the five doc-values wrappers — decides on the *target*
     /// rather than on the document it landed on. Reproduced as written in
-    /// `ExitableDirectoryReader.java:163-171`.
+    /// `ExitableDirectoryReader.java:164-172`.
     fn advance(&mut self, target: i32) -> Result<i32> {
         let advance = self.inner.advance(target)?;
         if target >= self.doc_to_check {
@@ -2877,7 +2877,7 @@ impl SlowCodecReaderWrapper {
     /// Returns a codec-reader view of `reader`.
     ///
     /// Equivalent to `SlowCodecReaderWrapper.wrap(LeafReader)`
-    /// (`SlowCodecReaderWrapper.java:51-60`): a reader that already is a
+    /// (`SlowCodecReaderWrapper.java:52-61`): a reader that already is a
     /// [`CodecReader`] is returned as it is; any other is checked for
     /// integrity once and then served slowly over its own leaf-reader API.
     ///
@@ -2960,7 +2960,7 @@ impl SlowCodecReaderWrapper {
 /// `CodecReader` declares `final` answer through the synthesised producers
 /// ([`final_members`]), after `ensureOpen()` on this view; each producer
 /// accessor but the points one calls `reader.ensureOpen()` first
-/// (`SlowCodecReaderWrapper.java:58-99`).
+/// (`SlowCodecReaderWrapper.java:59-100`).
 #[derive(Debug)]
 pub struct SlowCodecReader {
     /// This reader's own state.
@@ -3023,7 +3023,7 @@ impl LeafReader for SlowCodecReader {
     }
 
     /// `CodecReader.doClose()`, which the anonymous class does not
-    /// override: it does nothing (`CodecReader.java:291-292`).
+    /// override: it does nothing (`CodecReader.java:298-299`).
     fn do_close(&self) -> Result<()> {
         Ok(())
     }
@@ -3201,7 +3201,7 @@ impl PointsReader for SlowPointsReader {
     }
 
     /// Equivalent to `SlowCodecReaderWrapper`'s `getValues`
-    /// (`SlowCodecReaderWrapper.java:151-154`): the reader's own answer,
+    /// (`SlowCodecReaderWrapper.java:152-155`): the reader's own answer,
     /// `null` included.
     fn get_values(&self, field: &str) -> Result<Option<Box<dyn PointValues>>> {
         self.reader.get_point_values(field)
@@ -3392,7 +3392,7 @@ struct SlowNormsProducer {
 
 impl NormsProducer for SlowNormsProducer {
     /// `reader.getNormValues(field.name)`, `null` included
-    /// (`index/SlowCodecReaderWrapper.java:225-228`).
+    /// (`index/SlowCodecReaderWrapper.java:254-256`).
     fn get_norms(&self, field: &FieldInfo) -> Result<Option<Box<dyn NumericDocValues>>> {
         self.reader.get_norm_values(&field.name)
     }
@@ -3424,25 +3424,25 @@ struct SlowDocValuesProducer {
 
 impl DocValuesProducer for SlowDocValuesProducer {
     /// `reader.get_numeric_doc_values(field.name)`, `null` included
-    /// (`index/SlowCodecReaderWrapper.java:245-248`).
+    /// (`index/SlowCodecReaderWrapper.java:273-276`).
     fn get_numeric(&self, field: &FieldInfo) -> Result<Option<Box<dyn NumericDocValues>>> {
         self.reader.get_numeric_doc_values(&field.name)
     }
 
     /// `reader.get_binary_doc_values(field.name)`, `null` included
-    /// (`index/SlowCodecReaderWrapper.java:250-253`).
+    /// (`index/SlowCodecReaderWrapper.java:278-281`).
     fn get_binary(&self, field: &FieldInfo) -> Result<Option<Box<dyn BinaryDocValues>>> {
         self.reader.get_binary_doc_values(&field.name)
     }
 
     /// `reader.get_sorted_doc_values(field.name)`, `null` included
-    /// (`index/SlowCodecReaderWrapper.java:255-258`).
+    /// (`index/SlowCodecReaderWrapper.java:283-286`).
     fn get_sorted(&self, field: &FieldInfo) -> Result<Option<Box<dyn SortedDocValues>>> {
         self.reader.get_sorted_doc_values(&field.name)
     }
 
     /// `reader.get_sorted_numeric_doc_values(field.name)`, `null` included
-    /// (`index/SlowCodecReaderWrapper.java:260-263`).
+    /// (`index/SlowCodecReaderWrapper.java:288-291`).
     fn get_sorted_numeric(
         &self,
         field: &FieldInfo,
@@ -3451,13 +3451,13 @@ impl DocValuesProducer for SlowDocValuesProducer {
     }
 
     /// `reader.get_sorted_set_doc_values(field.name)`, `null` included
-    /// (`index/SlowCodecReaderWrapper.java:265-268`).
+    /// (`index/SlowCodecReaderWrapper.java:293-296`).
     fn get_sorted_set(&self, field: &FieldInfo) -> Result<Option<Box<dyn SortedSetDocValues>>> {
         self.reader.get_sorted_set_doc_values(&field.name)
     }
 
     /// Equivalent to the anonymous producer's `getSkipper`
-    /// (`index/SlowCodecReaderWrapper.java:269-272`): the wrapped reader's
+    /// (`index/SlowCodecReaderWrapper.java:297-300`): the wrapped reader's
     /// `getDocValuesSkipper(field.name)`, `None` included.
     fn get_skipper(&self, field: &FieldInfo) -> Result<Option<Box<dyn DocValuesSkipper>>> {
         self.reader.get_doc_values_skipper(&field.name)
@@ -4036,7 +4036,7 @@ impl LeafReader for SoftDeletesFilterLeafReader {
 /// (`SoftDeletesDirectoryReaderWrapper.java:227-263`), which `extends
 /// FilterCodecReader`: as there, it is a reader of its own (it does not
 /// register itself as a parent of the wrapped reader, and its `doClose()` is
-/// the wrapped reader's `doClose()`, `FilterCodecReader.java:58-60, 123-126`);
+/// the wrapped reader's `doClose()`, `FilterCodecReader.java:59-61, 123-126`);
 /// the members `CodecReader` declares `final` answer through this reader's
 /// producer accessors, which forward to the wrapped reader's. Its reader cache
 /// helper is a [`DelegatingCacheHelper`] over the wrapped reader's, built once
@@ -4696,8 +4696,8 @@ mod tests {
     }
 
     /// G-028: the messages append `". Timeout: " + queryTimeout` and the
-    /// iterated object (`ExitableDirectoryReader.java:629-637, 719-727,
-    /// 814-822`); `ExitablePointTree` names the `PointValues` it came from and
+    /// iterated object (`ExitableDirectoryReader.java:640-648, 730-738,
+    /// 825-833`); `ExitablePointTree` names the `PointValues` it came from and
     /// `ExitableIntersectVisitor` the visitor it wraps (`in`).
     #[test]
     fn exiting_reader_messages_name_the_timeout_and_the_object() {

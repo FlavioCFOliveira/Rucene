@@ -446,6 +446,10 @@ impl SegmentCacheable for DoubleLongValuesSource {
 }
 
 impl DoubleValuesSource for DoubleLongValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.search.LongValuesSource$DoubleLongValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,

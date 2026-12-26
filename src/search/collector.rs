@@ -116,7 +116,7 @@ impl<T: Collector + ?Sized> Collector for Box<T> {
 /// hand out: Java's `DocIdSetIterator` reference.
 ///
 /// Java returns the comparator's own iterator object, the same one on every
-/// call (`TopFieldCollector.java:142-144`). A comparator's iterator is a shared
+/// call (`TopFieldCollector.java:146-148`). A comparator's iterator is a shared
 /// handle here ([`UpdateableDocIdSetIterator`]), so another handle onto it
 /// costs one reference-count increment; any other iterator is owned. Either
 /// way the value is a [`DocIdSetIterator`] that delegates every call to the
@@ -343,7 +343,7 @@ pub trait LeafCollector {
     ///
     /// When the scorer is a [`TermScorer`](crate::search::TermScorer), the
     /// loop also hoists the iterator as Java's `it = w.iterator`
-    /// (`BooleanScorer.java:281`): `TermScorer::iterator` is then a static,
+    /// (`BooleanScorer.java:279`): `TermScorer::iterator` is then a static,
     /// inlined call, and `nextDoc` on the core's block postings is static too
     /// (`TermScorer::next_doc_in_window`), as Java's JIT inlines both. The
     /// scorer handed to `collect` is the same `TermScorer` either way.
@@ -532,8 +532,13 @@ pub trait SimpleCollectorImpl: LeafCollector {
     ///
     /// # Errors
     ///
-    /// Propagates any I/O error raised while preparing for the leaf.
-    fn do_set_next_reader(&mut self, _context: &LeafReaderContext) -> Result<()> {
+    /// Returns
+    /// [`CollectionError::CollectionTerminated`](crate::search::CollectionError::CollectionTerminated)
+    /// when this collector does not need the documents of the leaf — Java
+    /// throws `CollectionTerminatedException`, and the searcher goes on with
+    /// the next leaf — and propagates any I/O error raised while preparing for
+    /// the leaf.
+    fn do_set_next_reader(&mut self, _context: &LeafReaderContext) -> CollectionResult<()> {
         Ok(())
     }
 
@@ -692,7 +697,7 @@ mod tests {
 
     /// The comparator's handle is handed out as is: the collector's view and
     /// the comparator's are one iterator, as Java's single object is
-    /// (`TopFieldCollector.java:142-144`), and an update the comparator makes
+    /// (`TopFieldCollector.java:146-148`), and an update the comparator makes
     /// is seen through it.
     #[test]
     fn an_updateable_competitive_iterator_is_the_comparators_own() {

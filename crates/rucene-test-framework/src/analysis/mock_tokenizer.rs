@@ -374,16 +374,18 @@ impl TokenizerLogic for MockTokenizerLogic {
         // in some exceptional cases (e.g. TestIndexWriterExceptions) a test can prematurely close()
         // these tests should disable this check, by default we check the normal workflow.
         // TODO: investigate the CachingTokenFilter "double-close"... for now we ignore this
-        let result = if !(self.stream_state == State::End || self.stream_state == State::Close) {
+        if !(self.stream_state == State::End || self.stream_state == State::Close) {
             self.fail(format!(
                 "close() called in wrong state: {}",
                 self.stream_state
             ))
         } else {
             Ok(())
-        };
+        }
+    }
+
+    fn close_finally(&mut self) {
         self.stream_state = State::Close;
-        result
     }
 
     fn set_reader_test_point(&mut self) -> Result<()> {

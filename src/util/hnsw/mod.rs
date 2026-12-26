@@ -398,7 +398,7 @@ mod tests {
     }
 
     /// G-402: `GraphBuilderKnnCollector.topDocs()` throws
-    /// `IllegalArgumentException` (`HnswGraphBuilder.java:742-745`) — an
+    /// `IllegalArgumentException` (`HnswGraphBuilder.java:906-909`) — an
     /// error the caller can catch, not a panic.
     #[test]
     fn gap_g402_graph_builder_collector_top_docs_is_illegal_argument() {
@@ -411,7 +411,7 @@ mod tests {
     /// G-403: `createBitSet(k, graphSize)` builds `new SparseFixedBitSet(0)`
     /// for an empty graph (`expectedVisitedNodes` is `Integer.MIN_VALUE`),
     /// which throws `IllegalArgumentException("length needs to be >= 1")`
-    /// (`HnswGraphSearcher.java:68-72`, `SparseFixedBitSet.java:63-66`).
+    /// (`HnswGraphSearcher.java:68-72`, `SparseFixedBitSet.java:64-67`).
     #[test]
     fn gap_g403_create_bit_set_for_an_empty_graph_throws() {
         let error = super::searcher::create_bit_set(1, 0).expect_err("an empty graph");
@@ -477,10 +477,24 @@ mod tests {
         assert!(HnswUtil::is_rooted(&mut graph as &mut dyn HnswGraph).expect("rooted check failed"));
     }
 
+    /// The message of `HnswUtil.components` for a level the graph does not
+    /// have (`HnswUtil.java:86-89`).
+    #[test]
+    fn components_of_a_level_past_the_top_name_it_as_lucene_does() {
+        let mut graph = build_test_graph(&test_vectors(), 4, 20).expect("graph build failed");
+        let levels = graph.num_levels().unwrap();
+        let error = HnswUtil::component_sizes(&mut graph as &mut dyn HnswGraph, levels)
+            .expect_err("no such level");
+        assert_eq!(
+            error.to_string(),
+            format!("illegal argument: Level {levels} too large for graph with {levels} levels")
+        );
+    }
+
     /// `HnswGraphSearcher.search(scorer, topK, OnHeapHnswGraph, acceptOrds,
     /// visitedLimit)` builds `new SparseFixedBitSet(getGraphSize(graph))`
     /// (`HnswGraphSearcher.java:181-182`), whose constructor refuses a length
-    /// below one (`SparseFixedBitSet.java:63-66`): a graph without nodes throws.
+    /// below one (`SparseFixedBitSet.java:64-67`): a graph without nodes throws.
     #[test]
     fn search_on_heap_over_a_graph_without_nodes_throws_what_the_bit_set_throws() {
         let vectors = test_vectors();
@@ -608,7 +622,7 @@ mod tests {
     ///
     /// Java's implementation is
     /// `this.infoStream = infoStream; for (worker : workers) worker.setInfoStream(infoStream);`
-    /// (`HnswConcurrentMergeBuilder.java:131-137`); here each worker is handed
+    /// (`HnswConcurrentMergeBuilder.java:218-231`); here each worker is handed
     /// the stream when its task builds it, and the single worker logs.
     #[test]
     fn concurrent_merge_builder_forwards_the_info_stream_to_its_worker() {
@@ -691,7 +705,7 @@ mod tests {
     }
 
     /// `IncrementalHnswGraphMerger.merge(values, infoStream, maxOrd)` sets the
-    /// stream on the builder before `build` (`IncrementalHnswGraphMerger.java:214-219`),
+    /// stream on the builder before `build` (`IncrementalHnswGraphMerger.java:242-250`),
     /// and `ConcurrentHnswMerger` inherits that method; the stream must see the
     /// builder's `HNSW` messages. Positive control: without `set_info_stream`
     /// the recording stream stays empty (checked by the builder-level control
@@ -860,7 +874,7 @@ mod tests {
     /// start of the merge, and `setCumulativeWorkTimeNs` makes each
     /// `addVectors` chunk add its elapsed time to the shared accumulator —
     /// exactly the time its own `addVectors` message reports
-    /// (`HnswGraphBuilder.java:102-109,246-275`). Without either, the
+    /// (`HnswGraphBuilder.java:105-112,268-297`). Without either, the
     /// progress origin is the chunk's own start and nothing is accumulated.
     #[test]
     fn merge_start_time_and_cumulative_work_time_reach_add_vectors() {
@@ -915,7 +929,7 @@ mod tests {
 
     /// The concurrent merge sets both on its workers and reports the merge
     /// as a whole, with the two messages of
-    /// `HnswConcurrentMergeBuilder.java:85-121`. The task executor here runs
+    /// `HnswConcurrentMergeBuilder.java:111-208`. The task executor here runs
     /// every worker on the calling thread, one after the other, so the
     /// cumulative worker time cannot exceed the wall clock and the effective
     /// concurrency is at most `1x`.
@@ -1243,7 +1257,7 @@ mod tests {
 
     /// With a pooled executor and several workers, Java's
     /// `taskExecutor.invokeAll(futures)` runs the workers on the pool
-    /// (`HnswConcurrentMergeBuilder.java:94-103`): every worker must score on
+    /// (`HnswConcurrentMergeBuilder.java:138-147`): every worker must score on
     /// a thread of its own.
     ///
     /// Each worker's first score waits until all four have reached theirs.
@@ -1364,7 +1378,7 @@ mod tests {
     /// `InitializedHnswGraphBuilder` overrides `addGraphNode(int)` to return
     /// early for a node the initializer graph already placed, and inherits
     /// `build`, so building over a fully initialized graph adds nothing
-    /// (`InitializedHnswGraphBuilder.java:446-452`, `HnswGraphBuilder.java:217-226`).
+    /// (`InitializedHnswGraphBuilder.java:486-492`, `HnswGraphBuilder.java:220-229`).
     #[test]
     fn initialized_builder_build_skips_the_initialized_nodes() {
         let vectors = Arc::new(random_unit_vectors(200, 8, 31));
@@ -1552,7 +1566,7 @@ mod tests {
 
     /// `HnswConcurrentMergeBuilder.MergeSearcher.graphSeek` copies a
     /// neighbour list under `hnswLock.read(level, targetNode)`
-    /// (`HnswConcurrentMergeBuilder.java:250-263`): a reader with the lock
+    /// (`HnswConcurrentMergeBuilder.java:344-357`): a reader with the lock
     /// waits while another worker holds the stripe's write lock. A builder
     /// without a lock — Java's `hnswLock == null` — reads without waiting.
     #[test]
@@ -1589,7 +1603,7 @@ mod tests {
 
     /// `HnswGraphBuilder.addDiverseNeighbors` links the new node back into a
     /// neighbour's array under `hnswLock.write(level, nbr)` when the builder
-    /// has a lock (`HnswGraphBuilder.java:432-444`): the link waits while a
+    /// has a lock (`HnswGraphBuilder.java:470-482`): the link waits while a
     /// searching worker holds the stripe's read lock.
     #[test]
     fn a_worker_links_back_under_the_neighbours_write_lock() {
@@ -1631,7 +1645,7 @@ mod tests {
     }
 
     /// `HnswConcurrentMergeBuilder` creates one `HnswLock` and hands it to
-    /// every worker (`HnswConcurrentMergeBuilder.java:63-75, 182-194`): with
+    /// every worker (`HnswConcurrentMergeBuilder.java:88-100, 276-288`): with
     /// every stripe write-locked, the workers' searches wait.
     #[test]
     fn the_concurrent_merge_hands_its_lock_to_the_workers() {

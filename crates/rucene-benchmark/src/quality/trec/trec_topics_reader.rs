@@ -76,55 +76,56 @@ impl TrecTopicsReader {
         mut reader: BufferedReader<S>,
     ) -> Result<Vec<QualityQuery>> {
         let mut res = Vec::new();
-        let result = (|| -> Result<()> {
-            while self.read(&mut reader, "<top>", false, false)?.is_some() {
-                let mut fields: JavaHashMap<String> = JavaHashMap::new();
-                // id
-                let sb = self
-                    .read(&mut reader, "<num>", true, false)?
-                    .ok_or_else(LuceneError::null_pointer)?;
-                let id = after(&sb, b':');
-                // title
-                let sb = self
-                    .read(&mut reader, "<title>", true, false)?
-                    .ok_or_else(LuceneError::null_pointer)?;
-                let title = after(&sb, b'>');
-                // description
-                self.read(&mut reader, "<desc>", false, false)?;
-                let mut sb = String::new();
-                while let Some(line) = jdk::read_line(&mut reader)? {
-                    if line.starts_with("<narr>") {
-                        break;
+        rucene::util::IOUtils::try_finally(
+            &mut reader,
+            |reader| {
+                while self.read(reader, "<top>", false, false)?.is_some() {
+                    let mut fields: JavaHashMap<String> = JavaHashMap::new();
+                    // id
+                    let sb = self
+                        .read(reader, "<num>", true, false)?
+                        .ok_or_else(LuceneError::null_pointer)?;
+                    let id = after(&sb, b':');
+                    // title
+                    let sb = self
+                        .read(reader, "<title>", true, false)?
+                        .ok_or_else(LuceneError::null_pointer)?;
+                    let title = after(&sb, b'>');
+                    // description
+                    self.read(reader, "<desc>", false, false)?;
+                    let mut sb = String::new();
+                    while let Some(line) = jdk::read_line(reader)? {
+                        if line.starts_with("<narr>") {
+                            break;
+                        }
+                        if !sb.is_empty() {
+                            sb.push(' ');
+                        }
+                        sb.push_str(&line);
                     }
-                    if !sb.is_empty() {
-                        sb.push(' ');
+                    let description = jdk::java_trim(&sb).to_string();
+                    // narrative
+                    sb.clear();
+                    while let Some(line) = jdk::read_line(reader)? {
+                        if line.starts_with("</top>") {
+                            break;
+                        }
+                        if !sb.is_empty() {
+                            sb.push(' ');
+                        }
+                        sb.push_str(&line);
                     }
-                    sb.push_str(&line);
+                    let narrative = jdk::java_trim(&sb).to_string();
+                    // we got a topic!
+                    fields.insert("title".to_string(), title);
+                    fields.insert("description".to_string(), description);
+                    fields.insert("narrative".to_string(), narrative);
+                    res.push(QualityQuery::new(id, fields));
                 }
-                let description = jdk::java_trim(&sb).to_string();
-                // narrative
-                sb.clear();
-                while let Some(line) = jdk::read_line(&mut reader)? {
-                    if line.starts_with("</top>") {
-                        break;
-                    }
-                    if !sb.is_empty() {
-                        sb.push(' ');
-                    }
-                    sb.push_str(&line);
-                }
-                let narrative = jdk::java_trim(&sb).to_string();
-                // we got a topic!
-                fields.insert("title".to_string(), title);
-                fields.insert("description".to_string(), description);
-                fields.insert("narrative".to_string(), narrative);
-                res.push(QualityQuery::new(id, fields));
-            }
-            Ok(())
-        })();
-        let closed = reader.close();
-        result?;
-        closed?;
+                Ok(())
+            },
+            |reader| reader.close(),
+        )?;
         // sort result array (by ID)
         sort_quality_queries(&mut res);
         Ok(res)

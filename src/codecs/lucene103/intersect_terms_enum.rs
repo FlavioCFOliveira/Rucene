@@ -137,7 +137,7 @@ impl IntersectTermsEnumFrame {
             meta_data_upto: 0,
             state_data: BlockTermState::default(),
             // `new byte[128]`, `new byte[32]`, `new byte[64]` and `new byte[32]`
-            // (`IntersectTermsEnumFrame.java:47`, `:99`, `:54`, `:88`).
+            // (`IntersectTermsEnumFrame.java:47`, `:102`, `:53`, `:88`).
             suffix_bytes: vec![0u8; 128],
             suffixes_pos: 0,
             suffixes_limit: 0,
@@ -1103,21 +1103,21 @@ impl TermsEnum for IntersectTermsEnum {
     }
 
     /// Equivalent to `IntersectTermsEnum.seekExact(BytesRef)`
-    /// (`IntersectTermsEnum.java:553-556`): `new UnsupportedOperationException()`,
+    /// (`IntersectTermsEnum.java:554-556`): `new UnsupportedOperationException()`,
     /// whose message is `null`.
     fn seek_exact(&mut self, _text: &BytesRef) -> Result<bool> {
         Err(LuceneError::unsupported_operation(String::new()))
     }
 
     /// Equivalent to `IntersectTermsEnum.seekCeil(BytesRef)`
-    /// (`IntersectTermsEnum.java:568-571`): a message-less
+    /// (`IntersectTermsEnum.java:569-571`): a message-less
     /// `UnsupportedOperationException`.
     fn seek_ceil(&mut self, _text: &BytesRef) -> Result<SeekStatus> {
         Err(LuceneError::unsupported_operation(String::new()))
     }
 
     /// Equivalent to `IntersectTermsEnum.seekExact(long)`
-    /// (`IntersectTermsEnum.java:558-561`): a message-less
+    /// (`IntersectTermsEnum.java:559-561`): a message-less
     /// `UnsupportedOperationException`.
     fn seek_ord(&mut self, _ord: i64) -> Result<()> {
         Err(LuceneError::unsupported_operation(String::new()))
@@ -1129,7 +1129,7 @@ impl TermsEnum for IntersectTermsEnum {
         Ok(Some(&self.term))
     }
 
-    /// Equivalent to `IntersectTermsEnum.ord()` (`IntersectTermsEnum.java:563-566`):
+    /// Equivalent to `IntersectTermsEnum.ord()` (`IntersectTermsEnum.java:564-566`):
     /// a message-less `UnsupportedOperationException`.
     fn ord(&self) -> Result<i64> {
         Err(LuceneError::unsupported_operation(String::new()))

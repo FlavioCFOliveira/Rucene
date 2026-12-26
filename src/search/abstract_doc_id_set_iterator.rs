@@ -87,7 +87,7 @@ impl std::fmt::Debug for FilterDocIdSetIterator {
 }
 
 impl DocIdSetIterator for FilterDocIdSetIterator {
-    /// Java tests `instanceof FilterDocIdSetIterator` (`TestScorerUtil.java:76`).
+    /// Java tests `instanceof FilterDocIdSetIterator` (`TestScorerUtil.java:79`).
     fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }

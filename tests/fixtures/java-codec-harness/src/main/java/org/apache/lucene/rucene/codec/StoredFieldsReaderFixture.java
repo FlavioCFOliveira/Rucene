@@ -40,7 +40,7 @@ import org.apache.lucene.util.Version;
 
 /**
  * Reads the stored fields of a segment that Rucene wrote, using the real
- * Apache Lucene Core 10.5.0 stored-fields reader.
+ * Apache Lucene Core 10.6.1 stored-fields reader.
  *
  * <p>Rucene's indexing chain writes only the three stored-fields files of a
  * segment; the {@code segments_N}, {@code .si} and {@code .fnm} that a full

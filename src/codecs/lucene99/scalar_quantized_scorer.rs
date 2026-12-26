@@ -11,6 +11,7 @@ use crate::index::{ByteVectorValues, FloatVectorValues, VectorSimilarityFunction
 use crate::util::hnsw::scorer::{
     RandomVectorScorer, RandomVectorScorerSupplier, UpdateableRandomVectorScorer,
 };
+use crate::util::quantization::quantized_byte_vector_values::LegacyKnnVectorValues;
 use crate::util::quantization::LegacyQuantizedByteVectorValues;
 use crate::util::vector_util;
 use crate::util::Bits;
@@ -170,7 +171,7 @@ fn java_math_max(a: f32, b: f32) -> f32 {
 struct Euclidean {
     const_multiplier: f32,
     target_bytes: Vec<u8>,
-    values: Box<dyn LegacyQuantizedByteVectorValues>,
+    values: LegacyKnnVectorValues,
 }
 
 impl Euclidean {
@@ -182,8 +183,18 @@ impl Euclidean {
         Self {
             const_multiplier,
             target_bytes,
-            values,
+            values: LegacyKnnVectorValues::new(values),
         }
+    }
+}
+
+impl crate::util::hnsw::HasKnnVectorValues for Euclidean {
+    /// Equivalent to `AbstractUpdateableRandomVectorScorer.values()`
+    /// (`UpdateableRandomVectorScorer.java:68-71`), inherited by
+    /// `Lucene99ScalarQuantizedVectorScorer.Euclidean`, `super(values)`: the
+    /// values the scorer reads.
+    fn values(&self) -> Option<&dyn crate::index::vector_values::KnnVectorValues> {
+        Some(&self.values)
     }
 }
 
@@ -224,7 +235,7 @@ impl UpdateableRandomVectorScorer for Euclidean {
 /// `Lucene99ScalarQuantizedVectorScorer.DotProduct`.
 struct DotProduct {
     const_multiplier: f32,
-    values: Box<dyn LegacyQuantizedByteVectorValues>,
+    values: LegacyKnnVectorValues,
     target_bytes: Vec<u8>,
     offset_correction: f32,
     score_adjustment_function: fn(f32) -> f32,
@@ -240,11 +251,21 @@ impl DotProduct {
     ) -> Self {
         Self {
             const_multiplier,
-            values,
+            values: LegacyKnnVectorValues::new(values),
             target_bytes,
             offset_correction,
             score_adjustment_function,
         }
+    }
+}
+
+impl crate::util::hnsw::HasKnnVectorValues for DotProduct {
+    /// Equivalent to `AbstractUpdateableRandomVectorScorer.values()`
+    /// (`UpdateableRandomVectorScorer.java:68-71`), inherited by
+    /// `Lucene99ScalarQuantizedVectorScorer.DotProduct`, `super(values)`: the
+    /// values the scorer reads.
+    fn values(&self) -> Option<&dyn crate::index::vector_values::KnnVectorValues> {
+        Some(&self.values)
     }
 }
 
@@ -292,7 +313,7 @@ impl UpdateableRandomVectorScorer for DotProduct {
 /// `Lucene99ScalarQuantizedVectorScorer.CompressedInt4DotProduct`.
 struct CompressedInt4DotProduct {
     const_multiplier: f32,
-    values: Box<dyn LegacyQuantizedByteVectorValues>,
+    values: LegacyKnnVectorValues,
     compressed_vector: Vec<u8>,
     target_bytes: Vec<u8>,
     offset_correction: f32,
@@ -310,12 +331,22 @@ impl CompressedInt4DotProduct {
         let compressed_vector = vec![0u8; values.vector_byte_length().max(0) as usize];
         Self {
             const_multiplier,
-            values,
+            values: LegacyKnnVectorValues::new(values),
             compressed_vector,
             target_bytes,
             offset_correction,
             score_adjustment_function,
         }
+    }
+}
+
+impl crate::util::hnsw::HasKnnVectorValues for CompressedInt4DotProduct {
+    /// Equivalent to `AbstractUpdateableRandomVectorScorer.values()`
+    /// (`UpdateableRandomVectorScorer.java:68-71`), inherited by
+    /// `Lucene99ScalarQuantizedVectorScorer.CompressedInt4DotProduct`,
+    /// `super(values)`: the values the scorer reads.
+    fn values(&self) -> Option<&dyn crate::index::vector_values::KnnVectorValues> {
+        Some(&self.values)
     }
 }
 
@@ -380,7 +411,7 @@ impl UpdateableRandomVectorScorer for CompressedInt4DotProduct {
 /// `Lucene99ScalarQuantizedVectorScorer.Int4DotProduct`.
 struct Int4DotProduct {
     const_multiplier: f32,
-    values: Box<dyn LegacyQuantizedByteVectorValues>,
+    values: LegacyKnnVectorValues,
     target_bytes: Vec<u8>,
     offset_correction: f32,
     score_adjustment_function: fn(f32) -> f32,
@@ -396,11 +427,21 @@ impl Int4DotProduct {
     ) -> Self {
         Self {
             const_multiplier,
-            values,
+            values: LegacyKnnVectorValues::new(values),
             target_bytes,
             offset_correction,
             score_adjustment_function,
         }
+    }
+}
+
+impl crate::util::hnsw::HasKnnVectorValues for Int4DotProduct {
+    /// Equivalent to `AbstractUpdateableRandomVectorScorer.values()`
+    /// (`UpdateableRandomVectorScorer.java:68-71`), inherited by
+    /// `Lucene99ScalarQuantizedVectorScorer.Int4DotProduct`, `super(values)`:
+    /// the values the scorer reads.
+    fn values(&self) -> Option<&dyn crate::index::vector_values::KnnVectorValues> {
+        Some(&self.values)
     }
 }
 
@@ -625,5 +666,39 @@ impl std::fmt::Display for Lucene99ScalarQuantizedVectorScorer {
             "ScalarQuantizedVectorScorer(nonQuantizedDelegate={})",
             self.non_quantized_delegate
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::quantization::quantized_byte_vector_values::{
+        assert_values_is, TwoLegacyVectors,
+    };
+
+    /// `AbstractUpdateableRandomVectorScorer.values()`
+    /// (`UpdateableRandomVectorScorer.java:68-71`) is the values each scorer
+    /// was built over.
+    #[test]
+    fn the_scorers_values_are_the_scored_values() {
+        let scorer = Euclidean::new(TwoLegacyVectors::boxed(7), 1.0, vec![0; 3]);
+        assert_values_is(&scorer, &scorer.values);
+
+        let identity: fn(f32) -> f32 = |score| score;
+        let scorer = DotProduct::new(TwoLegacyVectors::boxed(7), 1.0, vec![0; 3], 0.0, identity);
+        assert_values_is(&scorer, &scorer.values);
+
+        let scorer = CompressedInt4DotProduct::new(
+            TwoLegacyVectors::boxed(4),
+            1.0,
+            vec![0; 3],
+            0.0,
+            identity,
+        );
+        assert_values_is(&scorer, &scorer.values);
+
+        let scorer =
+            Int4DotProduct::new(TwoLegacyVectors::boxed(4), 1.0, vec![0; 3], 0.0, identity);
+        assert_values_is(&scorer, &scorer.values);
     }
 }

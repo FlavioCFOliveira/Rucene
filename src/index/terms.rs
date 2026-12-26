@@ -275,7 +275,7 @@ impl Term {
 impl Term {
     /// Java's `hashCode()`, reproduced exactly.
     ///
-    /// Equivalent to `Term.hashCode()` (`Term.java:160-166`):
+    /// Equivalent to `Term.hashCode()` (`Term.java:146-153`):
     /// `31 * (31 * 1 + (field == null ? 0 : field.hashCode())) + bytes.hashCode()`.
     /// `BytesRef.hashCode` mixes in `StringHelper.GOOD_FAST_HASH_SEED`, so the
     /// value is only reproducible across runs under a fixed `tests.seed`,
@@ -302,7 +302,7 @@ impl crate::util::java_collections::JavaHashCode for Term {
 }
 
 impl PartialEq for Term {
-    /// Equivalent to `Term.equals(Object)` (`Term.java:141-157`): two `null`
+    /// Equivalent to `Term.equals(Object)` (`Term.java:131-144`): two `null`
     /// fields are equal, a `null` field differs from any other.
     fn eq(&self, other: &Self) -> bool {
         self.field.as_deref() == other.field.as_deref() && self.bytes == other.bytes
@@ -378,7 +378,7 @@ impl PartialOrd for Term {
 }
 
 impl Ord for Term {
-    /// Equivalent to `Term.compareTo(Term)` (`Term.java:176-182`): the fields
+    /// Equivalent to `Term.compareTo(Term)` (`Term.java:162-169`): the fields
     /// by `String.compareTo`, which compares UTF-16 code units
     /// ([`compare_utf16`](crate::util::compare_utf16): a supplementary
     /// character sorts before U+E000..U+FFFF, unlike UTF-8 order), then the
@@ -1297,7 +1297,7 @@ pub struct PrefixCodedTerms {
     /// `output.toBufferList()` (`:103`). The block structure is not an
     /// implementation detail that could be flattened into one buffer: Lucene's
     /// `ramBytesUsed()` sums the *capacity* of each block (`:49-51`) and its
-    /// `hashCode()` folds one `ByteBuffer.hashCode()` per block (`:190-197`),
+    /// `hashCode()` folds one `ByteBuffer.hashCode()` per block (`:180-190`),
     /// so both answers change if the same bytes are held in a different number
     /// of blocks.
     ///
@@ -1542,7 +1542,7 @@ impl PrefixCodedTermsIterator {
     /// Returns the current field, or `None` once the iteration is done.
     ///
     /// Equivalent to `PrefixCodedTerms.TermIterator.field()`
-    /// (`PrefixCodedTerms.java:150-158`), which is `null` only after `next()`
+    /// (`PrefixCodedTerms.java:151-158`), which is `null` only after `next()`
     /// returned `null`. Use `==` to detect field changes.
     pub fn field(&self) -> Option<&str> {
         self.field.as_deref()
@@ -1575,7 +1575,7 @@ impl PrefixCodedTermsIterator {
     ///
     /// Equivalent to `TermIterator.next()` followed by `field()`, the pair
     /// `FrozenBufferedUpdates.applyTermDeletes` reads per term
-    /// (`FrozenBufferedUpdates.java:464-467`): the term is the iterator's one
+    /// (`FrozenBufferedUpdates.java:470-473`): the term is the iterator's one
     /// reused `bytes`, not a copy. The two come back together because the
     /// lent term holds the iterator borrowed.
     pub(crate) fn next_field_term(&mut self) -> Result<Option<(&str, &BytesRef)>> {
@@ -2570,7 +2570,7 @@ mod tests {
 
     /// `next_field_term` is `TermIterator.next()` then `field()`, as
     /// `FrozenBufferedUpdates.applyTermDeletes` reads them
-    /// (`FrozenBufferedUpdates.java:464-467`): each term comes back with its
+    /// (`FrozenBufferedUpdates.java:470-473`): each term comes back with its
     /// field, in the iterator's one reused buffer, and the same sequence as
     /// the owned [`next`](PrefixCodedTermsIterator::next).
     #[test]
@@ -2812,7 +2812,7 @@ impl std::hash::Hash for PrefixCodedTerms {
     /// Hashes exactly what [`PartialEq`] compares, so the two agree.
     ///
     /// **Divergence from Lucene 10.6.1.** Java's `hashCode()`
-    /// (`PrefixCodedTerms.java:52`) folds `bb.hashCode()` of every `ByteBuffer`
+    /// (`PrefixCodedTerms.java:189-199`) folds `bb.hashCode()` of every `ByteBuffer`
     /// in the content list into a 31-chain, then mixes `delGen`. Its value
     /// depends on where the `ByteBuffersDataOutput` happened to split the
     /// content into blocks, which this port does not model — it keeps one flat
@@ -2831,7 +2831,7 @@ mod pass_d_term_ram_tests {
     use crate::util::Accountable;
 
     /// rmp #309 / #322: `Term(String, String)` builds `new BytesRef(text)` and
-    /// keeps a `deepCopyOf` of it (`Term.java:74-76, 66-70`), and
+    /// keeps a `deepCopyOf` of it (`Term.java:74-76, 52-55`), and
     /// `ramBytesUsed` adds `sizeOfObject(field)` (`Term.java:189-196`).
     /// Measured against `lucene-core-10.5.0.jar` (`oracle/passD/Oracle.java`,
     /// `TERM`): `abc`, `héllo` and `😀x` cost 128 and `""` 120 under field

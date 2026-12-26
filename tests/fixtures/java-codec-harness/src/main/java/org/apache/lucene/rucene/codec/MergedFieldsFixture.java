@@ -48,7 +48,7 @@ import org.apache.lucene.util.BytesRef;
 /**
  * Reference tool for the merge of postings, points, doc values and deletions:
  * the documents of one case are written as committed segments by a real Apache
- * Lucene Core 10.5.0 {@link IndexWriter} with the default codec, optionally
+ * Lucene Core 10.6.1 {@link IndexWriter} with the default codec, optionally
  * some are deleted, and the index is force-merged into one segment. The index
  * is left in the output directory; the tool prints the merged segment's name,
  * id and document counts, and the name and length of every file it is made

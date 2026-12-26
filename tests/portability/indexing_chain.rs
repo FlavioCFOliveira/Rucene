@@ -1,4 +1,4 @@
-//! Indexing-chain portability tests against Apache Lucene Core 10.5.0.
+//! Indexing-chain portability tests against Apache Lucene Core 10.6.1.
 //!
 //! Each test drives the Java reference harness
 //! (`tests/fixtures/java-codec-harness`, class `IndexingChainFixture`) to index

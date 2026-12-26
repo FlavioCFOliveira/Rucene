@@ -162,7 +162,7 @@ impl VectorSimilarityCase for FloatVectorSimilarityCase {
 /// `getThrowingVectorQuery` creates, overriding `createVectorScorer` to throw
 /// `UnsupportedOperationException`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java subclasses the concrete query;
+/// **Divergence from Lucene 10.6.1.** Java subclasses the concrete query;
 /// Rust cannot, so this type wraps one and forwards every member but
 /// `create_vector_scorer`. Like Java's anonymous class, it is a class of its
 /// own: `sameClassAs` tells it from a plain `FloatVectorSimilarityQuery`.

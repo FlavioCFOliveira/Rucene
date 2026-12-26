@@ -310,21 +310,22 @@ pub(crate) fn read_collection_file_sized(f: &Path) -> Result<CollectionFile> {
         return Ok((date_str, title, body_buf, Some(bytes.len() as u64)));
     }
     let mut reader = jdk::new_buffered_reader_utf8(f)?;
-    let result = (|| -> Result<(Option<String>, Option<String>, Vec<u16>)> {
-        let date_str = jdk::read_line(&mut reader)?;
-        jdk::read_line(&mut reader)?; // skip an empty line
-        let title = jdk::read_line(&mut reader)?;
-        jdk::read_line(&mut reader)?; // skip an empty line
-        let mut body_buf: Vec<u16> = Vec::with_capacity(1024);
-        while let Some(line) = reader.read_line()? {
-            body_buf.extend_from_slice(&line);
-            body_buf.push(u16::from(b' '));
-        }
-        Ok((date_str, title, body_buf))
-    })();
-    let closed = reader.close();
-    let value = result?;
-    closed?;
+    let value = rucene::util::IOUtils::try_with_resource(
+        &mut reader,
+        |reader| {
+            let date_str = jdk::read_line(reader)?;
+            jdk::read_line(reader)?; // skip an empty line
+            let title = jdk::read_line(reader)?;
+            jdk::read_line(reader)?; // skip an empty line
+            let mut body_buf: Vec<u16> = Vec::with_capacity(1024);
+            while let Some(line) = reader.read_line()? {
+                body_buf.extend_from_slice(&line);
+                body_buf.push(u16::from(b' '));
+            }
+            Ok((date_str, title, body_buf))
+        },
+        |reader| reader.close(),
+    )?;
     Ok((value.0, value.1, value.2, None))
 }
 

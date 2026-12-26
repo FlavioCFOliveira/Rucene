@@ -20,7 +20,7 @@
 //!
 //! The class's four methods take the analyzer and the collated range bounds
 //! from a subclass, which passes the sort keys its collator gives the Farsi
-//! range endpoints. Lucene 10.5.0 has no such subclass in `lucene-core`:
+//! range endpoints. Lucene 10.6.1 has no such subclass in `lucene-core`:
 //! they live in `analysis/common` (`TestCollationDocValuesField`'s
 //! neighbours, `TestCollationKeyAnalyzer`) and `analysis/icu`
 //! (`TestICUCollationKeyAnalyzer`), outside this port. The methods are

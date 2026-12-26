@@ -81,7 +81,7 @@ const ZIP64_MAGICVAL: i64 = 0xFFFF_FFFF;
 /// `ZipConstants64.EXTID_ZIP64`.
 const EXTID_ZIP64: usize = 0x0001;
 /// `ZipConstants64.USE_UTF8`.
-#[allow(dead_code)] // A member of the Java class that Lucene 10.5.0's main code does not use.
+#[allow(dead_code)] // A member of the Java class that Lucene 10.6.1's main code does not use.
 const USE_UTF8: usize = 0x800;
 /// `ZipEntry.MAX_COMBINED_CEN_HEADER_SIZE`.
 const MAX_COMBINED_CEN_HEADER_SIZE: usize = 0xFFFF;
@@ -518,8 +518,7 @@ impl<R: Read> ZipInputStream<R> {
         match self.read_fully(&mut tmpbuf[..LOCHDR]) {
             Ok(()) => {}
             // `catch (EOFException e)`: an `IOException` whose Java class is
-            // `java.io.EOFException` (`java_simple_name` answers
-            // `IOException` for every I/O error, so it cannot tell them apart)
+            // `java.io.EOFException`
             Err(e) if is_eof_exception(&e) => return Ok(None),
             Err(e) => return Err(e),
         }

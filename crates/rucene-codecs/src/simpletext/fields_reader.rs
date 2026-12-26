@@ -35,7 +35,7 @@ use rucene::util::fst::{
     Builder, BytesRefFSTEnum, InputType, Pair, PairOutputs, PositiveIntOutputs, Util, FST,
 };
 use rucene::util::java_fmt::java_utf8_to_string;
-use rucene::util::{BytesRef, FixedBitSet, IntsRefBuilder};
+use rucene::util::{BytesRef, FixedBitSet, IOUtils, IntsRefBuilder};
 
 use super::fields_writer::{DOC, END, END_OFFSET, FIELD, FREQ, PAYLOAD, POS, START_OFFSET, TERM};
 use super::postings_format::get_postings_file_name;
@@ -61,9 +61,10 @@ struct SharedInput {
 impl SharedInput {
     /// `in.clone()`.
     fn clone_input(&self) -> Result<Box<dyn IndexInput>> {
-        let guard = self.input.lock().map_err(|_| {
-            LuceneError::illegal_state("postings input lock was poisoned".to_string())
-        })?;
+        let guard = self
+            .input
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match guard.as_ref() {
             Some(input) => input.clone_input(),
             None => Err(LuceneError::already_closed("this IndexInput is closed")),
@@ -109,11 +110,17 @@ impl SimpleTextFieldsReader {
     pub fn new(state: &SegmentReadState<'_>) -> Result<Self> {
         let max_doc = state.segment_info.max_doc()?;
         let field_infos = state.field_infos.clone();
-        let input = state.directory.open_input(
+        let mut input = state.directory.open_input(
             &get_postings_file_name(&state.segment_info.name, &state.segment_suffix),
             state.context,
         )?;
-        let fields = Self::read_fields(input.clone_input()?)?;
+        // `if (!success) IOUtils.closeWhileHandlingException(this)`
+        // (`SimpleTextFieldsReader.java:82-91`); `close()` is `in.close()`.
+        let fields = IOUtils::try_or_close(
+            &mut input,
+            |input| Self::read_fields(input.clone_input()?),
+            |input| input.close(),
+        )?;
         Ok(Self {
             fields: Arc::new(fields),
             input: Arc::new(SharedInput {
@@ -161,7 +168,7 @@ impl Fields for SimpleTextFieldsReader {
         let mut cache = self
             .terms_cache
             .lock()
-            .map_err(|_| LuceneError::illegal_state("terms cache lock was poisoned".to_string()))?;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(terms) = cache.get(field) {
             return Ok(Some(Arc::new(terms.clone())));
         }
@@ -208,9 +215,7 @@ impl FieldsProducer for SimpleTextFieldsReader {
             .input
             .input
             .lock()
-            .map_err(|_| {
-                LuceneError::illegal_state("postings input lock was poisoned".to_string())
-            })?
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         match input {
             Some(mut input) => input.close(),

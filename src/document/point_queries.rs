@@ -309,7 +309,7 @@ trait SortedNumericMatcher: std::fmt::Debug {
 /// The anonymous `TwoPhaseIterator` each doc-values query builds over the
 /// field's sorted-numeric values: the values are the approximation, the
 /// matcher is `matches()` and `match_cost` is `matchCost()`
-/// (`LatLonDocValuesBoxQuery.java:121-155`, `LatLonDocValuesQuery.java:173-271`,
+/// (`LatLonDocValuesBoxQuery.java:121-155`, `LatLonDocValuesQuery.java:176-274`,
 /// `XYDocValuesPointInGeometryQuery.java:112-132`).
 struct SortedNumericTwoPhaseIterator {
     values: Box<dyn SortedNumericDocValues>,
@@ -596,7 +596,7 @@ impl LatLonDocValuesQuery {
 
     /// Equivalent to `scorerSupplier(LeafReaderContext)` of the
     /// `ConstantScoreWeight` `LatLonDocValuesQuery.createWeight` builds
-    /// (`LatLonDocValuesQuery.java:137-163`): `None` when the leaf has no
+    /// (`LatLonDocValuesQuery.java:137-166`): `None` when the leaf has no
     /// values for the field.
     ///
     /// # Errors
@@ -789,7 +789,7 @@ impl LatLonDocValuesBoxQuery {
 
     /// Equivalent to `scorerSupplier(LeafReaderContext)` of the
     /// `ConstantScoreWeight` `LatLonDocValuesBoxQuery.createWeight` builds
-    /// (`LatLonDocValuesBoxQuery.java:114-158`): `None` when the leaf has no
+    /// (`LatLonDocValuesBoxQuery.java:114-161`): `None` when the leaf has no
     /// values for the field.
     ///
     /// # Errors
@@ -948,7 +948,7 @@ impl XYDocValuesPointInGeometryQuery {
 
     /// Equivalent to `scorerSupplier(LeafReaderContext)` of the
     /// `ConstantScoreWeight` `XYDocValuesPointInGeometryQuery.createWeight`
-    /// builds (`XYDocValuesPointInGeometryQuery.java:105-135`): `None` when
+    /// builds (`XYDocValuesPointInGeometryQuery.java:105-138`): `None` when
     /// the leaf has no values for the field.
     ///
     /// # Errors
@@ -2267,7 +2267,7 @@ impl SpatialMatcher for LatLonDocValuesBoxQuery {
         Ok(Some(self.scorer_supplier(reader, score_mode, boost)?))
     }
 
-    /// `DocValues.isCacheable(ctx, field)` (`LatLonDocValuesBoxQuery.java:160-163`).
+    /// `DocValues.isCacheable(ctx, field)` (`LatLonDocValuesBoxQuery.java:163-166`).
     fn spatial_is_cacheable(&self, ctx: &crate::index::LeafReaderContext) -> bool {
         crate::index::DocValues::is_cacheable(ctx, &[&self.field])
     }
@@ -2364,7 +2364,7 @@ impl SpatialMatcher for LatLonDocValuesQuery {
         Ok(Some(self.scorer_supplier(reader, score_mode, boost)?))
     }
 
-    /// `DocValues.isCacheable(ctx, field)` (`LatLonDocValuesQuery.java:165-168`).
+    /// `DocValues.isCacheable(ctx, field)` (`LatLonDocValuesQuery.java:168-171`).
     fn spatial_is_cacheable(&self, ctx: &crate::index::LeafReaderContext) -> bool {
         crate::index::DocValues::is_cacheable(ctx, &[&self.field])
     }
@@ -2454,7 +2454,7 @@ impl SpatialMatcher for XYDocValuesPointInGeometryQuery {
         Ok(Some(self.scorer_supplier(reader, score_mode, boost)?))
     }
 
-    /// `DocValues.isCacheable(ctx, field)` (`XYDocValuesPointInGeometryQuery.java:137-140`).
+    /// `DocValues.isCacheable(ctx, field)` (`XYDocValuesPointInGeometryQuery.java:140-143`).
     fn spatial_is_cacheable(&self, ctx: &crate::index::LeafReaderContext) -> bool {
         crate::index::DocValues::is_cacheable(ctx, &[&self.field])
     }
@@ -2650,7 +2650,7 @@ mod scorer_supplier_tests {
     /// `LatLonDocValuesQuery` and `XYDocValuesPointInGeometryQuery` are
     /// `ConstantScoreScorer`s over a `TwoPhaseIterator`, with Lucene's match
     /// costs (`LatLonDocValuesBoxQuery.java:152-154`,
-    /// `LatLonDocValuesQuery.java:212-214`,
+    /// `LatLonDocValuesQuery.java:215-217`,
     /// `XYDocValuesPointInGeometryQuery.java:129-131`), and still match the
     /// same documents.
     #[test]
@@ -3131,9 +3131,9 @@ mod scorer_supplier_tests {
 
     /// Regression for rmp #665 (round 2): the weights of the three doc-values
     /// point queries answer `isCacheable` with `DocValues.isCacheable(ctx,
-    /// field)` (`LatLonDocValuesBoxQuery.java:160-163`,
-    /// `LatLonDocValuesQuery.java:165-168`,
-    /// `XYDocValuesPointInGeometryQuery.java:137-140`): not cacheable once
+    /// field)` (`LatLonDocValuesBoxQuery.java:163-166`,
+    /// `LatLonDocValuesQuery.java:168-171`,
+    /// `XYDocValuesPointInGeometryQuery.java:140-143`): not cacheable once
     /// the field carries doc-values updates.
     #[test]
     fn doc_values_point_queries_are_not_cacheable_over_updated_doc_values() {

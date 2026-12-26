@@ -67,7 +67,7 @@ const fn m(
 
 const S: &str = "java.lang.String";
 
-/// `CodecReader.class.getDeclaredMethods()` (`CodecReader.java:42-300`).
+/// `CodecReader.class.getDeclaredMethods()` (`CodecReader.java:43-307`).
 const CODEC_READER_METHODS: &[DeclaredMethod] = &[
     m(
         "getFieldsReader",

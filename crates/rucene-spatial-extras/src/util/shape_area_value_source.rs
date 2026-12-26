@@ -84,6 +84,10 @@ impl SegmentCacheable for ShapeAreaValueSource {
 }
 
 impl DoubleValuesSource for ShapeAreaValueSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.spatial.util.ShapeAreaValueSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,

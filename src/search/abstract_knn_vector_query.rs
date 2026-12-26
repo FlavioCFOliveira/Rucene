@@ -44,6 +44,7 @@ use crate::search::total_hits::{TotalHits, TotalHitsRelation};
 use crate::search::vector_scorer::VectorScorer;
 use crate::search::weight::Weight;
 use crate::util::java_fmt::float_to_string;
+use crate::util::java_math;
 
 /// Controls the degree of additional result exploration done during the
 /// pro-rata search of segments.
@@ -273,7 +274,7 @@ pub trait AbstractKnnVectorQueryImpl: Query {
 /// Propagates any I/O error raised while scoring, and
 /// [`LuceneErrorKind::Arithmetic`](crate::error::LuceneErrorKind::Arithmetic) when the accept iterator's cost does not fit in
 /// an `i32`: Java's `Math.toIntExact(acceptIterator.cost())`
-/// (`AbstractKnnVectorQuery.java:313`) throwing
+/// (`AbstractKnnVectorQuery.java:369`) throwing
 /// `ArithmeticException("integer overflow")`.
 pub fn default_exact_search(
     base: &AbstractKnnVectorQuery,
@@ -345,11 +346,15 @@ pub fn default_exact_search(
 /// probability that this segment's contribution to the global top `k` hits is
 /// at most the returned value.
 fn per_leaf_top_k_calculation(k: i32, leaf_proportion: f32) -> i32 {
-    let k = k as f64;
-    let leaf_proportion = leaf_proportion as f64;
-    let value = (k * leaf_proportion
-        + LAMBDA * (k * leaf_proportion * (1.0 - leaf_proportion)).sqrt())
-    .max(1.0);
+    // `k * leafProportion` and the operand of `Math.sqrt` are `float`s; only the
+    // root and the sum are `double`s (`AbstractKnnVectorQuery.java:342`).
+    let expected = k as f32 * leaf_proportion;
+    let variance = expected * (1.0 - leaf_proportion);
+    // `Math.max` keeps the NaN of a leaf and a parent without documents.
+    let value = java_math::max_f64(
+        1.0,
+        f64::from(expected) + LAMBDA * f64::from(variance).sqrt(),
+    );
     // Java's `(int) double` is a narrowing conversion that truncates towards
     // zero and maps NaN to 0.
     if value.is_nan() {
@@ -921,6 +926,40 @@ mod tests {
     use super::*;
     use crate::error::LuceneErrorKind;
 
+    /// A leaf and a parent without documents have the proportion `0f / 0`, and
+    /// `AbstractKnnVectorQuery.perLeafTopKCalculation(10, Float.NaN)` of Lucene
+    /// 10.6.1, called by reflection, returns 0.
+    #[test]
+    fn per_leaf_top_k_of_a_nan_proportion_is_zero() {
+        for bits in [0x7fc0_0000, 0xffc0_0000] {
+            assert_eq!(per_leaf_top_k_calculation(10, f32::from_bits(bits)), 0);
+        }
+        assert_eq!(per_leaf_top_k_calculation(1, 1.0), 1);
+    }
+
+    /// `k`, the documents of the leaf out of 200, and what
+    /// `AbstractKnnVectorQuery.perLeafTopKCalculation(k, docs / 200f)` of Lucene
+    /// 10.6.1, called by reflection, returns. With `double` products each value
+    /// differs by one.
+    #[test]
+    fn per_leaf_top_k_multiplies_in_float() {
+        for (k, docs, expected) in [
+            (4, 20, 9),
+            (44, 2, 11),
+            (84, 140, 126),
+            (144, 160, 192),
+            (150, 120, 185),
+            (169, 40, 116),
+        ] {
+            let proportion = docs as f32 / 200.0;
+            assert_eq!(
+                per_leaf_top_k_calculation(k, proportion),
+                expected,
+                "{k} {docs}"
+            );
+        }
+    }
+
     /// An iterator over no document whose cost is past an `int`.
     struct CostlyIterator;
 
@@ -963,7 +1002,7 @@ mod tests {
     }
 
     /// `Math.min(k, Math.toIntExact(acceptIterator.cost()))`
-    /// (`AbstractKnnVectorQuery.java:313`) throws
+    /// (`AbstractKnnVectorQuery.java:369`) throws
     /// `ArithmeticException("integer overflow")` for a cost past an `int`.
     #[test]
     fn exact_search_with_a_cost_past_an_int_is_an_integer_overflow() {

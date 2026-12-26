@@ -84,12 +84,13 @@ impl<T> Multiset<T> {
 }
 
 impl<T: JavaHashCode + Eq> Multiset<T> {
-    /// Adds one occurrence of `element`.
+    /// Adds one occurrence of `element` and returns `true`: the multiset always
+    /// changes.
     ///
-    /// Equivalent to `Multiset.add(T)`, which always returns `true`:
+    /// Equivalent to `Multiset.add(T)`:
     /// `map.put(e, map.getOrDefault(e, 0) + 1)`, which keeps the key object
     /// already in the map.
-    pub fn add(&mut self, element: T) {
+    pub fn add(&mut self, element: T) -> bool {
         match self.map.get_mut(&element) {
             Some(count) => *count += 1,
             None => {
@@ -97,6 +98,7 @@ impl<T: JavaHashCode + Eq> Multiset<T> {
             }
         }
         self.size += 1;
+        true
     }
 
     /// Adds one occurrence of every element of `elements`.
@@ -182,5 +184,20 @@ impl<T: JavaHashCode + Eq> FromIterator<T> for Multiset<T> {
 impl<T: JavaHashCode + Eq + Debug> JavaHashCode for Multiset<T> {
     fn java_hash_code(&self) -> i32 {
         Multiset::java_hash_code(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Multiset.add(T)` returns `true` for a new element and for one it holds
+    /// already (`Multiset.java:80-84`).
+    #[test]
+    fn add_always_returns_true() {
+        let mut multiset = Multiset::new();
+        assert!(multiset.add(1i32));
+        assert!(multiset.add(1));
+        assert_eq!(multiset.len(), 2);
     }
 }

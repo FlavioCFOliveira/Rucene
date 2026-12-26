@@ -3,11 +3,11 @@
 //!
 //! `IndexingChain.processDocument` folds every instance of a field name in a
 //! document into one `FieldSchema` before it creates or checks the field's
-//! `FieldInfo` (`IndexingChain.java:589-702, 2136-2287`), so a `StoredField`
+//! `FieldInfo` (`IndexingChain.java:589-705, 2145-2296`), so a `StoredField`
 //! and a `SortedDocValuesField` named `id` describe one field that is stored
 //! and has sorted doc values. `StoredDocValuesFixture`
 //! (`tests/fixtures/java-codec-harness`, run with `java -cp
-//! lucene-core-10.5.0.jar StoredDocValuesFixture.java`) is the oracle:
+//! lucene-core-10.6.1.jar StoredDocValuesFixture.java`) is the oracle:
 //!
 //! * every doc-values type combined with a stored field, with and without an
 //!   index sort, is written by Rucene and by Lucene, and Lucene reads both
@@ -16,7 +16,7 @@
 //! * the schema cases — the frozen-type shortcut, a type changing across
 //!   documents within a segment and across segments, contradicting instances
 //!   in one document, an index sort over the wrong type, and which field
-//!   classes share one frozen type (`IndexingChain.java:1803-1825`) — are
+//!   classes share one frozen type (`IndexingChain.java:1812-1834`) — are
 //!   accepted or refused with the same messages;
 //! * a flush under an index sort over a field without doc values, or without
 //!   a `FieldInfo`, fails and closes the writer as Lucene's does.
@@ -298,7 +298,7 @@ fn rucene_schema() -> String {
     }
     {
         // A mutable type is never taken as validated, however often it is
-        // reused: Java tests `isFrozen()` (`IndexingChain.java:1819-1825`).
+        // reused: Java tests `isFrozen()` (`IndexingChain.java:1828-1834`).
         let ft = stored_type(false);
         let w = memory_writer(None);
         add(
@@ -655,7 +655,7 @@ fn shared_type_cases(out: &mut String) {
 
 /// Every schema case is accepted or refused as Lucene does, with Lucene's
 /// message: within a segment the `FieldSchema` check of
-/// `IndexingChain.java:2272-2286`, across segments the global field numbers'
+/// `IndexingChain.java:2281-2295`, across segments the global field numbers'
 /// `FieldInfo.verifySameSchema`.
 #[test]
 fn schema_cases_are_accepted_and_refused_as_lucene_does() {
@@ -719,7 +719,7 @@ fn rucene_flush() -> String {
 /// A flush under an index sort fails as Lucene's does when the sort field
 /// carries no doc values — the buffered reader answers no values and
 /// `getFieldInfos()` the segment's (`IndexingChain.java:243`), so
-/// `DocValues.checkField` throws (`DocValues.java:206-222`) — and when the
+/// `DocValues.checkField` throws (`DocValues.java:214-230`) — and when the
 /// field has no `FieldInfo` because its only document failed validation,
 /// where Java's reader dereferences the missing `FieldInfo`
 /// (`IndexingChain.java:187`), a `NullPointerException` with the JVM's

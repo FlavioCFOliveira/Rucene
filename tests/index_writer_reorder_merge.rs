@@ -1,7 +1,7 @@
 //! A merge whose `OneMerge.reorder` renumbers the documents.
 //!
-//! Pins `IndexWriter.mergeMiddle` (`IndexWriter.java:5340-5362`) against Apache
-//! Lucene Core 10.5.0: the segments are read through
+//! Pins `IndexWriter.mergeMiddle` (`IndexWriter.java:5682-5704`) against Apache
+//! Lucene Core 10.6.1: the segments are read through
 //! `SlowCompositeCodecReaderWrapper`, the merged view is handed to
 //! `OneMerge.reorder`, and a `SortingCodecReader` over it is what the merge
 //! writes. Every kind of data — postings, norms, stored fields, the five kinds
@@ -10,7 +10,7 @@
 //! # Where the expected bytes come from
 //!
 //! `ReorderMergeFixture` from `tests/fixtures/java-codec-harness`
-//! (`java -cp lucene-core-10.5.0.jar ReorderMergeFixture.java <dir>`) writes the
+//! (`java -cp lucene-core-10.6.1.jar ReorderMergeFixture.java <dir>`) writes the
 //! same documents as two committed segments and force-merges them with a
 //! `TieredMergePolicy` whose merges reverse the document order. A segment id is
 //! random, so every merged file is compared with Lucene's after Lucene's
@@ -381,8 +381,8 @@ impl MergePolicy for ReorderingReadersPolicy {
 
 /// `OneMerge.reorder(CodecReader, Directory, Executor)` receives the executor
 /// `MergeScheduler.getIntraMergeExecutor(merge)` returns, on both of the
-/// writer's merge paths: `mergeMiddle` (`IndexWriter.java:5327-5343`) and
-/// `addIndexesReaderMerge` (`IndexWriter.java:3547-3551`). A
+/// writer's merge paths: `mergeMiddle` (`IndexWriter.java:5669-5685`) and
+/// `addIndexesReaderMerge` (`IndexWriter.java:3599-3603`). A
 /// `SerialMergeScheduler` answers with its own `SameThreadExecutorService`
 /// (`MergeScheduler.java:60-67`), so the reorderer is handed exactly that
 /// object, twice.

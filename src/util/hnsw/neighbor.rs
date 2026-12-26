@@ -19,7 +19,7 @@ use super::Result;
 /// `NeighborArray.BASE_RAM_BYTES_USED`.
 ///
 /// `RamUsageEstimator.shallowSizeOfInstance(NeighborArray.class)` on a 64-bit
-/// JVM with compressed oops (`RamUsageEstimator.java:535-597`): the 12-byte
+/// JVM with compressed oops (`RamUsageEstimator.java:563-617`): the 12-byte
 /// object header, plus the `boolean scoresDescOrder` (1), the `int`s `size`,
 /// `maxSize` and `sortedNodeSize` (3 × 4), the `long ramBytesUsed` (8), and the
 /// references `scores`, `nodes` and `onHeapMemoryUsageListener` (3 × 4) — 45
@@ -309,8 +309,19 @@ impl NeighborArray {
 
     /// Returns the score at index `i`.
     ///
-    /// Equivalent to `org.apache.lucene.util.hnsw.NeighborArray#getScores`.
+    /// Equivalent to `org.apache.lucene.util.hnsw.NeighborArray#getScores`,
+    /// which reads `scores.get(i)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics (in debug) when `i` is not below [`size`](Self::size): the
+    /// assertion of `FloatArrayList.get` (`FloatArrayList.java:131-132`).
     pub fn score(&self, i: i32) -> f32 {
+        debug_assert!(
+            i >= 0 && i < self.size(),
+            "Index {i} out of bounds [0, {}).",
+            self.size()
+        );
         self.score_at(i as usize)
     }
 
@@ -969,6 +980,24 @@ mod tests {
         assert_eq!(arr.nodes(), &[1, 2, 3]);
     }
 
+    /// `getScores(i)` is `scores.get(i)`, whose assertion rejects an index at or
+    /// past the size although the buffer holds it (`FloatArrayList.java:130-135`).
+    #[test]
+    #[cfg(debug_assertions)]
+    fn score_past_the_size_fails_the_assertion() {
+        let arr = NeighborArray::new(10, true);
+        arr.add_in_order(5, 0.5).unwrap();
+        assert_eq!(arr.score(0), 0.5);
+        for i in [1, -1] {
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| arr.score(i)))
+                .expect_err("the index is out of bounds");
+            assert_eq!(
+                panic.downcast_ref::<String>().map(String::as_str),
+                Some(format!("Index {i} out of bounds [0, 1).").as_str())
+            );
+        }
+    }
+
     /// `clear()` zeroes the slots in use, as hppc's `IntArrayList.clear` and
     /// `FloatArrayList.clear` do (`Arrays.fill(buffer, 0, elementsCount, 0)`),
     /// so the raw buffer reads `0` past the new size. Java oracle
@@ -983,7 +1012,10 @@ mod tests {
         arr.clear();
         assert_eq!(arr.size(), 0);
         assert_eq!((arr.node(0), arr.node(1)), (0, 0));
-        assert_eq!((arr.score(0).to_bits(), arr.score(1).to_bits()), (0, 0));
+        assert_eq!(
+            (arr.score_at(0).to_bits(), arr.score_at(1).to_bits()),
+            (0, 0)
+        );
         arr.add_in_order(9, 0.75).unwrap();
         assert_eq!((arr.size(), arr.node(0), arr.node(1)), (1, 9, 0));
     }

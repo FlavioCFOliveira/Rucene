@@ -146,7 +146,7 @@ fn a_segment_with_no_soft_deletes_field_configured_records_none() {
 /// (`LongValuesSource.java` `FieldValuesSource.getValues`,
 /// `TermOrdValComparator.getSortedDocValues`), whose private `checkField`
 /// refuses a field indexed with another doc-values type with exactly this
-/// message (`DocValues.java:206-222`). Both routes go through
+/// message (`DocValues.java:214-230`). Both routes go through
 /// `rucene::index::DocValues`, so the message is the one it builds.
 #[test]
 fn search_reads_doc_values_through_doc_values_get_numeric_and_get_sorted() {

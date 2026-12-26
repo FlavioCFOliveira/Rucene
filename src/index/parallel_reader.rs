@@ -400,7 +400,7 @@ impl ParallelLeafReader {
             LeafMetaData::new(created_version_major, min_version, index_sort, has_blocks)?;
 
         // Do this finally so any error raised before does not affect
-        // ref-counts (`ParallelLeafReader.java:194-201`): when the sub-readers
+        // ref-counts (`ParallelLeafReader.java:195-201`): when the sub-readers
         // must outlive this reader, incRef each one, and register this reader
         // as a parent of each, so that closing one makes this reader fail
         // `ensureOpen()`. The registration is taken against this reader's

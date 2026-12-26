@@ -46,7 +46,7 @@ enum Keys {
 /// category paths.
 ///
 /// Equivalent to `org.apache.lucene.facet.taxonomy.writercache.NameIntCacheLRU`.
-/// Java's `key(...)` overrides are the [`hashed`](Self::hashed) flag that
+/// Java's `key(...)` overrides are the `hashed` flag that
 /// `NameHashIntCacheLRU` sets.
 #[derive(Debug)]
 pub struct NameIntCacheLRU {

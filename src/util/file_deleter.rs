@@ -32,6 +32,7 @@ use crate::error::{LuceneError, LuceneErrorKind, Result};
 use crate::index::index_file_names::SEGMENTS;
 use crate::store::Directory;
 use crate::util::java_collections::{JavaHashMap, JavaHashSet};
+use crate::util::{IOUtils, Thrown};
 
 /// Kinds of message a [`FileDeleter`] broadcasts to its messenger.
 ///
@@ -342,7 +343,8 @@ impl FileDeleter {
     /// fails only on the `RefCount` assertion (see `RefCount::dec_ref`), in
     /// builds with `debug_assertions`. The delete stops at its first failed
     /// file, as Java's `delete(Collection)` does (`FileDeleter.java:207-229`),
-    /// so it adds at most one error.
+    /// so it adds at most one error. A panic of the messenger or of the
+    /// directory is caught as those errors are, and resumed at the end.
     ///
     /// Equivalent to `FileDeleter.decRef(Collection<String>)`.
     pub fn dec_ref_files<I, S>(&self, file_names: I) -> Result<()>
@@ -353,26 +355,26 @@ impl FileDeleter {
         // `Set<String> toDelete = new HashSet<>()`.
         let mut to_delete = JavaHashSet::default();
         // `Throwable firstThrowable = null`.
-        let mut first_error: Option<LuceneError> = None;
+        let mut first_thrown: Option<Thrown> = None;
 
         for file in file_names {
             // `try { ... } catch (Throwable t) { firstThrowable =
             // IOUtils.useOrSuppress(firstThrowable, t); }`.
-            match self.dec_ref_one(file.as_ref()) {
+            match IOUtils::try_block(|| self.dec_ref_one(file.as_ref())) {
                 Ok(true) => {
                     to_delete.insert(CallerName(file));
                 }
                 Ok(false) => {}
-                Err(e) => use_or_suppress(&mut first_error, e),
+                Err(thrown) => use_or_suppress(&mut first_thrown, thrown),
             }
         }
 
-        if let Err(e) = self.delete_all(&to_delete) {
-            use_or_suppress(&mut first_error, e);
+        if let Err(thrown) = IOUtils::try_block(|| self.delete_all(&to_delete)) {
+            use_or_suppress(&mut first_thrown, thrown);
         }
 
-        match first_error {
-            Some(e) => Err(e),
+        match first_thrown {
+            Some(thrown) => Err(thrown.rethrow()),
             None => Ok(()),
         }
     }
@@ -607,8 +609,8 @@ impl FileDeleter {
 }
 
 /// `first = IOUtils.useOrSuppress(first, second)` (`IOUtils.java:491-498`):
-/// keeps the first error and adds every later one to it as suppressed.
-fn use_or_suppress(first: &mut Option<LuceneError>, second: LuceneError) {
+/// keeps the first throwable and adds every later one to it as suppressed.
+fn use_or_suppress(first: &mut Option<Thrown>, second: Thrown) {
     match first {
         Some(first) => first.add_suppressed(second),
         None => *first = Some(second),
@@ -1339,5 +1341,28 @@ mod tests {
         assert_eq!(deleter.get_ref_count("a"), 0);
         assert_eq!(deleter.get_all_files().count(), 0);
         assert!(directory.list_all().unwrap().is_empty());
+    }
+
+    /// `decRef(Collection)` catches every throwable of a file
+    /// (`FileDeleter.java:99-112`): a messenger that panics on one file keeps
+    /// neither the others from being decremented nor those at zero from being
+    /// deleted, and the panic is resumed at the end.
+    #[test]
+    fn a_panic_on_one_file_does_not_skip_the_others() {
+        let directory = dir();
+        for name in ["a", "b", "c"] {
+            write_file(directory.as_ref(), name);
+        }
+        let messenger: Messenger = Arc::new(|_, message: &str| {
+            assert!(!message.starts_with("DecRef \"b\""), "messenger failed");
+        });
+        let deleter = FileDeleter::new(Arc::clone(&directory), Some(messenger));
+        for name in ["a", "b", "c"] {
+            deleter.inc_ref(name);
+        }
+        let thrown = IOUtils::try_block(|| deleter.dec_ref_files(["a", "b", "c"]));
+        assert!(matches!(thrown, Err(Thrown::Panic(_))), "{thrown:?}");
+        assert_eq!(deleter.get_all_files().collect::<Vec<_>>(), ["b"]);
+        assert_eq!(directory.list_all().unwrap(), ["b"]);
     }
 }

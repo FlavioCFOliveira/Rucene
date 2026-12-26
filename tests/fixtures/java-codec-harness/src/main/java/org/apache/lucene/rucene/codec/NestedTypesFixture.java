@@ -99,7 +99,7 @@ import org.apache.lucene.util.Version;
 
 /**
  * Reference tool for the ten nested types of Sprint 8's last port effort: every case drives a real
- * Apache Lucene Core 10.5.0 through a public path that reaches one of those types and prints what
+ * Apache Lucene Core 10.6.1 through a public path that reaches one of those types and prints what
  * it observes, for {@code tests/nested_types_portability.rs} to reproduce with Rucene.
  *
  * <p>Command-line usage:

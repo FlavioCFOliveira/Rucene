@@ -52,10 +52,10 @@
 //! * **The stream addresses live in an [`IntBlockPool`], as in Lucene.** Each
 //!   [`TermsHash`] owns one, whose 8192-`int` blocks are charged to the
 //!   chain's RAM counter (`IndexingChain.IntBlockAllocator`,
-//!   `IndexingChain.java:2114-2134`); a term's
+//!   `IndexingChain.java:2123-2143`); a term's
 //!   [`address_offset`](FreqProxPosting::address_offset) points at its
 //!   `streamCount` consecutive addresses there
-//!   (`TermsHashPerField.initStreamSlices`, `TermsHashPerField.java:126-153`).
+//!   (`TermsHashPerField.initStreamSlices`, `TermsHashPerField.java:150-178`).
 //! * **The template method becomes a returned enum.** `TermsHashPerField.add`
 //!   calls back into the abstract `newTerm`/`addTerm` of its subclass. This port
 //!   has [`TermsHashPerField::intern`] return a [`TermSlot`] and lets the caller
@@ -611,7 +611,7 @@ pub struct TermsHash {
 /// charging every block to the indexing chain's RAM counter.
 ///
 /// Equivalent to the private `IndexingChain.IntBlockAllocator`
-/// (`IndexingChain.java:2114-2134`): `getIntBlock()` adds
+/// (`IndexingChain.java:2123-2143`): `getIntBlock()` adds
 /// `INT_BLOCK_SIZE * Integer.BYTES`, and `recycleIntBlocks(blocks, offset,
 /// length)` subtracts `length * INT_BLOCK_SIZE * Integer.BYTES` and drops the
 /// blocks. `IntBlockPool.reset` passes `1 + bufferUpto` as that third argument
@@ -636,7 +636,7 @@ impl IntBlockAllocator for TrackingIntBlockAllocator {
     }
 
     /// `recycleIntBlocks(int[][] blocks, int offset, int length)`
-    /// (`IndexingChain.java:2130-2133`), whose `length` is the `end` the pool
+    /// (`IndexingChain.java:2139-2142`), whose `length` is the `end` the pool
     /// passes.
     fn recycle_int_blocks(&mut self, _blocks: &mut [Option<Vec<i32>>], _start: usize, end: usize) {
         self.bytes_used.fetch_sub(
@@ -1571,7 +1571,7 @@ impl FreqProxTermsWriterPerField {
     /// + " '" + termBytes.utf8ToString() + "'"` (`TermsHashPerField.java:199-204`).
     /// `IndexingChain.invertTokenStream` turns exactly that class into a
     /// document-level failure and treats every other one as aborting
-    /// (`IndexingChain.java:2022-2027`). Rust has no exception subclasses, so
+    /// (`IndexingChain.java:2031-2036`). Rust has no exception subclasses, so
     /// the class is the [`TermsHashAddError`] variant.
     ///
     /// # Errors
@@ -1580,7 +1580,7 @@ impl FreqProxTermsWriterPerField {
     /// [`TermsHashAddError::DuplicateTerm`].
     // PERF (rmp #691, F22-4-2): inlined into the per-token loop of
     // `IndexingChain`, as `TermsHashPerField.add` is one call of Java's
-    // `invertTokenStream` loop body (`IndexingChain.java:1914-2002`); the
+    // `invertTokenStream` loop body (`IndexingChain.java:1923-2011`); the
     // success path stays in registers and the duplicate-term message is built
     // in a cold function.
     #[inline(always)]
@@ -1879,7 +1879,7 @@ impl FreqProxTermsWriterPerField {
 /// int)` throws, which is all `IndexingChain` looks at: a
 /// `TermsHashPerField.DuplicateTermException` is a document-level failure of
 /// a token-stream field, everything else aborts the segment
-/// (`IndexingChain.java:2001-2027`).
+/// (`IndexingChain.java:2010-2036`).
 #[derive(Debug)]
 pub(crate) enum TermsHashAddError {
     /// `TermsHashPerField.DuplicateTermException`
@@ -2218,7 +2218,7 @@ impl TermsEnum for FreqProxTermsEnum {
     /// # Errors
     ///
     /// [`LuceneErrorKind::IllegalArgument`] when `flags` ask for what the field did
-    /// not index, as Java refuses to lie (`FreqProxFields.java:229-239,
+    /// not index, as Java refuses to lie (`FreqProxFields.java:230-239,
     /// 256-260`): `did not index positions`, `did not index offsets`, or — for
     /// a docs-only field asked for frequencies — `did not index freq`.
     fn postings(
@@ -2635,7 +2635,7 @@ impl PostingsEnum for FreqProxPostingsEnum {
     }
 
     /// Equivalent to `FreqProxPostingsEnum.endOffset()`
-    /// (`FreqProxFields.java:528-534`); see
+    /// (`FreqProxFields.java:529-534`); see
     /// [`start_offset`](Self::start_offset).
     fn end_offset(&self) -> i32 {
         if !self.read_offsets {
@@ -2847,22 +2847,25 @@ impl FreqProxTermsWriter {
             .codec()
             .ok_or_else(crate::error::LuceneError::null_pointer)?;
         let mut consumer = codec.postings_format().fields_consumer(state)?;
-        let outcome = match sort_map {
-            None => consumer.write(&fields, norms),
-            Some(sort_map) => {
-                // The anonymous `FilterFields` Java wraps the buffered fields
-                // in when the segment is sorted.
-                let sorting = SortingFields {
-                    base: FilterFields::new(Box::new(fields)),
-                    infos: state.field_infos,
-                    doc_map: Arc::new(sort_map.clone()),
-                };
-                consumer.write(&sorting, norms)
-            }
-        };
-        let closed = consumer.close();
-        outcome?;
-        closed
+        // `try (FieldsConsumer consumer = ...) { consumer.write(fields, norms); }`
+        // (`FreqProxTermsWriter.java:131-134`).
+        crate::util::IOUtils::try_with_resource(
+            consumer.as_mut(),
+            |consumer| match sort_map {
+                None => consumer.write(&fields, norms),
+                Some(sort_map) => {
+                    // The anonymous `FilterFields` Java wraps the buffered fields
+                    // in when the segment is sorted.
+                    let sorting = SortingFields {
+                        base: FilterFields::new(Box::new(fields)),
+                        infos: state.field_infos,
+                        doc_map: Arc::new(sort_map.clone()),
+                    };
+                    consumer.write(&sorting, norms)
+                }
+            },
+            |consumer| consumer.close(),
+        )
     }
 }
 
@@ -4623,7 +4626,7 @@ mod tests {
 
     /// G-111: `FreqProxPostingsEnum.startOffset()` and `endOffset()` throw
     /// `IllegalStateException("offsets were not indexed")` when the field has
-    /// positions but no offsets (`FreqProxFields.java:520-534`).
+    /// positions but no offsets (`FreqProxFields.java:521-534`).
     #[test]
     fn gap_g111_freq_prox_offsets_were_not_indexed() {
         for end in [false, true] {
@@ -5132,7 +5135,7 @@ mod tests {
 
     /// `IndexingChain.IntBlockAllocator.recycleIntBlocks(blocks, offset,
     /// length)` subtracts `length` blocks, and `IntBlockPool.reset` passes the
-    /// end of the recycled range as `length` (`IndexingChain.java:2130-2133`,
+    /// end of the recycled range as `length` (`IndexingChain.java:2139-2142`,
     /// `IntBlockPool.java:124`): with `reuseFirst` the kept first block is
     /// subtracted too.
     #[test]

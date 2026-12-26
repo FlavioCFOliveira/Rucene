@@ -46,7 +46,7 @@ use crate::spans::spans::Spans;
 /// Equivalent to the abstract class
 /// `org.apache.lucene.queries.spans.SpanPositionCheckQuery`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's abstract class holds the
+/// **Divergence from Lucene 10.6.1.** Java's abstract class holds the
 /// protected `match` field (`SpanPositionCheckQuery.java:34`), clones itself
 /// in `rewrite` (`SpanPositionCheckQuery.java:115-128`) and makes
 /// `createWeight`, `rewrite`, `visit`,

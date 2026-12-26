@@ -144,7 +144,7 @@ impl PriorityQueueComparator<SizedFile> for SizedFileQueue {
 }
 
 /// Equivalent to `Lucene90CompoundFormat.writeCompoundFile`
-/// (`Lucene90CompoundFormat.java:122-171`): the files are queued in the
+/// (`Lucene90CompoundFormat.java:122-166`): the files are queued in the
 /// iteration order of the segment's file set and popped by ascending length,
 /// each copied at a 64-byte aligned offset.
 fn write_compound_file(
@@ -171,28 +171,31 @@ fn write_compound_file(
         let start_offset = data.align_file_pointer(ALIGNMENT_BYTES)?;
         // write bytes for file
         // `try (ChecksumIndexInput in = dir.openChecksumInput(file))`
-        // (`Lucene90CompoundFormat.java:121-138`): closed on every exit.
+        // (`Lucene90CompoundFormat.java:122-138`): closed on every exit.
         let mut input = dir.open_checksum_input(&file)?;
-        let copied = (|| -> Result<()> {
-            // just copies the index header, verifying that its id matches what we expect
-            codec_util::verify_and_copy_index_header(input.as_mut(), data, &segment_info.id())?;
+        IOUtils::try_with_resource(
+            &mut input,
+            |input| {
+                // just copies the index header, verifying that its id matches what we expect
+                codec_util::verify_and_copy_index_header(input.as_mut(), data, &segment_info.id())?;
 
-            // copy all bytes except the footer
-            let num_bytes_to_copy =
-                input.length() - codec_util::footer_length() as i64 - input.file_pointer()?;
-            data.copy_bytes(input.as_mut(), num_bytes_to_copy)?;
+                // copy all bytes except the footer
+                let num_bytes_to_copy =
+                    input.length() - codec_util::footer_length() as i64 - input.file_pointer()?;
+                data.copy_bytes(input.as_mut(), num_bytes_to_copy)?;
 
-            // verify footer (checksum) matches for the incoming file we are copying
-            let checksum = codec_util::check_footer(input.as_mut())?;
+                // verify footer (checksum) matches for the incoming file we are copying
+                let checksum = codec_util::check_footer(input.as_mut())?;
 
-            // this is poached from CodecUtil.writeFooter, but we need to use our own
-            // checksum, not data.getChecksum()
-            codec_util::write_be_int(data, codec_util::FOOTER_MAGIC)?;
-            codec_util::write_be_int(data, 0)?;
-            codec_util::write_be_long(data, checksum)?;
-            Ok(())
-        })();
-        crate::store::close_after(input.as_mut(), copied)?;
+                // this is poached from CodecUtil.writeFooter, but we need to use our own
+                // checksum, not data.getChecksum()
+                codec_util::write_be_int(data, codec_util::FOOTER_MAGIC)?;
+                codec_util::write_be_int(data, 0)?;
+                codec_util::write_be_long(data, checksum)?;
+                Ok(())
+            },
+            |input| input.close(),
+        )?;
 
         let end_offset = data.file_pointer();
         let length = end_offset - start_offset;
@@ -277,7 +280,7 @@ impl Lucene90CompoundReader {
     /// Opens the compound reader for the given segment.
     ///
     /// Equivalent to `Lucene90CompoundReader(Directory, SegmentInfo)`
-    /// (`Lucene90CompoundReader.java:58-101`).
+    /// (`Lucene90CompoundReader.java:69-113`).
     ///
     /// # Errors
     ///
@@ -303,42 +306,42 @@ impl Lucene90CompoundReader {
             + codec_util::footer_length() as i64;
 
         let mut handle = dir.open_input(&data_file_name, &*DEFAULT_IO_CONTEXT)?;
-        let checked = (|| -> Result<()> {
-            codec_util::check_index_header(
-                handle.as_mut(),
-                DATA_CODEC,
-                version,
-                version,
-                &segment_info.id(),
-                "",
-            )?;
+        // `IOUtils.closeWhileHandlingException(handle)` when a check fails
+        // (`Lucene90CompoundReader.java:109-113`).
+        IOUtils::try_or_close(
+            &mut handle,
+            |handle| {
+                codec_util::check_index_header(
+                    handle.as_mut(),
+                    DATA_CODEC,
+                    version,
+                    version,
+                    &segment_info.id(),
+                    "",
+                )?;
 
-            // NOTE: data file is too costly to verify checksum against all the bytes on open,
-            // but for now we at least verify proper structure of the checksum footer: which looks
-            // for FOOTER_MAGIC + algorithmID. This is cheap and can detect some forms of corruption
-            // such as file truncation.
-            codec_util::retrieve_checksum(handle.as_mut())?;
+                // NOTE: data file is too costly to verify checksum against all the bytes on open,
+                // but for now we at least verify proper structure of the checksum footer: which looks
+                // for FOOTER_MAGIC + algorithmID. This is cheap and can detect some forms of corruption
+                // such as file truncation.
+                codec_util::retrieve_checksum(handle.as_mut())?;
 
-            // We also validate length, because e.g. if you strip 16 bytes off the .cfs we otherwise
-            // would not detect it:
-            if handle.length() != expected_length {
-                // `Lucene90CompoundReader.java:90-95`.
-                return Err(LuceneError::corrupt_index(
-                    format!(
-                        "length should be {expected_length} bytes, but is {} instead",
-                        handle.length()
-                    ),
-                    handle.to_java_string(),
-                ));
-            }
-            Ok(())
-        })();
-        if let Err(e) = checked {
-            // `IOUtils.closeWhileHandlingException(handle)`
-            // (`Lucene90CompoundReader.java:97-101`).
-            IOUtils::close_while_handling_exception([Some(|| handle.close())])?;
-            return Err(e);
-        }
+                // We also validate length, because e.g. if you strip 16 bytes off the .cfs we otherwise
+                // would not detect it:
+                if handle.length() != expected_length {
+                    // `Lucene90CompoundReader.java:102-107`.
+                    return Err(LuceneError::corrupt_index(
+                        format!(
+                            "length should be {expected_length} bytes, but is {} instead",
+                            handle.length()
+                        ),
+                        handle.to_java_string(),
+                    ));
+                }
+                Ok(())
+            },
+            |handle| handle.close(),
+        )?;
 
         let handle: SharedData = Arc::new(Mutex::new(handle));
         Ok(Self {
@@ -361,7 +364,7 @@ impl Lucene90CompoundReader {
 /// Reads the entries file, returning its format version and the mapping.
 ///
 /// Equivalent to `Lucene90CompoundReader.readEntries`
-/// (`Lucene90CompoundReader.java:103-129`), whose `checkFooter(entriesStream,
+/// (`Lucene90CompoundReader.java:116-141`), whose `checkFooter(entriesStream,
 /// priorE)` also runs when reading the mapping failed.
 fn read_entries(
     segment_id: &[u8],
@@ -369,24 +372,29 @@ fn read_entries(
     entries_file: &str,
 ) -> Result<(i32, CompoundEntries)> {
     let mut entries_stream = dir.open_checksum_input(entries_file)?;
-    let read = (|| -> Result<(i32, CompoundEntries)> {
-        let version = codec_util::check_index_header(
-            entries_stream.as_mut(),
-            ENTRY_CODEC,
-            VERSION_START,
-            VERSION_CURRENT,
-            segment_id,
-            "",
-        )?;
-        Ok((version, read_mapping(entries_stream.as_mut())?))
-    })();
-    let read = codec_util::check_footer_after(entries_stream.as_mut(), read);
     // `try (ChecksumIndexInput entriesStream = ...)`: closed on every exit.
-    crate::store::close_after(entries_stream.as_mut(), read)
+    IOUtils::try_with_resource(
+        &mut entries_stream,
+        |entries_stream| {
+            let read = IOUtils::try_block(|| -> Result<(i32, CompoundEntries)> {
+                let version = codec_util::check_index_header(
+                    entries_stream.as_mut(),
+                    ENTRY_CODEC,
+                    VERSION_START,
+                    VERSION_CURRENT,
+                    segment_id,
+                    "",
+                )?;
+                Ok((version, read_mapping(entries_stream.as_mut())?))
+            });
+            codec_util::check_footer_after(entries_stream.as_mut(), read)
+        },
+        |entries_stream| entries_stream.close(),
+    )
 }
 
 /// Equivalent to `Lucene90CompoundReader.readMapping`
-/// (`Lucene90CompoundReader.java:131-145`), which rejects a duplicate id.
+/// (`Lucene90CompoundReader.java:143-157`), which rejects a duplicate id.
 ///
 /// The map is not pre-sized from the count: Java's
 /// `HashMap.newHashMap(numEntries)` would size a table from a number read from
@@ -446,7 +454,7 @@ impl CompoundEntries {
 
     /// Renders `entries.keySet()` as Java does: `[a, b]` in the iteration
     /// order of the `HashMap.newHashMap(numEntries)` that `readMapping` fills
-    /// in file order (`Lucene90CompoundReader.java:131-145`).
+    /// in file order (`Lucene90CompoundReader.java:143-157`).
     fn java_key_set(&self) -> String {
         let mut ids: Vec<(&str, usize)> = self
             .mapping
@@ -640,7 +648,7 @@ impl Directory for Lucene90CompoundReader {
     }
 
     /// `Lucene90CompoundReader.toString()`
-    /// (`Lucene90CompoundReader.java:200-203`), which its [`std::fmt::Display`]
+    /// (`Lucene90CompoundReader.java:244-247`), which its [`std::fmt::Display`]
     /// renders.
     fn directory_to_string(&self) -> String {
         self.to_string()
@@ -729,7 +737,7 @@ mod tests {
     }
 
     /// The reader keeps the directory it was opened from and renders it only
-    /// in `toString()` (`Lucene90CompoundReader.java:50,58-59,200-203`).
+    /// in `toString()` (`Lucene90CompoundReader.java:54,69-70,244-247`).
     #[test]
     fn a_reader_keeps_its_directory_and_renders_it_in_to_string() {
         let dir = Arc::new(ByteBuffersDirectory::default());
@@ -769,7 +777,7 @@ mod tests {
 
     /// The data file must be exactly as long as the entries imply: stripping
     /// bytes off the `.cfs` is a `CorruptIndexException`
-    /// (`Lucene90CompoundReader.java:86-94`).
+    /// (`Lucene90CompoundReader.java:98-106`).
     #[test]
     fn a_truncated_data_file_is_rejected_on_open() {
         let dir = Arc::new(ByteBuffersDirectory::default());
@@ -810,7 +818,7 @@ mod tests {
     }
 
     /// A second entry with an id already read is a `CorruptIndexException`
-    /// (`Lucene90CompoundReader.java:131-145`).
+    /// (`Lucene90CompoundReader.java:143-157`).
     #[test]
     fn a_duplicate_entry_id_is_rejected() {
         let dir = Arc::new(ByteBuffersDirectory::default());
@@ -844,7 +852,7 @@ mod tests {
 
     /// A missing sub-file is a `FileNotFoundException` that lists the ids in
     /// the iteration order of the `HashMap.newHashMap(numEntries)` filled in
-    /// file order (`Lucene90CompoundReader.java:131-145, 155-169`). The files
+    /// file order (`Lucene90CompoundReader.java:143-157, 175-189`). The files
     /// are sized so that they are packed `.fdx`, `.fnm`, `.fdt`, and the
     /// expected listing is the one OpenJDK 25 prints for
     /// `HashMap.newHashMap(3)` filled with those keys in that order — a
@@ -885,10 +893,10 @@ mod tests {
         }
     }
 
-    /// Each sub-file is `handle.slice(name, offset, length, context)`
-    /// (`Lucene90CompoundReader.java:152-171`): the slice is described by the
+    /// Each sub-file is a slice `(name, offset, length, context)` of a copy of
+    /// the data file (`Lucene90CompoundReader.java:172-216`): the slice is described by the
     /// sub-file's name within the data file, and `checkIntegrity` checksums
-    /// the whole data file (`Lucene90CompoundReader.java:248-251`).
+    /// the whole data file (`Lucene90CompoundReader.java:254-257`).
     #[test]
     fn sub_files_are_slices_of_the_data_file() {
         let dir = Arc::new(ByteBuffersDirectory::default());

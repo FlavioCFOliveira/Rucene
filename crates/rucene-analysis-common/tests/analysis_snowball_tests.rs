@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test classes of Lucene 10.5.0 `lucene/analysis/common/src/test`
+//! Port of the test classes of Lucene 10.6.1 `lucene/analysis/common/src/test`
 //! that rmp tasks #454 and #455 list, each run as a suite by the ported
 //! runner: `org.apache.lucene.analysis.snowball.TestSnowball` and
 //! `TestSnowballPorterFilterFactory`,

@@ -161,37 +161,41 @@ impl AbstractQueryMaker for SpatialFileQueryMaker {
         };
         let strategy = strategy.ok_or_else(LuceneError::null_pointer)?;
         let shape_converter = shape_converter.ok_or_else(LuceneError::null_pointer)?;
-        let result = (|| -> Result<()> {
-            src.set_config(Arc::clone(&src_config))?;
-            src.reset_inputs()?;
-            let mut doc_data = DocData::new();
-            let mut i = 0;
-            while i < max_queries {
-                src.get_next_doc_data(&mut doc_data)?;
-                match SpatialDocMaker::make_shape_from_string(
-                    &*strategy,
-                    doc_data.get_name(),
-                    doc_data.get_body_string().as_deref(),
-                ) {
-                    Some(shape) => {
-                        let shape = shape_converter.convert(shape)?;
-                        queries.push(self.make_query_from_shape(shape)?);
+        // `try { ... } catch (NoMoreDataException e) { ... } finally {
+        // src.close(); }`: a failure to close replaces the body's.
+        rucene::util::IOUtils::try_finally(
+            &mut (),
+            |()| {
+                let body = (|| -> Result<()> {
+                    src.set_config(Arc::clone(&src_config))?;
+                    src.reset_inputs()?;
+                    let mut doc_data = DocData::new();
+                    let mut i = 0;
+                    while i < max_queries {
+                        src.get_next_doc_data(&mut doc_data)?;
+                        match SpatialDocMaker::make_shape_from_string(
+                            &*strategy,
+                            doc_data.get_name(),
+                            doc_data.get_body_string().as_deref(),
+                        ) {
+                            Some(shape) => {
+                                let shape = shape_converter.convert(shape)?;
+                                queries.push(self.make_query_from_shape(shape)?);
+                            }
+                            None => i -= 1, // skip
+                        }
+                        i += 1;
                     }
-                    None => i -= 1, // skip
+                    Ok(())
+                })();
+                match body {
+                    // all-done
+                    Err(e) if NoMoreDataException::is(&e) => Ok(()),
+                    body => body,
                 }
-                i += 1;
-            }
-            Ok(())
-        })();
-        let closed = src.close();
-        match result {
-            Ok(()) => {}
-            Err(e) if NoMoreDataException::is(&e) => {
-                // all-done
-            }
-            Err(e) => return Err(e),
-        }
-        closed?;
+            },
+            |()| src.close(),
+        )?;
         Ok(queries)
     }
 }

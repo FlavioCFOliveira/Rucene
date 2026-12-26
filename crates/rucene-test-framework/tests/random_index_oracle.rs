@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Parity of rmp #347 with Lucene 10.5.0: `RandomCodec`, `RandomIndexWriter`,
+//! Parity of rmp #347 with Lucene 10.6.1: `RandomCodec`, `RandomIndexWriter`,
 //! `RandomPostingsTester` and `DocHelper` against the fixtures
 //! `org.apache.lucene.tests.index.RandomIndexOracle` writes
 //! (`crates/randomizedtesting/tests/fixtures/oracle/`).

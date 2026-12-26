@@ -25,7 +25,7 @@ use rucene::error::{to_int_exact, LuceneError, Result};
 use rucene::index::index_file_names::segment_file_name;
 use rucene::index::{FieldInfo, FieldInfos, Fields, IndexOptions, TermsEnum};
 use rucene::store::{ByteBuffersDataOutput, DataOutput, IndexOutput};
-use rucene::util::{BytesRef, FixedBitSet, IOUtils};
+use rucene::util::{BytesRef, FixedBitSet, IOUtils, Thrown};
 
 use super::terms_index_writer_base::{FieldWriter, TermsIndexWriterBase};
 use crate::java_util::{null_pointer, null_receiver};
@@ -98,30 +98,28 @@ impl BlockTermsWriter {
             &state.segment_suffix,
             TERMS_EXTENSION,
         );
-        let opened = (|| -> Result<(i32, Box<dyn IndexOutput>)> {
+        let opened = IOUtils::try_block(|| {
             let max_doc = state.segment_info.max_doc()?;
             let mut out = state
                 .directory
                 .create_output(&terms_file_name, state.context)?;
-            let init = (|| -> Result<()> {
-                write_index_header(
-                    out.as_mut(),
-                    CODEC_NAME,
-                    VERSION_CURRENT,
-                    &state.segment_info.id(),
-                    &state.segment_suffix,
-                )?;
-                // have consumer write its format/header
-                postings_writer.init(out.as_mut(), state)
-            })();
-            match init {
-                Ok(()) => Ok((max_doc, out)),
-                Err(e) => {
-                    IOUtils::close_while_handling_exception([IOUtils::closeable(|| out.close())])?;
-                    Err(e)
-                }
-            }
-        })();
+            IOUtils::try_or_close(
+                out.as_mut(),
+                |out| {
+                    write_index_header(
+                        out,
+                        CODEC_NAME,
+                        VERSION_CURRENT,
+                        &state.segment_info.id(),
+                        &state.segment_suffix,
+                    )?;
+                    // have consumer write its format/header
+                    postings_writer.init(out, state)
+                },
+                |out| out.close(),
+            )?;
+            Ok((max_doc, out))
+        });
         match opened {
             Ok((max_doc, out)) => Ok(Self {
                 out: Some(out),
@@ -136,11 +134,12 @@ impl BlockTermsWriter {
                 // The callers' `finally { try { docs.close(); } finally {
                 // indexWriter.close(); } }`: a `finally` that throws
                 // replaces the exception of its `try`.
-                let docs = postings_writer.close();
-                let index = terms_index_writer.close();
-                index?;
-                docs?;
-                Err(e)
+                IOUtils::try_finally(
+                    &mut (),
+                    |()| postings_writer.close(),
+                    |()| terms_index_writer.close(),
+                )?;
+                Err(e.rethrow())
             }
         }
     }
@@ -201,7 +200,7 @@ impl FieldsConsumer for BlockTermsWriter {
         let Some(mut out) = self.out.take() else {
             return Ok(());
         };
-        let written = (|| -> Result<()> {
+        let written = IOUtils::try_block(|| {
             let dir_start = out.file_pointer();
             out.write_v_int(self.fields.len() as i32)?;
             for field in &self.fields {
@@ -217,7 +216,7 @@ impl FieldsConsumer for BlockTermsWriter {
             // writeTrailer(dirStart)
             out.write_long(dir_start)?;
             write_footer(out.as_mut())
-        })();
+        });
         // finally: IOUtils.close(out, postingsWriter, termsIndexWriter)
         let postings_writer = &mut self.postings_writer;
         let terms_index_writer = &mut self.terms_index_writer;
@@ -228,7 +227,7 @@ impl FieldsConsumer for BlockTermsWriter {
         ]);
         // A `finally` that throws replaces the exception of its `try`.
         closed?;
-        written
+        written.map_err(Thrown::rethrow)
     }
 }
 

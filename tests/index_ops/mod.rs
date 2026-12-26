@@ -14,6 +14,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+use rucene::analysis::tokenattributes::{
+    CharTermAttribute, OffsetAttribute, PackedTokenAttributeImpl, PayloadAttribute,
+    PayloadAttributeImpl, PositionIncrementAttribute,
+};
+use rucene::analysis::{default_token_attribute_factory, TokenStream};
 use rucene::codecs::lucene104::codec::Mode;
 use rucene::codecs::lucene104::scalar_quantized_vectors::Lucene104HnswScalarQuantizedVectorsFormat;
 use rucene::codecs::per_field::PerFieldKnnVectorsFormat;
@@ -34,7 +39,7 @@ use rucene::index::directory_reader::{self, DirectoryReader};
 use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
 use rucene::index::indexing_chain::FieldInvertState;
-use rucene::index::merge_policy::{LogMergePolicy, NoMergePolicy};
+use rucene::index::merge_policy::{LogMergePolicy, NoMergePolicy, TieredMergePolicy};
 use rucene::index::merge_scheduler::SerialMergeScheduler;
 use rucene::index::point_values::{IntersectVisitor, Relation};
 use rucene::index::{
@@ -49,7 +54,8 @@ use rucene::search::{
     NO_MORE_DOCS,
 };
 use rucene::store::{Directory, FSDirectory};
-use rucene::util::BytesRef;
+use rucene::util::atomic_ref_cell::AtomicRefCell;
+use rucene::util::{AttributeSource, BytesRef};
 
 use super::jvm_fixture::{self, LuceneVersion, LUCENE_10_6_1};
 
@@ -165,6 +171,136 @@ pub fn text_offsets_type() -> Arc<FieldType> {
     Arc::new(t)
 }
 
+/// `DocValuesOverlaysFixture.TEXT_PAYLOADS`.
+pub fn text_payloads_type() -> Arc<FieldType> {
+    let t = FieldType::new_from(&*text_offsets_type());
+    t.set_stored(false).unwrap();
+    t.set_store_term_vector_payloads(true).unwrap();
+    t.freeze();
+    Arc::new(t)
+}
+
+/// A token of a [`ScriptedTokenStream`].
+#[derive(Clone, Debug)]
+pub struct Tok {
+    pub term: String,
+    pub start: i32,
+    pub end: i32,
+    pub payload: Option<Vec<u8>>,
+}
+
+/// `DocValuesOverlaysFixture.ScriptedTokenStream` and
+/// `IndexInteropFixture.ScriptedTokenStream`: a token stream over fixed tokens.
+pub struct ScriptedTokenStream {
+    tokens: Vec<Tok>,
+    upto: usize,
+    final_offset: i32,
+    attributes: AttributeSource,
+}
+
+impl ScriptedTokenStream {
+    pub fn new(tokens: Vec<Tok>) -> Self {
+        let mut attributes = AttributeSource::new_with_factory(default_token_attribute_factory());
+        attributes
+            .add_attribute::<PackedTokenAttributeImpl>()
+            .expect("packed token attribute");
+        // As in `portability/term_vectors.rs`: the default factory does not
+        // build a payload attribute, so the stream installs the instance.
+        attributes.add_attribute_impl_instance(Box::new(PayloadAttributeImpl::new()));
+        Self {
+            tokens,
+            upto: 0,
+            final_offset: 0,
+            attributes,
+        }
+    }
+}
+
+impl std::fmt::Debug for ScriptedTokenStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptedTokenStream")
+            .field("tokens", &self.tokens.len())
+            .finish()
+    }
+}
+
+impl TokenStream for ScriptedTokenStream {
+    fn increment_token(&mut self) -> Result<bool> {
+        if self.upto == self.tokens.len() {
+            return Ok(false);
+        }
+        self.attributes.clear_attributes();
+        let token = self.tokens[self.upto].clone();
+        self.upto += 1;
+        {
+            let mut packed = self
+                .attributes
+                .get_attribute_mut::<PackedTokenAttributeImpl>()
+                .expect("packed attribute");
+            packed.append_string(Some(&token.term));
+            packed.set_position_increment(1);
+            packed.set_offset(token.start, token.end);
+        }
+        {
+            let mut payload = self
+                .attributes
+                .get_attribute_mut::<PayloadAttributeImpl>()
+                .expect("payload attribute");
+            payload.set_payload(token.payload.clone().map(BytesRef::new));
+        }
+        self.final_offset = token.end;
+        Ok(true)
+    }
+
+    fn reset(&mut self) -> Result<()> {
+        self.upto = 0;
+        self.final_offset = 0;
+        Ok(())
+    }
+
+    fn end(&mut self) -> Result<()> {
+        self.attributes.end_attributes();
+        let mut packed = self
+            .attributes
+            .get_attribute_mut::<PackedTokenAttributeImpl>()
+            .expect("packed attribute");
+        packed.set_offset(self.final_offset, self.final_offset);
+        Ok(())
+    }
+
+    fn attribute_source(&self) -> &AttributeSource {
+        &self.attributes
+    }
+
+    fn attribute_source_mut(&mut self) -> &mut AttributeSource {
+        &mut self.attributes
+    }
+}
+
+/// `DocValuesOverlaysFixture.tokens`: the words of `value`, joined by `_`, each
+/// with the payload behind its `|`.
+fn tokens(value: &str) -> Vec<Tok> {
+    let mut start = 0;
+    value
+        .split('_')
+        .map(|word| {
+            let (term, payload) = match word.split_once('|') {
+                Some((term, payload)) => (term, Some(payload.as_bytes().to_vec())),
+                None => (word, None),
+            };
+            let end = start + i32::try_from(term.len()).unwrap();
+            let token = Tok {
+                term: term.to_string(),
+                start,
+                end,
+                payload,
+            };
+            start = end + 1;
+            token
+        })
+        .collect()
+}
+
 /// The numbers of a comma-separated value.
 fn numbers<T: std::str::FromStr<Err: std::fmt::Debug>>(value: &str) -> Vec<T> {
     value.split(',').map(|v| v.parse().unwrap()).collect()
@@ -200,6 +336,15 @@ pub fn document(op: &[&str]) -> Result<Document> {
                 value.replace('_', " "),
                 text_offsets_type(),
             )?),
+            "XP" => {
+                let stream: Arc<AtomicRefCell<dyn TokenStream>> =
+                    Arc::new(AtomicRefCell::new(ScriptedTokenStream::new(tokens(value))));
+                doc.add(Field::new_with_token_stream(
+                    name,
+                    stream,
+                    text_payloads_type(),
+                )?);
+            }
             "NK" => doc.add(NumericDocValuesField::indexed_field(
                 name,
                 value.parse().unwrap(),
@@ -416,6 +561,7 @@ pub fn write(case: &Path) -> Vec<String> {
         .unwrap();
     let mut at = 0;
     let mut merges = false;
+    let mut tiered = false;
     let mut cfs = false;
     loop {
         match ops[at][0] {
@@ -445,6 +591,7 @@ pub fn write(case: &Path) -> Vec<String> {
                     .unwrap();
             }
             "merges" => merges = true,
+            "tiered" => tiered = true,
             "badsim" => {
                 config
                     .set_similarity(Some(Arc::new(BadSimilarity {
@@ -460,6 +607,12 @@ pub fn write(case: &Path) -> Vec<String> {
     config.set_use_compound_file(cfs).unwrap();
     if merges {
         let policy = LogMergePolicy::by_doc_count();
+        rucene::index::merge_policy::MergePolicy::set_no_cfs_ratio(&policy, f64::from(cfs))
+            .unwrap();
+        config.set_merge_policy(Some(Arc::new(policy))).unwrap();
+    }
+    if tiered {
+        let policy = TieredMergePolicy::new();
         rucene::index::merge_policy::MergePolicy::set_no_cfs_ratio(&policy, f64::from(cfs))
             .unwrap();
         config.set_merge_policy(Some(Arc::new(policy))).unwrap();

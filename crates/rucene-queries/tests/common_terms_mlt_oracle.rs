@@ -25,7 +25,7 @@
 //! settings) and `MoreLikeThisQuery`, over a seeded index Rucene writes
 //! (`OracleIndex::standard`: three segments, deleted documents).
 //!
-//! For each query Lucene 10.5.0 and Rucene must give the same `toString()`
+//! For each query Lucene 10.6.1 and Rucene must give the same `toString()`
 //! (for `MoreLikeThis.like` it lists the selected terms and boosts in queue
 //! order) and class tree before and after rewrite, count, hits with
 //! bit-exact `float` scores and `explain` of every document.
@@ -223,7 +223,7 @@ fn assert_parity(oracle: &SearchOracle, min_hits: usize) {
         "the dump has {hits} hits, too few to prove parity"
     );
     if let Err(diff) = compare(&java, &rust) {
-        panic!("parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("parity with Lucene 10.6.1 fails:\n{diff}");
     }
     let tampered = rust.replacen("\nhit\t", "\nhit\t-", 1);
     assert!(

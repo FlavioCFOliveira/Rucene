@@ -447,7 +447,7 @@ impl FeatureField {
     /// (`FeatureField.java:108, 112-114`), which Java never freezes: a field
     /// built on it is therefore validated by `IndexingChain` for every
     /// document, since only a frozen type takes the validated-type shortcut
-    /// (`IndexingChain.java:1819-1825`). Every field holds this one object,
+    /// (`IndexingChain.java:1828-1834`). Every field holds this one object,
     /// as Java's fields do, so it has no frozen identity either.
     fn field_type_static() -> &'static Arc<FieldType> {
         static TYPE: std::sync::OnceLock<Arc<FieldType>> = std::sync::OnceLock::new();
@@ -1100,6 +1100,10 @@ impl SegmentCacheable for FeatureDoubleValuesSource {
 }
 
 impl DoubleValuesSource for FeatureDoubleValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.document.FeatureDoubleValuesSource"
+    }
+
     /// Equivalent to
     /// `FeatureDoubleValuesSource.getValues(LeafReaderContext, DoubleValues)`.
     ///

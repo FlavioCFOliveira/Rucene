@@ -55,7 +55,7 @@ pub struct MockRandomMergePolicy {
     do_non_bulk_merges: AtomicBool,
     /// The `noCFSRatio`/`maxCFSSegmentSize` fields every Java `MergePolicy`
     /// has, at `MergePolicy`'s defaults (`MergePolicy()`,
-    /// `MergePolicy.java:607-609`).
+    /// `MergePolicy.java:604-605`).
     cfs: CfsSettings,
 }
 

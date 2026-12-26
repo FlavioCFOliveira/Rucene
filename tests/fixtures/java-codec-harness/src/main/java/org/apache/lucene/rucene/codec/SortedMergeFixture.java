@@ -40,7 +40,7 @@ import org.apache.lucene.store.FSDirectory;
 /**
  * Reference tool for the merge of segments that carry an index sort: three
  * segments sorted by the numeric doc-values field {@code rank} are written by a
- * real Apache Lucene Core 10.5.0 {@link IndexWriter} with the default codec and
+ * real Apache Lucene Core 10.6.1 {@link IndexWriter} with the default codec and
  * force-merged into one. Their {@code rank} values interleave, so {@code
  * MergeState.buildDocMaps} merge-sorts them through {@code MultiSorter} instead
  * of concatenating them. The index is left in the output directory; the tool

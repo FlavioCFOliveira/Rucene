@@ -16,7 +16,7 @@
  */
 
 //! Helpers shared by the test targets of `rucene-queries` that port the
-//! tests of Lucene 10.5.0 `lucene/queries/src/test` (sprint 13, test passes
+//! tests of Lucene 10.6.1 `lucene/queries/src/test` (sprint 13, test passes
 //! T2a and T2b).
 //!
 //! * [`core_support`] and [`search_support`]: the suite plumbing of the

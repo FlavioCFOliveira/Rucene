@@ -1,5 +1,5 @@
 //! Port of the `lucene/core/src/test/org/apache/lucene/internal/tests/` test
-//! class of Lucene 10.5.0, run as a suite by the ported runner:
+//! class of Lucene 10.6.1, run as a suite by the ported runner:
 //! `TestTestSecrets`.
 //!
 //! `testCannotSet` passes Java `null` to each `TestSecrets.set*Access`

@@ -11,6 +11,7 @@ use crate::index::{ByteVectorValues, FloatVectorValues, VectorSimilarityFunction
 use crate::util::hnsw::scorer::{
     RandomVectorScorer, RandomVectorScorerSupplier, UpdateableRandomVectorScorer,
 };
+use crate::util::quantization::quantized_byte_vector_values::LegacyKnnVectorValues;
 use crate::util::quantization::{
     LegacyQuantizedByteVectorValues, ScalarQuantizedVectorSimilarity, ScalarQuantizer,
 };
@@ -51,7 +52,7 @@ pub struct ScalarQuantizedRandomVectorScorer {
     similarity: Arc<dyn ScalarQuantizedVectorSimilarity>,
     target_bytes: Vec<u8>,
     offset_correction: f32,
-    values: Box<dyn LegacyQuantizedByteVectorValues>,
+    values: LegacyKnnVectorValues,
 }
 
 impl std::fmt::Debug for ScalarQuantizedRandomVectorScorer {
@@ -98,8 +99,18 @@ impl ScalarQuantizedRandomVectorScorer {
             ),
             target_bytes,
             offset_correction,
-            values,
+            values: LegacyKnnVectorValues::new(values),
         })
+    }
+}
+
+impl crate::util::hnsw::HasKnnVectorValues for ScalarQuantizedRandomVectorScorer {
+    /// Equivalent to `AbstractRandomVectorScorer.values()`
+    /// (`RandomVectorScorer.java:109-112`), inherited by the anonymous scorer
+    /// of `ScalarQuantizedVectorScorer.getRandomVectorScorer`: the values the
+    /// scorer reads.
+    fn values(&self) -> Option<&dyn crate::index::vector_values::KnnVectorValues> {
+        Some(&self.values)
     }
 }
 
@@ -338,7 +349,7 @@ impl RandomVectorScorerSupplier for ScalarQuantizedRandomVectorScorerSupplier {
     /// which gives the scorer its own copy of the values and an all-zero query
     /// buffer of the field's dimension, to be filled by `setScoringOrdinal`.
     fn scorer(&self) -> Result<Box<dyn UpdateableRandomVectorScorer>> {
-        let vectors_copy = self.values.copy_legacy()?;
+        let vectors_copy = LegacyKnnVectorValues::new(self.values.copy_legacy()?);
         let query_vector = vec![0u8; self.values.dimension() as usize];
         Ok(Box::new(ScalarQuantizedUpdateableRandomVectorScorer {
             vectors_copy,
@@ -386,10 +397,20 @@ impl std::fmt::Display for ScalarQuantizedRandomVectorScorerSupplier {
 /// `UpdateableRandomVectorScorer.AbstractUpdateableRandomVectorScorer` that
 /// `ScalarQuantizedRandomVectorScorerSupplier.scorer()` returns.
 struct ScalarQuantizedUpdateableRandomVectorScorer {
-    vectors_copy: Box<dyn LegacyQuantizedByteVectorValues>,
+    vectors_copy: LegacyKnnVectorValues,
     similarity: Arc<dyn ScalarQuantizedVectorSimilarity>,
     query_vector: Vec<u8>,
     query_offset: f32,
+}
+
+impl crate::util::hnsw::HasKnnVectorValues for ScalarQuantizedUpdateableRandomVectorScorer {
+    /// Equivalent to `AbstractUpdateableRandomVectorScorer.values()`
+    /// (`UpdateableRandomVectorScorer.java:68-71`), inherited by the anonymous
+    /// scorer of `ScalarQuantizedRandomVectorScorerSupplier.scorer()`,
+    /// `super(vectorsCopy)`: the values the scorer reads.
+    fn values(&self) -> Option<&dyn crate::index::vector_values::KnnVectorValues> {
+        Some(&self.vectors_copy)
+    }
 }
 
 impl RandomVectorScorer for ScalarQuantizedUpdateableRandomVectorScorer {
@@ -440,5 +461,34 @@ impl UpdateableRandomVectorScorer for ScalarQuantizedUpdateableRandomVectorScore
         self.query_vector.copy_from_slice(&vector[..length]);
         self.query_offset = self.vectors_copy.get_score_correction_constant(node)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::quantization::quantized_byte_vector_values::{
+        assert_values_is, TwoLegacyVectors,
+    };
+
+    /// `AbstractRandomVectorScorer.values()` (`RandomVectorScorer.java:109-112`)
+    /// is the values each scorer was built over.
+    #[test]
+    fn the_scorers_values_are_the_scored_values() {
+        let scorer = ScalarQuantizedRandomVectorScorer::new(
+            VectorSimilarityFunction::EUCLIDEAN,
+            TwoLegacyVectors::boxed(7),
+            &[0.1, 0.2, 0.3],
+        )
+        .unwrap();
+        assert_values_is(&scorer, &scorer.values);
+
+        let scorer = ScalarQuantizedUpdateableRandomVectorScorer {
+            vectors_copy: LegacyKnnVectorValues::new(TwoLegacyVectors::boxed(7)),
+            similarity: Arc::clone(&scorer.similarity),
+            query_vector: vec![0; 3],
+            query_offset: 0.0,
+        };
+        assert_values_is(&scorer, &scorer.vectors_copy);
     }
 }

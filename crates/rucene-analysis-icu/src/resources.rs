@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! The resource files of `lucene-analysis-icu` 10.5.0: the three data files
+//! The resource files of `lucene-analysis-icu` 10.6.1: the three data files
 //! of `lucene/analysis/icu/src/resources` outside `META-INF/services` (see
 //! [`spi`](crate::spi)): `org/apache/lucene/analysis/icu/utr30.nrm` (the
 //! UTR#30 folding data `ICUFoldingFilter` loads) and
@@ -27,7 +27,7 @@
 //! (`ICUFoldingFilter.class.getResourceAsStream("utr30.nrm")`). Rust has no
 //! class path, so the crate embeds every file, byte for byte, with
 //! `include_bytes!` (the copies in `crates/rucene-analysis-icu/resources/`
-//! have the SHA-1 of the 10.5.0 originals: `utr30.nrm`
+//! have the SHA-1 of the 10.6.1 originals: `utr30.nrm`
 //! `e803f4c6de67fd78cb2d79aa677745764dda8342`, `Default.brk`
 //! `afa6f8ffbf50054911ba7beaecf878e9a7464876`, `MyanmarSyllable.brk`
 //! `6ad4e9443110cb83412a0bff1ba43031c1604cde`), and this module resolves

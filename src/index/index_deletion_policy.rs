@@ -19,6 +19,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::util::java_collections::JavaLongHashMap;
+use crate::util::{IOUtils, Thrown};
 use std::fmt::{Debug, Formatter};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
@@ -363,14 +364,19 @@ impl Debug for SnapshotDeletionPolicy {
         out.field("primary", &self.primary);
         // `try_lock` keeps `Debug` deadlock-free even when it is reached from
         // inside a critical section, for instance through an info-stream log.
-        match self.state.try_lock() {
-            Ok(state) => out
+        let state = match self.state.try_lock() {
+            Ok(state) => Some(state),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        match state {
+            Some(state) => out
                 .field("snapshotted_generations", &state.ref_counts.len())
                 .field(
                     "last_commit_generation",
                     &state.last_commit.as_ref().map(|c| c.get_generation()),
                 ),
-            Err(_) => out.field("state", &"<locked>"),
+            None => out.field("state", &"<locked>"),
         }
         .finish()
     }
@@ -877,10 +883,15 @@ impl Debug for PersistentSnapshotDeletionPolicy {
         let mut out = f.debug_struct("PersistentSnapshotDeletionPolicy");
         out.field("inner", &self.inner);
         // See `Debug for SnapshotDeletionPolicy` for why this is `try_lock`.
-        match self.next_write_gen.try_lock() {
-            Ok(gen) if *gen == 0 => out.field("last_save_file", &None::<String>),
-            Ok(gen) => out.field("last_save_file", &format!("{SNAPSHOTS_PREFIX}{}", *gen - 1)),
-            Err(_) => out.field("last_save_file", &"<locked>"),
+        let next_write_gen = match self.next_write_gen.try_lock() {
+            Ok(gen) => Some(gen),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        match next_write_gen {
+            Some(gen) if *gen == 0 => out.field("last_save_file", &None::<String>),
+            Some(gen) => out.field("last_save_file", &format!("{SNAPSHOTS_PREFIX}{}", *gen - 1)),
+            None => out.field("last_save_file", &"<locked>"),
         }
         .finish()
     }
@@ -1082,35 +1093,30 @@ impl PersistentSnapshotDeletionPolicy {
         let ref_counts = self.inner.ref_counts();
 
         let mut success = false;
-        let written = (|| -> Result<()> {
+        let written = IOUtils::try_block(|| {
             let mut out = self.dir.create_output(&file_name, &*DEFAULT_IO_CONTEXT)?;
-            let body = (|| -> Result<()> {
-                codec_util::write_header(out.as_mut(), CODEC_NAME, VERSION_CURRENT)?;
-                out.write_v_int(ref_counts.len() as i32)?;
-                for (commit_gen, ref_count) in ref_counts.iter() {
-                    out.write_v_long(commit_gen)?;
-                    out.write_v_int(*ref_count)?;
-                }
-                Ok(())
-            })();
-            match body {
-                Ok(()) => {
+            // The try-with-resources closes the output; after a failed write it
+            // suppresses a second failure.
+            IOUtils::try_with_resource(
+                &mut out,
+                |out| {
+                    codec_util::write_header(out.as_mut(), CODEC_NAME, VERSION_CURRENT)?;
+                    out.write_v_int(ref_counts.len() as i32)?;
+                    for (commit_gen, ref_count) in ref_counts.iter() {
+                        out.write_v_long(commit_gen)?;
+                        out.write_v_int(*ref_count)?;
+                    }
                     success = true;
-                    out.close()
-                }
-                Err(err) => {
-                    // The try-with-resources closes the output and suppresses
-                    // a second failure.
-                    let _ = out.close();
-                    Err(err)
-                }
-            }
-        })();
+                    Ok(())
+                },
+                |out| out.close(),
+            )
+        });
         if !success {
             // `IOUtils.deleteFilesIgnoringExceptions(dir, fileName)`.
-            let _ = self.dir.delete_file(&file_name);
+            IOUtils::delete_files_ignoring_exceptions_in(self.dir.as_ref(), [&file_name]);
         }
-        written?;
+        written.map_err(Thrown::rethrow)?;
 
         self.dir.sync(&[file_name.as_str()])?;
 
@@ -1173,7 +1179,7 @@ impl PersistentSnapshotDeletionPolicy {
 
             let mut loaded: JavaLongHashMap<i32> = JavaLongHashMap::new();
             let mut input = self.dir.open_input(&file, &*DEFAULT_IO_CONTEXT)?;
-            let read = (|| -> Result<()> {
+            let read = IOUtils::try_block(|| {
                 codec_util::check_header(input.as_mut(), CODEC_NAME, VERSION_START, VERSION_START)?;
                 let count = input.read_v_int()?;
                 for _ in 0..count {
@@ -1182,12 +1188,15 @@ impl PersistentSnapshotDeletionPolicy {
                     loaded.insert(commit_gen, ref_count);
                 }
                 Ok(())
-            })();
+            });
             // Java's `finally { in.close(); }` sits *outside* the `catch`, so a
             // close failure propagates instead of being folded into the saved
             // parse error — and it does so before `genLoaded` is advanced.
             input.close()?;
-            if let Err(err) = read {
+            if let Err(thrown) = read {
+                // `catch (IOException)`: a panic is not caught, only the close
+                // above runs before it goes on.
+                let err = thrown.rethrow();
                 // Save the first parse error and report it only if nothing loads.
                 if first_error.is_none() {
                     first_error = Some(err);

@@ -8,11 +8,10 @@ use crate::error::{LuceneError, Result};
 use crate::store::Directory;
 use crate::util::selector::{intro_select, intro_sort, PivotOps, RadixSelector, RadixSelectorOps};
 use crate::util::sorter::{MSBRadixSorter, MSBRadixSorterOps};
+use crate::util::IOUtils;
 use std::sync::Arc;
 
-use super::{
-    BKDConfig, HeapPointWriter, OfflinePointWriter, PointReaderResource, PointValue, PointWriter,
-};
+use super::{BKDConfig, HeapPointWriter, OfflinePointWriter, PointValue, PointWriter};
 
 /// Size of the histogram.
 const HISTOGRAM_SIZE: usize = 256;
@@ -186,34 +185,33 @@ impl BKDRadixSelector {
         // whatever the body does, `right` before `left`; a failure of the
         // body wins over a failure to close.
         let mut left = self.get_point_writer(partition_point - from, &format!("left{}", dim))?;
-        let mut right = match self.get_point_writer(to - partition_point, &format!("right{}", dim))
-        {
-            Ok(right) => right,
-            Err(e) => {
-                let _ = crate::util::IOUtils::close([Some(|| left.close())]);
-                return Err(e);
-            }
-        };
-        let partition = {
-            let mut writer = points.writer.borrow_mut();
-            self.build_histogram_and_partition(
-                writer.as_mut(),
-                left.as_mut(),
-                right.as_mut(),
-                from,
-                to,
-                partition_point,
-                0,
-                dim_common_prefix,
-                dim,
-            )
-        };
-        let closed = crate::util::IOUtils::close([
-            crate::util::IOUtils::closeable(|| right.close()),
-            crate::util::IOUtils::closeable(|| left.close()),
-        ]);
-        let partition = partition?;
-        closed?;
+        let (partition, right) = IOUtils::try_with_resource(
+            &mut left,
+            |left| {
+                let mut right =
+                    self.get_point_writer(to - partition_point, &format!("right{}", dim))?;
+                let partition = IOUtils::try_with_resource(
+                    &mut right,
+                    |right| {
+                        let mut writer = points.writer.borrow_mut();
+                        self.build_histogram_and_partition(
+                            writer.as_mut(),
+                            left.as_mut(),
+                            right.as_mut(),
+                            from,
+                            to,
+                            partition_point,
+                            0,
+                            dim_common_prefix,
+                            dim,
+                        )
+                    },
+                    |right| right.close(),
+                )?;
+                Ok((partition, right))
+            },
+            |left| left.close(),
+        )?;
         let slices = [
             PathSlice::of(left, 0, partition_point - from),
             PathSlice::of(right, 0, to - partition_point),
@@ -258,102 +256,112 @@ impl BKDRadixSelector {
             + std::mem::size_of::<i32>();
         let offset = dim * bytes_per_dim;
         {
-            let mut reader =
-                PointReaderResource::new(points.get_reader(from as usize, (to - from) as usize)?);
-            debug_assert!(common_prefix_position > dim_common_prefix);
-            // `reader.next()`, whose result Java ignores: the range is never
-            // empty here.
-            let advanced = reader.next()?;
-            assert!(
-                advanced,
-                "INVARIANT: the radix select range [from, to) is non-empty"
-            );
-            let mut point_value = reader.point_value().clone();
-            {
-                let mut record = std::mem::take(&mut self.record);
-                point_value.write_packed_value_doc_id_bytes(&mut record);
-                // copy dimension
-                self.scratch[0..bytes_per_dim]
-                    .copy_from_slice(&record[offset..offset + bytes_per_dim]);
-                // copy data dimensions and docID
-                self.scratch[bytes_per_dim..bytes_per_dim + data_and_doc_len].copy_from_slice(
-                    &record
-                        [packed_index_bytes_length..packed_index_bytes_length + data_and_doc_len],
-                );
-                self.record = record;
-            }
+            let mut reader = points.get_reader(from as usize, (to - from) as usize)?;
+            IOUtils::try_with_resource(
+                &mut reader,
+                |reader| {
+                    debug_assert!(common_prefix_position > dim_common_prefix);
+                    // `reader.next()`, whose result Java ignores: the range is never
+                    // empty here.
+                    let advanced = reader.next()?;
+                    assert!(
+                        advanced,
+                        "INVARIANT: the radix select range [from, to) is non-empty"
+                    );
+                    let mut point_value = reader.point_value().clone();
+                    {
+                        let mut record = std::mem::take(&mut self.record);
+                        point_value.write_packed_value_doc_id_bytes(&mut record);
+                        // copy dimension
+                        self.scratch[0..bytes_per_dim]
+                            .copy_from_slice(&record[offset..offset + bytes_per_dim]);
+                        // copy data dimensions and docID
+                        self.scratch[bytes_per_dim..bytes_per_dim + data_and_doc_len]
+                            .copy_from_slice(
+                                &record[packed_index_bytes_length
+                                    ..packed_index_bytes_length + data_and_doc_len],
+                            );
+                        self.record = record;
+                    }
 
-            let mut i = from + 1;
-            while i < to {
-                if !reader.next()? {
-                    break;
-                }
-                point_value = reader.point_value().clone();
-                if common_prefix_position == dim_common_prefix {
-                    let bucket = self.get_bucket(offset, common_prefix_position, &point_value);
-                    self.histogram[bucket] += 1;
-                    // we do not need to check for common prefix anymore, just finish
-                    // the histogram and break
-                    let mut j = i + 1;
-                    while j < to {
+                    let mut i = from + 1;
+                    while i < to {
                         if !reader.next()? {
                             break;
                         }
-                        let pv = reader.point_value().clone();
-                        let bucket = self.get_bucket(offset, common_prefix_position, &pv);
-                        self.histogram[bucket] += 1;
-                        j += 1;
-                    }
-                    break;
-                } else {
-                    // Check common prefix and adjust histogram
-                    let start_index = dim_common_prefix.min(bytes_per_dim);
-                    let end_index = common_prefix_position.min(bytes_per_dim);
-                    let mut record = std::mem::take(&mut self.record);
-                    point_value.write_packed_value_doc_id_bytes(&mut record);
-                    let j = mismatch(
-                        &self.scratch,
-                        start_index,
-                        end_index,
-                        &record,
-                        offset + start_index,
-                        offset + end_index,
-                    );
-                    if j == -1 {
-                        if common_prefix_position > bytes_per_dim {
-                            // Tie-break on data dimensions + docID
-                            let start_tie_break = packed_index_bytes_length;
-                            let end_tie_break =
-                                start_tie_break + common_prefix_position - bytes_per_dim;
-                            let k = mismatch(
+                        point_value = reader.point_value().clone();
+                        if common_prefix_position == dim_common_prefix {
+                            let bucket =
+                                self.get_bucket(offset, common_prefix_position, &point_value);
+                            self.histogram[bucket] += 1;
+                            // we do not need to check for common prefix anymore, just finish
+                            // the histogram and break
+                            let mut j = i + 1;
+                            while j < to {
+                                if !reader.next()? {
+                                    break;
+                                }
+                                let pv = reader.point_value().clone();
+                                let bucket = self.get_bucket(offset, common_prefix_position, &pv);
+                                self.histogram[bucket] += 1;
+                                j += 1;
+                            }
+                            break;
+                        } else {
+                            // Check common prefix and adjust histogram
+                            let start_index = dim_common_prefix.min(bytes_per_dim);
+                            let end_index = common_prefix_position.min(bytes_per_dim);
+                            let mut record = std::mem::take(&mut self.record);
+                            point_value.write_packed_value_doc_id_bytes(&mut record);
+                            let j = mismatch(
                                 &self.scratch,
-                                bytes_per_dim,
-                                common_prefix_position,
+                                start_index,
+                                end_index,
                                 &record,
-                                start_tie_break,
-                                end_tie_break,
+                                offset + start_index,
+                                offset + end_index,
                             );
-                            if k != -1 {
-                                common_prefix_position = bytes_per_dim + k as usize;
+                            if j == -1 {
+                                if common_prefix_position > bytes_per_dim {
+                                    // Tie-break on data dimensions + docID
+                                    let start_tie_break = packed_index_bytes_length;
+                                    let end_tie_break =
+                                        start_tie_break + common_prefix_position - bytes_per_dim;
+                                    let k = mismatch(
+                                        &self.scratch,
+                                        bytes_per_dim,
+                                        common_prefix_position,
+                                        &record,
+                                        start_tie_break,
+                                        end_tie_break,
+                                    );
+                                    if k != -1 {
+                                        common_prefix_position = bytes_per_dim + k as usize;
+                                        self.histogram.iter_mut().for_each(|h| *h = 0);
+                                        self.histogram
+                                            [self.scratch[common_prefix_position] as usize] =
+                                            i - from;
+                                    }
+                                }
+                            } else {
+                                common_prefix_position = dim_common_prefix + j as usize;
                                 self.histogram.iter_mut().for_each(|h| *h = 0);
                                 self.histogram[self.scratch[common_prefix_position] as usize] =
                                     i - from;
                             }
+                            self.record = record;
+                            if common_prefix_position != self.bytes_sorted {
+                                let bucket =
+                                    self.get_bucket(offset, common_prefix_position, &point_value);
+                                self.histogram[bucket] += 1;
+                            }
                         }
-                    } else {
-                        common_prefix_position = dim_common_prefix + j as usize;
-                        self.histogram.iter_mut().for_each(|h| *h = 0);
-                        self.histogram[self.scratch[common_prefix_position] as usize] = i - from;
+                        i += 1;
                     }
-                    self.record = record;
-                    if common_prefix_position != self.bytes_sorted {
-                        let bucket = self.get_bucket(offset, common_prefix_position, &point_value);
-                        self.histogram[bucket] += 1;
-                    }
-                }
-                i += 1;
-            }
-            reader.close()?;
+                    Ok(())
+                },
+                |reader| reader.close(),
+            )?;
         }
 
         // Build partition buckets up to commonPrefix
@@ -464,18 +472,23 @@ impl BKDRadixSelector {
         // Create the delta points writer
         let mut delta_points = self.get_delta_point_writer(left, right, delta, iteration)?;
         // Divide the points. This actually destroys the current writer.
-        self.offline_partition(
-            points,
-            left,
-            right,
-            Some(delta_points.as_mut()),
-            from,
-            to,
-            dim,
-            common_prefix,
-            0,
+        IOUtils::try_with_resource(
+            &mut delta_points,
+            |delta_points| {
+                self.offline_partition(
+                    points,
+                    left,
+                    right,
+                    Some(delta_points.as_mut()),
+                    from,
+                    to,
+                    dim,
+                    common_prefix,
+                    0,
+                )
+            },
+            |delta_points| delta_points.close(),
         )?;
-        delta_points.close()?;
 
         let new_partition_point = partition_point - from - left_count;
         common_prefix += 1;
@@ -531,38 +544,43 @@ impl BKDRadixSelector {
         let offset = dim * self.config.bytes_per_dim as usize;
         let mut tiebreak_counter = 0i64;
         {
-            let mut reader =
-                PointReaderResource::new(points.get_reader(from as usize, (to - from) as usize)?);
-            while reader.next()? {
-                let point_value = reader.point_value().clone();
-                let bucket = self.get_bucket(offset, byte_position, &point_value);
-                match (bucket as i32).cmp(&self.partition_bucket[byte_position]) {
-                    Ordering::Less => {
-                        // to the left side
-                        left.append(&point_value)?;
-                    }
-                    Ordering::Greater => {
-                        // to the right side
-                        right.append(&point_value)?;
-                    }
-                    Ordering::Equal => {
-                        if byte_position == self.bytes_sorted - 1 {
-                            if tiebreak_counter < num_docs_tiebreak {
+            let mut reader = points.get_reader(from as usize, (to - from) as usize)?;
+            IOUtils::try_with_resource(
+                &mut reader,
+                |reader| {
+                    while reader.next()? {
+                        let point_value = reader.point_value().clone();
+                        let bucket = self.get_bucket(offset, byte_position, &point_value);
+                        match (bucket as i32).cmp(&self.partition_bucket[byte_position]) {
+                            Ordering::Less => {
+                                // to the left side
                                 left.append(&point_value)?;
-                                tiebreak_counter += 1;
-                            } else {
+                            }
+                            Ordering::Greater => {
+                                // to the right side
                                 right.append(&point_value)?;
                             }
-                        } else {
-                            delta_points
-                                .as_mut()
-                                .expect("INVARIANT: asserted above")
-                                .append(&point_value)?;
+                            Ordering::Equal => {
+                                if byte_position == self.bytes_sorted - 1 {
+                                    if tiebreak_counter < num_docs_tiebreak {
+                                        left.append(&point_value)?;
+                                        tiebreak_counter += 1;
+                                    } else {
+                                        right.append(&point_value)?;
+                                    }
+                                } else {
+                                    delta_points
+                                        .as_mut()
+                                        .expect("INVARIANT: asserted above")
+                                        .append(&point_value)?;
+                                }
+                            }
                         }
                     }
-                }
-            }
-            reader.close()?;
+                    Ok(())
+                },
+                |reader| reader.close(),
+            )?;
         }
         // Delete original file
         points.destroy()?;

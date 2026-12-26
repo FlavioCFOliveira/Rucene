@@ -53,7 +53,7 @@ import org.apache.lucene.util.BytesRef;
 import org.apache.lucene.util.Version;
 
 /**
- * Writes a small, deterministic Apache Lucene Core 10.5.0 index for a given
+ * Writes a small, deterministic Apache Lucene Core 10.6.1 index for a given
  * document shape. The output directory is intended to be used as a reference
  * fixture for byte-for-byte portability tests against the Rucene Rust port.
  *

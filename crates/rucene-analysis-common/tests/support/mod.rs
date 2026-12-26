@@ -16,7 +16,7 @@
  */
 
 //! Shared support of the targets that port the test classes of Lucene
-//! 10.5.0 `lucene/analysis/common/src/test`: the test-method builders and
+//! 10.6.1 `lucene/analysis/common/src/test`: the test-method builders and
 //! the suite runner (as `rucene-test-framework`'s `lucene_core_shims` and
 //! `suite_seeds`), the test resources of the ported packages (copied byte
 //! for byte to `tests/resources/`), the module's factories put on the
@@ -238,7 +238,7 @@ pub fn ensure_spi() {
 }
 
 /// A test resource: its absolute name and its bytes, copied from
-/// `lucene/analysis/common/src/test` (SHA-1 equal to the 10.5.0 files).
+/// `lucene/analysis/common/src/test` (SHA-1 equal to the 10.6.1 files).
 macro_rules! test_resource {
     ($name:literal) => {
         (

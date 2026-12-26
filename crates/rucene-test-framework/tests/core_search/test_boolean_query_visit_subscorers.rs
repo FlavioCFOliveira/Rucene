@@ -197,7 +197,7 @@ fn get_doc_counts(searcher: &IndexSearcher, query: Arc<dyn Query>) -> Result<Has
 
 /// `MyCollector extends FilterCollector`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's leaf collector keeps the
+/// **Divergence from Lucene 10.6.1.** Java's leaf collector keeps the
 /// `TermScorer`s it found under the scorer in `setScorer` (`tqsSet`) and
 /// reads them in `collect`. Rucene lends the scorer to each call only, so
 /// `collect` walks the scorer it is given with the same `fillLeaves`; the
@@ -454,7 +454,7 @@ impl LeafCollector for SummarizingLeafCollector<'_> {
 
 /// `scorer.getClass().getSimpleName()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java reflects on the run-time class;
+/// **Divergence from Lucene 10.6.1.** Java reflects on the run-time class;
 /// Rucene has no class names at run time, so the scorer classes this test
 /// meets are a declared list, tested through the opt-in `as_any` pattern.
 fn simple_name(scorer: &mut dyn Scorable) -> &'static str {

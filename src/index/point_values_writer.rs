@@ -24,11 +24,11 @@
 //!
 //! 1. **Creation.** `initializeFieldInfo` creates the writer for every field
 //!    whose `pointDimensionCount != 0`, indexed or not
-//!    (`IndexingChain.java:1372-1374`).
+//!    (`IndexingChain.java:1381-1383`).
 //! 2. **One call per field instance.** `processField` calls
 //!    `addPackedValue(docID, field.binaryValue())` for *every instance* of a
 //!    field that declares points, after the invert-and-store half and after the
-//!    doc values (`IndexingChain.java:1393-1395`). A field may therefore
+//!    doc values (`IndexingChain.java:1402-1404`). A field may therefore
 //!    contribute several points to one document; that is what makes
 //!    `numPoints` and `numDocs` two different counters.
 //! 3. **Flush.** `IndexingChain.writePoints` walks the per-field hash table —
@@ -523,7 +523,7 @@ impl PointValuesWriter {
     ///
     /// Java charges `16 * Integer.BYTES` for the initial doc-ID array, each
     /// `ArrayUtil.grow` of it, and what each write adds to
-    /// `PagedBytes.ramBytesUsed()` (`PointValuesWriter.java:68, 88-94, 180-193`);
+    /// `PagedBytes.ramBytesUsed()` (`PointValuesWriter.java:68, 88-94, 181-192`);
     /// this is their sum.
     pub fn ram_bytes_used(&self) -> i64 {
         self.bytes_used
@@ -660,7 +660,7 @@ impl BufferedPoints {
     /// Returns the per-index-dimension bounds over every buffered value.
     ///
     /// The same computation as `BKDWriter.computePackedValueBounds`
-    /// (`BKDWriter.java:468-518`): per index dimension, the unsigned minimum
+    /// (`BKDWriter.java:469-518`): per index dimension, the unsigned minimum
     /// and maximum of that dimension's bytes. Permuting the points cannot
     /// change it, so one shared result serves every cursor.
     fn bounds(&self) -> &(Vec<u8>, Vec<u8>) {

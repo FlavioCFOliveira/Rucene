@@ -1,5 +1,5 @@
 /*
- * Measures, from lucene-core-10.5.0, every number and string that the Rucene
+ * Measures, from lucene-core-10.6.1, every number and string that the Rucene
  * portability test `tests/portability/store_analysis_contracts.rs` asserts.
  *
  * Lives in org.apache.lucene.store so that ByteBuffersDataInput.blockSize(),

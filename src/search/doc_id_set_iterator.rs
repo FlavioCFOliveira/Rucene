@@ -78,11 +78,12 @@ pub trait DocIdSetIterator {
     /// [`Self::next_doc`].
     fn slow_advance(&mut self, target: i32) -> Result<i32> {
         debug_assert!(self.doc_id() < target);
-        let mut doc = self.doc_id();
-        while doc < target {
-            doc = self.next_doc()?;
+        loop {
+            let doc = self.next_doc()?;
+            if doc >= target {
+                return Ok(doc);
+            }
         }
-        Ok(doc)
     }
 
     /// Loads doc IDs in `[doc_id(), up_to)` into `bit_set` at indices
@@ -145,10 +146,10 @@ pub trait DocIdSetIterator {
     /// This hook stands for Java's `instanceof` and cast on a
     /// `DocIdSetIterator`, which Lucene uses to recognise a bit-set-backed
     /// iterator: `BitSetIterator.getBitSet(DocIdSetIterator, Class)`
-    /// (`BitSetIterator.java:30-40`), `FixedBitSet.andNot(DocIdSetIterator)`
+    /// (`BitSetIterator.java:34-44`), `FixedBitSet.andNot(DocIdSetIterator)`
     /// (`FixedBitSet.java:670`), `AcceptDocs.createBitSet`
     /// (`AcceptDocs.java:95`) and `ConjunctionDISI.createConjunction`
-    /// (`ConjunctionDISI.java:116`). Rust cannot narrow a
+    /// (`ConjunctionDISI.java:117`). Rust cannot narrow a
     /// `dyn DocIdSetIterator`, so the question is asked of the iterator itself,
     /// in the shape of
     /// [`PostingsEnum::as_any_mut`](crate::index::PostingsEnum::as_any_mut).
@@ -165,7 +166,7 @@ pub trait DocIdSetIterator {
     /// The mutable form of [`disi_as_any`](Self::disi_as_any), for the
     /// callers that move a narrowed iterator: `BitSetConjunctionDISI` sets the
     /// current doc of the `BitSetIterator`s it narrowed
-    /// (`ConjunctionDISI.java:280-282`).
+    /// (`ConjunctionDISI.java:326-328`).
     fn disi_as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         None
     }
@@ -177,7 +178,7 @@ pub trait DocIdSetIterator {
     /// [`PostingsEnum::into_any`](crate::index::PostingsEnum::into_any):
     /// Java's JIT inlines the monomorphic `norms.advanceExact(doc)` and
     /// `norms.longValue()` calls of `TermScorer.score()`
-    /// (`TermScorer.java:119-127`), which this port can only do by holding
+    /// (`TermScorer.java:96-105`), which this port can only do by holding
     /// the concrete norms iterator. The default answers `None` and drops the
     /// iterator, so a caller asks only after `disi_as_any_mut` named the
     /// type; only the core's norms iterators override it, with `Some(self)`.
@@ -236,9 +237,6 @@ pub(crate) fn default_into_bit_set<T: DocIdSetIterator + ?Sized>(
     offset: i32,
 ) -> Result<()> {
     let mut doc = iterator.doc_id();
-    if doc == -1 {
-        doc = iterator.next_doc()?;
-    }
     debug_assert!(offset <= doc, "offset={offset} docID()={doc} upTo={up_to}");
     while doc < up_to {
         bit_set.set((doc - offset) as usize);
@@ -361,7 +359,7 @@ impl DocIdSetIterator for AllDocIdSetIterator {
             "org.apache.lucene.search.DocIdSetIterator$RangeDocIdSetIterator",
         )
     }
-    /// Java tests the class of this iterator (`TestPointQueries.java:2219`).
+    /// Java tests the class of this iterator (`TestPointQueries.java:2153, 2164`).
     fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
@@ -442,7 +440,7 @@ impl DocIdSetIterator for RangeDocIdSetIterator {
             "org.apache.lucene.search.DocIdSetIterator$RangeDocIdSetIterator",
         )
     }
-    /// Java tests the class of this iterator (`TestPointQueries.java:2219`).
+    /// Java tests the class of this iterator (`TestPointQueries.java:2153, 2164`).
     fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
@@ -474,12 +472,8 @@ impl DocIdSetIterator for RangeDocIdSetIterator {
     /// fill, then advances past it.
     ///
     /// Equivalent to `RangeDocIdSetIterator.intoBitSet(int, FixedBitSet, int)`
-    /// (`DocIdSetIterator.java:92-100`). An unpositioned iterator is first
-    /// moved to its first doc, as the trait default does.
+    /// (`DocIdSetIterator.java:92-100`).
     fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
-        if self.doc == -1 {
-            self.next_doc()?;
-        }
         debug_assert!(
             offset <= self.doc,
             "offset={offset} docID()={} upTo={up_to}",
@@ -528,7 +522,7 @@ pub fn range(min_doc: i32, max_doc: i32) -> Result<RangeDocIdSetIterator> {
 pub trait DocIdSetIteratorSupplier {
     /// Returns a new iterator, or `None` for Java's `null`, which
     /// `AcceptDocs` rejects with a `NullPointerException`
-    /// (`AcceptDocs.java:201`).
+    /// (`AcceptDocs.java:204`).
     fn get(&mut self) -> Result<Option<Box<dyn DocIdSetIterator>>>;
 }
 
@@ -724,7 +718,7 @@ impl<S: DocIdSetIteratorSupplier> IteratorAcceptDocs<S> {
 
     fn filtered_iterator(&mut self) -> Result<Box<dyn DocIdSetIterator>> {
         // `Objects.requireNonNull(iteratorSupplier.get())`
-        // (`AcceptDocs.java:201`).
+        // (`AcceptDocs.java:204`).
         let base = require_non_null(self.supplier.get()?)?;
         Ok(get_filtered_doc_id_set_iterator(
             base,
@@ -847,7 +841,7 @@ fn create_bit_set(
 // -----------------------------------------------------------------------------
 
 /// The anonymous `FilteredDocIdSetIterator` of
-/// `AcceptDocs.getFilteredDocIdSetIterator` (`AcceptDocs.java:206-218`).
+/// `AcceptDocs.getFilteredDocIdSetIterator` (`AcceptDocs.java:209-221`).
 const ACCEPT_DOCS_FILTERED_ITERATOR: &str = "org.apache.lucene.search.AcceptDocs$1";
 
 /// The `match(int)` body of a [`FilteredDocIdSetIterator`]: Java's
@@ -1104,10 +1098,43 @@ mod tests {
         assert_eq!(it.slow_advance(6).unwrap(), 8);
     }
 
+    /// `slowAdvance` (`DocIdSetIterator.java:169-176`) reads `docID()` in its
+    /// assertion only, and always moves past the current document.
+    #[test]
+    fn slow_advance_reads_the_doc_id_only_in_its_assertion() {
+        struct Counting {
+            doc: i32,
+            doc_id_calls: std::cell::Cell<usize>,
+        }
+        impl DocIdSetIterator for Counting {
+            fn doc_id(&self) -> i32 {
+                self.doc_id_calls.set(self.doc_id_calls.get() + 1);
+                self.doc
+            }
+            fn next_doc(&mut self) -> Result<i32> {
+                self.doc += 1;
+                Ok(self.doc)
+            }
+            fn advance(&mut self, target: i32) -> Result<i32> {
+                self.slow_advance(target)
+            }
+            fn cost(&self) -> i64 {
+                0
+            }
+        }
+        let mut it = Counting {
+            doc: -1,
+            doc_id_calls: std::cell::Cell::new(0),
+        };
+        assert_eq!(it.advance(3).unwrap(), 3);
+        assert_eq!(it.doc_id_calls.get(), usize::from(cfg!(debug_assertions)));
+    }
+
     #[test]
     fn into_bit_set_loads_matching_docs() {
         let mut it = VecDocIdSetIterator::new(vec![0, 3, 4, 7]);
         let mut bit_set = FixedBitSet::new(10);
+        assert_eq!(it.next_doc().unwrap(), 0);
         it.into_bit_set(10, &mut bit_set, 0).unwrap();
         assert!(bit_set.get(0));
         assert!(!bit_set.get(1));
@@ -1119,6 +1146,27 @@ mod tests {
         assert!(bit_set.get(7));
         assert!(!bit_set.get(8));
         assert!(!bit_set.get(9));
+    }
+
+    /// `intoBitSet` starts at `docID()` (`DocIdSetIterator.java:205-210`), so
+    /// an iterator still at -1 trips `assert offset <= docID()`, and without
+    /// assertions sets bit -1, an `ArrayIndexOutOfBoundsException`: the
+    /// iterator is not moved to its first document.
+    #[test]
+    #[should_panic]
+    fn into_bit_set_of_an_unpositioned_iterator_fails() {
+        let mut it = VecDocIdSetIterator::new(vec![0, 3]);
+        let _ = it.into_bit_set(10, &mut FixedBitSet::new(10), 0);
+    }
+
+    /// As [`into_bit_set_of_an_unpositioned_iterator_fails`], for the bulk
+    /// fill of a range (`DocIdSetIterator.java:92-100`).
+    #[test]
+    #[should_panic]
+    fn into_bit_set_of_an_unpositioned_range_fails() {
+        let _ = range(0, 5)
+            .unwrap()
+            .into_bit_set(10, &mut FixedBitSet::new(10), 0);
     }
 
     /// A range iterator seen through the trait's default `into_bit_set`: it
@@ -1143,11 +1191,11 @@ mod tests {
     /// `RangeDocIdSetIterator.intoBitSet` (`DocIdSetIterator.java:92-100`)
     /// fills the run with one range set; it must leave exactly the bits and
     /// the position the per-document default leaves, from every start
-    /// (unpositioned, inside, at the end), for every `up_to` and offset.
+    /// (first, inside, at the end), for every `up_to` and offset.
     #[test]
     fn range_into_bit_set_matches_the_per_document_default() {
         for (min, max) in [(0, 1), (0, 70), (3, 9), (60, 200), (64, 128)] {
-            for start in [None, Some(min), Some((min + max) / 2), Some(max - 1)] {
+            for start in [min, (min + max) / 2, max - 1] {
                 for up_to in [
                     0,
                     min,
@@ -1158,19 +1206,17 @@ mod tests {
                     max + 5,
                     NO_MORE_DOCS,
                 ] {
-                    for offset in [0, min.min(start.unwrap_or(min))] {
+                    for offset in [0, min] {
                         let mut fast = range(min, max).unwrap();
                         let mut slow = DefaultIntoBitSet(range(min, max).unwrap());
-                        if let Some(target) = start {
-                            fast.advance(target).unwrap();
-                            slow.advance(target).unwrap();
-                        }
+                        fast.advance(start).unwrap();
+                        slow.advance(start).unwrap();
                         let mut fast_bits = FixedBitSet::new(256);
                         let mut slow_bits = FixedBitSet::new(256);
                         fast.into_bit_set(up_to, &mut fast_bits, offset).unwrap();
                         slow.into_bit_set(up_to, &mut slow_bits, offset).unwrap();
                         let case = format!(
-                            "range [{min}, {max}) start {start:?} upTo {up_to} offset {offset}"
+                            "range [{min}, {max}) start {start} upTo {up_to} offset {offset}"
                         );
                         assert_eq!(fast.doc_id(), slow.doc_id(), "position: {case}");
                         for bit in 0..256 {
@@ -1183,6 +1229,7 @@ mod tests {
         // `DocIdSetIterator.all(int)` is the same class.
         let mut all = AllDocIdSetIterator::new(100).unwrap();
         let mut bits = FixedBitSet::new(100);
+        assert_eq!(all.next_doc().unwrap(), 0);
         all.into_bit_set(40, &mut bits, 0).unwrap();
         assert_eq!(all.doc_id(), 40);
         assert_eq!(bits.cardinality(), 40);

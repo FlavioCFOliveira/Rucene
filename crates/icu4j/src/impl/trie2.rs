@@ -13,9 +13,9 @@ use crate::r#impl::icu_binary::ICUBinary;
 /// `ValueWidth` (package-private): 16- or 32-bit data values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ValueWidth {
-    /// `BITS_16`: [`Trie2_16`](crate::r#impl::trie2_16::Trie2_16).
+    /// `BITS_16`: [`Trie2_16`](crate::impl::trie2_16::Trie2_16).
     Bits16,
-    /// `BITS_32`: [`Trie2_32`](crate::r#impl::trie2_32::Trie2_32).
+    /// `BITS_32`: [`Trie2_32`](crate::impl::trie2_32::Trie2_32).
     Bits32,
 }
 
@@ -100,8 +100,8 @@ pub struct CharSequenceValues {
 /// subclasses `Trie2_16` and `Trie2_32` are the data widths of this one
 /// struct ([`get`](Self::get), [`get_from_u16_single_lead`](Self::get_from_u16_single_lead)
 /// and `rangeEnd` dispatch on the width, as Java's overrides do) and the
-/// typed wrappers [`Trie2_16`](crate::r#impl::trie2_16::Trie2_16) and
-/// [`Trie2_32`](crate::r#impl::trie2_32::Trie2_32). The builder subclass
+/// typed wrappers [`Trie2_16`](crate::impl::trie2_16::Trie2_16) and
+/// [`Trie2_32`](crate::impl::trie2_32::Trie2_32). The builder subclass
 /// `Trie2Writable` (`impl/trie2_writable.rs`) fills the fields of an
 /// unfilled `Trie2_16`/`Trie2_32` when it freezes.
 ///

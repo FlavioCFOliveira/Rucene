@@ -39,7 +39,7 @@ use crate::mlt::more_like_this::MoreLikeThis;
 ///
 /// Equivalent to `org.apache.lucene.queries.mlt.MoreLikeThisQuery`.
 ///
-/// **Divergences from Lucene 10.5.0.**
+/// **Divergences from Lucene 10.6.1.**
 ///
 /// * The stop words are a `HashSet<String>`, as in [`MoreLikeThis`].
 /// * Java compares the analyzers with `Analyzer.equals`, which is identity,

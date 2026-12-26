@@ -43,7 +43,7 @@ use crate::resources::get_resource_as_stream;
 ///
 /// On first use, when the data cannot be loaded: Java's static initializer
 /// then fails with an `ExceptionInInitializerError`. The data is the
-/// embedded `utr30.nrm` of Lucene 10.5.0.
+/// embedded `utr30.nrm` of Lucene 10.6.1.
 // TODO: if the wrong version of the ICU jar is used, loading these data files may give a
 // strange error.
 // maybe add an explicit check?

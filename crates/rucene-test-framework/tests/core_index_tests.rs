@@ -715,6 +715,11 @@ fn test_index_file_deleter() {
     run(test_index_file_deleter::class_def);
 }
 
+#[test]
+fn test_index_file_deleter_regressions() {
+    run(test_index_file_deleter::regressions_def);
+}
+
 /// Regression test of rmp #569: on master seed `F0E80753B483FA00`,
 /// `testThrowExceptionWhileDeleteCommits` makes `deleteUnusedFiles` throw the
 /// injected `MockDirectoryWrapper.FakeIOException`, which the test catches as

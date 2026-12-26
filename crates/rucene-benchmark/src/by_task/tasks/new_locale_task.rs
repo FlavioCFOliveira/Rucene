@@ -37,7 +37,7 @@ use crate::jdk;
 /// * `de`: Language "de"
 /// * `en-US`: Language "en", country "US"
 /// * `ROOT`: The root (language-agnostic) Locale
-/// * <empty string>: Erase the Locale (null)
+/// * `<empty string>`: Erase the Locale (null)
 pub struct NewLocaleTask {
     base: PerfTaskBase,
     tag: Mutex<Option<String>>,

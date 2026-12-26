@@ -884,7 +884,7 @@ impl<V: Clone> From<&JavaHashMap<V>> for HashMap<String, V> {
 /// factor, the resize that keeps each chain's order, `clear` keeping the table —
 /// is [`JavaHashMap`]'s. Lucene keys `SegmentCommitInfo.dvUpdatesFiles` by
 /// field number with such a map, and `SegmentInfos.write` writes it in this
-/// order (`SegmentInfos.java:696-702`).
+/// order (`SegmentInfos.java:733-753`).
 ///
 /// Like [`JavaHashMap`], a bucket that reaches the tree shape is flagged by
 /// [`JavaIntHashMap::is_treeified`] and no longer ordered like Java past it.
@@ -1122,6 +1122,10 @@ enum LongBin<V> {
 /// The `TreeNode`s of one treeified bin, in an arena.
 #[derive(Clone, Debug)]
 struct TreeBin<V> {
+    /// Whether this is a `ConcurrentHashMap.TreeBin`, whose red-black tree is
+    /// that of `HashMap.TreeNode` and whose linked list is not: it never moves
+    /// the root to the front, and `putTreeVal` links a new node at the head.
+    concurrent: bool,
     nodes: Vec<Option<TreeNode<V>>>,
     /// `tab[index]`: the head of the bin's linked list.
     first: Option<usize>,
@@ -1154,6 +1158,12 @@ impl<V> Default for JavaLongHashMap<V> {
 fn spread_long(key: i64) -> i32 {
     let h = (key ^ ((key as u64) >> 32) as i64) as i32;
     h ^ ((h as u32) >> 16) as i32
+}
+
+/// `ConcurrentHashMap.spread(int)` of a `Long`: [`spread_long`] without the
+/// sign bit (`HASH_BITS`), which the special nodes use.
+fn spread_long_concurrent(key: i64) -> i32 {
+    spread_long(key) & i32::MAX
 }
 
 /// The `dir` of `treeify` and `putTreeVal` for a key `(h, k)` against a node
@@ -1205,16 +1215,30 @@ impl<V> TreeBin<V> {
         i
     }
 
+    /// The hash the nodes of this bin hold for `key`.
+    fn hash(&self, key: i64) -> i32 {
+        if self.concurrent {
+            spread_long_concurrent(key)
+        } else {
+            spread_long(key)
+        }
+    }
+
     /// Builds a bin from a list chain and treeifies it:
-    /// `treeifyBin`'s relinking followed by `TreeNode.treeify`.
-    fn from_list(entries: Vec<(i64, V)>) -> Self {
+    /// `treeifyBin`'s relinking followed by `TreeNode.treeify`, or by
+    /// `new ConcurrentHashMap.TreeBin(TreeNode)`.
+    fn from_list(entries: Vec<(i64, V)>, concurrent: bool) -> Self {
         let n = entries.len();
         let nodes = entries
             .into_iter()
             .enumerate()
             .map(|(i, (key, value))| {
                 Some(TreeNode {
-                    hash: spread_long(key),
+                    hash: if concurrent {
+                        spread_long_concurrent(key)
+                    } else {
+                        spread_long(key)
+                    },
                     key,
                     value,
                     parent: None,
@@ -1227,6 +1251,7 @@ impl<V> TreeBin<V> {
             })
             .collect();
         let mut bin = Self {
+            concurrent,
             nodes,
             first: (n > 0).then_some(0),
         };
@@ -1286,8 +1311,12 @@ impl<V> TreeBin<V> {
         }
     }
 
-    /// `TreeNode.moveRootToFront(tab, root)`.
+    /// `TreeNode.moveRootToFront(tab, root)`, which a
+    /// `ConcurrentHashMap.TreeBin` does not have.
     fn move_root_to_front(&mut self, root: usize) {
+        if self.concurrent {
+            return;
+        }
         let first = self.first;
         if Some(root) != first {
             self.first = Some(root);
@@ -1331,9 +1360,10 @@ impl<V> TreeBin<V> {
     }
 
     /// `TreeNode.putTreeVal`: returns the existing node of `key`, or links a
-    /// new one after its tree parent and rebalances.
+    /// new one after its tree parent — at the head of the list in a
+    /// `ConcurrentHashMap.TreeBin` — and rebalances.
     fn put_tree_val(&mut self, key: i64, value: V) -> Result<(), (usize, V)> {
-        let h = spread_long(key);
+        let h = self.hash(key);
         let first = self.first.expect("INVARIANT: a tree bin is never empty");
         let root = self.root_of(first);
         let mut p = root;
@@ -1352,7 +1382,11 @@ impl<V> TreeBin<V> {
             match child {
                 Some(c) => p = c,
                 None => {
-                    let xpn = self.node(xp).next;
+                    let (prev, next) = if self.concurrent {
+                        (None, Some(first))
+                    } else {
+                        (Some(xp), self.node(xp).next)
+                    };
                     let x = self.nodes.len();
                     self.nodes.push(Some(TreeNode {
                         hash: h,
@@ -1361,8 +1395,8 @@ impl<V> TreeBin<V> {
                         parent: Some(xp),
                         left: None,
                         right: None,
-                        prev: Some(xp),
-                        next: xpn,
+                        prev,
+                        next,
                         red: false,
                     }));
                     if dir <= 0 {
@@ -1370,9 +1404,12 @@ impl<V> TreeBin<V> {
                     } else {
                         self.node_mut(xp).right = Some(x);
                     }
-                    self.node_mut(xp).next = Some(x);
-                    if let Some(xpn) = xpn {
-                        self.node_mut(xpn).prev = Some(x);
+                    match prev {
+                        Some(prev) => self.node_mut(prev).next = Some(x),
+                        None => self.first = Some(x),
+                    }
+                    if let Some(next) = next {
+                        self.node_mut(next).prev = Some(x);
                     }
                     let root = self.balance_insertion(root, x);
                     self.move_root_to_front(root);
@@ -1794,6 +1831,48 @@ impl<V> LongBin<V> {
                 .collect(),
         }
     }
+
+    /// `TreeNode.split(map, tab, index, bit)`: relinks into lo and hi lists
+    /// preserving order; a half of at most `UNTREEIFY_THRESHOLD` nodes is
+    /// untreeified, a larger one is treeified again unless every node stayed
+    /// on its side, in which case the tree is kept as it is. The tree branch of
+    /// `ConcurrentHashMap.transfer` splits the same way.
+    fn split(tree: TreeBin<V>, bit: usize) -> (Self, Self) {
+        let concurrent = tree.concurrent;
+        let mut lo: Vec<(i64, V)> = Vec::new();
+        let mut hi: Vec<(i64, V)> = Vec::new();
+        let order = tree.list_order();
+        let all_lo = order
+            .iter()
+            .all(|&i| (tree.node(i).hash as u32 as usize) & bit == 0);
+        let all_hi = order
+            .iter()
+            .all(|&i| (tree.node(i).hash as u32 as usize) & bit != 0);
+        let count = order.len();
+        if (all_lo || all_hi) && count > UNTREEIFY_THRESHOLD {
+            // `else is already treeified`: the same nodes, list and tree.
+            let kept = LongBin::Tree(tree);
+            let empty = LongBin::List(Vec::new());
+            return if all_lo { (kept, empty) } else { (empty, kept) };
+        }
+        let mut nodes = tree.nodes;
+        for i in order {
+            let node = nodes[i].take().expect("INVARIANT: live");
+            if (node.hash as u32 as usize) & bit == 0 {
+                lo.push((node.key, node.value));
+            } else {
+                hi.push((node.key, node.value));
+            }
+        }
+        let rebuild = |entries: Vec<(i64, V)>| {
+            if entries.len() <= UNTREEIFY_THRESHOLD {
+                LongBin::List(entries)
+            } else {
+                LongBin::Tree(TreeBin::from_list(entries, concurrent))
+            }
+        };
+        (rebuild(lo), rebuild(hi))
+    }
 }
 
 impl<V> JavaLongHashMap<V> {
@@ -1892,7 +1971,7 @@ impl<V> JavaLongHashMap<V> {
         } else {
             let bin = std::mem::replace(&mut self.table[index], LongBin::List(Vec::new()));
             self.table[index] = match bin {
-                LongBin::List(entries) => LongBin::Tree(TreeBin::from_list(entries)),
+                LongBin::List(entries) => LongBin::Tree(TreeBin::from_list(entries, false)),
                 tree => tree,
             };
         }
@@ -2030,7 +2109,7 @@ impl<V> JavaLongHashMap<V> {
                     }
                 }
                 LongBin::Tree(tree) => {
-                    let (lo, hi) = Self::split(tree, old_cap);
+                    let (lo, hi) = LongBin::split(tree, old_cap);
                     new_table[j] = lo;
                     new_table[j + old_cap] = hi;
                 }
@@ -2038,45 +2117,220 @@ impl<V> JavaLongHashMap<V> {
         }
         self.table = new_table;
     }
+}
 
-    /// `TreeNode.split(map, tab, index, bit)`: relinks into lo and hi lists
-    /// preserving order; a half of at most `UNTREEIFY_THRESHOLD` nodes is
-    /// untreeified, a larger one is treeified again unless every node stayed
-    /// on its side, in which case the tree is kept as it is.
-    fn split(tree: TreeBin<V>, bit: usize) -> (LongBin<V>, LongBin<V>) {
-        let mut lo: Vec<(i64, V)> = Vec::new();
-        let mut hi: Vec<(i64, V)> = Vec::new();
-        let order = tree.list_order();
-        let all_lo = order
-            .iter()
-            .all(|&i| (tree.node(i).hash as u32 as usize) & bit == 0);
-        let all_hi = order
-            .iter()
-            .all(|&i| (tree.node(i).hash as u32 as usize) & bit != 0);
-        let count = order.len();
-        if (all_lo || all_hi) && count > UNTREEIFY_THRESHOLD {
-            // `else is already treeified`: the same nodes, list and tree.
-            let kept = LongBin::Tree(tree);
-            let empty = LongBin::List(Vec::new());
-            return if all_lo { (kept, empty) } else { (empty, kept) };
+/// A `java.util.concurrent.ConcurrentHashMap<Long, V>` with Java's iteration
+/// order, treeified bins included, for a map that one thread at a time changes.
+///
+/// The buckets are those of [`JavaLongHashMap`]. The order differs from it where
+/// the JDK's classes differ (`ConcurrentHashMap`, identical in JDK 21 and 25):
+///
+/// * `addCount` resizes when the size *reaches* three quarters of the table,
+///   where `HashMap` resizes when it exceeds them;
+/// * `transfer` keeps the last run of nodes that go to the same half of the
+///   table and puts each earlier node *in front* of its half, where `HashMap`
+///   keeps the order of both halves;
+/// * `treeifyBin` in a table shorter than `MIN_TREEIFY_CAPACITY` calls
+///   `tryPresize`, which makes the table eight times as long, where `HashMap`
+///   doubles it;
+/// * `TreeBin` puts each new node at the head of its list and never moves the
+///   root to the front.
+///
+/// The map has no lock of its own: a caller that shares it takes one.
+///
+/// Lucene keeps the searchers of `SearcherLifetimeManager` in such a map and
+/// closes them in this order (`SearcherLifetimeManager.java:123, 277`).
+#[derive(Clone, Debug)]
+pub struct JavaConcurrentLongHashMap<V> {
+    table: Vec<LongBin<V>>,
+    size: usize,
+    /// `sizeCtl`: the size at which the table is resized.
+    size_ctl: usize,
+}
+
+impl<V> Default for JavaConcurrentLongHashMap<V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<V> JavaConcurrentLongHashMap<V> {
+    /// `new ConcurrentHashMap<>()`.
+    pub fn new() -> Self {
+        Self {
+            table: Vec::new(),
+            size: 0,
+            size_ctl: 0,
         }
-        let mut nodes = tree.nodes;
-        for i in order {
-            let node = nodes[i].take().expect("INVARIANT: live");
-            if (node.hash as u32 as usize) & bit == 0 {
-                lo.push((node.key, node.value));
-            } else {
-                hi.push((node.key, node.value));
+    }
+
+    /// `ConcurrentHashMap.size()`.
+    pub fn len(&self) -> usize {
+        self.size
+    }
+
+    /// `ConcurrentHashMap.isEmpty()`.
+    pub fn is_empty(&self) -> bool {
+        self.size == 0
+    }
+
+    /// Whether the bin `key` falls in is treeified.
+    pub fn is_treeified_at(&self, key: i64) -> bool {
+        !self.table.is_empty()
+            && matches!(
+                self.table[index_for(spread_long_concurrent(key), self.table.len())],
+                LongBin::Tree(_)
+            )
+    }
+
+    /// `ConcurrentHashMap.get(Object)`.
+    pub fn get(&self, key: i64) -> Option<&V> {
+        if self.table.is_empty() {
+            return None;
+        }
+        let hash = spread_long_concurrent(key);
+        match &self.table[index_for(hash, self.table.len())] {
+            LongBin::List(entries) => entries.iter().find(|(k, _)| *k == key).map(|(_, v)| v),
+            LongBin::Tree(tree) => {
+                let root = tree.root_of(tree.first?);
+                tree.find(Some(root), hash, key)
+                    .map(|i| &tree.node(i).value)
             }
         }
-        let rebuild = |entries: Vec<(i64, V)>| {
-            if entries.len() <= UNTREEIFY_THRESHOLD {
-                LongBin::List(entries)
-            } else {
-                LongBin::Tree(TreeBin::from_list(entries))
+    }
+
+    /// `ConcurrentHashMap.put(K, V)` — `putVal` and `addCount` — returning the
+    /// previous value.
+    pub fn insert(&mut self, key: i64, value: V) -> Option<V> {
+        if self.table.is_empty() {
+            // `initTable`
+            self.table
+                .resize_with(DEFAULT_INITIAL_CAPACITY, || LongBin::List(Vec::new()));
+            self.size_ctl = DEFAULT_INITIAL_CAPACITY - (DEFAULT_INITIAL_CAPACITY >> 2);
+        }
+        let index = index_for(spread_long_concurrent(key), self.table.len());
+        // The nodes `putVal` passed, the last of them included.
+        let (bin_count, previous) = match &mut self.table[index] {
+            LongBin::List(entries) => match entries.iter().position(|(k, _)| *k == key) {
+                Some(at) => (at + 1, Some(std::mem::replace(&mut entries[at].1, value))),
+                None => {
+                    entries.push((key, value));
+                    (entries.len() - 1, None)
+                }
+            },
+            LongBin::Tree(tree) => match tree.put_tree_val(key, value) {
+                Ok(()) => (2, None),
+                Err((existing, value)) => (
+                    2,
+                    Some(std::mem::replace(&mut tree.node_mut(existing).value, value)),
+                ),
+            },
+        };
+        if bin_count >= TREEIFY_THRESHOLD {
+            self.treeify_bin(index);
+        }
+        if previous.is_none() {
+            self.size += 1;
+            while self.size >= self.size_ctl && self.table.len() < MAXIMUM_CAPACITY {
+                self.transfer();
+            }
+        }
+        previous
+    }
+
+    /// `ConcurrentHashMap.treeifyBin(tab, index)`.
+    fn treeify_bin(&mut self, index: usize) {
+        let n = self.table.len();
+        if n < MIN_TREEIFY_CAPACITY {
+            // `tryPresize(n << 1)`
+            let size = (n << 1) as i32;
+            let capacity = table_size_for(size + (size >> 1) + 1) as usize;
+            while capacity > self.size_ctl && self.table.len() < MAXIMUM_CAPACITY {
+                self.transfer();
+            }
+        } else if let LongBin::List(entries) = &mut self.table[index] {
+            let entries = std::mem::take(entries);
+            self.table[index] = LongBin::Tree(TreeBin::from_list(entries, true));
+        }
+    }
+
+    /// `ConcurrentHashMap.transfer(tab, nextTab)`: moves every bin to a table
+    /// of twice the length.
+    fn transfer(&mut self) {
+        let n = self.table.len();
+        let old_table = std::mem::take(&mut self.table);
+        self.table.resize_with(n << 1, || LongBin::List(Vec::new()));
+        for (i, bin) in old_table.into_iter().enumerate() {
+            let (lo, hi) = match bin {
+                LongBin::List(entries) => Self::split_list(entries, n),
+                LongBin::Tree(tree) => LongBin::split(tree, n),
+            };
+            self.table[i] = lo;
+            self.table[i + n] = hi;
+        }
+        self.size_ctl = (n << 1) - (n >> 1);
+    }
+
+    /// The list branch of `transfer`: the last run of nodes with the same `bit`
+    /// is reused as it is, and each node before it goes to the head of its half.
+    fn split_list(mut entries: Vec<(i64, V)>, bit: usize) -> (LongBin<V>, LongBin<V>) {
+        let is_hi = |key: i64| (spread_long_concurrent(key) as usize) & bit != 0;
+        let Some(&(last, _)) = entries.last() else {
+            return (LongBin::List(Vec::new()), LongBin::List(Vec::new()));
+        };
+        let run_is_hi = is_hi(last);
+        let last_run = entries
+            .iter()
+            .rposition(|(key, _)| is_hi(*key) != run_is_hi)
+            .map_or(0, |at| at + 1);
+        let run = entries.split_off(last_run);
+        let (mut hi, mut lo): (Vec<_>, Vec<_>) =
+            entries.into_iter().rev().partition(|(key, _)| is_hi(*key));
+        if run_is_hi {
+            hi.extend(run);
+        } else {
+            lo.extend(run);
+        }
+        (LongBin::List(lo), LongBin::List(hi))
+    }
+
+    /// `ConcurrentHashMap.remove(Object)` — `replaceNode`.
+    pub fn remove(&mut self, key: i64) -> Option<V> {
+        if self.table.is_empty() {
+            return None;
+        }
+        let hash = spread_long_concurrent(key);
+        let index = index_for(hash, self.table.len());
+        let (removed, untreeify) = match &mut self.table[index] {
+            LongBin::List(entries) => {
+                let position = entries.iter().position(|(k, _)| *k == key)?;
+                (entries.remove(position).1, false)
+            }
+            LongBin::Tree(tree) => {
+                let root = tree.root_of(tree.first?);
+                let node = tree.find(Some(root), hash, key)?;
+                let (value, too_small) = tree.remove_tree_node(node);
+                (value, too_small || tree.first.is_none())
             }
         };
-        (rebuild(lo), rebuild(hi))
+        if untreeify {
+            let bin = std::mem::replace(&mut self.table[index], LongBin::List(Vec::new()));
+            if let LongBin::Tree(tree) = bin {
+                self.table[index] = LongBin::List(tree.untreeify());
+            }
+        }
+        self.size -= 1;
+        Some(removed)
+    }
+
+    /// Iterates the entries in `ConcurrentHashMap.entrySet()` order.
+    pub fn iter(&self) -> impl Iterator<Item = (i64, &V)> {
+        self.table.iter().flat_map(|bin| bin.entries())
+    }
+
+    /// Iterates the values in `ConcurrentHashMap.values()` order.
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.iter().map(|(_, v)| v)
     }
 }
 
@@ -2757,7 +3011,7 @@ impl fmt::Debug for JavaStringSet {
 /// The unmodifiable set `Set.of(...)` and `Set.copyOf(...)` return
 /// (`java.util.ImmutableCollections.SetN`), which
 /// `FieldInfos.FieldNumbers.getFieldNames()` hands out (`FieldInfos.java:690-692`)
-/// and `IndexWriter.getFieldNames()` passes on (`IndexWriter.java:2095-2098`).
+/// and `IndexWriter.getFieldNames()` passes on (`IndexWriter.java:2147-2150`).
 ///
 /// It answers every query of a `Set`; its mutators throw
 /// `UnsupportedOperationException` without a message
@@ -2858,6 +3112,53 @@ impl<'a, T: Eq + std::hash::Hash> IntoIterator for &'a ImmutableSet<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ConcurrentHashMap<Long, Integer>.values()` after `size` puts of
+    /// `first + step * i -> i`, recorded from the JDK (21 and 25 give the same
+    /// orders). The sizes stand around the resizes, at 12, 24 and 48 entries;
+    /// a step of 8 splits bins of several nodes, and a step of 64 presizes the
+    /// table at 9 entries and treeifies its two bins.
+    #[test]
+    fn concurrent_long_hash_map_iterates_in_the_order_of_the_jdk() {
+        #[rustfmt::skip]
+        let recorded: &[(i64, i64, usize, &str)] = &[
+            (10, 1, 11, "6 7 8 9 10 0 1 2 3 4 5"),
+            (10, 1, 12, "0 1 2 3 4 5 6 7 8 9 10 11"),
+            (10, 1, 13, "0 1 2 3 4 5 6 7 8 9 10 11 12"),
+            (10, 1, 24, "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23"),
+            (10, 1, 25, "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24"),
+            (10, 1, 48, "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 \
+                25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 \
+                47"),
+            (0, 8, 11, "0 2 4 6 8 10 1 3 5 7 9"),
+            (0, 8, 12, "8 4 0 9 5 1 6 2 10 7 3 11"),
+            (0, 8, 13, "8 4 0 12 9 5 1 6 2 10 7 3 11"),
+            (0, 8, 24, "16 0 8 17 1 9 18 10 2 19 11 3 12 4 20 13 5 21 14 6 22 15 7 23"),
+            (0, 8, 25, "16 0 8 24 17 1 9 18 10 2 19 11 3 12 4 20 13 5 21 14 6 22 15 7 23"),
+            (0, 8, 48, "32 0 16 33 1 17 34 2 18 35 3 19 36 20 4 37 21 5 38 22 6 39 23 7 24 \
+                8 40 25 9 41 26 10 42 27 11 43 28 12 44 29 13 45 30 14 46 31 15 47"),
+            (0, 64, 11, "6 4 2 0 8 10 7 5 3 1 9"),
+            (0, 64, 12, "6 4 2 0 8 10 7 5 3 1 9 11"),
+            (0, 64, 13, "6 4 2 0 8 10 12 7 5 3 1 9 11"),
+            (0, 64, 24, "22 20 18 6 4 2 0 8 10 12 14 16 23 21 19 7 5 3 1 9 11 13 15 17"),
+            (0, 64, 25, "24 22 20 18 6 4 2 0 8 10 12 14 16 23 21 19 7 5 3 1 9 11 13 15 17"),
+            (0, 64, 48, "46 44 42 40 38 36 34 32 30 28 26 24 22 20 18 6 4 2 0 8 10 12 14 16 \
+                47 45 43 41 39 37 35 33 31 29 27 25 23 21 19 7 5 3 1 9 11 13 15 17"),
+        ];
+        for &(first, step, size, order) in recorded {
+            let mut map = JavaConcurrentLongHashMap::new();
+            for i in 0..size {
+                assert_eq!(map.insert(first + step * i as i64, i), None);
+            }
+            assert_eq!(map.len(), size);
+            let values: Vec<String> = map.values().map(ToString::to_string).collect();
+            assert_eq!(
+                values.join(" "),
+                order,
+                "keys from {first} by {step}, {size} entries"
+            );
+        }
+    }
 
     /// `from_set` is `new HashSet<>(Collection)` over a borrowed set: the
     /// table length and the iteration order `from_collection` reaches from a

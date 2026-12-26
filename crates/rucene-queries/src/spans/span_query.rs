@@ -43,7 +43,7 @@ pub type TermStatesMap = BTreeMap<Term, Arc<TermStates>>;
 ///
 /// Equivalent to the abstract class `org.apache.lucene.queries.spans.SpanQuery`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java narrows two inherited members by
+/// **Divergence from Lucene 10.6.1.** Java narrows two inherited members by
 /// covariance: `createWeight` returns a `SpanWeight` (`SpanQuery.java:36`), and
 /// the composite span queries cast the `Query` that `rewrite` returns back to
 /// `SpanQuery` (`SpanNearQuery.java:261`, `SpanOrQuery.java:74`). Rust has

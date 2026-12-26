@@ -1795,7 +1795,7 @@ impl AssertingSortedSetDocValues {
     /// The private `AssertingSortedSetDocValues(in, maxDoc)` constructor,
     /// which wraps `in` as is (a singleton too): [`create`](Self::create)
     /// calls it for a multi-valued `in`, and `AssertingLeafReader` for every
-    /// `in` (`AssertingLeafReader.java:1796-1808`).
+    /// `in` (`AssertingLeafReader.java:1812-1824`).
     ///
     /// # Errors
     ///
@@ -2628,7 +2628,7 @@ impl LeafReader for AssertingLeafReader {
     }
 
     /// Java wraps with the private constructor, not `create`
-    /// (`AssertingLeafReader.java:1796-1808`): a singleton is wrapped as is.
+    /// (`AssertingLeafReader.java:1812-1824`): a singleton is wrapped as is.
     fn get_sorted_set_doc_values(
         &self,
         field: &str,
@@ -2952,6 +2952,10 @@ impl Bits for AssertingLiveDocs {
     /// This object is a `LiveDocs`: Java's `instanceof LiveDocs` on it is
     /// `true`.
     fn into_live_docs(self: Box<Self>) -> Option<Box<dyn LiveDocs>> {
+        Some(self)
+    }
+
+    fn as_live_docs(&self) -> Option<&dyn LiveDocs> {
         Some(self)
     }
 }

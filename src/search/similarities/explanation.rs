@@ -23,8 +23,8 @@ use super::java_fmt;
 ///
 /// Java types this field as `java.lang.Number` and Lucene boxes four different
 /// primitives into it — `Float` (most scores and factors), `Double`
-/// (`IndriDirichletSimilarity.java:66`), `Long` (document and term frequencies)
-/// and `Integer` (`Axiomatic.java:139`, `Normalization.java:64`). The choice is
+/// (`IndriDirichletSimilarity.java:78`), `Long` (document and term frequencies)
+/// and `Integer` (`Axiomatic.java:161`, `Normalization.java:64`). The choice is
 /// observable, because `Explanation`'s rendering and its `equals` both go
 /// through the boxed type: `Explanation.match(1, …)` renders as `1` where
 /// `Explanation.match(1f, …)` renders as `1.0`, and a boxed `Float` is never

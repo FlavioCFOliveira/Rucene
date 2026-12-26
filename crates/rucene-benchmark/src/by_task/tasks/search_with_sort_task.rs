@@ -76,7 +76,7 @@ impl PerfTask for SearchWithSortTask {
         }))
     }
 
-    /// SortFields: field:type,field:type[,noscore][,nomaxscore]
+    /// SortFields: `field:type,field:type[,noscore][,nomaxscore]`
     ///
     /// If noscore is present, then we turn off score tracking in
     /// `TopFieldCollector`. If nomaxscore is present, then we turn off

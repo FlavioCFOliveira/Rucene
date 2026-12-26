@@ -214,7 +214,7 @@ impl StandardTokenizerImpl {
     #[inline]
     pub(crate) fn get_text_into<T: CharTermAttribute + ?Sized>(&self, t: &mut T) {
         // `t.copyBuffer(zzBuffer, zzStartRead, zzMarkedPos-zzStartRead)`
-        // (`StandardTokenizerImpl.java:723-725`).
+        // (`StandardTokenizerImpl.java:710-712`).
         t.copy_buffer(
             &self.zz_buffer,
             self.zz_start_read,

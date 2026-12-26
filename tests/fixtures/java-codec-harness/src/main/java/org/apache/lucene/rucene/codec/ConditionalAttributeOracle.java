@@ -47,7 +47,7 @@ import org.apache.lucene.util.AttributeFactory;
  * a tokenizer that has no {@code CharTermAttribute}, which the conditional filter adds after its
  * wrapped filters were built. Prints, per scenario, every token's term, offsets and position
  * increment, the end state, and the attribute interfaces the stream holds. Run as a single source
- * file on the class path {@code lucene-core} + {@code lucene-analysis-common} 10.5.0.
+ * file on the class path {@code lucene-core} + {@code lucene-analysis-common} 10.6.1.
  *
  * <p>The wrapped filter is a {@code DropIfFlaggedFilter} with {@code dropFlags} 0, which drops
  * every token it sees and keeps pulling its input: a wrapped filter that stops pulling before the

@@ -48,7 +48,7 @@ import org.apache.lucene.store.FSDirectory;
 import org.apache.lucene.util.BytesRef;
 
 /**
- * Writes a single-segment Apache Lucene Core 10.5.0 index from a fully scripted
+ * Writes a single-segment Apache Lucene Core 10.6.1 index from a fully scripted
  * token stream, so that the resulting postings files depend only on the
  * indexing chain and never on an analyzer.
  *

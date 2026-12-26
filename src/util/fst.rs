@@ -122,9 +122,7 @@ pub(crate) fn java_new_array<T: Default + Clone>(length: i32) -> crate::error::R
     // arrays are — rather than writing every element.
     Vec::<T>::new()
         .try_reserve_exact(length as usize)
-        .map_err(|_| {
-            crate::error::LuceneError::unchecked("java.lang.OutOfMemoryError", "Java heap space")
-        })?;
+        .map_err(|_| crate::error::LuceneError::jvm_out_of_memory("Java heap space"))?;
     Ok(vec![T::default(); length as usize])
 }
 

@@ -37,9 +37,11 @@ pub trait QueryRescorerImpl: Send + Sync {
     /// Names this combination, for the explanation text.
     ///
     /// Equivalent to the `getClass()` Java interpolates into
-    /// "combined first and second pass score using ...".
+    /// "combined first and second pass score using ...", which prints as
+    /// `class <name>`. The default names the Rust type; an implementation that
+    /// ports a Java class returns the text of that class.
     fn combiner_name(&self) -> String {
-        "QueryRescorer".to_string()
+        format!("class {}", std::any::type_name::<Self>())
     }
 }
 
@@ -260,8 +262,9 @@ impl QueryRescorerImpl for LinearCombination {
         score
     }
 
+    /// The anonymous class of `QueryRescorer.rescore` (`QueryRescorer.java:168`).
     fn combiner_name(&self) -> String {
-        "QueryRescorer$LinearCombination".to_string()
+        "class org.apache.lucene.search.QueryRescorer$1".to_string()
     }
 }
 

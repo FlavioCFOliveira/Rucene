@@ -558,7 +558,7 @@ impl HnswGraph for OnHeapHnswGraph {
 /// whose `graphSeek` takes `HnswLock.read(level, targetNode)`, copies the
 /// node's `NeighborArray` into a reusable `nodeBuffer` and releases the lock,
 /// so that another worker can update the array while this one walks the copy
-/// (`HnswConcurrentMergeBuilder.java:238-272`). Java overrides the searcher's
+/// (`HnswConcurrentMergeBuilder.java:332-366`). Java overrides the searcher's
 /// seek; Rust's [`HnswGraphSearcher`](super::HnswGraphSearcher) reads through
 /// [`HnswGraph`], so the override becomes this view, and the searcher stays
 /// the plain one.

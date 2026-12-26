@@ -79,6 +79,9 @@ import org.apache.lucene.util.automaton.RegExp;
  *   <li>{@code <prefix>_enum.tsv} ({@code postings} only): the terms-enum calls {@link
  *       SimpleTextReadOracle#dump} does not make ({@link #enumTrace}): ords, term states and
  *       automaton intersections;
+ *   <li>{@code <prefix>_enum_da.tsv}, only when {@code <prefix>_enum.tsv} records an {@code
+ *       AssertionError}: the same trace from a JVM without assertions ({@link
+ *       #withoutAssertions});
  *   <li>{@code <prefix>_spi.tsv}: the service lookups of the format.
  * </ul>
  *
@@ -385,6 +388,51 @@ public final class PostingsFormatOracle {
         format,
         () -> postingsFormat(format),
         Arrays.asList(args).subList(4, args.length));
+    if (PostingsFormatOracle.class.desiredAssertionStatus()) {
+      withoutAssertions(
+          PostingsFormatOracle.class, "rucene-codecs", List.of(args[1]), List.of(), args);
+    }
+  }
+
+  /**
+   * Records the enum traces of {@code prefixes} that hold an {@code AssertionError} without
+   * assertions, where the enums go on after a failed {@code assert} and may end with another
+   * exception, or with none: {@code main} writes them again, with {@code args}, in another JVM.
+   * {@code files} (names without {@code .tsv}) are recorded without assertions in any case.
+   */
+  public static void withoutAssertions(
+      Class<?> main, String crate, List<String> prefixes, List<String> files, String[] args)
+      throws Exception {
+    Path out = Path.of(args[0], crate);
+    List<String> asserting = new java.util.ArrayList<>(files);
+    for (String prefix : prefixes) {
+      Path enums = out.resolve(prefix + "_enum.tsv");
+      if (Files.exists(enums) && Files.readString(enums).contains("!AssertionError")) {
+        asserting.add(prefix + "_enum");
+      }
+    }
+    if (asserting.isEmpty()) {
+      return;
+    }
+    Path work = Files.createTempDirectory("oracle-da");
+    List<String> command = new java.util.ArrayList<>();
+    command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+    command.addAll(
+        List.of("-da", "-Dlucene.useScalarFMA=false", "-cp", System.getProperty("java.class.path")));
+    command.add(main.getName());
+    command.add(work.toString());
+    command.addAll(Arrays.asList(args).subList(1, args.length));
+    int exit = new ProcessBuilder(command).inheritIO().start().waitFor();
+    if (exit != 0) {
+      throw new IllegalStateException("the JVM without assertions ended with " + exit);
+    }
+    for (String name : asserting) {
+      Files.copy(
+          work.resolve(crate).resolve(name + ".tsv"),
+          out.resolve(name + "_da.tsv"),
+          java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    }
+    org.apache.lucene.util.IOUtils.rm(work);
   }
 
   /**

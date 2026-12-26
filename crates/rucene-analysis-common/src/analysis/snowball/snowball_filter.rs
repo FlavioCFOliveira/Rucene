@@ -50,7 +50,7 @@ impl TokenFilterLogic for SnowballFilterLogic {
     ///
     /// Equivalent to `SnowballFilter.incrementToken()`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java hands the term buffer itself
+    /// **Divergence from Lucene 10.6.1.** Java hands the term buffer itself
     /// to the stemmer (`setCurrent(termBuffer, length)`), which edits it in
     /// place, and copies the stemmer's buffer back only when the stemmer
     /// replaced it with a longer one; otherwise it just sets the new length.
@@ -197,7 +197,7 @@ pub fn new_snowball_filter(
 /// before the filter adds its attributes, where Java adds them first: the
 /// input is consumed either way, so the order is not observable.
 ///
-/// **Divergence from Lucene 10.5.0.** Java loads the class
+/// **Divergence from Lucene 10.6.1.** Java loads the class
 /// `"org.tartarus.snowball.ext." + name + "Stemmer"` with `Class.forName`
 /// and calls its public no-argument constructor; Rust has no runtime class
 /// loading, so the class is looked up in [`snowball_stemmer_classes`], which
@@ -221,7 +221,7 @@ pub fn new_snowball_filter_by_name(
     let class_name = format!("org.tartarus.snowball.ext.{name}Stemmer");
     let stem_class = snowball_stemmer_classes()
         .read()
-        .expect("INVARIANT: no thread panics while holding the stemmer class table")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .find_class(&class_name)
         .cloned();
     match stem_class {

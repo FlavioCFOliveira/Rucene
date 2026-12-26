@@ -243,7 +243,7 @@ impl LockVerifyServer {
     /// starting gun, and then validates every lock command it sends.
     ///
     /// Equivalent to the body of the client thread Java starts
-    /// (`LockVerifyServer.java:81-131`), whose `finally` is
+    /// (`LockVerifyServer.java:83-131`), whose `finally` is
     /// `IOUtils.closeWhileHandlingException(cs)`: the socket is closed however
     /// the client ends.
     fn serve_client(

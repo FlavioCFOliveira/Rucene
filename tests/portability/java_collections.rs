@@ -1,4 +1,4 @@
-//! Differential tests for the iteration order Lucene 10.5.0 writes into a file.
+//! Differential tests for the iteration order Lucene 10.6.1 writes into a file.
 //!
 //! `DataOutput.writeMapOfStrings` and `DataOutput.writeSetOfStrings` walk their
 //! argument in iteration order (`DataOutput.java:304-310` and `:321-326`), so

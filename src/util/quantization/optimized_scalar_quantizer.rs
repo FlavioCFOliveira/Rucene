@@ -7,6 +7,7 @@
 use crate::error::Result;
 use crate::index::VectorSimilarityFunction;
 use crate::internal::vectorization::default_vector_util_support::{java_math_max, java_math_min};
+use crate::util::java_math;
 
 /// Intervals that minimise mean squared error for a unit-variance Gaussian, one
 /// row per bit width from one to eight.
@@ -97,37 +98,11 @@ fn java_math_round_f32(x: f32) -> f32 {
     }
 }
 
-/// `Math.max(double, double)` as specified by the JLS: it propagates `NaN`,
-/// which [`f64::max`] drops, and prefers `0.0` over `-0.0`.
-#[inline]
-fn java_math_max_f64(a: f64, b: f64) -> f64 {
-    if a == 0.0 && b == 0.0 && a.is_sign_negative() {
-        b
-    } else if a.is_nan() || a >= b {
-        a
-    } else {
-        b
-    }
-}
-
-/// `Math.min(double, double)` as specified by the JLS; see
-/// [`java_math_max_f64`]. It prefers `-0.0` over `0.0`.
-#[inline]
-fn java_math_min_f64(a: f64, b: f64) -> f64 {
-    if a == 0.0 && b == 0.0 && b.is_sign_negative() {
-        b
-    } else if a.is_nan() || a <= b {
-        a
-    } else {
-        b
-    }
-}
-
 /// Equivalent to the private `OptimizedScalarQuantizer.clamp(double, double,
 /// double)`, `Math.min(Math.max(x, a), b)`.
 #[inline]
 fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
-    java_math_min_f64(java_math_max_f64(v, lo), hi)
+    java_math::min_f64(java_math::max_f64(v, lo), hi)
 }
 
 /// The statistics of a vector centred on a centroid, from which every bit
@@ -255,7 +230,10 @@ impl OptimizedScalarQuantizer {
             let a_opt = ((m2 * dax - m1 * dbx) / det) as f32;
             let b_opt = ((m0 * dbx - m1 * dax) / det) as f32;
 
-            if (interval[0] - a_opt).abs() < 1e-8 && (interval[1] - b_opt).abs() < 1e-8 {
+            // `1e-8` is a `double`, just above the `float` nearest to it.
+            if f64::from((interval[0] - a_opt).abs()) < 1e-8
+                && f64::from((interval[1] - b_opt).abs()) < 1e-8
+            {
                 return;
             }
             let new_loss = self.loss(vector, [a_opt, b_opt], points, norm2);
@@ -437,11 +415,16 @@ impl OptimizedScalarQuantizer {
         centroid: &[f32],
     ) -> Vec<f32> {
         let points = (1i32 << bits) - 1;
-        let step = (result.upper_interval - result.lower_interval) / points as f32;
+        // The step is the quotient of two `float`s, and the rest of the
+        // arithmetic is `double` (`OptimizedScalarQuantizer.java:261-264`).
+        let step = f64::from((result.upper_interval - result.lower_interval) / points as f32);
         quantized
             .iter()
             .zip(centroid.iter())
-            .map(|(&q, &c)| result.lower_interval + step * f32::from(q) + c)
+            .map(|(&q, &c)| {
+                let xi = f64::from(q) * step + f64::from(result.lower_interval);
+                (xi + f64::from(c)) as f32
+            })
             .collect()
     }
 

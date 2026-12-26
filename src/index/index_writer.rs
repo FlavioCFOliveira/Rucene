@@ -52,58 +52,10 @@ use crate::store::{
 use crate::util::extra::Version;
 use crate::util::reentrant_lock::{ReentrantGuard, ReentrantLock};
 use crate::util::string_helper::StringHelper;
-use crate::util::{Accountable, Bits, InfoStream};
+use crate::util::{Accountable, Bits, IOUtils, InfoStream, Thrown};
 
 /// Component name used in info-stream messages, as Java does.
 const IW: &str = "IW";
-
-/// Releases the write lock of a writer whose construction did not succeed.
-///
-/// Equivalent to the `finally` of the `IndexWriter` constructor
-/// (`IndexWriter.java:1209-1216`): unless `success` was reached it writes
-/// `"init: hit exception on init; releasing write lock"` and calls
-/// `IOUtils.closeWhileHandlingException(writeLock)`. On an error return the
-/// constructor calls [`release`](Self::release), whose Java `Error` replaces
-/// the failure in flight, as one thrown from `finally` does. Java's `finally`
-/// also runs when an `Error` escapes, such as an `AssertionError` under `-ea`;
-/// a Rust `match` on the result would miss the panic that stands for it, so
-/// the guard's `Drop` releases the lock while unwinding, where nothing can
-/// replace the panic in flight. [`disarm`](Self::disarm) is `success = true`.
-struct InitWriteLockRelease<'a> {
-    write_lock: Option<Arc<dyn Lock>>,
-    info_stream: &'a Arc<dyn InfoStream>,
-}
-
-impl InitWriteLockRelease<'_> {
-    /// Marks the construction successful, so the lock is kept.
-    fn disarm(&mut self) {
-        self.write_lock = None;
-    }
-
-    /// Releases the lock, once.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`LuceneErrorKind::AssertionError`] closing the lock raised,
-    /// what `IOUtils.closeWhileHandlingException` rethrows.
-    fn release(&mut self) -> Result<()> {
-        let Some(write_lock) = self.write_lock.take() else {
-            return Ok(());
-        };
-        if self.info_stream.is_enabled(IW) {
-            self.info_stream
-                .message(IW, "init: hit exception on init; releasing write lock");
-        }
-        crate::util::IOUtils::close_while_handling_exception([Some(|| write_lock.close())])
-    }
-}
-
-impl Drop for InitWriteLockRelease<'_> {
-    fn drop(&mut self) {
-        // Only reached with the lock still held while unwinding.
-        let _ = self.release();
-    }
-}
 
 /// The state an [`IndexWriter`] guards behind one lock.
 ///
@@ -112,16 +64,16 @@ impl Drop for InitWriteLockRelease<'_> {
 /// the guarded state named, so the fields Java protects with `synchronized` live
 /// in this struct behind a single mutex. The locking discipline is the same: one
 /// exclusive section around segment publication, commit and merge bookkeeping.
-struct WriterState {
+pub(crate) struct WriterState {
     /// The segments this writer knows about, committed or not.
     segment_infos: SegmentInfos,
     /// The segments as of the last commit, used to roll back.
     ///
     /// Equivalent to `IndexWriter.rollbackSegments`: clones made by
     /// `SegmentInfos.createBackupSegmentInfos()` when the writer opens and
-    /// whenever a commit finishes (`IndexWriter.java:1020, 1117, 4295`), which
+    /// whenever a commit finishes (`IndexWriter.java:1020, 1117, 4358`), which
     /// `rollbackInternalNoCommit` restores through
-    /// `SegmentInfos.rollbackSegmentInfos` (`IndexWriter.java:2615`).
+    /// `SegmentInfos.rollbackSegmentInfos` (`IndexWriter.java:2667`).
     rollback_segments: Vec<SegmentCommitInfo>,
     /// The commit under way between `prepare_commit` and `commit`.
     pending_commit: Option<SegmentInfos>,
@@ -148,26 +100,34 @@ struct WriterState {
     /// part of the index when it was requested (`true`) or produced by it
     /// (`false`).
     ///
-    /// Equivalent to `IndexWriter.segmentsToMerge`, keyed by segment name, the
-    /// identity `SegmentInfos` uses in this port.
+    /// Equivalent to `IndexWriter.segmentsToMerge`.
+    ///
+    /// **Divergence from Lucene 10.6.1.** Java's maps and sets of segments
+    /// (`segmentsToMerge`, `mergingSegments`, `CachingMergeContext`) are keyed
+    /// by the `SegmentCommitInfo` object, whose `equals` is identity; here the
+    /// key is the segment's name, because a `SegmentCommitInfo` is a handle
+    /// that several owners clone. Both keys name the same segment: every
+    /// segment that enters a writer's infos, `addIndexes` included, takes its
+    /// name from the writer's counter, which never goes back while the writer
+    /// is open, so no two segments of a writer share one.
     segments_to_merge: HashMap<String, bool>,
     /// Segments taking part in a running merge, by name, each with the
     /// `SegmentCommitInfo` its merge registered.
     ///
     /// Equivalent to `IndexWriter.mergingSegments`, a `HashSet` of the
-    /// `SegmentCommitInfo` objects themselves. Names are the identity
-    /// `SegmentInfos` uses in this port; the registered infos are kept because
+    /// `SegmentCommitInfo` objects themselves; the names stand for them as in
+    /// [`segments_to_merge`](Self::segments_to_merge). The registered infos are kept because
     /// `getMergingSegments()` returns them even once they have left the live
     /// infos, as they do when a rollback restores an older commit
-    /// (`IndexWriter.java:2488-2490`).
+    /// (`IndexWriter.java:2540-2542`).
     merging_segments: HashMap<String, SegmentCommitInfo>,
     /// The generation of [`merge_exceptions`](Self::merge_exceptions): bumped
     /// only when they are reset, and stamped on every merge registered since,
     /// so that only the failures of merges registered after the last reset
     /// are recorded.
     ///
-    /// Equivalent to `IndexWriter.mergeGen` (`IndexWriter.java:392, 3014,
-    /// 4996, 5601`).
+    /// Equivalent to `IndexWriter.mergeGen` (`IndexWriter.java:392, 3066,
+    /// 5338, 5947`).
     merge_gen: i64,
     /// User data to attach to the next commit.
     /// Equivalent to `private Iterable<Map.Entry<String, String>> commitUserData`
@@ -196,9 +156,9 @@ struct WriterState {
     /// has not taken yet.
     ///
     /// Equivalent to `AddIndexesMergeSource.pendingAddIndexesMerges`
-    /// (`IndexWriter.java:3390`), the queue of the writer's single
+    /// (`IndexWriter.java:3442`), the queue of the writer's single
     /// `addIndexesMergeSource` (`IndexWriter.java:290`), which Java guards with
-    /// the writer's monitor (`IndexWriter.java:3403-3405, 3410-3417`). The
+    /// the writer's monitor (`IndexWriter.java:3455-3457, 3462-3469`). The
     /// source object itself holds nothing else, so the queue lives here and
     /// [`AddIndexesMergeSource`] is made on demand, as
     /// [`IndexWriterMergeSource`] is.
@@ -208,8 +168,8 @@ struct WriterState {
     /// Equivalent to `IndexWriter.runningAddIndexesMerges`
     /// (`IndexWriter.java:387`), a `Set<SegmentMerger>` that
     /// `addIndexesReaderMerge` adds its merger to around `merger.merge()`
-    /// (`IndexWriter.java:3573-3584`) and that `abortMerges` reads only for
-    /// its size (`IndexWriter.java:2816-2825`). Every merger is a distinct
+    /// (`IndexWriter.java:3626-3637`) and that `abortMerges` reads only for
+    /// its size (`IndexWriter.java:2868-2877`). Every merger is a distinct
     /// object added once and removed once, so the set's size is this count.
     running_add_indexes_merges: usize,
 }
@@ -287,7 +247,7 @@ pub struct IndexWriter {
     /// Java increments the field of the `SegmentInfos` itself, under
     /// `synchronized (segmentInfos)` and deliberately *not* under the writer's
     /// own monitor, because doing the latter deadlocks
-    /// (`IndexWriter.java:2129-2142`). This port cannot hand the segment-name
+    /// (`IndexWriter.java:2181-2194`). This port cannot hand the segment-name
     /// supplier a borrow of `WriterState.segment_infos` for the same reason —
     /// the supplier runs from the indexing threads, which must not take the
     /// writer's state lock — so the counter lives in this atomic and is
@@ -305,7 +265,7 @@ pub struct IndexWriter {
     /// `WriterState.segment_infos` has not absorbed yet.
     ///
     /// Java's `newSegmentName` bumps `segmentInfos.version` in place, under
-    /// `synchronized (segmentInfos)` (`IndexWriter.java:2129-2142`). The port
+    /// `synchronized (segmentInfos)` (`IndexWriter.java:2181-2194`). The port
     /// keeps `segment_infos` behind the writer's state lock, which the
     /// indexing threads must not take (see [`Self::segment_counter`]), so the
     /// supplier counts the bump here and [`Self::state`] folds it into the
@@ -349,7 +309,7 @@ pub struct IndexWriter {
     ///
     /// Shared with the reader pool, which reads its completed generation
     /// through `bufferedUpdatesStream::getCompletedDelGen`
-    /// (`IndexWriter.java:1154-1162`).
+    /// (`IndexWriter.java:1154-1163`).
     buffered_updates_stream: Arc<BufferedUpdatesStream>,
     /// Set while one thread is closing the writer, before it is closed.
     ///
@@ -369,7 +329,7 @@ pub struct IndexWriter {
     /// can drain the files they record.
     ///
     /// Equivalent to the anonymous `DocumentsWriter.FlushNotifications`
-    /// `IndexWriter` installs (`IndexWriter.java:427-466`). Its
+    /// `IndexWriter` installs (`IndexWriter.java:428-466`). Its
     /// `deleteUnusedFiles` and `flushFailed` events are recorded inside it and
     /// drained by [`process_events`](Self::process_events); the others reach
     /// the writer through its weak handle.
@@ -405,7 +365,7 @@ pub struct IndexWriter {
     /// reentrant: a tragedy hit inside `commitInternal` or
     /// `prepareCommitInternal` closes the writer through `rollbackInternal`,
     /// which takes the lock again on the same thread
-    /// (`IndexWriter.java:2545-2549, 3862, 4314`).
+    /// (`IndexWriter.java:2598-2601, 3925, 4377`).
     commit_lock: ReentrantLock,
     /// Lets only one thread at a time write doc-values updates to relieve RAM.
     ///
@@ -421,15 +381,15 @@ pub struct IndexWriter {
     /// `commit: took` message of `finish_commit` reports the time since.
     ///
     /// Equivalent to `IndexWriter.startCommitTime` (`IndexWriter.java:413-416`),
-    /// set by `prepareCommitInternal` (`IndexWriter.java:3751`).
+    /// set by `prepareCommitInternal` (`IndexWriter.java:3814`).
     start_commit_time: AtomicI64,
     /// A weak handle on this writer, recorded by [`new`](Self::new).
     ///
     /// `IndexWriter.getReader` hands `this` to `StandardDirectoryReader.open`
     /// (`IndexWriter.java:610`), the writer hands `IndexWriterMergeSource(this)`
-    /// to its merge scheduler (`IndexWriter.java:2411`), and
+    /// to its merge scheduler (`IndexWriter.java:2463`), and
     /// `preparePointInTimeMerge` captures `IndexWriter.this` in the merge hooks
-    /// it installs (`IndexWriter.java:3941-4053`). A Rust `&self` cannot be
+    /// it installs (`IndexWriter.java:4004-4116`). A Rust `&self` cannot be
     /// turned into the shared handle those need, so the writer — always created
     /// inside an `Arc`, as a Java object is always reached through a reference
     /// — keeps a weak reference to itself. It is weak because the merge hooks
@@ -503,7 +463,7 @@ impl std::fmt::Debug for IndexWriter {
 }
 
 /// `IndexWriter.EventQueue` (`IndexWriter.java:294-366`) and its `Event`
-/// (`IndexWriter.java:6152-6162`), package-private in Java and `pub` here so
+/// (`IndexWriter.java:6498-6508`), package-private in Java and `pub` here so
 /// that `TestIndexWriter.testCloseableQueue` can build one over a writer.
 ///
 /// The writer runs its own events through an instance of this class, as
@@ -536,7 +496,7 @@ pub mod event_queue {
     pub struct EventQueue {
         closed: Mutex<bool>,
         permits: Mutex<Permits>,
-        released: Condvar,
+        released: Arc<Condvar>,
         queue: Mutex<VecDeque<Event>>,
         writer: OnceLock<Weak<IndexWriter>>,
     }
@@ -573,7 +533,7 @@ pub mod event_queue {
             EventQueue {
                 closed: Mutex::new(false),
                 permits: Mutex::new(Permits::default()),
-                released: Condvar::new(),
+                released: Arc::new(Condvar::new()),
                 queue: Mutex::new(VecDeque::new()),
                 writer: OnceLock::new(),
             }
@@ -648,7 +608,11 @@ pub mod event_queue {
             debug_assert!(
                 self.permits
                     .lock()
-                    .map_or(true, |permits| permits.held > 0 || permits.all_taken),
+                    .map(|permits| permits.held > 0 || permits.all_taken)
+                    .unwrap_or_else(|poisoned| {
+                        let permits = poisoned.into_inner();
+                        permits.held > 0 || permits.all_taken
+                    }),
                 "must acquire a permit before processing events"
             );
             loop {
@@ -704,19 +668,30 @@ pub mod event_queue {
             {
                 let mut permits = self.permits.lock().unwrap_or_else(PoisonError::into_inner);
                 while permits.held > 0 {
-                    permits = self
-                        .released
-                        .wait(permits)
-                        .unwrap_or_else(PoisonError::into_inner);
+                    // `catch (InterruptedException e) { throw new
+                    // ThreadInterruptedException(e); }`
+                    // (`IndexWriter.java:356-358`).
+                    let (reacquired, waited) =
+                        crate::util::concurrent::wait_interruptibly(&self.released, permits, None)
+                            .unwrap_or_else(PoisonError::into_inner);
+                    permits = reacquired;
+                    waited.map_err(LuceneError::thread_interrupted)?;
                 }
                 permits.all_taken = true;
             }
-            let result = self.process_events_internal(writer);
-            self.permits
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .all_taken = false;
-            result
+            // `finally { permits.release(Integer.MAX_VALUE); }`
+            // (`IndexWriter.java:359-363`).
+            crate::util::IOUtils::try_finally(
+                &mut (),
+                |()| self.process_events_internal(writer),
+                |()| {
+                    self.permits
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .all_taken = false;
+                    Ok(())
+                },
+            )
         }
     }
 }
@@ -755,7 +730,7 @@ impl FlushNotifications for WriterFlushNotifications {
     /// Equivalent to `flushFailed(SegmentInfo)` of `IndexWriter`'s
     /// `FlushNotifications` (`IndexWriter.java:435-438`): `eventQueue.add(w
     /// -> w.flushFailed(info))`, whose event deletes `info.files()`
-    /// (`IndexWriter.java:6023-6037`); an `IllegalStateException` from
+    /// (`IndexWriter.java:6369-6383`); an `IllegalStateException` from
     /// `info.files()` means there is nothing to delete. As in Java, the files
     /// are read when the event runs.
     fn flush_failed(&self, info: &SegmentInfo) -> Result<()> {
@@ -768,7 +743,7 @@ impl FlushNotifications for WriterFlushNotifications {
     /// `publishFlushedSegments(false)`: publish whatever tickets are ready
     /// unless another thread is already publishing. The merge the published
     /// segments may enable is asked for afterwards, by the indexing call that
-    /// flushed (`maybeProcessEvents`, `IndexWriter.java:5578-5583`).
+    /// flushed (`maybeProcessEvents`, `IndexWriter.java:6474-6478`).
     fn after_segments_flushed(&self) -> Result<()> {
         match self.writer.get().and_then(Weak::upgrade) {
             Some(writer) => writer.publish_flushed_segments(false),
@@ -803,10 +778,15 @@ impl FlushNotifications for WriterFlushNotifications {
     /// `finally`.
     fn on_deletes_applied(&self) -> Result<()> {
         self.add_event(Box::new(|w: &IndexWriter| {
-            let published = w.publish_flushed_segments(true);
             // `finally { flushCount.incrementAndGet(); }`
-            w.flush_count.fetch_add(1, Ordering::AcqRel);
-            published
+            IOUtils::try_finally(
+                &mut (),
+                |()| w.publish_flushed_segments(true),
+                |()| {
+                    w.flush_count.fetch_add(1, Ordering::AcqRel);
+                    Ok(())
+                },
+            )
         }))
     }
 
@@ -835,16 +815,16 @@ impl IndexWriter {
     /// Opens a writer over `d`.
     ///
     /// Equivalent to `IndexWriter(Directory, IndexWriterConfig)`
-    /// (`IndexWriter.java:949-1217`). The write lock is taken first and held
+    /// (`IndexWriter.java:949-1218`). The write lock is taken first and held
     /// until the writer is closed or rolled back (`rollbackInternalNoCommit`
-    /// releases it, `IndexWriter.java:2645`), so a second writer on the same
+    /// releases it, `IndexWriter.java:2697`), so a second writer on the same
     /// directory fails rather than corrupting it. Everything the writer writes
     /// goes through a
     /// [`LockValidatingDirectoryWrapper`] over `d` and that same lock
     /// (`IndexWriter.java:962-963`), so a write after the lock was lost fails.
     /// When construction fails after the lock was obtained — with an error or
     /// a panic, Java's `Error` — the lock is released, as the constructor's
-    /// `finally` does (`IndexWriter.java:1209-1216`).
+    /// `finally` does (`IndexWriter.java:1210-1217`).
     ///
     /// The configuration's
     /// [`index_commit`](crate::index::index_writer_config::IndexWriterConfig::index_commit)
@@ -863,7 +843,7 @@ impl IndexWriter {
     ///
     /// `config` is shared as Java's writer keeps the configuration object;
     /// a configuration already attached to a writer is refused with
-    /// `IllegalStateException` (`IndexWriterConfig.java:119-125`).
+    /// `IllegalStateException` (`IndexWriterConfig.java:127-133`).
     pub fn new(
         d: Arc<dyn Directory>,
         config: impl Into<Arc<IndexWriterConfig>>,
@@ -904,27 +884,32 @@ impl IndexWriter {
         // (`IndexWriter.java:956-958`).
         let write_lock: Arc<dyn Lock> = Arc::from(d.obtain_lock(WRITE_LOCK_NAME)?);
         // `boolean success = false; try { ... success = true; } finally { if
-        // (!success) { ... } }` (`IndexWriter.java:960-1217`): the release
+        // (!success) { ... } }` (`IndexWriter.java:960-1218`): the release
         // runs on every exit but the successful one, an `Error` such as a
-        // failed `assert` included, which in Rust is a panic unwinding
-        // through here.
-        let mut release_on_failure = InitWriteLockRelease {
-            write_lock: Some(Arc::clone(&write_lock)),
-            info_stream: &info_stream,
-        };
-        match Self::init(d, config, write_lock, &info_stream, enable_test_points) {
-            Ok(writer) => {
-                release_on_failure.disarm();
-                Ok(writer)
-            }
-            Err(error) => {
-                release_on_failure.release()?;
-                Err(error)
-            }
-        }
+        // failed `assert` included, which in Rust is a panic. A Java `Error`
+        // of the release replaces the failure in flight, as one thrown from
+        // `finally` does.
+        let created = IOUtils::try_block(|| {
+            Self::init(
+                d,
+                config,
+                Arc::clone(&write_lock),
+                &info_stream,
+                enable_test_points,
+            )
+        });
+        created.map_err(|thrown| {
+            let released = IOUtils::try_block(|| {
+                if info_stream.is_enabled(IW) {
+                    info_stream.message(IW, "init: hit exception on init; releasing write lock");
+                }
+                IOUtils::close_while_handling_exception([Some(|| write_lock.close())])
+            });
+            released.err().unwrap_or(thrown).rethrow()
+        })
     }
 
-    /// The `try` block of the constructor (`IndexWriter.java:960-1207`),
+    /// The `try` block of the constructor (`IndexWriter.java:960-1208`),
     /// which runs once the write lock is held; [`new`](Self::new) releases the
     /// lock when this fails or panics.
     fn init(
@@ -991,7 +976,7 @@ impl IndexWriter {
             }
             // Try to read first. This is to allow create against an index
             // that's currently open for searching. In this case we write the
-            // next segments_N file with no segments (`IndexWriter.java:1009-1017`):
+            // next segments_N file with no segments (`IndexWriter.java:1010-1017`):
             // the new commit continues the old one's generation, version and
             // segment counter, so it neither overwrites `segments_N` nor reuses
             // a segment name a reader may still have open.
@@ -1123,7 +1108,7 @@ impl IndexWriter {
         let segment_counter = Arc::new(AtomicI64::new(segment_infos.counter));
         let change_count = Arc::new(AtomicI64::new(0));
         let pending_segment_infos_changes = Arc::new(AtomicI64::new(0));
-        // `IndexWriter.newSegmentName()` (`IndexWriter.java:2129-2142`):
+        // `IndexWriter.newSegmentName()` (`IndexWriter.java:2181-2194`):
         // `changeCount.incrementAndGet()`, `segmentInfos.changed()`, then the
         // name from `segmentInfos.counter++`. See
         // [`Self::pending_segment_infos_changes`] for where the version bump
@@ -1152,7 +1137,7 @@ impl IndexWriter {
             Arc::clone(&directory),
             Arc::clone(&global_field_numbers),
         ));
-        // `IndexWriter.java:1153-1162`: the pool is seeded with the reader's
+        // `IndexWriter.java:1153-1163`: the pool is seeded with the reader's
         // segment readers when the writer opens from one.
         let completed_del_gen = Arc::clone(&buffered_updates_stream);
         let reader_pool = Arc::new(ReaderPool::new(
@@ -1166,12 +1151,12 @@ impl IndexWriter {
             reader.as_deref(),
             Arc::clone(&config),
         )?);
-        // `IndexWriter.java:1163-1165`.
+        // `IndexWriter.java:1164-1166`.
         reader_pool.enable_reader_pooling(config.reader_pooling());
 
         let soft_deletes_enabled = config.soft_deletes_field().is_some();
         // Default deleter (for backwards compatibility) is
-        // KeepOnlyLastCommitDeleter (`IndexWriter.java:1166-1182`). The deleter
+        // KeepOnlyLastCommitDeleter (`IndexWriter.java:1167-1183`). The deleter
         // describes the checkpoints it takes through the writer, which in
         // Java is the writer under construction: its `segmentInfos` are the
         // ones checkpointed, so `toLiveInfos` maps every segment to itself.
@@ -1195,7 +1180,7 @@ impl IndexWriter {
             )?
         };
         // We incRef all files when we return an NRT reader from IW, so all
-        // files must exist even in the NRT case (`IndexWriter.java:1183-1185`).
+        // files must exist even in the NRT case (`IndexWriter.java:1184-1186`).
         debug_assert!(
             create || {
                 for file_name in segment_infos.files_ordered(false)?.iter() {
@@ -1210,14 +1195,14 @@ impl IndexWriter {
         if deleter.starting_commit_deleted {
             // Deletion policy deleted the "head" commit point. We have to mark
             // ourself as changed so that if we are closed w/o any further
-            // changes we write a new segments_N file (`IndexWriter.java:1188-1194`).
+            // changes we write a new segments_N file (`IndexWriter.java:1189-1195`).
             segment_infos.changed();
             initial_change_count += 1;
         }
         if reader.is_some() {
             // We always assume we are carrying over incoming changes when
             // opening from reader: `segmentInfos.changed(); changed();`
-            // (`IndexWriter.java:1196-1200`).
+            // (`IndexWriter.java:1197-1201`).
             segment_infos.changed();
             segment_infos.changed();
             initial_change_count += 1;
@@ -1299,7 +1284,7 @@ impl IndexWriter {
         // construction, `messageState`, runs after this point, as in Java.
         let weak: Weak<IndexWriter> = Arc::downgrade(&writer);
         writer.config.bind_attached_writer(weak);
-        // `IndexWriter.java:1202-1205`.
+        // `IndexWriter.java:1203-1206`.
         if writer.info_stream.is_enabled(IW) {
             let reader = reader.map_or_else(|| "null".to_string(), |reader| reader.to_string());
             writer
@@ -1413,7 +1398,7 @@ impl IndexWriter {
     /// Returns the directory this writer was opened on.
     ///
     /// Equivalent to `IndexWriter.getDirectory()`, which returns
-    /// `directoryOrig` (`IndexWriter.java:1404-1407`): the caller's directory,
+    /// `directoryOrig` (`IndexWriter.java:1405-1408`): the caller's directory,
     /// not the lock-validating wrapper the writer writes through.
     pub fn get_directory(&self) -> &Arc<dyn Directory> {
         &self.directory_orig
@@ -1445,7 +1430,7 @@ impl IndexWriter {
     /// Returns the tragic error that forced this writer closed, if any.
     ///
     /// Equivalent to `IndexWriter.getTragicException()`
-    /// (`IndexWriter.java:5891-5893`): the error that was recorded, shared with
+    /// (`IndexWriter.java:6237-6239`): the error that was recorded, shared with
     /// the `AlreadyClosed` and `IllegalState` errors that carry it as their
     /// cause.
     pub fn get_tragic_exception(&self) -> Option<Arc<LuceneError>> {
@@ -1461,23 +1446,22 @@ impl IndexWriter {
     /// the tragedy exactly once and leaves the first cause in place.
     pub fn on_tragic_event(&self, error: &LuceneError, location: &str) {
         // This is not supposed to be tragic: `MergeAbortedException` is the
-        // merge being aborted deliberately (`IndexWriter.java:5853-5854`).
+        // merge being aborted deliberately (`IndexWriter.java:6199-6200`).
         debug_assert!(!matches!(&error.kind, LuceneErrorKind::MergeAborted(_)));
         if self.info_stream.is_enabled(IW) {
             // `"hit tragic " + tragedy.getClass().getSimpleName() + " inside "
-            // + location` (`IndexWriter.java:5857-5860`).
+            // + location` (`IndexWriter.java:6203-6206`).
             self.info_stream.message(
                 IW,
                 &format!("hit tragic {} inside {location}", error.java_simple_name()),
             );
         }
-        if let Ok(mut guard) = self.tragedy.lock() {
-            // `this.tragedy.compareAndSet(null, tragedy)`: only set it once.
-            // The writer keeps a copy, as a `LuceneError` has one owner.
-            if guard.is_none() {
-                *guard = Some(Arc::new(error.duplicate()));
-            }
-        }
+        // `this.tragedy.compareAndSet(null, tragedy)`: only set it once.
+        // The writer keeps a copy, as a `LuceneError` has one owner.
+        self.tragedy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| Arc::new(error.duplicate()));
     }
 
     /// Fails once the writer has been closed, and optionally while it closes.
@@ -1531,6 +1515,7 @@ impl IndexWriter {
     ///
     /// Equivalent to `IndexWriter.numRamDocs()`.
     pub fn num_ram_docs(&self) -> Result<i32> {
+        let _state = self.state()?;
         self.ensure_open()?;
         Ok(self.documents_writer.num_docs())
     }
@@ -1553,7 +1538,7 @@ impl IndexWriter {
     /// Returns whether the deleter has been closed.
     ///
     /// Equivalent to `IndexWriter.isDeleterClosed()`
-    /// (`IndexWriter.java:5944-5946`), which forwards to
+    /// (`IndexWriter.java:6290-6292`), which forwards to
     /// [`IndexFileDeleter::is_closed`]. In Lucene the only caller is the
     /// `IndexWriterAccess` accessor the test framework reaches through
     /// `TestSecrets`; here it is public for the same reason.
@@ -1571,7 +1556,7 @@ impl IndexWriter {
     /// write.
     ///
     /// Equivalent to `IndexWriter.hasChangesInRam()`
-    /// (`IndexWriter.java:4211-4214`), which is
+    /// (`IndexWriter.java:4274-4277`), which is
     /// `docWriter.anyChanges() || bufferedUpdatesStream.any()` and is the
     /// second half of [`has_uncommitted_changes`](Self::has_uncommitted_changes).
     pub fn has_changes_in_ram(&self) -> bool {
@@ -1581,7 +1566,7 @@ impl IndexWriter {
     /// Returns the writer's buffering half.
     ///
     /// Equivalent to the package-private `IndexWriter.getDocsWriter()`
-    /// (`IndexWriter.java:4439-4442`), which Lucene comments "for testing only"
+    /// (`IndexWriter.java:4502-4505`), which Lucene comments "for testing only"
     /// and reaches from `TestSecrets`.
     pub fn get_docs_writer(&self) -> &Arc<DocumentsWriter> {
         &self.documents_writer
@@ -1590,7 +1575,7 @@ impl IndexWriter {
     /// Fills in `estimated_merge_bytes` and `total_merge_bytes` for `merge`.
     ///
     /// Equivalent to `IndexWriter.addEstimatedBytesToMerge(MergePolicy.OneMerge)`
-    /// (`IndexWriter.java:4916-4930`): each segment contributes its whole size
+    /// (`IndexWriter.java:5258-5272`): each segment contributes its whole size
     /// to the total and the live fraction of it to the estimate, and a segment
     /// with no document contributes nothing at all.
     ///
@@ -1639,7 +1624,7 @@ impl IndexWriter {
     /// Waits until every merge that had started has finished.
     ///
     /// Equivalent to `IndexWriter.waitForMerges()`
-    /// (`IndexWriter.java:2845-2869`), which gives the scheduler one last
+    /// (`IndexWriter.java:2897-2921`), which gives the scheduler one last
     /// chance to run — outside the writer's lock, because taking it there
     /// deadlocks — and then waits for the pending and running sets to empty.
     ///
@@ -1713,17 +1698,17 @@ impl IndexWriter {
 
     /// Returns accurate document statistics for this writer.
     ///
-    /// Equivalent to `IndexWriter.getDocStats()` (`IndexWriter.java:6624-6634`).
+    /// Equivalent to `IndexWriter.getDocStats()` (`IndexWriter.java:6970-6980`).
     /// Java exists precisely because reading `maxDoc()` and `numDocs()`
     /// separately can observe a concurrent change between the two calls; both
     /// numbers are taken here under one lock. Each segment's deletions are
-    /// `numDeletedDocs(info)` (`IndexWriter.java:6630`): a pooled segment's
+    /// `numDeletedDocs(info)` (`IndexWriter.java:6976`): a pooled segment's
     /// full count, pending deletes included, and otherwise the committed count
     /// with its soft deletes when soft deletes are enabled
     /// (`IndexWriter.java:895-907`).
     pub fn get_doc_stats(&self) -> Result<DocStats> {
-        self.ensure_open()?;
         let state = self.state()?;
+        self.ensure_open()?;
         let mut num_docs = self.documents_writer.num_docs();
         let mut max_doc = num_docs;
         for info in state.segment_infos.iter() {
@@ -1741,7 +1726,7 @@ impl IndexWriter {
     /// Fails when `info` was not produced by this writer's directory.
     ///
     /// Equivalent to `IndexWriter.validate(SegmentCommitInfo)`
-    /// (`IndexWriter.java:6608-6612`), which compares the segment's own
+    /// (`IndexWriter.java:6954-6958`), which compares the segment's own
     /// directory with the one the writer was opened on — reference equality in
     /// Java, pointer equality of the `Arc` here.
     ///
@@ -1755,7 +1740,7 @@ impl IndexWriter {
 
     /// [`validate`](Self::validate) against `directory_orig`: `if
     /// (info.info.dir != directoryOrig) throw new IllegalArgumentException(...)`
-    /// (`IndexWriter.java:6608-6612`).
+    /// (`IndexWriter.java:6954-6958`).
     fn validate_in(directory_orig: &Arc<dyn Directory>, info: &SegmentCommitInfo) -> Result<()> {
         if Arc::ptr_eq(&info.info.directory, directory_orig) {
             return Ok(());
@@ -1773,12 +1758,12 @@ impl IndexWriter {
     ///
     /// Equivalent to `IndexWriter.advanceSegmentInfosVersion(long)`.
     pub fn advance_segment_infos_version(&self, new_version: i64) -> Result<()> {
-        self.ensure_open()?;
         let mut state = self.state()?;
+        self.ensure_open()?;
         if state.segment_infos.version() < new_version {
             state.segment_infos.set_version(new_version)?;
         }
-        // `changed()` (`IndexWriter.java:1430`): `changeCount` too.
+        // `changed()` (`IndexWriter.java:1431`): `changeCount` too.
         self.changed_locked(&mut state);
         Ok(())
     }
@@ -1787,12 +1772,14 @@ impl IndexWriter {
     ///
     /// Equivalent to `IndexWriter.advanceSegmentInfosCounter(long)`.
     pub fn advance_segment_infos_counter(&self, new_counter: i64) -> Result<()> {
-        self.ensure_open()?;
         let mut state = self.state()?;
-        if state.segment_infos.counter < new_counter {
-            state.segment_infos.counter = new_counter;
-        }
-        // `changed()` (`IndexWriter.java:1443`): `changeCount` too.
+        self.ensure_open()?;
+        // `segmentInfos.counter` lives in `segment_counter`, which names the
+        // segments.
+        self.segment_counter
+            .fetch_max(new_counter, Ordering::AcqRel);
+        self.publish_segment_counter(&mut state.segment_infos);
+        // `changed()` (`IndexWriter.java:1444`): `changeCount` too.
         self.changed_locked(&mut state);
         Ok(())
     }
@@ -1802,7 +1789,7 @@ impl IndexWriter {
     /// Equivalent to `IndexWriter.getSegmentInfosCounter()`.
     pub fn get_segment_infos_counter(&self) -> Result<i64> {
         self.ensure_open()?;
-        Ok(self.state()?.segment_infos.counter)
+        Ok(self.segment_counter.load(Ordering::Acquire))
     }
 
     /// Returns a snapshot of the current segments.
@@ -1816,7 +1803,7 @@ impl IndexWriter {
     /// Returns every field name visible to this writer, as an unmodifiable
     /// set.
     ///
-    /// Equivalent to `IndexWriter.getFieldNames()` (`IndexWriter.java:2095-2098`).
+    /// Equivalent to `IndexWriter.getFieldNames()` (`IndexWriter.java:2147-2150`).
     pub fn get_field_names(&self) -> crate::util::java_collections::ImmutableSet<String> {
         self.global_field_numbers.get_field_names()
     }
@@ -1852,7 +1839,7 @@ impl IndexWriter {
         self.ensure_open()?;
         state.deleter.inc_ref_segment_infos(segment_infos, false)?;
         if self.info_stream.is_enabled(IW) {
-            // `" segments=" + segString(segmentInfos)` (`IndexWriter.java:6095-6100`).
+            // `" segments=" + segString(segmentInfos)` (`IndexWriter.java:6441-6446`).
             let segments = self.seg_string_of(state, segment_infos.as_slice())?;
             self.info_stream.message(
                 IW,
@@ -1870,11 +1857,11 @@ impl IndexWriter {
     /// Equivalent to `IndexWriter.decRefDeleter(SegmentInfos)`. Only call it
     /// after a matching [`inc_ref_deleter`](Self::inc_ref_deleter).
     pub fn dec_ref_deleter(&self, segment_infos: &SegmentInfos) -> Result<()> {
-        self.ensure_open()?;
         let mut state = self.state()?;
+        self.ensure_open()?;
         state.deleter.dec_ref_segment_infos(segment_infos)?;
         if self.info_stream.is_enabled(IW) {
-            // `" segments=" + segString(segmentInfos)` (`IndexWriter.java:6113-6118`).
+            // `" segments=" + segString(segmentInfos)` (`IndexWriter.java:6459-6464`).
             let segments = self.seg_string_of(&state, segment_infos.as_slice())?;
             self.info_stream.message(
                 IW,
@@ -1891,8 +1878,9 @@ impl IndexWriter {
     ///
     /// Equivalent to `IndexWriter.deleteUnusedFiles()`.
     pub fn delete_unused_files(&self) -> Result<()> {
+        let mut state = self.state()?;
         self.ensure_open_with(false)?;
-        self.state()?.deleter.revisit_policy()
+        state.deleter.revisit_policy()
     }
 
     /// Returns the live configuration.
@@ -1934,7 +1922,7 @@ impl IndexWriter {
     ///
     /// Equivalent to `IndexWriter.addDocument(Iterable<? extends
     /// IndexableField>)`, which is `updateDocument(null, doc)`
-    /// (`IndexWriter.java:1499-1501`). Returns the sequence number the
+    /// (`IndexWriter.java:1500-1502`). Returns the sequence number the
     /// operation was assigned.
     ///
     /// `doc` is any [`IndexableFieldIterable`] (a [`Document`](crate::document::Document), a list of
@@ -1943,7 +1931,7 @@ impl IndexWriter {
     /// # Errors
     ///
     /// `NullPointerException` for `None`, thrown by `List.of(doc)` before the
-    /// writer is checked (`IndexWriter.java:1925-1926`); what indexing the
+    /// writer is checked (`IndexWriter.java:1926-1927`); what indexing the
     /// document raises, including the failure of its iterator, after which
     /// the document's id stays reserved and is marked deleted.
     pub fn add_document<'d, D>(&self, doc: impl Into<Option<&'d D>>) -> Result<i64>
@@ -1956,7 +1944,7 @@ impl IndexWriter {
     /// `updateDocuments(node, List.of(doc))`, the body of
     /// `IndexWriter.updateDocument(Term, Iterable)` and
     /// `softUpdateDocument(Term, Iterable, Field...)` once their delete node is
-    /// built (`IndexWriter.java:1925-1926, 1957-1958`).
+    /// built (`IndexWriter.java:1926-1927, 1958-1959`).
     fn update_document_with_node<D>(
         &self,
         del_node: Option<Arc<DeleteNode>>,
@@ -1971,17 +1959,17 @@ impl IndexWriter {
     }
 
     /// The `finally` of `IndexWriter.updateDocuments(Node, Iterable)`
-    /// (`IndexWriter.java:1645-1653`), which every document-adding call goes
+    /// (`IndexWriter.java:1646-1654`), which every document-adding call goes
     /// through: a failed update closes the writer when it recorded a tragedy —
     /// the aborting failure of a per-thread writer does, through
     /// `FlushNotifications.onTragicEvent` — and a failure to close replaces
     /// the original one, as an exception thrown from `finally` does.
     ///
-    /// Java's `catch (Error tragedy)` (`IndexWriter.java:1643-1645`) records
-    /// [`LuceneErrorKind::AssertionError`], this port's only counterpart of a Java
-    /// `Error`, as the tragedy and closes the writer before the `finally`.
-    fn finish_update_documents(&self, outcome: Result<i64>) -> Result<i64> {
-        let outcome = self.catch_error_as_tragedy(outcome, "updateDocuments");
+    /// Java's `catch (Error tragedy)` (`IndexWriter.java:1644-1646`) records a
+    /// Java `Error`, returned or raised as a panic, as the tragedy and closes
+    /// the writer before the `finally`.
+    fn finish_update_documents(&self, outcome: std::result::Result<i64, Thrown>) -> Result<i64> {
+        let outcome = self.catch_tragedy(outcome, "updateDocuments");
         if outcome.is_err() {
             if self.info_stream.is_enabled(IW) {
                 self.info_stream
@@ -1989,14 +1977,14 @@ impl IndexWriter {
             }
             self.maybe_close_on_tragic_event()?;
         }
-        outcome
+        outcome.map_err(Thrown::rethrow)
     }
 
     /// Adds `docs` as one block, so they stay adjacent in the segment.
     ///
     /// Equivalent to `IndexWriter.addDocuments(Iterable<? extends Iterable<?
     /// extends IndexableField>>)`, which is `updateDocuments(null, docs)`
-    /// (`IndexWriter.java:1531-1534`). `docs` is any [`DocumentsIterable`];
+    /// (`IndexWriter.java:1532-1535`). `docs` is any [`DocumentsIterable`];
     /// `None` is Java's `null`.
     ///
     /// # Errors
@@ -2052,7 +2040,7 @@ impl IndexWriter {
     /// documents presented column by column.
     ///
     /// Equivalent to `org.apache.lucene.index.IndexWriter.updateDocuments(Query, ColumnBatch)`
-    /// (`IndexWriter.java:1578-1581`): `updateBatch(delQuery == null ? null :
+    /// (`IndexWriter.java:1579-1582`): `updateBatch(delQuery == null ? null :
     /// DocumentsWriterDeleteQueue.newNode(delQuery), columnBatch)`. `None` is
     /// Java's `null` query, which only adds the batch.
     ///
@@ -2072,8 +2060,7 @@ impl IndexWriter {
     ///
     /// Java's `catch (Throwable t)` first records an `Error` as the tragic
     /// event (`if (t instanceof Error) onTragicEvent(t, "updateBatch")`,
-    /// `IndexWriter.java:1590-1592`); [`LuceneErrorKind::AssertionError`] is this
-    /// port's only counterpart of a Java `Error`, so it is the one recorded.
+    /// `IndexWriter.java:1591-1593`), returned or raised as a panic.
     /// The failure is then logged and the writer closed on the tragedy.
     fn update_batch(
         &self,
@@ -2081,22 +2068,25 @@ impl IndexWriter {
         column_batch: &dyn crate::document::column::ColumnBatch,
     ) -> Result<i64> {
         self.ensure_open()?;
-        let outcome = self
-            .documents_writer
-            .update_batch(column_batch, del_node)
-            .and_then(|seq_no| self.maybe_process_events(seq_no));
-        // `IndexWriter.java:1588-1597`.
-        if let Err(error) = &outcome {
-            if matches!(&error.kind, LuceneErrorKind::AssertionError(_)) {
-                self.on_tragic_event(error, "updateBatch");
-            }
-            if self.info_stream.is_enabled(IW) {
-                self.info_stream
-                    .message(IW, &format!("hit exception adding batch: {error}"));
-            }
-            self.maybe_close_on_tragic_event()?;
-        }
-        outcome
+        let outcome = IOUtils::try_block(|| {
+            let seq_no = self.documents_writer.update_batch(column_batch, del_node)?;
+            self.maybe_process_events(seq_no)
+        });
+        // `IndexWriter.java:1590-1599`.
+        outcome.map_err(|thrown| {
+            let handled = IOUtils::try_block(|| {
+                let error = thrown.to_error();
+                if thrown.is_java_error() {
+                    self.on_tragic_event(&error, "updateBatch");
+                }
+                if self.info_stream.is_enabled(IW) {
+                    self.info_stream
+                        .message(IW, &format!("hit exception adding batch: {error}"));
+                }
+                self.maybe_close_on_tragic_event()
+            });
+            handled.err().unwrap_or(thrown).rethrow()
+        })
     }
 
     /// Replaces every document matching `term` with `doc`.
@@ -2139,7 +2129,7 @@ impl IndexWriter {
     /// external reader sees either the old documents or the new block.
     ///
     /// Equivalent to `org.apache.lucene.index.IndexWriter.updateDocuments(Query, Iterable)`
-    /// (`IndexWriter.java:1626-1631`): `updateDocuments(delQuery == null ?
+    /// (`IndexWriter.java:1627-1632`): `updateDocuments(delQuery == null ?
     /// null : DocumentsWriterDeleteQueue.newNode(delQuery), docs)`. `None` is
     /// Java's `null` query, which only adds the block.
     ///
@@ -2164,7 +2154,7 @@ impl IndexWriter {
     }
 
     /// Equivalent to the private `IndexWriter.updateDocuments(
-    /// DocumentsWriterDeleteQueue.Node, Iterable)` (`IndexWriter.java:1633-1654`),
+    /// DocumentsWriterDeleteQueue.Node, Iterable)` (`IndexWriter.java:1634-1655`),
     /// which both public `updateDocuments` overloads call with their delete
     /// node.
     fn update_documents_with_node(
@@ -2173,26 +2163,24 @@ impl IndexWriter {
         docs: Option<&dyn DocumentsIterable>,
     ) -> Result<i64> {
         self.ensure_open()?;
-        let outcome = self
-            .documents_writer
-            .update_documents(docs, del_node)
-            .and_then(|seq_no| self.maybe_process_events(seq_no));
-        self.finish_update_documents(outcome)
+        self.finish_update_documents(IOUtils::try_block(|| {
+            let seq_no = self.documents_writer.update_documents(docs, del_node)?;
+            self.maybe_process_events(seq_no)
+        }))
     }
 
     /// Deletes every document matching any of `terms`.
     ///
     /// Equivalent to `IndexWriter.deleteDocuments(Term...)`.
     ///
-    /// Java's `catch (Error tragedy)` (`IndexWriter.java:1878-1884`) records
-    /// [`LuceneErrorKind::AssertionError`] as the tragedy and closes the writer.
+    /// Java's `catch (Error tragedy)` (`IndexWriter.java:1879-1885`) records
+    /// a Java `Error` as the tragedy and closes the writer.
     pub fn delete_documents_by_terms(&self, terms: Vec<Term>) -> Result<i64> {
         self.ensure_open()?;
-        let outcome = self
-            .documents_writer
-            .delete_terms(terms)
-            .and_then(|seq_no| self.maybe_process_events(seq_no));
-        self.catch_error_as_tragedy(outcome, "deleteDocuments(Term..)")
+        self.try_tragedy("deleteDocuments(Term..)", || {
+            let seq_no = self.documents_writer.delete_terms(terms)?;
+            self.maybe_process_events(seq_no)
+        })
     }
 
     /// Deletes every document matching any of `queries`.
@@ -2204,15 +2192,15 @@ impl IndexWriter {
     /// RAM, so the returned sequence number orders the delete but does not mean
     /// it has already run.
     ///
-    /// Java's `catch (Error tragedy)` (`IndexWriter.java:1905-1911`) records
-    /// [`LuceneErrorKind::AssertionError`] as the tragedy and closes the writer.
+    /// Java's `catch (Error tragedy)` (`IndexWriter.java:1906-1912`) records
+    /// a Java `Error` as the tragedy and closes the writer.
     pub fn delete_documents_by_queries(
         &self,
         queries: Vec<Arc<dyn crate::search::Query>>,
     ) -> Result<i64> {
         self.ensure_open()?;
 
-        // LUCENE-6379: Specialize MatchAllDocsQuery (`IndexWriter.java:1898-1903`).
+        // LUCENE-6379: Specialize MatchAllDocsQuery (`IndexWriter.java:1899-1904`).
         // Java tests `query.getClass() == MatchAllDocsQuery.class`, the exact
         // class, which is what a downcast to the concrete type answers.
         if queries.iter().any(|query| {
@@ -2224,11 +2212,10 @@ impl IndexWriter {
             return self.delete_all();
         }
 
-        let outcome = self
-            .documents_writer
-            .delete_queries(queries)
-            .and_then(|seq_no| self.maybe_process_events(seq_no));
-        self.catch_error_as_tragedy(outcome, "deleteDocuments(Query..)")
+        self.try_tragedy("deleteDocuments(Query..)", || {
+            let seq_no = self.documents_writer.delete_queries(queries)?;
+            self.maybe_process_events(seq_no)
+        })
     }
 
     /// Replaces every document matching `term` with `doc`, marking the old ones
@@ -2242,7 +2229,7 @@ impl IndexWriter {
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`] when `term` is `None` (Java's
-    /// `null`, `IndexWriter.java:1679-1681`), when `soft_deletes` is empty, or
+    /// `null`, `IndexWriter.java:1680-1682`), when `soft_deletes` is empty, or
     /// when a field is not an updatable doc-values field.
     pub fn soft_update_document<'d, D>(
         &self,
@@ -2264,7 +2251,7 @@ impl IndexWriter {
             ));
         }
         // `buildDocValuesUpdate` runs before any `ensureOpen`, which
-        // `updateDocuments` makes (`IndexWriter.java:1955-1956`).
+        // `updateDocuments` makes (`IndexWriter.java:1956-1957`).
         let updates = self.build_doc_values_update(&term, soft_deletes)?;
         self.update_document_with_node(
             Some(DeleteNode::new_doc_values_updates(updates)),
@@ -2280,7 +2267,7 @@ impl IndexWriter {
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`] when `term` is `None` (Java's
-    /// `null`, `IndexWriter.java:1679-1681`), when `soft_deletes` is empty, or
+    /// `null`, `IndexWriter.java:1680-1682`), when `soft_deletes` is empty, or
     /// when a field is not an updatable doc-values field.
     pub fn soft_update_documents<'d, D>(
         &self,
@@ -2302,7 +2289,7 @@ impl IndexWriter {
             ));
         }
         // `buildDocValuesUpdate` runs before any `ensureOpen`, which
-        // `updateDocuments` makes (`IndexWriter.java:1684-1686`).
+        // `updateDocuments` makes (`IndexWriter.java:1686-1687`).
         let updates = self.build_doc_values_update(&term, soft_deletes)?;
         self.update_documents_with_node(
             Some(DeleteNode::new_doc_values_updates(updates)),
@@ -2332,12 +2319,11 @@ impl IndexWriter {
         )?;
         self.reject_index_sort_field(field)?;
         let update = DocValuesUpdate::numeric(term, field, value);
-        let outcome = self
-            .documents_writer
-            .update_doc_values(vec![update])
-            .and_then(|seq_no| self.maybe_process_events(seq_no));
-        // `catch (Error tragedy)` (`IndexWriter.java:1983-1990`).
-        self.catch_error_as_tragedy(outcome, "updateNumericDocValue")
+        // `catch (Error tragedy)` (`IndexWriter.java:1984-1991`).
+        self.try_tragedy("updateNumericDocValue", || {
+            let seq_no = self.documents_writer.update_doc_values(vec![update])?;
+            self.maybe_process_events(seq_no)
+        })
     }
 
     /// Sets the binary doc-values of `field` to `value` on every document `term`
@@ -2367,12 +2353,11 @@ impl IndexWriter {
             true,
         )?;
         let update = DocValuesUpdate::binary(term, field, value);
-        let outcome = self
-            .documents_writer
-            .update_doc_values(vec![update])
-            .and_then(|seq_no| self.maybe_process_events(seq_no));
-        // `catch (Error tragedy)` (`IndexWriter.java:2013-2020`).
-        self.catch_error_as_tragedy(outcome, "updateBinaryDocValue")
+        // `catch (Error tragedy)` (`IndexWriter.java:2023-2069`).
+        self.try_tragedy("updateBinaryDocValue", || {
+            let seq_no = self.documents_writer.update_doc_values(vec![update])?;
+            self.maybe_process_events(seq_no)
+        })
     }
 
     /// Sets the sorted-numeric doc-values of `field` to the single value
@@ -2411,12 +2396,11 @@ impl IndexWriter {
             field,
             Some(value),
         );
-        let outcome = self
-            .documents_writer
-            .update_doc_values(vec![update])
-            .and_then(|seq_no| self.maybe_process_events(seq_no));
         // `catch (Error tragedy)`.
-        self.catch_error_as_tragedy(outcome, "updateSortedNumericDocValue")
+        self.try_tragedy("updateSortedNumericDocValue", || {
+            let seq_no = self.documents_writer.update_doc_values(vec![update])?;
+            self.maybe_process_events(seq_no)
+        })
     }
 
     /// Applies `updates` to every document `term` matches, atomically.
@@ -2431,12 +2415,11 @@ impl IndexWriter {
     pub fn update_doc_values(&self, term: Term, updates: &[Field]) -> Result<i64> {
         self.ensure_open()?;
         let dv_updates = self.build_doc_values_update(&term, updates)?;
-        let outcome = self
-            .documents_writer
-            .update_doc_values(dv_updates)
-            .and_then(|seq_no| self.maybe_process_events(seq_no));
-        // `catch (Error tragedy)` (`IndexWriter.java:2036-2042`).
-        self.catch_error_as_tragedy(outcome, "updateDocValues")
+        // `catch (Error tragedy)` (`IndexWriter.java:2085-2091`).
+        self.try_tragedy("updateDocValues", || {
+            let seq_no = self.documents_writer.update_doc_values(dv_updates)?;
+            self.maybe_process_events(seq_no)
+        })
     }
 
     /// Turns `updates` into the doc-values updates the delete queue carries.
@@ -2470,7 +2453,7 @@ impl IndexWriter {
             let update = match dv_type {
                 DocValuesType::NUMERIC | DocValuesType::SORTED_NUMERIC => {
                     // `Long value = (Long) f.numericValue()`
-                    // (`IndexWriter.java:2070`).
+                    // (`IndexWriter.java:2121`).
                     let value = field.numeric_value().map(numeric_as_long).transpose()?;
                     DocValuesUpdate::numeric_of_type(dv_type, term.clone(), field.name(), value)
                 }
@@ -2506,7 +2489,7 @@ impl IndexWriter {
     fn reject_index_sort_field(&self, field: &str) -> Result<()> {
         if self.config.index_sort_fields().contains(field) {
             // `"..., field=" + field + ", sort=" + config.getIndexSort()`
-            // (`IndexWriter.java:1976-1981, 2061-2066`).
+            // (`IndexWriter.java:1977-1982, 2110-2115`).
             let sort = self
                 .config
                 .index_sort()
@@ -2520,17 +2503,16 @@ impl IndexWriter {
 
     /// Deletes every document in the index.
     ///
-    /// Equivalent to `IndexWriter.deleteAll()` (`IndexWriter.java:2710-2785`).
+    /// Equivalent to `IndexWriter.deleteAll()` (`IndexWriter.java:2762-2837`).
     /// Java discards the buffered documents and drops every segment from
     /// `segmentInfos`, which is what makes this far cheaper than deleting by
     /// query. It forcefully aborts every merge in progress, so a merge of the
     /// dropped segments cannot bring their documents back; another thread
     /// running such a merge may see it aborted.
     ///
-    /// Java's `catch (Error tragedy)` (`IndexWriter.java:2778-2781`) records
-    /// [`LuceneErrorKind::AssertionError`], this port's only counterpart of a Java
-    /// `Error`, as the tragedy and closes the writer, once the full-flush lock
-    /// is released.
+    /// Java's `catch (Error tragedy)` (`IndexWriter.java:2830-2833`) records a
+    /// Java `Error` as the tragedy and closes the writer, once the full-flush
+    /// lock is released.
     ///
     /// # Errors
     ///
@@ -2539,11 +2521,10 @@ impl IndexWriter {
     /// checkpointing the empty index, raised.
     pub fn delete_all(&self) -> Result<i64> {
         self.ensure_open()?;
-        let outcome = self.delete_all_under_full_flush_lock();
-        self.catch_error_as_tragedy(outcome, "deleteAll")
+        self.try_tragedy("deleteAll", || self.delete_all_under_full_flush_lock())
     }
 
-    /// The `try` block of `IndexWriter.deleteAll()` (`IndexWriter.java:2726-2777`).
+    /// The `try` block of `IndexWriter.deleteAll()` (`IndexWriter.java:2778-2829`).
     fn delete_all_under_full_flush_lock(&self) -> Result<i64> {
         // Hold the full flush lock to prevent concurrent commits / NRT
         // reopens from getting in our way and doing unnecessary work.
@@ -2553,67 +2534,78 @@ impl IndexWriter {
         // time" semantics, the checkpoint we need in terms of logical
         // happens-before in the documents writer. Global field numbering is
         // dropped too, so the index is just like a fresh one.
-        let _finalizer = self.documents_writer.lock_and_abort_all()?;
-        self.process_events(false)?;
-        let state = self.state()?;
+        // `try (Closeable finalizer = docWriter.lockAndAbortAll())`
+        // (`IndexWriter.java:2780`).
+        let mut finalizer = self.documents_writer.lock_and_abort_all()?;
+        IOUtils::try_with_resource(
+            &mut finalizer,
+            |_| {
+                self.process_events(false)?;
+                let deleted = IOUtils::try_block(|| self.delete_all_segments());
+                if deleted.is_err() {
+                    self.log_delete_all_failure();
+                }
+                deleted.map_err(Thrown::rethrow)
+            },
+            |finalizer| {
+                finalizer.close();
+                Ok(())
+            },
+        )
+    }
+
+    /// The part of `IndexWriter.deleteAll()` that runs under the writer's lock
+    /// (`IndexWriter.java:2783-2817`).
+    fn delete_all_segments(&self) -> Result<i64> {
         // Abort any running merges. `abortMerges` disables all merges; the
         // `finally` re-enables them whatever happens, so the writer can
-        // function properly (`IndexWriter.java:2734-2747`). `merges.enable()`
-        // calls `ensureOpen()` (`IndexWriter.java:6705-6709`): on a closed or
+        // function properly (`IndexWriter.java:2784-2799`). `merges.enable()`
+        // calls `ensureOpen()` (`IndexWriter.java:7052-7055`): on a closed or
         // closing writer it throws, merges stay disabled, and its exception
         // replaces whatever `abortMerges` threw, as a Java `finally` does.
-        let aborted = self.abort_merges(state);
+        let aborted = IOUtils::try_block(|| {
+            let state = self.abort_merges(self.state()?)?;
+            debug_assert!(
+                state.stop_merges,
+                "merges should be disabled - who enabled them?"
+            );
+            debug_assert!(
+                state.merging_segments.is_empty(),
+                "found merging segments but merges are disabled: {:?}",
+                state.merging_segments.keys().collect::<Vec<_>>()
+            );
+            Ok(state)
+        });
         let mut state = match aborted {
             Ok(mut state) => {
-                debug_assert!(
-                    state.stop_merges,
-                    "merges should be disabled - who enabled them?"
-                );
-                debug_assert!(
-                    state.merging_segments.is_empty(),
-                    "found merging segments but merges are disabled: {:?}",
-                    state.merging_segments.keys().collect::<Vec<_>>()
-                );
-                if let Err(error) = self.enable_merges(&mut state) {
-                    self.log_delete_all_failure();
-                    return Err(error);
-                }
+                self.enable_merges(&mut state)?;
                 state
             }
-            Err(error) => {
-                let enabled = self
-                    .state()
-                    .and_then(|mut state| self.enable_merges(&mut state));
-                self.log_delete_all_failure();
-                return Err(enabled.err().unwrap_or(error));
+            Err(thrown) => {
+                self.enable_merges(&mut *self.state()?)?;
+                return Err(thrown.rethrow());
             }
         };
-        let outcome = (|| -> Result<i64> {
-            self.adjust_pending_num_docs(-i64::from(state.segment_infos.total_max_doc()?));
-            // Remove all segments.
-            state.segment_infos.clear();
-            // Ask the deleter to locate unreferenced files and remove them.
-            // It is not refreshed: concurrent indexing requests may be opening
-            // files after the abort above, and would hit missing files; they
-            // are removed incrementally as we go.
-            let infos = clone_infos(&state.segment_infos)?;
-            self.checkpoint_deleter(&mut state, &infos, false)?;
-            // Don't bother saving any changes in our segmentInfos.
-            self.reader_pool.drop_all()?;
-            // Mark that the index has changed.
-            self.change_count.fetch_add(1, Ordering::AcqRel);
-            state.segment_infos.changed();
-            self.global_field_numbers.clear();
-            Ok(self.documents_writer.next_sequence_number())
-        })();
-        if outcome.is_err() {
-            self.log_delete_all_failure();
-        }
-        outcome
+        self.adjust_pending_num_docs(-i64::from(state.segment_infos.total_max_doc()?));
+        // Remove all segments.
+        state.segment_infos.clear();
+        // Ask the deleter to locate unreferenced files and remove them.
+        // It is not refreshed: concurrent indexing requests may be opening
+        // files after the abort above, and would hit missing files; they
+        // are removed incrementally as we go.
+        let infos = clone_infos(&state.segment_infos)?;
+        self.checkpoint_deleter(&mut state, &infos, false)?;
+        // Don't bother saving any changes in our segmentInfos.
+        self.reader_pool.drop_all()?;
+        // Mark that the index has changed.
+        self.change_count.fetch_add(1, Ordering::AcqRel);
+        state.segment_infos.changed();
+        self.global_field_numbers.clear();
+        Ok(self.documents_writer.next_sequence_number())
     }
 
     /// The `success == false` branch of `deleteAll`'s `finally`
-    /// (`IndexWriter.java:2766-2772`).
+    /// (`IndexWriter.java:2818-2824`).
     fn log_delete_all_failure(&self) {
         if self.info_stream.is_enabled(IW) {
             self.info_stream
@@ -2623,7 +2615,7 @@ impl IndexWriter {
 
     /// Re-enables merges after [`Self::abort_merges`] disabled them.
     ///
-    /// Equivalent to `IndexWriter.Merges.enable()` (`IndexWriter.java:6705-6709`),
+    /// Equivalent to `IndexWriter.Merges.enable()` (`IndexWriter.java:7052-7055`),
     /// which runs `ensureOpen()` first.
     ///
     /// # Errors
@@ -2646,9 +2638,9 @@ impl IndexWriter {
     /// Returns [`LuceneErrorKind::AlreadyClosed`] once the writer is closed.
     pub fn has_deletions(&self) -> Result<bool> {
         // `IndexWriter.hasDeletions()` is `synchronized` and starts with
-        // `ensureOpen()` (`IndexWriter.java:1457-1462`).
-        self.ensure_open()?;
+        // `ensureOpen()` (`IndexWriter.java:1458-1463`).
         let state = self.state()?;
+        self.ensure_open()?;
         if self.buffered_updates_stream.any()
             || self.documents_writer.any_deletions()
             || self.reader_pool.any_deletions()
@@ -2662,7 +2654,7 @@ impl IndexWriter {
     /// Returns whether there may be changes that have not been committed.
     ///
     /// Equivalent to `IndexWriter.hasUncommittedChanges()`
-    /// (`IndexWriter.java:4207-4209`): `changeCount != lastCommitChangeCount
+    /// (`IndexWriter.java:4270-4272`): `changeCount != lastCommitChangeCount
     /// || hasChangesInRam()`. As in Lucene it may return `true` when nothing
     /// "real" changed — a delete that matches no document, a writer opened
     /// with `CREATE` over an existing index (`IndexWriter.java:1022-1024`), or a
@@ -2686,46 +2678,44 @@ impl IndexWriter {
     /// Equivalent to `IndexWriter.flush()`. The segment becomes visible to an
     /// NRT reader; it does **not** become durable until `commit`.
     pub fn flush(&self) -> Result<()> {
-        // `flush()` is `flush(true, true)` (`IndexWriter.java:4325-4327`).
+        // `flush()` is `flush(true, true)` (`IndexWriter.java:4401-4403`).
         self.flush_with(true, true)
     }
 
     fn do_flush(&self) -> Result<bool> {
         // Equivalent to the `synchronized (fullFlushLock)` Java's `doFlush`
-        // wraps the two-stage flush in (`IndexWriter.java:4383-4398`).
+        // wraps the two-stage flush in (`IndexWriter.java:4446-4461`).
         let _full_flush = self.lock_full_flush()?;
-        let flush_result = self.documents_writer.flush_all_threads().map(|seq_no| {
-            let any_changes = seq_no < 0;
-            if !any_changes {
-                // flushCount is incremented in flushAllThreads.
-                self.flush_count.fetch_add(1, Ordering::AcqRel);
-            }
-            any_changes
-        });
-        let published = match &flush_result {
-            Ok(_) => self.publish_flushed_segments(true),
-            Err(_) => Ok(()),
-        };
-        // Finish the full flush whichever way the two steps went, as Java's
-        // finally block does.
-        self.documents_writer
-            .finish_full_flush(flush_result.is_ok() && published.is_ok())?;
-        // Java's same finally block then drains the event queue, and explicitly
-        // must not trigger merges here or it can deadlock
-        // (`IndexWriter.java:3799`, `:4396`). This is what deletes the raw
-        // segment files a compound file has just replaced.
-        // An exception of the `finally` replaces the body's.
-        self.process_events(false)?;
-        let any_changes = flush_result?;
-        published?;
-        Ok(any_changes)
+        let flush_success = std::cell::Cell::new(false);
+        IOUtils::try_finally(
+            &mut (),
+            |()| {
+                let any_changes = self.documents_writer.flush_all_threads()? < 0;
+                if !any_changes {
+                    // flushCount is incremented in flushAllThreads.
+                    self.flush_count.fetch_add(1, Ordering::AcqRel);
+                }
+                self.publish_flushed_segments(true)?;
+                flush_success.set(true);
+                Ok(any_changes)
+            },
+            // The `finally` of `IndexWriter.java:4456-4460` finishes the full
+            // flush, then drains the event queue. It must not trigger merges
+            // here or it can deadlock. This is what deletes the raw segment
+            // files a compound file has just replaced.
+            |()| {
+                self.documents_writer
+                    .finish_full_flush(flush_success.get())?;
+                self.process_events(false)
+            },
+        )
     }
 
     /// Moves every publishable flushed segment and frozen delete packet from
     /// the ticket queue into the index.
     ///
     /// Equivalent to `IndexWriter.publishFlushedSegments(boolean)`
-    /// (`IndexWriter.java:6049-6085`): `forced` waits for a thread already
+    /// (`IndexWriter.java:6395-6431`): `forced` waits for a thread already
     /// publishing; otherwise the call returns at once and leaves the tickets
     /// to that thread. A ticket
     /// carries a flushed segment, a packet of frozen global deletes, or both,
@@ -2755,9 +2745,12 @@ impl IndexWriter {
                             // `publishFrozenUpdates(bufferedUpdates)`, then the
                             // message, which renders the packet's
                             // `toString()` with the generation the push gave it
-                            // (`IndexWriter.java:6057-6060`).
+                            // (`IndexWriter.java:6403-6406`).
                             let buffered_updates = Arc::new(buffered_updates);
-                            self.publish_frozen_updates(Arc::clone(&buffered_updates))?;
+                            self.publish_frozen_updates(
+                                &mut *self.state()?,
+                                Arc::clone(&buffered_updates),
+                            )?;
                             if self.info_stream.is_enabled(IW) {
                                 self.info_stream.message(
                                     IW,
@@ -2778,7 +2771,7 @@ impl IndexWriter {
                             ),
                         );
                     }
-                    // `IndexWriter.java:6069-6072`: logged on the IW component
+                    // `IndexWriter.java:6415-6418`: logged on the IW component
                     // while gated by DW.
                     if let Some(segment_updates) = new_segment.segment_updates.as_ref() {
                         if self.info_stream.is_enabled("DW") {
@@ -2809,7 +2802,7 @@ impl IndexWriter {
     /// the [`SegmentInfos`] version.
     ///
     /// Equivalent to `IndexWriter.setLiveCommitData(Iterable)`
-    /// (`IndexWriter.java:4138-4141`), which delegates to
+    /// (`IndexWriter.java:4201-4204`), which delegates to
     /// [`set_live_commit_data_with_increment`](Self::set_live_commit_data_with_increment)
     /// with `do_increment_version = true`.
     ///
@@ -2831,7 +2824,7 @@ impl IndexWriter {
     /// skipped as empty.
     ///
     /// Equivalent to `IndexWriter.setLiveCommitData(Iterable, boolean)`
-    /// (`IndexWriter.java:4150-4157`).
+    /// (`IndexWriter.java:4213-4220`).
     ///
     /// # Errors
     ///
@@ -2871,7 +2864,7 @@ impl IndexWriter {
             seq_no
         };
         // We must do this outside of the commitLock, else we can deadlock
-        // (`IndexWriter.java:3714-3718`).
+        // (`IndexWriter.java:3777-3781`).
         if self.maybe_merge.swap(false, Ordering::AcqRel) {
             self.maybe_merge_with(
                 &self.config.merge_policy(),
@@ -2887,14 +2880,14 @@ impl IndexWriter {
     /// was nothing to commit.
     ///
     /// Equivalent to `IndexWriter.prepareCommitInternal()`
-    /// (`IndexWriter.java:3750-3914`). The caller holds `commit_lock`, which
+    /// (`IndexWriter.java:3813-3977`). The caller holds `commit_lock`, which
     /// Java takes here (`synchronized (commitLock)`, a reentrant monitor that
     /// `commitInternal` already holds when it calls in). When
     /// `maxFullFlushMergeWaitMillis` is positive, point-in-time merges over the
     /// commit are prepared and waited for that long, and the commit records
-    /// the segments they produced (`IndexWriter.java:3848-3889`).
+    /// the segments they produced (`IndexWriter.java:3911-3952`).
     fn prepare_commit_internal(&self) -> Result<i64> {
-        // `startCommitTime = System.nanoTime()` (`IndexWriter.java:3751`).
+        // `startCommitTime = System.nanoTime()` (`IndexWriter.java:3814`).
         self.start_commit_time
             .store(crate::index::merge_scheduler::now_ns(), Ordering::Release);
         self.ensure_open_with(false)?;
@@ -2922,133 +2915,105 @@ impl IndexWriter {
         let mut any_changes = false;
         let stop_adding_merged_segments = Arc::new(AtomicBool::new(false));
         let max_commit_merge_wait_millis = self.config.max_full_flush_merge_wait_millis();
-        let mut prepare_panic: Option<Box<dyn std::any::Any + Send>> = None;
-        let prepared = {
+        type Prepared = (i64, Arc<Mutex<SegmentInfos>>, Option<MergeSpecification>);
+        let prepared = IOUtils::try_block(|| {
             let _full_flush = self.lock_full_flush()?;
             let mut flush_success = false;
-            type Prepared = (i64, Arc<Mutex<SegmentInfos>>, Option<MergeSpecification>);
-            // A panic — the port's carrier of Java's unchecked throwables, the
-            // `OutOfMemoryError` an `InfoStream` raises for one — runs the
-            // `finally` below too, and is rethrown after it
-            // (`IndexWriter.java:3846-3863`).
-            let outcome =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Prepared> {
-                    let mut seq_no = self.documents_writer.flush_all_threads()?;
-                    if seq_no < 0 {
-                        any_changes = true;
-                        seq_no = -seq_no;
-                    }
-                    if !any_changes {
-                        // Prevent double increment since docWriter#doFlush
-                        // increments the flushcount if we flushed anything.
-                        self.flush_count.fetch_add(1, Ordering::AcqRel);
-                    }
-                    self.publish_flushed_segments(true)?;
-                    // Cannot pass triggerMerges=true here, else it can lead to
-                    // deadlock.
-                    self.process_events(false)?;
-                    flush_success = true;
-
-                    self.apply_all_deletes_and_updates()?;
-                    let mut state = self.state()?;
-                    self.write_reader_pool_with(&mut state, true)?;
-                    if self.change_count.load(Ordering::Acquire)
-                        != self.last_commit_change_count.load(Ordering::Acquire)
-                    {
-                        // There are changes to commit, so we will write a new
-                        // segments_N in startCommit. The act of committing is itself
-                        // an NRT-visible change (an NRT reader that was just opened
-                        // before this should see it on reopen), so we increment
-                        // changeCount and the segments version so a future NRT
-                        // reopen will see the change.
-                        self.change_count.fetch_add(1, Ordering::AcqRel);
-                        state.segment_infos.changed();
-                    }
-                    // `IndexWriter.prepareCommitInternal` copies the live commit data
-                    // into a fresh `HashMap` before handing it to `setUserData`
-                    // (`IndexWriter.java:3814-3820`), so the map `segments_N` walks
-                    // is a `java.util.HashMap` filled in the live data's iteration
-                    // order.
-                    let user_data: JavaStringMap =
-                        JavaStringMap::Hash((state.commit_user_data)().into_iter().collect());
-                    state.segment_infos.set_user_data(user_data, false);
-                    self.publish_segment_counter(&mut state.segment_infos);
-
-                    // Must clone the segmentInfos while we still hold
-                    // fullFlushLock and while sync'd so that no partial changes (eg
-                    // a delete w/o corresponding add from an updateDocument) can
-                    // sneak into the commit point.
-                    let to_commit = clone_infos(&state.segment_infos)?;
-                    self.pending_commit_change_count
-                        .store(self.change_count.load(Ordering::Acquire), Ordering::Release);
-                    // This protects the segmentInfos we are now going to commit.
-                    // This is important in case, eg, while we are trying to sync all
-                    // referenced files, a merge completes which would otherwise have
-                    // removed the files we are now syncing.
-                    let files = to_commit.files_ordered(false)?;
-                    state.deleter.inc_ref_files(files.iter());
-                    state.files_to_commit = Some(files);
-                    // `IndexWriter.java:3848-3855`: we can safely prepare the
-                    // point-in-time merges since `writeReaderPool(true)` above wrote
-                    // all necessary files to disk and checkpointed them. Still
-                    // under the hold that cloned `toCommit`: the merges must be
-                    // registered and their readers opened before any merge thread
-                    // can take them (`IndexWriter.java:3822-3855`).
-                    let to_commit = Arc::new(Mutex::new(to_commit));
-                    let point_in_time_merges = if max_commit_merge_wait_millis > 0 {
-                        self.prepare_point_in_time_merge(
-                            &mut state,
-                            Arc::clone(&to_commit),
-                            Arc::clone(&stop_adding_merged_segments),
-                            MergeTrigger::Commit,
-                            Arc::new(|_: &SegmentCommitInfo| Ok(())),
-                        )?
-                    } else {
-                        None
-                    };
-                    Ok((seq_no, to_commit, point_in_time_merges))
-                }));
-            let outcome = match outcome {
-                Ok(outcome) => outcome,
-                Err(payload) => {
-                    prepare_panic = Some(payload);
-                    Err(LuceneError::illegal_state(
-                        "prepareCommit panicked".to_string(),
-                    ))
+            let outcome = IOUtils::try_block(|| -> Result<Prepared> {
+                let mut seq_no = self.documents_writer.flush_all_threads()?;
+                if seq_no < 0 {
+                    any_changes = true;
+                    seq_no = -seq_no;
                 }
-            };
+                if !any_changes {
+                    // Prevent double increment since docWriter#doFlush
+                    // increments the flushcount if we flushed anything.
+                    self.flush_count.fetch_add(1, Ordering::AcqRel);
+                }
+                self.publish_flushed_segments(true)?;
+                // Cannot pass triggerMerges=true here, else it can lead to
+                // deadlock.
+                self.process_events(false)?;
+                flush_success = true;
+
+                self.apply_all_deletes_and_updates()?;
+                let mut state = self.state()?;
+                self.write_reader_pool_with(&mut state, true)?;
+                if self.change_count.load(Ordering::Acquire)
+                    != self.last_commit_change_count.load(Ordering::Acquire)
+                {
+                    // There are changes to commit, so we will write a new
+                    // segments_N in startCommit. The act of committing is itself
+                    // an NRT-visible change (an NRT reader that was just opened
+                    // before this should see it on reopen), so we increment
+                    // changeCount and the segments version so a future NRT
+                    // reopen will see the change.
+                    self.change_count.fetch_add(1, Ordering::AcqRel);
+                    state.segment_infos.changed();
+                }
+                // `IndexWriter.prepareCommitInternal` copies the live commit data
+                // into a fresh `HashMap` before handing it to `setUserData`
+                // (`IndexWriter.java:3878-3883`), so the map `segments_N` walks
+                // is a `java.util.HashMap` filled in the live data's iteration
+                // order.
+                let user_data: JavaStringMap =
+                    JavaStringMap::Hash((state.commit_user_data)().into_iter().collect());
+                state.segment_infos.set_user_data(user_data, false);
+                self.publish_segment_counter(&mut state.segment_infos);
+
+                // Must clone the segmentInfos while we still hold
+                // fullFlushLock and while sync'd so that no partial changes (eg
+                // a delete w/o corresponding add from an updateDocument) can
+                // sneak into the commit point.
+                let to_commit = clone_infos(&state.segment_infos)?;
+                self.pending_commit_change_count
+                    .store(self.change_count.load(Ordering::Acquire), Ordering::Release);
+                // This protects the segmentInfos we are now going to commit.
+                // This is important in case, eg, while we are trying to sync all
+                // referenced files, a merge completes which would otherwise have
+                // removed the files we are now syncing.
+                let files = to_commit.files_ordered(false)?;
+                state.deleter.inc_ref_files(files.iter());
+                state.files_to_commit = Some(files);
+                // `IndexWriter.java:3900-3902`: we can safely prepare the
+                // point-in-time merges since `writeReaderPool(true)` above wrote
+                // all necessary files to disk and checkpointed them. Still
+                // under the hold that cloned `toCommit`: the merges must be
+                // registered and their readers opened before any merge thread
+                // can take them (`IndexWriter.java:3886-3918`).
+                let to_commit = Arc::new(Mutex::new(to_commit));
+                let point_in_time_merges = if max_commit_merge_wait_millis > 0 {
+                    self.prepare_point_in_time_merge(
+                        &mut state,
+                        Arc::clone(&to_commit),
+                        Arc::clone(&stop_adding_merged_segments),
+                        MergeTrigger::Commit,
+                        Arc::new(|_: &SegmentCommitInfo, _: &mut WriterState| Ok(())),
+                    )?
+                } else {
+                    None
+                };
+                Ok((seq_no, to_commit, point_in_time_merges))
+            });
             if outcome.is_err() && self.info_stream.is_enabled(IW) {
                 self.info_stream
                     .message(IW, "hit exception during prepareCommit");
             }
             // Done: finish the full flush! The `finally` of
-            // `IndexWriter.java:3846-3856`: a failure of `finishFullFlush`
+            // `IndexWriter.java:3909-3919`: a failure of `finishFullFlush`
             // replaces the original one and skips `doAfterFlush`, as an
             // exception thrown from `finally` does.
-            self.documents_writer
-                .finish_full_flush(flush_success)
-                .and_then(|()| self.do_after_flush())
-                .and(outcome)
-        };
-        if let Some(payload) = prepare_panic {
-            // `catch (Error tragedy) { tragicEvent(tragedy, "prepareCommit");
-            // throw tragedy; } finally { maybeCloseOnTragicEvent(); }`
-            // (`IndexWriter.java:3858-3863`); any other throwable leaves
-            // through the `finally` only.
-            if crate::util::concurrent::panic_is_java_error(&*payload) {
-                let tragedy = crate::util::concurrent::panic_to_error(&*payload);
-                self.tragic_event(&tragedy, "prepareCommit")?;
-            }
-            self.maybe_close_on_tragic_event()?;
-            std::panic::resume_unwind(payload);
-        }
-        // `catch (Error tragedy)` (`IndexWriter.java:3858-3860`).
-        let prepared = self.catch_error_as_tragedy(prepared, "prepareCommit");
+            self.documents_writer.finish_full_flush(flush_success)?;
+            self.do_after_flush()?;
+            outcome.map_err(Thrown::rethrow)
+        });
+        // `catch (Error tragedy)` (`IndexWriter.java:3921-3923`).
+        let prepared = self.catch_tragedy(prepared, "prepareCommit");
         // Java's `finally { maybeCloseOnTragicEvent(); }`
-        // (`IndexWriter.java:3861-3863`): a failure to close replaces the
+        // (`IndexWriter.java:3924-3926`): a failure to close replaces the
         // original one, as an exception thrown from `finally` does.
         self.maybe_close_on_tragic_event()?;
-        let (seq_no, to_commit, point_in_time_merges) = prepared?;
+        let (seq_no, to_commit, point_in_time_merges) = prepared.map_err(Thrown::rethrow)?;
 
         if let Some(point_in_time_merges) =
             point_in_time_merges.filter(|merges| !merges.merges.is_empty())
@@ -3062,7 +3027,7 @@ impl IndexWriter {
             let listener = self.config.index_writer_event_listener();
             listener.begin_merge_on_full_flush(&point_in_time_merges);
             self.execute_merge(MergeTrigger::Commit)?;
-            point_in_time_merges.r#await(max_commit_merge_wait_millis);
+            point_in_time_merges.r#await(max_commit_merge_wait_millis)?;
             if self.info_stream.is_enabled(IW) {
                 self.info_stream
                     .message(IW, "done waiting for merges during commit");
@@ -3074,7 +3039,7 @@ impl IndexWriter {
             stop_adding_merged_segments.store(true, Ordering::Release);
         }
         // Do this after handling any point-in-time merges, since the files will
-        // have changed if any merges did complete (`IndexWriter.java:3884-3889`).
+        // have changed if any merges did complete (`IndexWriter.java:3949-3952`).
         let to_commit = to_commit
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3083,38 +3048,41 @@ impl IndexWriter {
             let mut state = self.state()?;
             state.files_to_commit = Some(to_commit.files_ordered(false)?);
         }
-        if any_changes {
-            // `maybeMerge.set(true)` (`IndexWriter.java:3891-3893`).
-            self.maybe_merge.store(true, Ordering::Release);
-        }
-
-        if let Err(mut error) = self.start_commit(to_commit) {
-            // `IndexWriter.java:3898-3911`: a failed `startCommit` releases the
-            // reference its files still hold; `catch (Throwable t1) {
-            // t.addSuppressed(t1); } finally { filesToCommit = null; }`.
-            let mut state = self.state()?;
-            if let Some(files) = state.files_to_commit.take() {
-                if let Err(suppressed) = state.deleter.dec_ref_files(files.iter()) {
-                    error.add_suppressed(suppressed);
+        // `catch (Throwable t)` (`IndexWriter.java:3963-3976`): a failed
+        // `startCommit` releases the reference its files still hold, and a
+        // failure of that release is suppressed.
+        IOUtils::try_catch(
+            &mut (),
+            |()| {
+                if any_changes {
+                    // `maybeMerge.set(true)` (`IndexWriter.java:3954-3956`).
+                    self.maybe_merge.store(true, Ordering::Release);
                 }
-            }
-            return Err(error);
-        }
-        if self.state()?.pending_commit.is_none() {
-            Ok(-1)
-        } else {
-            Ok(seq_no)
-        }
+                self.start_commit(to_commit)?;
+                if self.state()?.pending_commit.is_none() {
+                    Ok(-1)
+                } else {
+                    Ok(seq_no)
+                }
+            },
+            |()| {
+                let mut state = self.state()?;
+                match state.files_to_commit.take() {
+                    Some(files) => state.deleter.dec_ref_files(files.iter()),
+                    None => Ok(()),
+                }
+            },
+        )
     }
 
     /// Writes the pending segments file and syncs every file the commit
     /// references.
     ///
     /// Equivalent to `IndexWriter.startCommit(SegmentInfos)`
-    /// (`IndexWriter.java:5692-5810`). The writer's lock is held only to check
+    /// (`IndexWriter.java:6038-6166`). The writer's lock is held only to check
     /// and to record the pending commit; the sync, which can take a long time,
     /// runs without it.
-    fn start_commit(&self, mut to_sync: SegmentInfos) -> Result<()> {
+    fn start_commit(&self, to_sync: SegmentInfos) -> Result<()> {
         self.test_point("startStartCommit");
         if let Some(tragedy) = self.get_tragic_exception() {
             return Err(LuceneError::illegal_state_with_cause(
@@ -3122,6 +3090,18 @@ impl IndexWriter {
                 tragedy,
             ));
         }
+        // `catch (Error tragedy)` (`IndexWriter.java:6161-6164`), around the
+        // whole of the rest.
+        if self.try_tragedy("startCommit", || self.start_commit_steps(to_sync))? {
+            self.test_point("finishStartCommit");
+        }
+        Ok(())
+    }
+
+    /// The body of `IndexWriter.startCommit(SegmentInfos)`'s outer `try`
+    /// (`IndexWriter.java:6049-6160`). Returns `false` where Java returns from
+    /// inside it because no change is pending.
+    fn start_commit_steps(&self, mut to_sync: SegmentInfos) -> Result<bool> {
         if self.info_stream.is_enabled(IW) {
             self.info_stream.message(IW, "startCommit(): start");
         }
@@ -3144,7 +3124,7 @@ impl IndexWriter {
                 if let Some(files) = state.files_to_commit.take() {
                     state.deleter.dec_ref_files(files.iter())?;
                 }
-                return Ok(());
+                return Ok(false);
             }
             if self.info_stream.is_enabled(IW) {
                 self.info_stream.message(
@@ -3168,7 +3148,7 @@ impl IndexWriter {
         // segment infos record whatever happens. Java keeps `toSync` itself;
         // this port moves it into `pending_commit` and keeps this copy.
         let mut prepared_generations: Option<SegmentInfos> = None;
-        let outcome = (|| -> Result<()> {
+        let outcome = IOUtils::try_block(|| {
             self.test_point("midStartCommit2");
             let synced = {
                 let mut state = self.state()?;
@@ -3176,7 +3156,7 @@ impl IndexWriter {
                 debug_assert_eq!(state.segment_infos.generation(), to_sync.generation());
                 // Exception here means nothing is prepared (this method unwinds
                 // everything it did on an exception).
-                // `toSync.prepareCommit(directory)` (`IndexWriter.java:5754`).
+                // `toSync.prepareCommit(directory)` (`IndexWriter.java:6100`).
                 to_sync.prepare_commit(self.directory.as_ref())?;
                 if self.info_stream.is_enabled(IW) {
                     self.info_stream.message(
@@ -3192,13 +3172,13 @@ impl IndexWriter {
                         ),
                     );
                 }
-                pending_commit_set = true;
                 let synced = clone_infos(&to_sync)?;
                 prepared_generations = Some(clone_infos(&to_sync)?);
                 state.pending_commit = Some(std::mem::replace(
                     &mut to_sync,
                     SegmentInfos::new(Version::LATEST.major as i32)?,
                 ));
+                pending_commit_set = true;
                 synced
             };
 
@@ -3207,8 +3187,9 @@ impl IndexWriter {
             // `try { filesToSync = toSync.files(false); directory.sync(filesToSync);
             // success = true; } finally { if (!success) { pendingCommitSet =
             // false; pendingCommit = null; toSync.rollbackCommit(directory); } }`
-            // (`IndexWriter.java:5770-5782`): listing the files is guarded too.
-            let synced_files = synced.files_ordered(false).and_then(|files| {
+            // (`IndexWriter.java:6116-6128`): listing the files is guarded too.
+            let synced_files = IOUtils::try_block(|| {
+                let files = synced.files_ordered(false)?;
                 // Java passes the set itself; the names are borrowed from it,
                 // not copied.
                 let files_to_sync: Vec<&str> = files.iter().map(|name| &**name).collect();
@@ -3218,14 +3199,14 @@ impl IndexWriter {
             });
             let files_to_sync = match synced_files {
                 Ok(files_to_sync) => files_to_sync,
-                Err(error) => {
+                Err(thrown) => {
                     let mut state = self.state()?;
                     pending_commit_set = false;
                     if let Some(mut pending) = state.pending_commit.take() {
-                        // `toSync.rollbackCommit(directory)` (`IndexWriter.java:5780`).
+                        // `toSync.rollbackCommit(directory)` (`IndexWriter.java:6126`).
                         pending.rollback_commit(self.directory.as_ref());
                     }
-                    return Err(error);
+                    return Err(thrown.rethrow());
                 }
             };
             if self.info_stream.is_enabled(IW) {
@@ -3245,38 +3226,39 @@ impl IndexWriter {
             }
             self.test_point("midStartCommitSuccess");
             Ok(())
-        })();
+        });
 
-        let mut outcome = outcome;
-        let mut state = self.state()?;
-        if let Err(error) = outcome.as_mut() {
-            if !pending_commit_set {
-                if self.info_stream.is_enabled(IW) {
-                    self.info_stream
-                        .message(IW, "hit exception committing segments file");
-                }
-                // Hit exception: `try { deleter.decRef(filesToCommit); } catch
-                // (Throwable t1) { t.addSuppressed(t1); } finally { filesToCommit
-                // = null; }` (`IndexWriter.java:5792-5801`).
-                if let Some(files) = state.files_to_commit.take() {
-                    if let Err(suppressed) = state.deleter.dec_ref_files(files.iter()) {
-                        error.add_suppressed(suppressed);
+        // `catch (Throwable t)` (`IndexWriter.java:6135-6151`).
+        let outcome = outcome.or_else(|mut thrown| {
+            IOUtils::try_block(|| {
+                let mut state = self.state()?;
+                if !pending_commit_set {
+                    if self.info_stream.is_enabled(IW) {
+                        self.info_stream
+                            .message(IW, "hit exception committing segments file");
+                    }
+                    // Hit exception: `try { deleter.decRef(filesToCommit); }
+                    // catch (Throwable t1) { t.addSuppressed(t1); } finally {
+                    // filesToCommit = null; }` (`IndexWriter.java:6141-6148`).
+                    if let Some(files) = state.files_to_commit.take() {
+                        if let Err(suppressed) =
+                            IOUtils::try_block(|| state.deleter.dec_ref_files(files.iter()))
+                        {
+                            thrown.add_suppressed(suppressed);
+                        }
                     }
                 }
-            }
-        }
+                drop(state);
+                Err(thrown.rethrow())
+            })
+        });
         // Have our master segmentInfos record the generations we just prepared.
         // We do this on error or success so we don't double-write a segments_N
-        // file.
-        state
+        // file: the `finally` of `IndexWriter.java:6152-6160`.
+        self.state()?
             .segment_infos
             .update_generation(prepared_generations.as_ref().unwrap_or(&to_sync));
-        drop(state);
-        // `catch (Error tragedy)` (`IndexWriter.java:5815-5818`), around the
-        // whole `try`/`finally`.
-        self.catch_error_as_tragedy(outcome, "startCommit")?;
-        self.test_point("finishStartCommit");
-        Ok(())
+        outcome.map_err(Thrown::rethrow).map(|()| true)
     }
 
     /// Makes the pending segments file current, so the changes become durable.
@@ -3292,7 +3274,7 @@ impl IndexWriter {
     /// already ran.
     ///
     /// Equivalent to `IndexWriter.commitInternal(MergePolicy)`
-    /// (`IndexWriter.java:4217-4250`): the whole commit runs under
+    /// (`IndexWriter.java:4281-4312`): the whole commit runs under
     /// `commit_lock`, so two concurrent commits cannot interleave their pending
     /// commits.
     fn commit_internal(&self) -> Result<i64> {
@@ -3319,7 +3301,7 @@ impl IndexWriter {
         self.finish_commit()?;
         drop(_commit);
         // We must do this outside of the commitLock, else we can deadlock
-        // (`IndexWriter.java:4245-4248`).
+        // (`IndexWriter.java:4309-4311`).
         if self.maybe_merge.swap(false, Ordering::AcqRel) {
             self.maybe_merge_with(
                 &self.config.merge_policy(),
@@ -3332,12 +3314,12 @@ impl IndexWriter {
 
     /// Makes the pending segments file current and hands it to the deleter.
     ///
-    /// Equivalent to `IndexWriter.finishCommit()` (`IndexWriter.java:4255-4330`).
+    /// Equivalent to `IndexWriter.finishCommit()` (`IndexWriter.java:4318-4393`).
     /// A failure after `segments_N` was written is a tragedy: the commit is on
     /// disk but the writer's bookkeeping is not.
     fn finish_commit(&self) -> Result<()> {
-        let mut commit_completed = false;
-        let outcome = (|| -> Result<()> {
+        let commit_completed = std::cell::Cell::new(false);
+        let outcome = IOUtils::try_block(|| {
             let mut state = self.state()?;
             self.ensure_open_with(false)?;
             if let Some(tragedy) = self.get_tragic_exception() {
@@ -3354,75 +3336,82 @@ impl IndexWriter {
                 }
                 return Ok(());
             };
-            // Java releases `filesToCommit` from a `Closeable` finalizer, so the
-            // reference goes whether or not the commit completes.
             let commit_files = state.files_to_commit.take();
-            let committed = (|| -> Result<()> {
-                if self.info_stream.is_enabled(IW) {
-                    self.info_stream
-                        .message(IW, "commit: pendingCommit != null");
-                }
-                // `pendingCommit.finishCommit(directory)` (`IndexWriter.java:4277`).
-                let committed_segments_file_name =
-                    pending.finish_commit(self.directory.as_ref())?;
-                // We committed; if anything goes wrong after this, we are
-                // screwed and it's a tragedy.
-                commit_completed = true;
-                if self.info_stream.is_enabled(IW) {
-                    self.info_stream.message(
-                        IW,
-                        &format!(
-                            "commit: done writing segments file \"{committed_segments_file_name}\""
-                        ),
-                    );
-                }
-                // NOTE: don't use `checkpoint()` here, because we do not want
-                // to increment changeCount.
-                self.checkpoint_deleter(&mut state, &pending, true)?;
-                // Carry over generation to our master SegmentInfos.
-                state.segment_infos.update_generation(&pending);
-                self.last_commit_change_count.store(
-                    self.pending_commit_change_count.load(Ordering::Acquire),
-                    Ordering::Release,
-                );
-                // `rollbackSegments = pendingCommit.createBackupSegmentInfos()`
-                // (`IndexWriter.java:4295`).
-                state.rollback_segments = pending.create_backup_segment_infos();
-                Ok(())
-            })();
             // `finally { notifyAll(); pendingCommit = null; filesToCommit =
-            // null; }` (`IndexWriter.java:4297-4301`): the pending commit and
+            // null; }` (`IndexWriter.java:4360-4364`): the pending commit and
             // its files were taken above.
-            self.state_changed.notify_all();
-            // `try (Closeable finalizer = () -> deleter.decRef(commitFiles))`
-            // (`IndexWriter.java:4270`): the body's exception stays primary,
-            // with the finalizer's added to it as suppressed.
-            let released = match commit_files {
-                Some(files) => state.deleter.dec_ref_files(files.iter()),
-                None => Ok(()),
-            };
-            match (committed, released) {
-                (Err(mut error), Err(finalizer_error)) => {
-                    error.add_suppressed(finalizer_error);
-                    Err(error)
-                }
-                (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-                (Ok(()), Ok(())) => Ok(()),
-            }
-        })();
-        if let Err(error) = outcome {
+            IOUtils::try_finally(
+                &mut *state,
+                |state| {
+                    // `try (Closeable finalizer = () ->
+                    // deleter.decRef(commitFiles))` (`IndexWriter.java:4334`):
+                    // the reference goes whether or not the commit completes.
+                    IOUtils::try_with_resource(
+                        state,
+                        |state| {
+                            if self.info_stream.is_enabled(IW) {
+                                self.info_stream
+                                    .message(IW, "commit: pendingCommit != null");
+                            }
+                            // `pendingCommit.finishCommit(directory)` (`IndexWriter.java:4340`).
+                            let committed_segments_file_name =
+                                pending.finish_commit(self.directory.as_ref())?;
+                            // We committed; if anything goes wrong after this, we
+                            // are screwed and it's a tragedy.
+                            commit_completed.set(true);
+                            if self.info_stream.is_enabled(IW) {
+                                self.info_stream.message(
+                                    IW,
+                                    &format!(
+                                        "commit: done writing segments file \"{committed_segments_file_name}\""
+                                    ),
+                                );
+                            }
+                            // NOTE: don't use `checkpoint()` here, because we do not
+                            // want to increment changeCount.
+                            self.checkpoint_deleter(state, &pending, true)?;
+                            // Carry over generation to our master SegmentInfos.
+                            state.segment_infos.update_generation(&pending);
+                            self.last_commit_change_count.store(
+                                self.pending_commit_change_count.load(Ordering::Acquire),
+                                Ordering::Release,
+                            );
+                            // `rollbackSegments = pendingCommit.createBackupSegmentInfos()`
+                            // (`IndexWriter.java:4358`).
+                            state.rollback_segments = pending.create_backup_segment_infos();
+                            Ok(())
+                        },
+                        // The files are `null` when `startCommit` failed after
+                        // it had set `pendingCommit`: `prepareCommitInternal`
+                        // released them (`IndexWriter.java:3963-3976`), and
+                        // `deleter.decRef(null)` throws.
+                        |state| match commit_files.as_ref() {
+                            Some(files) => state.deleter.dec_ref_files(files.iter()),
+                            None => Err(LuceneError::null_pointer()),
+                        },
+                    )
+                },
+                |_| {
+                    self.state_changed.notify_all();
+                    Ok(())
+                },
+            )
+        });
+        // `catch (Throwable t)` (`IndexWriter.java:4372-4380`).
+        if let Err(thrown) = outcome {
+            let error = thrown.to_error();
             if self.info_stream.is_enabled(IW) {
                 self.info_stream
                     .message(IW, &format!("hit exception during finishCommit: {error}"));
             }
-            if commit_completed {
+            if commit_completed.get() {
                 self.tragic_event(&error, "finishCommit")?;
             }
-            return Err(error);
+            return Err(thrown.rethrow());
         }
         if self.info_stream.is_enabled(IW) {
             // `String.format(Locale.ROOT, "commit: took %.1f msec", ...)`
-            // (`IndexWriter.java:4319-4326`).
+            // (`IndexWriter.java:4382-4389`).
             let elapsed_ns = crate::index::merge_scheduler::now_ns()
                 - self.start_commit_time.load(Ordering::Acquire);
             self.info_stream.message(
@@ -3449,7 +3438,7 @@ impl IndexWriter {
     /// Returns whether this thread is the one that gets to close the writer.
     ///
     /// Equivalent to `IndexWriter.shouldClose(boolean)`
-    /// (`IndexWriter.java:1382-1400`): returns `true` to the caller that gets
+    /// (`IndexWriter.java:1383-1401`): returns `true` to the caller that gets
     /// to close, `false` once the writer is closed; while another thread is
     /// closing, returns `false` at once when `wait_for_close` is unset, and
     /// otherwise waits until that thread finishes closing — successfully, or
@@ -3488,7 +3477,7 @@ impl IndexWriter {
     /// Marks the writer closed and wakes the threads waiting for that.
     ///
     /// Equivalent to the `cleanupAndNotify` closeable of
-    /// `IndexWriter.rollbackInternalNoCommit()` (`IndexWriter.java:2559-2568`),
+    /// `IndexWriter.rollbackInternalNoCommit()` (`IndexWriter.java:2613-2620`),
     /// run while the writer's lock is held: `writeLock = null` (the caller
     /// has released the lock), `closed = true`, `closing = false`,
     /// `notifyAll()`, so "concurrently closing" threads wake up and see that
@@ -3502,57 +3491,51 @@ impl IndexWriter {
     /// Discards everything since the last commit and closes the writer.
     ///
     /// Equivalent to `IndexWriter.rollbackInternalNoCommit()`
-    /// (`IndexWriter.java:2552-2685`). When any step fails, the writer is
+    /// (`IndexWriter.java:2604-2737`). When any step fails, the writer is
     /// still closed: the merge scheduler, a pending commit, the reader pool,
     /// the deleter and the write lock are released while the failure is
     /// handled, and the original error is returned, as Java's `catch` block
     /// rethrows `throwable`.
     ///
     /// Java's `catch` block runs the closing inside `try { ... } catch
-    /// (Throwable t) { throwable.addSuppressed(t); }` (`IndexWriter.java:2648-2676`),
+    /// (Throwable t) { throwable.addSuppressed(t); }` (`IndexWriter.java:2700-2728`),
     /// so whatever the closing raises — an `Error` included — is suppressed
-    /// into the original error; this port drops the closing's error and
-    /// catches its panic, the port's form of an unchecked throwable. The
+    /// into the original error. The
     /// `finally` then records an `Error` as a tragic event
-    /// (`IndexWriter.java:2677-2683`), suppressing whatever that raises, for
+    /// (`IndexWriter.java:2729-2735`), suppressing whatever that raises, for
     /// an error and for a panic that stands for one alike.
     ///
-    /// Java's `catch (Throwable throwable)` (`IndexWriter.java:2647`) catches
+    /// Java's `catch (Throwable throwable)` (`IndexWriter.java:2699`) catches
     /// an unchecked exception of the `try` block too: a panic there runs the
     /// same closing, then resumes, as Java's `throw throwable` rethrows it.
     fn rollback_internal_no_commit(&self) -> Result<()> {
         if self.info_stream.is_enabled(IW) {
             self.info_stream.message(IW, "rollback");
         }
-        let throwable = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.rollback_internal_no_commit_steps()
-        })) {
-            Ok(Ok(())) => return Ok(()),
-            Ok(Err(error)) => Ok(error),
-            Err(payload) => Err(payload),
+        let Err(mut throwable) = IOUtils::try_block(|| self.rollback_internal_no_commit_steps())
+        else {
+            return Ok(());
         };
         // `catch (Throwable t) { throwable.addSuppressed(t); }`
-        // (`IndexWriter.java:2675-2676`): the closing's error, or its panic,
-        // never replaces the original throwable.
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.close_after_failed_rollback()
-        }));
+        // (`IndexWriter.java:2726-2727`): the closing's failure never replaces
+        // the original throwable.
+        if let Err(suppressed) =
+            IOUtils::try_block(|| self.close_after_failed_rollback(&mut throwable))
+        {
+            throwable.add_suppressed(suppressed);
+        }
         // The `finally`: `if (throwable instanceof Error) { try {
         // tragicEvent(throwable, "rollbackInternal"); } catch (Throwable t1) {
-        // throwable.addSuppressed(t1); } }` (`IndexWriter.java:2677-2683`).
-        let tragedy = match &throwable {
-            Ok(error) => error.duplicate(),
-            Err(payload) => crate::util::concurrent::panic_to_error(&**payload),
-        };
-        if crate::util::concurrent::is_java_error(&tragedy) {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.tragic_event(&tragedy, "rollbackInternal")
-            }));
+        // throwable.addSuppressed(t1); } }` (`IndexWriter.java:2728-2735`).
+        if throwable.is_java_error() {
+            let tragedy = throwable.to_error();
+            if let Err(suppressed) =
+                IOUtils::try_block(|| self.tragic_event(&tragedy, "rollbackInternal"))
+            {
+                throwable.add_suppressed(suppressed);
+            }
         }
-        match throwable {
-            Ok(error) => Err(error),
-            Err(payload) => std::panic::resume_unwind(payload),
-        }
+        Err(throwable.rethrow())
     }
 
     /// The `try` block of `IndexWriter.rollbackInternalNoCommit()`.
@@ -3575,11 +3558,11 @@ impl IndexWriter {
 
         // Must pre-close in case it increments changeCount so that we can then
         // set it to false before calling rollbackInternal
-        // (`IndexWriter.java:2589-2591`).
+        // (`IndexWriter.java:2641-2643`).
         self.config.merge_scheduler().close()?;
 
         // Mark it as closed first to prevent subsequent indexing actions and
-        // flushes (`IndexWriter.java:2593-2599`).
+        // flushes (`IndexWriter.java:2645-2651`).
         self.documents_writer.close();
         self.documents_writer.abort()?;
         // Wait for all concurrently running flushes.
@@ -3590,20 +3573,28 @@ impl IndexWriter {
         self.close_event_queue()?;
 
         let mut state = self.state()?;
-        // `IndexWriter.java:2602-2610`: a prepared commit is rolled back and
+        // `IndexWriter.java:2654-2662`: a prepared commit is rolled back and
         // the reference its files hold is released.
-        if let Some(mut pending) = state.pending_commit.take() {
-            // `pendingCommit.rollbackCommit(directory)` (`IndexWriter.java:2603`).
+        if let Some(pending) = state.pending_commit.as_mut() {
+            // `pendingCommit.rollbackCommit(directory)` (`IndexWriter.java:2655`):
+            // the pending commit stays when this throws, for the `catch` block.
             pending.rollback_commit(self.directory.as_ref());
+        }
+        if let Some(pending) = state.pending_commit.take() {
             state.files_to_commit = None;
-            let released = state.deleter.dec_ref_segment_infos(&pending);
-            self.state_changed.notify_all();
-            released?;
+            IOUtils::try_finally(
+                &mut *state,
+                |state| state.deleter.dec_ref_segment_infos(&pending),
+                |_| {
+                    self.state_changed.notify_all();
+                    Ok(())
+                },
+            )?;
         }
         let total_max_doc = state.segment_infos.total_max_doc()?;
         // Keep the same segment infos but replace all of its segments, so the
         // deleter below removes any segment flushed since the last commit
-        // (`IndexWriter.java:2612-2615`).
+        // (`IndexWriter.java:2664-2667`).
         let rollback_segments = state.rollback_segments.clone();
         state
             .segment_infos
@@ -3611,7 +3602,7 @@ impl IndexWriter {
         let rollback_max_doc = state.segment_infos.total_max_doc()?;
         // Adjust the pending count back to the rolled-back segments, but do
         // not set it to the absolute value, otherwise we might hide internal
-        // bugs (`IndexWriter.java:2617-2619`).
+        // bugs (`IndexWriter.java:2669-2671`).
         self.adjust_pending_num_docs(-(i64::from(total_max_doc) - i64::from(rollback_max_doc)));
         if self.info_stream.is_enabled(IW) {
             let infos = self.seg_string_of(&state, state.segment_infos.as_slice())?;
@@ -3622,7 +3613,7 @@ impl IndexWriter {
 
         // Ask the deleter to locate unreferenced files and remove them — only
         // when we are not experiencing a tragedy, else these methods throw
-        // AlreadyClosedException in Java (`IndexWriter.java:2627-2634`).
+        // AlreadyClosedException in Java (`IndexWriter.java:2679-2686`).
         if self.get_tragic_exception().is_none() {
             let infos = clone_infos(&state.segment_infos)?;
             self.checkpoint_deleter(&mut state, &infos, false)?;
@@ -3632,17 +3623,17 @@ impl IndexWriter {
 
         // Java discards any change the rollback undid, so the next writer over
         // this index starts level with the commit on disk
-        // (`IndexWriter.java:2636`).
+        // (`IndexWriter.java:2688`).
         self.last_commit_change_count
             .store(self.change_count.load(Ordering::Acquire), Ordering::Release);
         // Don't bother saving any changes in our segmentInfos.
         self.reader_pool.close()?;
         // Must set `closed` while inside the same hold of the writer's lock
         // that refreshed the deleter, else concurrent threads may try to sneak
-        // a flush in (`IndexWriter.java:2639-2643`). Java sets it before it
+        // a flush in (`IndexWriter.java:2691-2695`). Java sets it before it
         // closes the write lock, then runs `cleanupAndNotify` in the same
         // `IOUtils.close`, which runs the second even when the first fails
-        // (`IndexWriter.java:2645`).
+        // (`IndexWriter.java:2697`).
         self.closed.store(true, Ordering::Release);
         crate::util::IOUtils::close([
             crate::util::IOUtils::closeable(|| self.release_write_lock()),
@@ -3654,18 +3645,18 @@ impl IndexWriter {
     }
 
     /// The `try` of the `catch` block of `IndexWriter.rollbackInternalNoCommit()`
-    /// (`IndexWriter.java:2648-2674`): we tried to be nice about it; do the
+    /// (`IndexWriter.java:2700-2726`): we tried to be nice about it; do the
     /// minimum. `IOUtils.closeWhileHandlingException(mergeScheduler, ...)`
     /// swallows every failure but a Java `Error`, which it rethrows; the
-    /// caller suppresses that one too (`IndexWriter.java:2675-2676`), so the
-    /// original error is always the one reported.
+    /// caller suppresses that one too (`IndexWriter.java:2726-2727`), so the
+    /// original error is always the one reported. A failure to roll the pending
+    /// commit back is suppressed into `throwable` here.
     ///
     /// # Errors
     ///
     /// Returns the Java `Error` the closing rethrew, or resumes the panic that
     /// stands for one.
-    fn close_after_failed_rollback(&self) -> Result<()> {
-        use crate::util::IOUtils;
+    fn close_after_failed_rollback(&self, throwable: &mut Thrown) -> Result<()> {
         // Must not hold the writer's lock while closing the merge scheduler:
         // this can lead to deadlock.
         IOUtils::close_while_handling_exception([
@@ -3677,11 +3668,17 @@ impl IndexWriter {
                 };
                 // Don't leak a segments_N file if there is a pending commit:
                 // `pendingCommit.rollbackCommit(directory)`
-                // (`IndexWriter.java:2660`).
+                // (`IndexWriter.java:2712`).
                 if let Some(mut pending) = state.pending_commit.take() {
-                    pending.rollback_commit(self.directory.as_ref());
                     state.files_to_commit = None;
-                    let _ = state.deleter.dec_ref_segment_infos(&pending);
+                    // `catch (Throwable t) { throwable.addSuppressed(t); }`
+                    // (`IndexWriter.java:2714-2716`).
+                    if let Err(suppressed) = IOUtils::try_block(|| {
+                        pending.rollback_commit(self.directory.as_ref());
+                        state.deleter.dec_ref_segment_infos(&pending)
+                    }) {
+                        throwable.add_suppressed(suppressed);
+                    }
                 }
                 // Close all the closeables we can (but important is the reader
                 // pool and the write lock, to prevent leaks).
@@ -3723,11 +3720,11 @@ impl IndexWriter {
     /// Discards everything since the last commit and closes the writer.
     ///
     /// Equivalent to `IndexWriter.rollbackInternal()`
-    /// (`IndexWriter.java:2545-2550`): make sure no commit is running, else
+    /// (`IndexWriter.java:2598-2602`): make sure no commit is running, else
     /// e.g. we can close while another thread is still fsync'ing.
     ///
     /// Java then asserts that `pendingNumDocs` equals the documents of the
-    /// rolled-back `segmentInfos` (`IndexWriter.java:2551-2556`); a build with
+    /// rolled-back `segmentInfos` (`IndexWriter.java:2604-2608`); a build with
     /// `debug_assertions` checks it and fails with
     /// [`LuceneErrorKind::AssertionError`], as Java under `-ea` throws
     /// `AssertionError`.
@@ -3760,7 +3757,7 @@ impl IndexWriter {
     /// Closes gracefully: flushes, waits for the merges and commits, rolling
     /// back if anything fails so the writer always ends up closed.
     ///
-    /// Equivalent to `IndexWriter.shutdown()` (`IndexWriter.java:1319-1344`),
+    /// Equivalent to `IndexWriter.shutdown()` (`IndexWriter.java:1320-1345`),
     /// called by `close` when `IndexWriterConfig.commitOnClose` is `true`.
     /// Once the commit succeeded, the writer closes through
     /// [`rollback_internal`](Self::rollback_internal), as Java does: the
@@ -3775,13 +3772,14 @@ impl IndexWriter {
         }
         // Ensure that only one thread actually gets to do the closing.
         if self.should_close(true)? {
-            // `catch (Throwable t)` (`IndexWriter.java:1333-1341`): an error,
+            // `catch (Throwable t)` (`IndexWriter.java:1334-1342`): an error,
             // or a panic — this port's carrier of Java's unchecked throwables
             // (an `OutOfMemoryError` raised by an `InfoStream`, for one) —
             // rolls the writer back, so it always ends up closed, and is
             // rethrown with the rollback's failure suppressed.
-            let outcome =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+            IOUtils::try_catch(
+                &mut (),
+                |()| {
                     if self.info_stream.is_enabled(IW) {
                         self.info_stream.message(IW, "now flush at close");
                     }
@@ -3789,23 +3787,10 @@ impl IndexWriter {
                     self.wait_for_merges()?;
                     self.commit_internal()?;
                     Ok(())
-                }));
-            match outcome {
-                Ok(Ok(())) => {}
-                Ok(Err(mut error)) => {
-                    // Be certain to close the index on any exception.
-                    if let Err(rollback_error) = self.rollback_internal() {
-                        error.add_suppressed(rollback_error);
-                    }
-                    return Err(error);
-                }
-                Err(payload) => {
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        self.rollback_internal()
-                    }));
-                    std::panic::resume_unwind(payload);
-                }
-            }
+                },
+                // Be certain to close the index on any exception.
+                |()| self.rollback_internal(),
+            )?;
             // If we got that far, let's roll back and close.
             self.rollback_internal()?;
         }
@@ -3831,7 +3816,7 @@ impl IndexWriter {
     ///
     /// Equivalent to `IndexWriter.forceMerge(int)`.
     pub fn force_merge(&self, max_num_segments: i32) -> Result<()> {
-        // `forceMerge(maxNumSegments, true)` (`IndexWriter.java:2181-2183`).
+        // `forceMerge(maxNumSegments, true)` (`IndexWriter.java:2233-2235`).
         self.force_merge_with(max_num_segments, true)
     }
 
@@ -3872,7 +3857,7 @@ impl IndexWriter {
     ///
     /// Equivalent to `IndexWriter.mergeSource`, the
     /// `new IndexWriterMergeSource(this)` the constructor creates
-    /// (`IndexWriter.java:938`). Java keeps the one instance; it holds a strong
+    /// (`IndexWriter.java:289`). Java keeps the one instance; it holds a strong
     /// reference to the writer, which here would be a reference cycle, so a
     /// fresh one is made for each call — the record has no state of its own.
     ///
@@ -3908,7 +3893,7 @@ impl IndexWriter {
     /// # Errors
     ///
     /// Propagates whatever asking the policy or registering one of its merges
-    /// raises (`IndexWriter.java:2471-2477`). A merge the writer refuses to
+    /// raises (`IndexWriter.java:2523-2529`). A merge the writer refuses to
     /// register — because one of its segments is already merging or is gone —
     /// is not an error: it stays in the returned specification, as in Java.
     fn update_pending_merges_with_policy(
@@ -3929,7 +3914,7 @@ impl IndexWriter {
 
     /// [`update_pending_merges_with_policy`](Self::update_pending_merges_with_policy)
     /// for a caller that holds the writer's lock, as `preparePointInTimeMerge`
-    /// does (`IndexWriter.java:3935-3940`).
+    /// does (`IndexWriter.java:3998-4003`).
     fn update_pending_merges_with_policy_with(
         &self,
         state: &mut WriterState,
@@ -3974,7 +3959,7 @@ impl IndexWriter {
                      but was: {trigger:?}"
                 );
                     // `Collections.unmodifiableMap(segmentsToMerge)`
-                    // (`IndexWriter.java:2443`): every segment present when the
+                    // (`IndexWriter.java:2495`): every segment present when the
                     // force-merge was requested maps to `true`, each merge product to
                     // `false`, which is how `LogMergePolicy.isMerged` tells a segment
                     // the caller asked for from one this force-merge produced.
@@ -4009,7 +3994,7 @@ impl IndexWriter {
 
         let Some(spec) = spec else { return Ok(None) };
         // `for (...) registerMerge(spec.merges.get(i)); return spec;`
-        // (`IndexWriter.java:2471-2477`): every merge the policy produced is
+        // (`IndexWriter.java:2523-2529`): every merge the policy produced is
         // handed back, whether `registerMerge` took it or not, and a failure
         // to register one propagates — leaving the merges registered before it
         // pending, as Java does.
@@ -4049,7 +4034,7 @@ impl IndexWriter {
 
         // The messages render the merge as `segString(merge.segments)` and a
         // segment as `segString(info)`, the writer's renderings
-        // (`IndexWriter.java:4943-4970, 4986-4994`), not `OneMerge.segString()`.
+        // (`IndexWriter.java:5285-5312, 5328-5336`), not `OneMerge.segString()`.
         if state.stop_merges {
             self.abort_one_merge(state, &merge)?;
             return Err(LuceneError::from(LuceneErrorKind::MergeAborted(format!(
@@ -4059,7 +4044,6 @@ impl IndexWriter {
         }
 
         let mut is_external = false;
-        let mut in_segments_to_merge = false;
         for info in &merge.segments {
             if state.merging_segments.contains_key(&info.info.name) {
                 if self.info_stream.is_enabled(IW) {
@@ -4087,30 +4071,27 @@ impl IndexWriter {
                 }
                 return Ok(false);
             }
-            // `if (info.info.dir != directoryOrig)` (`IndexWriter.java:4974`).
+            // `if (info.info.dir != directoryOrig)` (`IndexWriter.java:5316`).
             if !Arc::ptr_eq(&info.info.directory, &self.directory_orig) {
                 is_external = true;
             }
             // `if (segmentsToMerge.containsKey(info)) merge.maxNumSegments =
-            // mergeMaxNumSegments;` (`IndexWriter.java:4977-4979`).
+            // mergeMaxNumSegments;` (`IndexWriter.java:5319-5321`).
+            // Set here, not after the loop: a merge a later segment rejects
+            // keeps it.
             if state.segments_to_merge.contains_key(&info.info.name) {
-                in_segments_to_merge = true;
+                merge.set_max_num_segments(state.merge_max_num_segments);
             }
-        }
-        // Applied once the loop is done, since it borrows the merge's
-        // segments; nothing reads the field before this point.
-        if in_segments_to_merge {
-            merge.set_max_num_segments(state.merge_max_num_segments);
         }
 
         self.ensure_valid_merge(state, &merge)?;
 
-        // The rest follows Java's order (`IndexWriter.java:4984-5024`), which a
+        // The rest follows Java's order (`IndexWriter.java:5326-5366`), which a
         // failure sizing the merge makes observable: the merge is pending and
         // its segments are merging, but it is not registered.
         let segments = merge.segments.clone();
         // `merge.mergeGen = mergeGen; merge.isExternal = isExternal;`
-        // (`IndexWriter.java:4996-4997`): set on the merge object Java has just
+        // (`IndexWriter.java:5338-5339`): set on the merge object Java has just
         // added to `pendingMerges`; set here before the move, which nothing
         // between the two observes.
         merge.merge_gen = state.merge_gen;
@@ -4132,7 +4113,7 @@ impl IndexWriter {
         // from different threads, start.
         if self.info_stream.is_enabled(IW) {
             // `"registerMerge merging= [" + name + ", " ... + "]"`
-            // (`IndexWriter.java:5003-5013`). Java iterates a `HashSet` of
+            // (`IndexWriter.java:5345-5355`). Java iterates a `HashSet` of
             // `SegmentCommitInfo`, whose order follows identity hash codes; this
             // port iterates its own map, so the order is equally unspecified.
             let mut builder = String::from("registerMerge merging= [");
@@ -4158,7 +4139,7 @@ impl IndexWriter {
                 .insert(info.info.name.clone(), info.clone());
         }
 
-        // `addEstimatedBytesToMerge(merge)` (`IndexWriter.java:5022`) fills the
+        // `addEstimatedBytesToMerge(merge)` (`IndexWriter.java:5364`) fills the
         // two byte figures that `ConcurrentMergeScheduler` sorts, throttles and
         // paces merges by. The merge is sized through `&mut` while the writer's
         // state is borrowed, so it leaves `pendingMerges` for the call and goes
@@ -4170,7 +4151,7 @@ impl IndexWriter {
             .expect("INVARIANT: the merge was pushed above under the same lock");
         let sized = self.add_estimated_bytes_to_merge_with(state, &mut merge);
         if sized.is_ok() {
-            // Merge is now registered (`IndexWriter.java:5024-5025`).
+            // Merge is now registered (`IndexWriter.java:5366-5367`).
             merge.register_done = true;
         }
         state.pending_merges.push(merge);
@@ -4185,30 +4166,31 @@ impl IndexWriter {
     /// so that a failure still releases the merge's segments.
     pub fn merge_init(&self, merge: &mut OneMerge) -> Result<()> {
         // Make sure any deletes that must be resolved before we commit the
-        // merge are complete (`IndexWriter.java:5035-5037`). The merged
+        // merge are complete (`IndexWriter.java:5377-5379`). The merged
         // segment takes the smallest buffered-deletes generation of its sources
         // (`commitMergedDeletesAndUpdates`), so a packet older than a newer
         // source and still pending would otherwise be applied to the merged
         // segment afterwards and delete documents that packet never saw.
         self.buffered_updates_stream
             .wait_apply_for_merge(&merge.segments, self)?;
-        match self._merge_init(merge) {
-            Ok(()) => Ok(()),
-            Err(error) => {
+        IOUtils::try_block(|| self._merge_init(merge)).map_err(|thrown| {
+            // `finally { if (!success) { ... } }` (`IndexWriter.java:5385-5392`).
+            let finished = IOUtils::try_block(|| {
                 if self.info_stream.is_enabled(IW) {
                     self.info_stream.message(IW, "hit exception in mergeInit");
                 }
                 let mut state = self.state()?;
                 self.merge_finish(&mut state, merge);
-                Err(error)
-            }
-        }
+                Ok(())
+            });
+            finished.err().unwrap_or(thrown).rethrow()
+        })
     }
 
     /// Does the work of [`merge_init`](Self::merge_init).
     ///
     /// Equivalent to the `synchronized` `IndexWriter._mergeInit(OneMerge)`
-    /// (`IndexWriter.java:5053-5130`): the whole body runs under one hold of
+    /// (`IndexWriter.java:5395-5472`): the whole body runs under one hold of
     /// the writer's lock, the test point included.
     fn _merge_init(&self, merge: &mut OneMerge) -> Result<()> {
         let mut state = self.state()?;
@@ -4229,7 +4211,7 @@ impl IndexWriter {
             // `merge_init` already ran.
             return Ok(());
         }
-        // `merge.mergeInit()` (`IndexWriter.java:5070`).
+        // `merge.mergeInit()` (`IndexWriter.java:5412`).
         merge.merge_init();
         if merge.is_aborted() {
             return Ok(());
@@ -4260,7 +4242,7 @@ impl IndexWriter {
         // even under a concurrent merge scheduler.
         let merge_segment_name = self.new_segment_name(&mut state);
         // The minimum version is left unset; `SegmentMerger` fills it in. The
-        // segment belongs to `directoryOrig` (`IndexWriter.java:5106-5108`).
+        // segment belongs to `directoryOrig` (`IndexWriter.java:5448-5450`).
         let mut si = SegmentInfo::new(
             Arc::clone(&self.directory_orig),
             Version::LATEST,
@@ -4299,7 +4281,7 @@ impl IndexWriter {
                 .as_ref()
                 .map(|i| i.info.name.clone())
                 .unwrap_or_default();
-            // `segString(merge.segments)` (`IndexWriter.java:5126-5129`), not
+            // `segString(merge.segments)` (`IndexWriter.java:5468-5471`), not
             // `OneMerge.segString()`.
             let segments = self.seg_string_of(&state, &merge.segments)?;
             self.info_stream
@@ -4324,8 +4306,25 @@ impl IndexWriter {
         merge: &mut OneMerge,
         doc_maps: &[crate::index::merge::DocMap],
     ) -> Result<bool> {
+        // `commitMerge` is `synchronized` (`IndexWriter.java:5011`): the abort
+        // check, advancing `mergeFinishedGen`, carrying over the deletes and
+        // updates resolved while the merge ran, and replacing the merged segments
+        // in the segment infos happen under one hold of the writer's lock. An
+        // `abortMerges` therefore either marks the merge first, and it is
+        // skipped here, or finds it committed; and a packet that finishes
+        // resolving checks `mergeFinishedGen` under the same lock
+        // (`apply_to_segments`), so it either is carried over here or retries
+        // against the merged segment.
+        //
+        // **Divergence from Lucene 10.6.1.** An overridden `onMergeComplete` and
+        // the test point run before the lock is taken: they may call the writer,
+        // which a Java monitor allows its holder and a Rust mutex does not. The
+        // writer's own `onMergeComplete`, of a point-in-time merge, runs under
+        // the lock, and so after the overridden one.
         merge.on_merge_complete()?;
         self.test_point("startCommitMerge");
+        let mut state = self.state()?;
+        merge.on_point_in_time_merge_complete(&mut state)?;
         if let Some(tragedy) = self.get_tragic_exception() {
             return Err(LuceneError::illegal_state_with_cause(
                 "this writer hit an unrecoverable error; cannot complete merge",
@@ -4337,10 +4336,10 @@ impl IndexWriter {
                 IW,
                 &format!(
                     "commitMerge: {} index={}",
-                    // `segString(merge.segments)` (`IndexWriter.java:4679-4682`), not
+                    // `segString(merge.segments)` (`IndexWriter.java:5021-5024`), not
                     // `OneMerge.segString()`.
-                    self.seg_string_infos(&merge.segments)?,
-                    self.seg_string()?
+                    self.seg_string_of(&state, &merge.segments)?,
+                    self.seg_string_of(&state, state.segment_infos.as_slice())?
                 ),
             );
         }
@@ -4351,15 +4350,12 @@ impl IndexWriter {
                 self.info_stream
                     .message(IW, "commitMerge: skip: it was aborted");
             }
-            // A copy of the merged segment, so that the merge's slot is not
-            // held while the files are deleted under the writer's lock (see
-            // `OneMerge::info`).
             if let Some(info) = merge.get_merge_info() {
                 // Drop any reader pooled for this segment before its files are
-                // deleted: `readerPool.drop(merge.info)` (`IndexWriter.java:4705`),
+                // deleted: `readerPool.drop(merge.info)` (`IndexWriter.java:5047`),
                 // whose failure propagates out of `commitMerge`.
                 ReaderPool::drop(&self.reader_pool, &info)?;
-                self.delete_new_files(info.files()?)?;
+                state.deleter.delete_new_files(info.files()?)?;
             }
             return Ok(false);
         }
@@ -4368,14 +4364,6 @@ impl IndexWriter {
             Some(info) => info.info.max_doc()?,
             None => 0,
         };
-        // `commitMerge` is `synchronized` (`IndexWriter.java:4669-4806`):
-        // advancing `mergeFinishedGen`, carrying over the deletes and updates
-        // resolved while the merge ran, and replacing the merged segments in
-        // the segment infos happen under one hold of the writer's lock. A packet
-        // that finishes resolving checks `mergeFinishedGen` under the same lock
-        // (`apply_to_segments`), so it either is carried over here or retries
-        // against the merged segment.
-        let mut state = self.state()?;
         debug_assert!(merge
             .info()
             .as_ref()
@@ -4396,7 +4384,7 @@ impl IndexWriter {
             };
         if all_deleted && self.info_stream.is_enabled(IW) {
             // `"merged segment " + merge.info + " is 100% deleted; skipping
-            // insert"` (`IndexWriter.java:4726-4729`): `merge.info` renders
+            // insert"` (`IndexWriter.java:5068-5071`): `merge.info` renders
             // `SegmentCommitInfo.toString()`, `null` when there is none.
             let info = merge
                 .info()
@@ -4413,20 +4401,24 @@ impl IndexWriter {
         debug_assert!(merged_max_doc != 0 || drop_segment);
 
         if let Some(rld) = merged_updates.as_ref() {
-            if drop_segment {
-                rld.drop_changes();
-            }
-            // Pass false for `assert_info_live`, because the merged segment is
-            // not live yet: only below is it committed to the segment infos.
-            if let Err(err) = self.release_with(&mut state, rld, false) {
+            let released = IOUtils::try_block(|| {
+                if drop_segment {
+                    rld.drop_changes();
+                }
+                // Pass false for `assert_info_live`, because the merged segment
+                // is not live yet: only below is it committed to the segment
+                // infos.
+                self.release_with(&mut state, rld, false)
+            });
+            if let Err(thrown) = released {
                 // `finally { if (!success) { mergedUpdates.dropChanges();
-                // readerPool.drop(merge.info); } }` (`IndexWriter.java:4752-4757`):
+                // readerPool.drop(merge.info); } }` (`IndexWriter.java:5094-5099`):
                 // a failure of the drop replaces the release's.
                 rld.drop_changes();
                 if let Some(info) = merge.info().as_ref() {
                     ReaderPool::drop(&self.reader_pool, info)?;
                 }
-                return Err(err);
+                return Err(thrown.rethrow());
             }
         }
 
@@ -4458,7 +4450,7 @@ impl IndexWriter {
         if drop_segment {
             if let Some(info) = merge.info().as_ref() {
                 debug_assert!(!state.segment_infos.contains(info));
-                // `readerPool.drop(merge.info)` (`IndexWriter.java:4782`): its
+                // `readerPool.drop(merge.info)` (`IndexWriter.java:5124`): its
                 // failure propagates.
                 ReaderPool::drop(&self.reader_pool, info)?;
                 let files = info.files()?;
@@ -4469,17 +4461,18 @@ impl IndexWriter {
         // Must close the merge readers before the checkpoint, or the deleter
         // cannot delete the files they hold open. Java does both under the same
         // hold of the writer's lock as the segment replacement above
-        // (`IndexWriter.java:4787-4792`): released in between, a packet resolving
+        // (`IndexWriter.java:5129-5134`): released in between, a packet resolving
         // concurrently would reference the merged segment's files before the
         // deleter knows them, and release them back to zero. The checkpoint is
         // Java's `Closeable` finalizer, so it runs even when closing fails.
-        let closed = self.close_merge_readers_with(&mut state, merge, false, drop_segment);
-        let checkpointed = self.checkpoint(&mut state);
-        closed?;
-        checkpointed?;
+        IOUtils::try_with_resource(
+            &mut *state,
+            |state| self.close_merge_readers_with(state, merge, false, drop_segment),
+            |state| self.checkpoint(state),
+        )?;
 
         if merge.max_num_segments() != UNBOUNDED_MAX_MERGE_SEGMENTS && !drop_segment {
-            // Cascade the forceMerge (`IndexWriter.java:4798-4803`).
+            // Cascade the forceMerge (`IndexWriter.java:5140-5145`).
             if let Some(info) = merge.info().as_ref() {
                 state
                     .segments_to_merge
@@ -4499,7 +4492,7 @@ impl IndexWriter {
     /// Renders what the info-stream message of a finished merge says about the
     /// merged fields: `"; merged segment has " + (hasTermVectors ? "vectors" :
     /// "no vectors") + "; " + ...` through the points clause
-    /// (`IndexWriter.java:5428-5437`).
+    /// (`IndexWriter.java:5774-5783`).
     fn merged_fields_clause(field_infos: &crate::index::field_infos::FieldInfos) -> String {
         fn either(has: bool, yes: &'static str, no: &'static str) -> &'static str {
             if has {
@@ -4522,7 +4515,7 @@ impl IndexWriter {
     /// Builds the info-stream message `mergeMiddle` writes once a merge that
     /// produced documents is done.
     ///
-    /// Equivalent to `IndexWriter.java:5405-5444`: the pause times the merge's
+    /// Equivalent to `IndexWriter.java:5751-5790`: the pause times the merge's
     /// progress recorded, each over `0` rendered as `"%.1f sec %s"` with the
     /// reason's lower-case name and joined by `", "`, inside `" (...)"`; then
     /// `"merge codec=" + codec + " maxDoc=" + maxDoc`, the merged-fields clause
@@ -4586,12 +4579,12 @@ impl IndexWriter {
     /// nothing (every input was fully deleted, or the merge was aborted).
     ///
     /// The merge writes through `mergeScheduler.wrapForMerge(merge, directory)`
-    /// (`IndexWriter.java:5255`), so the scheduler can throttle it, and the
+    /// (`IndexWriter.java:5597`), so the scheduler can throttle it, and the
     /// merged segment is warmed with the configured
     /// [`MergedSegmentWarmer`](crate::index::index_writer_config::MergedSegmentWarmer)
-    /// before it is committed (`IndexWriter.java:5562-5574`). The intra-merge
+    /// before it is committed (`IndexWriter.java:5908-5920`). The intra-merge
     /// executor comes from `mergeScheduler.getIntraMergeExecutor(merge)`
-    /// (`IndexWriter.java:5327`) and is passed to `SegmentMerger`, as in Java.
+    /// (`IndexWriter.java:5669`) and is passed to `SegmentMerger`, as in Java.
     ///
     /// # Errors
     ///
@@ -4601,10 +4594,10 @@ impl IndexWriter {
         self.test_point("mergeMiddleStart");
         merge.check_aborted()?;
 
-        // `IndexWriter.java:5256`.
+        // `IndexWriter.java:5598`.
         let context: Arc<dyn IOContext> =
             Arc::from(crate::store::merge_io_context(merge.get_store_merge_info()));
-        // `mergeScheduler.wrapForMerge(merge, directory)` (`IndexWriter.java:5255`).
+        // `mergeScheduler.wrapForMerge(merge, directory)` (`IndexWriter.java:5597`).
         let merge_directory = self
             .config
             .merge_scheduler()
@@ -4621,22 +4614,22 @@ impl IndexWriter {
         }
 
         // This is try/finally in Java, to make sure the merger's readers are
-        // closed (`IndexWriter.java:5266-5594`). Java's `success` is only
+        // closed (`IndexWriter.java:5608-5940`). Java's `success` is only
         // true once the merge was committed, so the readers are also closed
         // on the paths that return 0 for an aborted merge; and an exception
         // the `finally` raises replaces whatever the `try` was about to throw
         // or return.
-        let (outcome, success) =
-            match self.merge_middle_inner(merge, merge_policy, &context, &dir_wrapper) {
-                Ok((doc_count, success)) => (Ok(doc_count), success),
-                Err(err) => (Err(err), false),
-            };
-        if !success {
+        let outcome = IOUtils::try_block(|| {
+            self.merge_middle_inner(merge, merge_policy, &context, &dir_wrapper)
+        });
+        if !matches!(outcome, Ok((_, true))) {
             // Readers are already closed in `commit_merge` if we didn't hit an
             // exception.
             self.close_merge_readers(merge, true, false)?;
         }
         outcome
+            .map(|(doc_count, _)| doc_count)
+            .map_err(Thrown::rethrow)
     }
 
     /// The body of [`merge_middle`](Self::merge_middle), split out so that the
@@ -4738,7 +4731,7 @@ impl IndexWriter {
             merge_readers.push(wrapped_reader);
         }
 
-        // `IndexWriter.java:5327`.
+        // `IndexWriter.java:5669`.
         let intra_merge_executor = self
             .config
             .merge_scheduler()
@@ -4762,7 +4755,7 @@ impl IndexWriter {
                     merge_readers.clone(),
                 )?;
             // `merge.reorder(mergedView, directory, intraMergeExecutor)`
-            // (`IndexWriter.java:5343`).
+            // (`IndexWriter.java:5685`).
             if let Some(doc_map) = merge.reorder(
                 Arc::clone(&merged_view),
                 &self.directory,
@@ -4777,7 +4770,7 @@ impl IndexWriter {
                     let doc_map = Arc::clone(&doc_map);
                     maps.push(Arc::new(move |doc_id: i32| {
                         // `Objects.checkIndex(docID, reader.maxDoc())`
-                        // (`IndexWriter.java:5352`).
+                        // (`IndexWriter.java:5694`).
                         assert!(
                             doc_id >= 0 && doc_id < max_doc,
                             "java.lang.IndexOutOfBoundsException: Index {doc_id} out of bounds for \
@@ -4804,10 +4797,10 @@ impl IndexWriter {
         // `merge.info.info` itself to `SegmentMerger`, and the merge mutates that
         // one object: `MergeState`'s constructor stamps `maxDoc` and builds
         // the doc maps (`MergeState.java:173-176`), `SegmentMerger` records
-        // `minVersion` (`SegmentMerger.java:89`), the stored-fields format
+        // `minVersion` (`SegmentMerger.java:91`), the stored-fields format
         // records its mode (`Lucene90StoredFieldsFormat.java:142`). The merged
         // field infos are built by `SegmentMerger::merge`, as Java's
-        // `mergeFieldInfos()` is (`SegmentMerger.java:115-119`).
+        // `mergeFieldInfos()` is (`SegmentMerger.java:117-121`).
         //
         // **Divergence from Lucene 10.6.1.** A `SegmentCommitInfo` owns its
         // `SegmentInfo` by value, so the merger receives a clone, and the
@@ -4853,7 +4846,7 @@ impl IndexWriter {
                 if let Some(info) = merge.info().as_mut() {
                     Arc::make_mut(&mut info.info).set_max_doc(merged_max_doc)?;
                     // `merge.info.setSoftDelCount(Math.toIntExact(softDeleteCount.get()))`
-                    // (`IndexWriter.java:5375`).
+                    // (`IndexWriter.java:5720`).
                     info.set_soft_del_count(crate::error::to_int_exact(soft_delete_count)?)?;
                 }
                 merge.check_aborted()?;
@@ -4895,7 +4888,7 @@ impl IndexWriter {
         )?;
 
         // What the message below reports of `mergeState.mergeFieldInfos`
-        // (`IndexWriter.java:5428-5437`), taken before the merger hands its
+        // (`IndexWriter.java:5774-5783`), taken before the merger hands its
         // segment over and only when the message will be written.
         let merged_fields = (should_merge && self.info_stream.is_enabled(IW))
             .then(|| Self::merged_fields_clause(&merger.merge_state.merge_field_infos));
@@ -4937,7 +4930,7 @@ impl IndexWriter {
         // Very important to do this before opening the reader, because the codec
         // must know whether prox was written for this segment.
         // `synchronized (this) { // Guard segmentInfos` (`IndexWriter.java:
-        // 5465-5467`): the policy sizes every live segment, so it must see the
+        // 5811-5813`): the policy sizes every live segment, so it must see the
         // live infos under the lock — a snapshot read after releasing it names
         // segments a concurrent merge may already have deleted.
         let use_compound_file = {
@@ -4962,12 +4955,12 @@ impl IndexWriter {
                 .files()?;
             // The compound file must be created against the original directory
             // rather than the merging one, so that it is not throttled:
-            // `new TrackingDirectoryWrapper(directory)` (`IndexWriter.java:5476`).
+            // `new TrackingDirectoryWrapper(directory)` (`IndexWriter.java:5822`).
             let tracking_cfs_dir = crate::store::TrackingDirectoryWrapper::new(Box::new(
                 SharedDirectory(Arc::clone(&self.directory)),
             ));
             // `createCompoundFile(infoStream, trackingCFSDir, merge.info.info,
-            // context, this::deleteNewFiles)` (`IndexWriter.java:5478-5479`),
+            // context, this::deleteNewFiles)` (`IndexWriter.java:5824-5825`),
             // which on success replaces the files of `merge.info.info`. It runs
             // on a copy of that segment, whose new files are then set on the
             // merge's own: holding the merge's slot across the call would hold
@@ -4980,7 +4973,7 @@ impl IndexWriter {
                 .get_merge_info()
                 .expect("INVARIANT: merge info was set by mergeInit")
                 .info;
-            let outcome = {
+            let outcome = IOUtils::try_block(|| {
                 let mut delete_files =
                     |files: HashSet<String>| -> Result<()> { self.delete_new_files(files) };
                 Self::create_compound_file(
@@ -4989,24 +4982,22 @@ impl IndexWriter {
                     &compound,
                     context.as_ref(),
                     &mut delete_files,
-                )
-            };
-            if outcome.is_ok() {
+                )?;
                 merge
                     .info()
                     .as_ref()
                     .expect("INVARIANT: merge info was set by mergeInit")
                     .info
-                    .set_files(compound.files_ordered()?)?;
-            }
-            if let Err(err) = outcome {
+                    .set_files(compound.files_ordered()?)
+            });
+            if let Err(thrown) = outcome {
                 // `catch (Throwable t) { synchronized (this) { ... } }`
-                // (`IndexWriter.java:5481-5495`): under the writer's lock, an
+                // (`IndexWriter.java:5827-5841`): under the writer's lock, an
                 // aborted merge returns 0, and any other failure goes to
                 // `handleMergeException`, which logs it, sets it on the merge
                 // and rethrows it unless it is an abort of a merge that is not
                 // external.
-                let caught = {
+                let caught = IOUtils::try_block(|| {
                     let mut state = self.state()?;
                     if merge.is_aborted() {
                         if self.info_stream.is_enabled(IW) {
@@ -5018,12 +5009,12 @@ impl IndexWriter {
                                 "hit merge abort exception creating compound file during merge",
                             );
                         }
-                        None
-                    } else {
-                        Some(self.handle_merge_exception_with(Some(&mut state), err, merge))
+                        return Ok(false);
                     }
-                };
-                // `finally` (`IndexWriter.java:5496-5503`), outside the lock: on
+                    self.handle_merge_exception_with(Some(&mut state), thrown, merge)?;
+                    Ok(true)
+                });
+                // `finally` (`IndexWriter.java:5842-5849`), outside the lock: on
                 // every path it reports the failure and deletes the merged
                 // segment's non-compound files.
                 if self.info_stream.is_enabled(IW) {
@@ -5037,19 +5028,20 @@ impl IndexWriter {
                     .expect("INVARIANT: merge info was set by mergeInit")
                     .files()?;
                 self.delete_new_files(files)?;
-                match caught {
-                    None => return Ok((0, false)),
-                    Some(Err(error)) => return Err(error),
-                    // `handleMergeException` swallowed an abort: Java's `catch`
-                    // completes normally and the merge goes on past the
-                    // `finally`.
-                    Some(Ok(())) => {}
+                // When `handleMergeException` swallowed an abort, Java's `catch`
+                // completes normally and the merge goes on past the `finally`.
+                if !caught.map_err(Thrown::rethrow)? {
+                    return Ok((0, false));
                 }
             }
 
+            // `synchronized (this)` (`IndexWriter.java:5857-5876`): the writer
+            // aborts a merge under this lock, so the check belongs to the hold
+            // that deletes the files.
+            let mut state = self.state()?;
             // Delete the new non-compound files directly: they were never
             // registered with the deleter.
-            self.delete_new_files(files_to_remove)?;
+            state.deleter.delete_new_files(files_to_remove)?;
 
             if merge.is_aborted() {
                 if self.info_stream.is_enabled(IW) {
@@ -5062,9 +5054,10 @@ impl IndexWriter {
                     .as_ref()
                     .expect("INVARIANT: merge info was set by mergeInit")
                     .files()?;
-                self.delete_new_files(files)?;
+                state.deleter.delete_new_files(files)?;
                 return Ok((0, false));
             }
+            drop(state);
 
             Arc::make_mut(
                 &mut merge
@@ -5076,7 +5069,7 @@ impl IndexWriter {
             .set_use_compound_file(true);
         }
 
-        // `merge.setMergeInfo(merge.info)` (`IndexWriter.java:5535`): an
+        // `merge.setMergeInfo(merge.info)` (`IndexWriter.java:5881`): an
         // overridden `setMergeInfo` sees the merged segment once more, after
         // the compound file.
         let merged_info = merge
@@ -5089,8 +5082,8 @@ impl IndexWriter {
         // that it records `useCompoundFile=true`.
         {
             // `codec.segmentInfoFormat().write(directory, merge.info.info,
-            // context)` (`IndexWriter.java:5543`), and on failure
-            // `deleteNewFiles(merge.info.files())` (`IndexWriter.java:5546-5549`).
+            // context)` (`IndexWriter.java:5889`), and on failure
+            // `deleteNewFiles(merge.info.files())` (`IndexWriter.java:5892-5895`).
             // The files are read under the merge's slot, and the slot is
             // released before they are deleted under the writer's lock (see
             // `OneMerge::info`).
@@ -5099,25 +5092,25 @@ impl IndexWriter {
                 let info = merge_info
                     .as_ref()
                     .expect("INVARIANT: merge info was set by mergeInit");
-                match codec.segment_info_format().write(
-                    self.directory.as_ref(),
-                    &info.info,
-                    context.as_ref(),
-                ) {
-                    Ok(()) => None,
-                    // Safe: these files must exist.
-                    Err(err) => Some((err, info.files())),
-                }
+                let written = IOUtils::try_block(|| {
+                    codec.segment_info_format().write(
+                        self.directory.as_ref(),
+                        &info.info,
+                        context.as_ref(),
+                    )
+                });
+                // Safe: these files must exist.
+                written.err().map(|thrown| (thrown, info.files()))
             };
-            if let Some((err, files)) = failure {
+            if let Some((thrown, files)) = failure {
                 self.delete_new_files(files?)?;
-                return Err(err);
+                return Err(thrown.rethrow());
             }
         }
 
         if self.info_stream.is_enabled(IW) {
             // `String.format(Locale.ROOT, "merged segment size=%.3f MB vs
-            // estimate=%.3f MB", ...)` (`IndexWriter.java:5556-5564`).
+            // estimate=%.3f MB", ...)` (`IndexWriter.java:5902-5910`).
             let size_in_bytes = merge
                 .info()
                 .as_ref()
@@ -5133,7 +5126,7 @@ impl IndexWriter {
             );
         }
 
-        // `IndexWriter.java:5562-5574`: warm the merged segment through a pooled
+        // `IndexWriter.java:5908-5920`: warm the merged segment through a pooled
         // reader before it becomes visible.
         if let Some(merged_segment_warmer) = self.config.merged_segment_warmer() {
             if self.reader_pool.is_reader_pooling_enabled() {
@@ -5145,17 +5138,21 @@ impl IndexWriter {
                     .get_pooled_instance(&merged_info, true)?
                     .expect("INVARIANT: getPooledInstance(info, true) creates the entry");
                 let sr = rld.get_reader(&*crate::store::DEFAULT_IO_CONTEXT)?;
-                let warmed = merged_segment_warmer
-                    .warm(&(Arc::clone(&sr) as Arc<dyn crate::index::LeafReader>));
                 // `finally { synchronized (this) { rld.release(sr);
-                // release(rld); } }` (`IndexWriter.java:5571-5576`): an
+                // release(rld); } }` (`IndexWriter.java:5918-5923`): an
                 // exception of the release replaces the warmer's.
-                {
-                    let mut state = self.state()?;
-                    rld.release(&sr)?;
-                    self.release_with(&mut state, &rld, true)?;
-                }
-                warmed?;
+                IOUtils::try_finally(
+                    &mut (),
+                    |()| {
+                        merged_segment_warmer
+                            .warm(&(Arc::clone(&sr) as Arc<dyn crate::index::LeafReader>))
+                    },
+                    |()| {
+                        let mut state = self.state()?;
+                        rld.release(&sr)?;
+                        self.release_with(&mut state, &rld, true)
+                    },
+                )?;
             }
         }
 
@@ -5175,13 +5172,13 @@ impl IndexWriter {
     /// with the writer: an `addIndexes` call registers all of its merges
     /// together, so that the operation stays transactional.
     ///
-    /// As in Java (`IndexWriter.java:3488`), the merge — its segment files
-    /// and its compound file (`IndexWriter.java:3603`) — writes through the
+    /// As in Java (`IndexWriter.java:3540`), the merge — its segment files
+    /// and its compound file (`IndexWriter.java:3659`) — writes through the
     /// directory the merge scheduler's `wrapForMerge` returns, which
     /// [`ConcurrentMergeScheduler`](crate::index::merge_scheduler::ConcurrentMergeScheduler)
     /// throttles with the merge thread's rate limiter. While the segment is
     /// being merged it counts as a running `addIndexes` merge, which
-    /// `abortMerges` waits for (`IndexWriter.java:3573-3584`).
+    /// `abortMerges` waits for (`IndexWriter.java:3626-3637`).
     ///
     /// **Divergence from Lucene 10.6.1.** Java walks
     /// `reader.codecReader.leaves()` to decide `hasBlocks`; a `CodecReader`
@@ -5201,7 +5198,7 @@ impl IndexWriter {
             let mut state = self.state()?;
             self.new_segment_name(&mut state)
         };
-        // `mergeScheduler.wrapForMerge(merge, directory)` (`IndexWriter.java:3488`).
+        // `mergeScheduler.wrapForMerge(merge, directory)` (`IndexWriter.java:3540`).
         let merge_directory = self
             .config
             .merge_scheduler()
@@ -5239,7 +5236,7 @@ impl IndexWriter {
         // Best-effort up-front check.
         self.test_reserve_docs(num_docs)?;
 
-        // `Math.toIntExact(numDocs)` (`IndexWriter.java:3509-3511`).
+        // `Math.toIntExact(numDocs)` (`IndexWriter.java:3561-3563`).
         let total_max_doc = crate::error::to_int_exact(num_docs)?;
         let context: Arc<dyn IOContext> = Arc::from(crate::store::merge_io_context(
             crate::store::MergeInfo::new(total_max_doc, -1, false, UNBOUNDED_MAX_MERGE_SEGMENTS),
@@ -5249,7 +5246,7 @@ impl IndexWriter {
         )));
         let codec = self.config.codec();
         // The minimum version is left null for now; `SegmentMerger` sets it.
-        // The segment belongs to `directoryOrig` (`IndexWriter.java:3516-3518`).
+        // The segment belongs to `directoryOrig` (`IndexWriter.java:3568-3570`).
         let seg_info = SegmentInfo::new(
             Arc::clone(&self.directory_orig),
             Version::LATEST,
@@ -5278,7 +5275,7 @@ impl IndexWriter {
                 .iter()
                 .any(|r| r.get_field_infos().get_parent_field().is_none());
 
-        // `IndexWriter.java:3547`.
+        // `IndexWriter.java:3599`.
         let intra_merge_executor = self
             .config
             .merge_scheduler()
@@ -5290,7 +5287,7 @@ impl IndexWriter {
                     readers.clone(),
                 )?;
             // `merge.reorder(mergedReader, directory, intraMergeExecutor)`
-            // (`IndexWriter.java:3551`).
+            // (`IndexWriter.java:3603`).
             if let Some(doc_map) = merge.reorder(
                 Arc::clone(&merged_reader),
                 &self.directory,
@@ -5310,8 +5307,8 @@ impl IndexWriter {
         // builds the doc maps (`MergeState.java:173-176`). The merged field
         // infos, and with them the registration of every incoming field in the
         // global field numbers, wait for `SegmentMerger::merge`
-        // (`SegmentMerger.java:115-119`), which runs only after `shouldMerge`
-        // and `checkAborted` below (`IndexWriter.java:3568-3578`): a merge of
+        // (`SegmentMerger.java:117-121`), which runs only after `shouldMerge`
+        // and `checkAborted` below (`IndexWriter.java:3621-3625`): a merge of
         // readers with no live document, or an aborted one, registers no
         // field.
         let mut merger = SegmentMerger::new(
@@ -5379,7 +5376,7 @@ impl IndexWriter {
         );
 
         let merge_policy = self.config.merge_policy();
-        // `synchronized (this)` (`IndexWriter.java:3594-3597`): the policy
+        // `synchronized (this)` (`IndexWriter.java:3650-3653`): the policy
         // reads the live infos under the lock.
         let use_compound_file = {
             let state = self.state()?;
@@ -5395,7 +5392,7 @@ impl IndexWriter {
         // Now create the compound file if needed.
         if use_compound_file {
             let files_to_delete = merge.get_merge_info().expect("just set").files()?;
-            // `new TrackingDirectoryWrapper(mergeDirectory)` (`IndexWriter.java:3603`).
+            // `new TrackingDirectoryWrapper(mergeDirectory)` (`IndexWriter.java:3659`).
             let tracking_cfs_dir = crate::store::TrackingDirectoryWrapper::new(Box::new(
                 SharedDirectory(Arc::clone(&merge_directory)),
             ));
@@ -5433,7 +5430,7 @@ impl IndexWriter {
                 .set_use_compound_file(true);
         }
 
-        // `merge.setMergeInfo(merge.info)` (`IndexWriter.java:3615`): an
+        // `merge.setMergeInfo(merge.info)` (`IndexWriter.java:3672`): an
         // override of `setMergeInfo` sees the merged segment again, now with
         // its diagnostics and compound-file state.
         let merged_info = merge.info().clone().expect("just set");
@@ -5601,7 +5598,7 @@ impl IndexWriter {
             );
             if any_dv_updates {
                 // `" and " + n + " new field updates"` then `" (" + bytes +
-                // ") bytes"` (`IndexWriter.java:4592-4594`).
+                // ") bytes"` (`IndexWriter.java:4594-4596`).
                 msg.push_str(&format!(
                     " and {} new field updates ({}) bytes",
                     merged_deletes_and_updates.get_num_dv_updates(),
@@ -5613,7 +5610,7 @@ impl IndexWriter {
         }
 
         if let Some(info) = merge.info().as_mut() {
-            // `merge.info.setBufferedDeletesGen(minGen)` (`IndexWriter.java:4600`):
+            // `merge.info.setBufferedDeletesGen(minGen)` (`IndexWriter.java:4602`):
             // the object `mergedDeletesAndUpdates` holds as its `info` too.
             info.set_buffered_deletes_gen(min_gen)?;
         }
@@ -5689,18 +5686,22 @@ impl IndexWriter {
                 .ok_or_else(LuceneError::null_pointer)?;
             let baseline = Arc::clone(&merge_readers[i].codec_reader);
             let current = rld.get_reader(&*DEFAULT_IO_CONTEXT)?;
-            let carried = self.carry_over_dv_updates_from_disk(
-                &rld,
-                baseline.as_ref(),
-                current.as_ref(),
-                &doc_maps[i],
-                merged_max_doc,
-                min_gen,
-                &mut mapped,
-            );
-            // `finally { current.decRef(); }`
-            crate::index::IndexReader::dec_ref(current.as_ref())?;
-            carried?;
+            IOUtils::try_finally(
+                &mut (),
+                |()| {
+                    self.carry_over_dv_updates_from_disk(
+                        &rld,
+                        baseline.as_ref(),
+                        current.as_ref(),
+                        &doc_maps[i],
+                        merged_max_doc,
+                        min_gen,
+                        &mut mapped,
+                    )
+                },
+                // `finally { current.decRef(); }`
+                |()| crate::index::IndexReader::dec_ref(current.as_ref()),
+            )?;
         }
         Self::finish_mapped_dv_updates(&mut mapped)?;
         Ok(mapped)
@@ -6156,7 +6157,7 @@ impl IndexWriter {
     /// particular order.
     ///
     /// Equivalent to `IndexWriter.getMergingSegments()`
-    /// (`IndexWriter.java:2488-2490`), which neither checks that the writer is
+    /// (`IndexWriter.java:2540-2542`), which neither checks that the writer is
     /// open nor filters the set against the live infos: a segment whose merge
     /// was never finished is reported even after a rollback took it out of the
     /// index. Each entry is the object its merge registered
@@ -6191,7 +6192,7 @@ impl IndexWriter {
 /// writer's merges.
 ///
 /// Equivalent to the private record `IndexWriter.IndexWriterMergeSource`
-/// (`IndexWriter.java:6658-6697`).
+/// (`IndexWriter.java:7005-7043`).
 struct IndexWriterMergeSource {
     writer: Arc<IndexWriter>,
 }
@@ -6209,7 +6210,7 @@ impl std::fmt::Display for IndexWriterMergeSource {
 
 impl MergeSource for IndexWriterMergeSource {
     /// Equivalent to `IndexWriterMergeSource.getNextMerge()`
-    /// (`IndexWriter.java:6660-6670`).
+    /// (`IndexWriter.java:7006-7016`).
     fn get_next_merge(&self) -> Result<Option<OneMerge>> {
         let next_merge = self.writer.get_next_merge()?;
         if let Some(next_merge) = next_merge.as_ref() {
@@ -6245,7 +6246,7 @@ impl MergeSource for IndexWriterMergeSource {
 /// [`IndexWriter::add_indexes_codec_readers`].
 ///
 /// Equivalent to the private inner class `IndexWriter.AddIndexesMergeSource`
-/// (`IndexWriter.java:3388-3470`). Java keeps one instance per writer, holding
+/// (`IndexWriter.java:3440-3522`). Java keeps one instance per writer, holding
 /// the queue of pending merges; that queue is
 /// `WriterState::pending_add_indexes_merges`, guarded by the writer's lock as
 /// Java guards it with the writer's monitor, so this record holds only the
@@ -6269,7 +6270,7 @@ impl std::fmt::Display for AddIndexesMergeSource {
 
 impl MergeSource for AddIndexesMergeSource {
     /// Equivalent to `AddIndexesMergeSource.getNextMerge()`
-    /// (`IndexWriter.java:3409-3418`): the next queued merge moves to the
+    /// (`IndexWriter.java:3461-3470`): the next queued merge moves to the
     /// writer's running merges.
     fn get_next_merge(&self) -> Result<Option<OneMerge>> {
         let mut state = self.writer.state()?;
@@ -6281,7 +6282,7 @@ impl MergeSource for AddIndexesMergeSource {
     }
 
     /// Equivalent to `AddIndexesMergeSource.onMergeFinished(OneMerge)`
-    /// (`IndexWriter.java:3421-3425`): `runningMerges.remove(merge)`.
+    /// (`IndexWriter.java:3473-3477`): `runningMerges.remove(merge)`.
     fn on_merge_finished(&self, merge: &OneMerge) {
         if let Ok(mut state) = self.writer.state() {
             IndexWriter::remove_running_merge(&mut state, merge);
@@ -6289,13 +6290,13 @@ impl MergeSource for AddIndexesMergeSource {
     }
 
     /// Equivalent to `AddIndexesMergeSource.hasPendingMerges()`
-    /// (`IndexWriter.java:3428-3430`).
+    /// (`IndexWriter.java:3480-3482`).
     fn has_pending_merges(&self) -> Result<bool> {
         Ok(!self.writer.state()?.pending_add_indexes_merges.is_empty())
     }
 
     /// Equivalent to `AddIndexesMergeSource.merge(OneMerge)`
-    /// (`IndexWriter.java:3449-3469`).
+    /// (`IndexWriter.java:3501-3521`).
     fn merge(&self, merge: OneMerge) -> Result<()> {
         self.writer.run_add_indexes_merge(merge)
     }
@@ -6305,7 +6306,7 @@ impl IndexWriter {
     /// Merges the provided readers into this index.
     ///
     /// Equivalent to `org.apache.lucene.index.IndexWriter.addIndexes(CodecReader...)`
-    /// (`IndexWriter.java:3264-3386`); the name differs because Rust has no
+    /// (`IndexWriter.java:3316-3438`); the name differs because Rust has no
     /// overloading. The readers are not closed. Empty segments are dropped.
     /// The readers are merged as
     /// [`MergePolicy::find_merges_for_readers`] groups them — by default all
@@ -6329,11 +6330,11 @@ impl IndexWriter {
     /// `RuntimeException` — when a merge failed without one.
     pub fn add_indexes_codec_readers(&self, readers: &[Arc<dyn CodecReader>]) -> Result<i64> {
         self.ensure_open()?;
-        let outcome = self.add_indexes_codec_readers_inner(readers);
-        let (seq_no, segments_added) =
-            self.catch_error_as_tragedy(outcome, "addIndexes(CodecReader...)")?;
+        let (seq_no, segments_added) = self.try_tragedy("addIndexes(CodecReader...)", || {
+            self.add_indexes_codec_readers_inner(readers)
+        })?;
         // Java returns from inside the `try` when the policy asked for no
-        // merge, before `maybeMerge()` (`IndexWriter.java:3314-3327, 3384`).
+        // merge, before `maybeMerge()` (`IndexWriter.java:3366-3379, 3436`).
         if segments_added {
             self.maybe_merge()?;
         }
@@ -6341,7 +6342,7 @@ impl IndexWriter {
     }
 
     /// The `try` block of `IndexWriter.addIndexes(CodecReader...)`
-    /// (`IndexWriter.java:3271-3379`). Returns the sequence number and whether
+    /// (`IndexWriter.java:3323-3431`). Returns the sequence number and whether
     /// the method goes on to `maybeMerge()`.
     fn add_indexes_codec_readers_inner(
         &self,
@@ -6372,7 +6373,7 @@ impl IndexWriter {
         {
             let state = self.state()?;
             self.ensure_open()?;
-            // `merges.areEnabled() == false` (`IndexWriter.java:3287-3293`).
+            // `merges.areEnabled() == false` (`IndexWriter.java:3339-3345`).
             if state.stop_merges {
                 return Err(LuceneError::already_closed(
                     "this IndexWriter is closed. Cannot execute addIndexes(CodecReaders...) API"
@@ -6387,7 +6388,7 @@ impl IndexWriter {
             spec => {
                 // Java checks `isEnabled("IW")` and writes under the
                 // `"addIndexes(CodecReaders...)"` component
-                // (`IndexWriter.java:3315-3325`).
+                // (`IndexWriter.java:3367-3377`).
                 if self.info_stream.is_enabled(IW) {
                     self.info_stream.message(
                         "addIndexes(CodecReaders...)",
@@ -6405,21 +6406,21 @@ impl IndexWriter {
         };
 
         let mut merge_success = false;
-        let scheduled = (|| -> Result<()> {
+        let scheduled = IOUtils::try_block(|| {
             for merge in spec.merges.iter_mut() {
                 self.register_add_indexes_merge(merge)?;
             }
             self.config
                 .merge_scheduler()
                 .merge(self.add_indexes_merge_source()?, MergeTrigger::AddIndexes)?;
-            spec.await_completion();
+            spec.await_completion()?;
             merge_success = spec
                 .merges
                 .iter()
                 .all(|merge| merge.has_completed_successfully().unwrap_or(false));
             Ok(())
-        })();
-        // `finally` (`IndexWriter.java:3305-3313`): a failure here replaces the
+        });
+        // `finally` (`IndexWriter.java:3357-3365`): a failure here replaces the
         // one above, as an exception thrown from `finally` does.
         if !merge_success {
             for merge in &spec.merges {
@@ -6428,7 +6429,7 @@ impl IndexWriter {
                 }
             }
         }
-        scheduled?;
+        scheduled.map_err(Thrown::rethrow)?;
 
         if merge_success {
             let mut infos: Vec<SegmentCommitInfo> = Vec::new();
@@ -6443,16 +6444,17 @@ impl IndexWriter {
             let mut state = self.state()?;
             if !infos.is_empty() {
                 // Reserve the docs, just before we update SIS
-                // (`IndexWriter.java:3339-3356`).
-                let registered = self
-                    .ensure_open()
-                    .and_then(|()| self.reserve_docs(total_docs));
-                if let Err(error) = registered {
+                // (`IndexWriter.java:3391-3408`).
+                let registered = IOUtils::try_block(|| {
+                    self.ensure_open()?;
+                    self.reserve_docs(total_docs)
+                });
+                if let Err(thrown) = registered {
                     for sipc in &infos {
                         // Safe: these files must exist.
                         state.deleter.delete_new_files(sipc.files()?)?;
                     }
-                    return Err(error);
+                    return Err(thrown.rethrow());
                 }
                 state.segment_infos.add_all(infos)?;
                 self.checkpoint(&mut state)?;
@@ -6478,7 +6480,7 @@ impl IndexWriter {
             }
             // If no merge hit an exception, and merge was not aborted, but we
             // still failed to add indexes, fail the API: `throw new
-            // RuntimeException(...)` (`IndexWriter.java:3376-3377`).
+            // RuntimeException(...)` (`IndexWriter.java:3428-3429`).
             Err(LuceneError::unchecked(
                 "java.lang.RuntimeException",
                 "failed to successfully merge all provided readers in addIndexes(CodecReader...)",
@@ -6489,9 +6491,9 @@ impl IndexWriter {
     /// Queues one merge of `add_indexes_codec_readers` for the scheduler.
     ///
     /// Equivalent to `AddIndexesMergeSource.registerMerge(OneMerge)`
-    /// (`IndexWriter.java:3397-3406`): the merge's byte estimates, then the
+    /// (`IndexWriter.java:3449-3458`): the merge's byte estimates, then the
     /// queue, under the writer's lock. An `IOException` of the estimate is
-    /// rethrown as `UncheckedIOException` (`IndexWriter.java:3398-3402`).
+    /// rethrown as `UncheckedIOException` (`IndexWriter.java:3450-3454`).
     fn register_add_indexes_merge(&self, merge: &mut OneMerge) -> Result<()> {
         self.add_estimated_bytes_to_merge(merge).map_err(|error| {
             if error.is_io_exception() {
@@ -6521,34 +6523,42 @@ impl IndexWriter {
     /// Runs one merge of `add_indexes_codec_readers` for the scheduler.
     ///
     /// Equivalent to `AddIndexesMergeSource.merge(OneMerge)`
-    /// (`IndexWriter.java:3449-3469`): [`add_indexes_reader_merge`](Self::add_indexes_reader_merge),
+    /// (`IndexWriter.java:3501-3521`): [`add_indexes_reader_merge`](Self::add_indexes_reader_merge),
     /// a failure handed to `handleMergeException`, and in every case the merge
     /// closed and taken off the running merges under the writer's lock.
     fn run_add_indexes_merge(&self, merge: OneMerge) -> Result<()> {
         let mut merge = merge;
-        let outcome = self.add_indexes_reader_merge(&mut merge);
-        let success = outcome.is_ok();
-        if success && self.info_stream.is_enabled(IW) {
-            let message = match merge.get_merge_info() {
-                None => "dropped 100% deleted segment".to_string(),
-                Some(info) => format!("merged new segment {}", info.to_string_verbose()),
-            };
-            self.info_stream.message(IW, &message);
-        }
-        let result = match outcome {
-            Ok(()) => Ok(()),
-            Err(error) => self.handle_merge_exception(error, &mut merge),
-        };
+        let success = std::cell::Cell::new(false);
         // `finally { synchronized (IndexWriter.this) { merge.close(success,
         // false, mr -> {}); onMergeFinished(merge); } }`: a failure to close
         // replaces the merge's outcome, as an exception thrown from `finally`
         // does, and skips `onMergeFinished`.
-        {
-            let mut state = self.state()?;
-            Self::close_add_indexes_merge(&mut state, &merge, success)?;
-            Self::remove_running_merge(&mut state, &merge);
-        }
-        result
+        IOUtils::try_finally(
+            &mut merge,
+            |merge| {
+                IOUtils::try_block(|| {
+                    self.add_indexes_reader_merge(merge)?;
+                    success.set(true);
+                    if self.info_stream.is_enabled(IW) {
+                        let message = match merge.get_merge_info() {
+                            None => "dropped 100% deleted segment".to_string(),
+                            Some(info) => {
+                                format!("merged new segment {}", info.to_string_verbose())
+                            }
+                        };
+                        self.info_stream.message(IW, &message);
+                    }
+                    Ok(())
+                })
+                .or_else(|thrown| self.handle_merge_exception(thrown, merge))
+            },
+            |merge| {
+                let mut state = self.state()?;
+                Self::close_add_indexes_merge(&mut state, merge, success.get())?;
+                Self::remove_running_merge(&mut state, merge);
+                Ok(())
+            },
+        )
     }
 
     /// Closes a merge of `add_indexes_codec_readers` without closing its
@@ -6570,9 +6580,14 @@ impl IndexWriter {
                 "merge has already finished".to_string(),
             ));
         }
-        let finished = merge.merge_finished(success, false, Some(&mut state.deleter));
-        drop(merge.take_merge_readers());
-        finished
+        IOUtils::try_finally(
+            &mut (),
+            |()| merge.merge_finished(success, false, Some(&mut state.deleter)),
+            |()| {
+                drop(merge.take_merge_readers());
+                Ok(())
+            },
+        )
     }
 
     /// Takes `merge` off the writer's running merges: `runningMerges.remove(merge)`.
@@ -6590,30 +6605,24 @@ impl IndexWriter {
     /// taken, for a caller holding the writer's lock.
     ///
     /// Equivalent to `AddIndexesMergeSource.abortPendingMerges()`
-    /// (`IndexWriter.java:3432-3446`), which `abortMerges` calls under the
+    /// (`IndexWriter.java:3484-3498`), which `abortMerges` calls under the
     /// writer's monitor: each merge is aborted, closed unsuccessfully and
     /// taken off the running merges, every one even when one fails
     /// (`IOUtils.applyToAll`), and the queue is cleared only when none
     /// failed — the first failure propagates first.
     fn abort_pending_add_indexes_merges(&self, state: &mut WriterState) -> Result<()> {
         let pending: Vec<OneMerge> = state.pending_add_indexes_merges.iter().cloned().collect();
-        let mut first_failure: Option<LuceneError> = None;
-        for merge in &pending {
+        // `IOUtils.applyToAll` (`IndexWriter.java:3486-3496`).
+        IOUtils::apply_to_all(pending.iter().map(Some).collect(), |merge: &OneMerge| {
             if self.info_stream.is_enabled(IW) {
                 self.info_stream
                     .message(IW, "now abort pending addIndexes merge");
             }
             merge.set_aborted();
-            match Self::close_add_indexes_merge(state, merge, false) {
-                Ok(()) => Self::remove_running_merge(state, merge),
-                Err(error) => {
-                    first_failure.get_or_insert(error);
-                }
-            }
-        }
-        if let Some(error) = first_failure {
-            return Err(error);
-        }
+            Self::close_add_indexes_merge(state, merge, false)?;
+            Self::remove_running_merge(state, merge);
+            Ok(())
+        })?;
         state.pending_add_indexes_merges.clear();
         Ok(())
     }
@@ -6621,7 +6630,7 @@ impl IndexWriter {
 
 impl IndexWriter {
     /// Equivalent to `IndexWriter.getNextMerge()`
-    /// (`IndexWriter.java:2498-2512`): the merge advances from pending to
+    /// (`IndexWriter.java:2550-2564`): the merge advances from pending to
     /// running.
     ///
     /// # Errors
@@ -6645,8 +6654,8 @@ impl IndexWriter {
     /// Fails once the writer hit a tragedy.
     ///
     /// Equivalent to the check that opens `IndexWriter.getNextMerge()` and
-    /// `IndexWriter.hasPendingMerges()` (`IndexWriter.java:2499-2502,
-    /// 2520-2523`): `throw new IllegalStateException("this writer hit an
+    /// `IndexWriter.hasPendingMerges()` (`IndexWriter.java:2551-2554,
+    /// 2572-2575`): `throw new IllegalStateException("this writer hit an
     /// unrecoverable error; cannot merge", tragedy)`.
     fn ensure_no_tragedy_for_merge(&self) -> Result<()> {
         match self.get_tragic_exception() {
@@ -6684,7 +6693,7 @@ impl IndexWriter {
     }
 
     /// Equivalent to `IndexWriter.hasPendingMerges()`
-    /// (`IndexWriter.java:2519-2525`).
+    /// (`IndexWriter.java:2571-2577`).
     ///
     /// # Errors
     ///
@@ -6722,83 +6731,67 @@ impl IndexWriter {
     /// As [`merge`](Self::merge).
     pub fn super_merge(&self, merge: OneMerge) -> Result<()> {
         let mut merge = merge;
-        // `final long t0 = System.currentTimeMillis();` (`IndexWriter.java:4846`).
+        // `final long t0 = System.currentTimeMillis();` (`IndexWriter.java:5189`).
         let t0 = crate::index::merge_scheduler::current_time_millis();
         let merge_policy = self.config.merge_policy();
 
-        // `catch (Throwable t) { handleMergeException(t, merge); }`
-        // (`IndexWriter.java:4851-4864`): an error, or a panic — this port's
-        // carrier of Java's unchecked throwables, assertions included — is
-        // recorded on the merge, and the `finally` below finishes the merge
-        // either way, so that a waiter (`forceMerge`, `waitForMerges`) never
-        // waits for a merge that left the running set by unwinding.
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.merge_init(&mut merge).and_then(|()| {
-                if self.info_stream.is_enabled(IW) {
-                    self.info_stream.message(
-                        IW,
-                        &format!(
-                            "now merge\n  merge={}\n  index={}",
-                            self.seg_string_infos(&merge.segments)?,
-                            self.seg_string()?
-                        ),
-                    );
-                }
-                self.merge_middle(&mut merge, merge_policy.as_ref())?;
-                self.merge_success(&merge);
-                Ok(())
-            })
-        }));
-        // The panic Java's `throw t` (`IndexWriter.java:4890`) rethrows once
-        // the merge is finished and the tragedy recorded.
-        // `success = true` is set only once `mergeInit`, `mergeMiddle` and
-        // `mergeSuccess` returned (`IndexWriter.java:4859-4861`); a failure
-        // `handleMergeException` swallows — an aborted merge's — leaves it
-        // `false`, so the merge's readers are closed below.
-        let success = matches!(outcome, Ok(Ok(())));
-        let mut thrown: Option<Box<dyn std::any::Any + Send>> = None;
-        let mut result = match outcome {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => self.handle_merge_exception(error, &mut merge),
-            Err(payload) => {
-                let error = crate::util::concurrent::panic_to_error(&*payload);
-                thrown = Some(payload);
-                self.handle_merge_exception(error, &mut merge)
-            }
-        };
-
-        // `synchronized (this)` (`IndexWriter.java:4866-4885`): closing the
-        // readers, finishing the merge and asking the policy for the merges it
-        // enables happen under one hold of the writer's lock, so a thread
-        // waiting for merges — `forceMerge`, `waitForMerges` — never sees the
-        // moment in between, when this merge has left the running set and its
-        // successors are not pending yet.
-        match self.state() {
-            Ok(mut state) => {
-                // Readers are already closed in `commit_merge` when no
-                // exception was hit, so they are only closed here on the
-                // failing path. A failure to close them leaves Java's `finally`
-                // at once (`IndexWriter.java:4869-4871`): it replaces the
-                // merge's own failure and skips the rest of the block, so the
-                // merge is not finished and the tragedy below is about the
-                // close.
-                let closed = if success {
-                    Ok(())
-                } else {
-                    self.close_merge_readers_with(&mut state, &merge, true, false)
-                };
-                match closed {
-                    Err(close_error) => {
-                        // The failure leaves Java's `finally` at once
-                        // (`IndexWriter.java:4869-4871`), skipping
-                        // `mergeFinish` (`:4872`) and the rest of the block,
-                        // so the merge stays in `runningMerges` and its
+        // Java's outer `try { ... } catch (Throwable t)`
+        // (`IndexWriter.java:5191-5234`).
+        let merged = IOUtils::try_block(|| {
+            // `success = true` is set only once `mergeInit`, `mergeMiddle` and
+            // `mergeSuccess` returned (`IndexWriter.java:5194-5203`); a failure
+            // `handleMergeException` swallows — an aborted merge's — leaves it
+            // `false`, so the merge's readers are closed below.
+            let success = std::cell::Cell::new(false);
+            IOUtils::try_finally(
+                &mut merge,
+                |merge| {
+                    // `catch (Throwable t) { handleMergeException(t, merge); }`
+                    // (`IndexWriter.java:5204-5206`): the failure is recorded
+                    // on the merge, and the `finally` below finishes the merge
+                    // either way, so that a waiter (`forceMerge`,
+                    // `waitForMerges`) never waits for a merge that left the
+                    // running set by unwinding.
+                    IOUtils::try_block(|| {
+                        self.merge_init(merge)?;
+                        if self.info_stream.is_enabled(IW) {
+                            self.info_stream.message(
+                                IW,
+                                &format!(
+                                    "now merge\n  merge={}\n  index={}",
+                                    self.seg_string_infos(&merge.segments)?,
+                                    self.seg_string()?
+                                ),
+                            );
+                        }
+                        self.merge_middle(merge, merge_policy.as_ref())?;
+                        self.merge_success(merge);
+                        success.set(true);
+                        Ok(())
+                    })
+                    .or_else(|thrown| self.handle_merge_exception(thrown, merge))
+                },
+                // `synchronized (this)` (`IndexWriter.java:5208-5227`): closing
+                // the readers, finishing the merge and asking the policy for
+                // the merges it enables happen under one hold of the writer's
+                // lock, so a thread waiting for merges — `forceMerge`,
+                // `waitForMerges` — never sees the moment in between, when this
+                // merge has left the running set and its successors are not
+                // pending yet.
+                |merge| {
+                    let mut state = self.state()?;
+                    if !success.get() {
+                        // Readers are already closed in `commit_merge` when no
+                        // exception was hit. A failure to close them leaves
+                        // Java's `finally` at once (`IndexWriter.java:5211-5213`),
+                        // skipping `mergeFinish` (`:5214`) and the rest of the
+                        // block, so the merge stays in `runningMerges` and its
                         // segments stay merging. This is Lucene's behaviour,
                         // reproduced as is: the `tragicEvent` below
-                        // (`:4887-4891`) rolls the writer back
-                        // (`rollbackInternal`, `:2550`), and `abortMerges`
+                        // (`:5229-5233`) rolls the writer back
+                        // (`rollbackInternal`, `:2602`), and `abortMerges`
                         // then waits for `runningMerges` to empty
-                        // (`:2816-2828`) — on this very thread, which is the
+                        // (`:2868-2880`) — on this very thread, which is the
                         // one that would have to finish the merge — so the
                         // merge thread blocks for ever. Observed against
                         // `lucene-core-10.5.0.jar` (a merge whose
@@ -6806,33 +6799,20 @@ impl IndexWriter {
                         // `OneMerge.mergeFinished` both throw): the merge
                         // thread's stack is `merge:4890` → `tragicEvent` →
                         // `rollbackInternal:2550` → `abortMerges:2827`
-                        // `doWait`. The failure replaces the merge's own,
-                        // a panic included.
-                        result = Err(close_error);
-                        thrown = None;
+                        // `doWait`.
+                        self.close_merge_readers_with(&mut state, merge, true, false)?;
                     }
-                    Ok(()) => {
-                        self.finish_merge_under_lock(&mut state, &mut merge, success, &mut result)
-                    }
-                }
-            }
-            Err(error) => {
-                if result.is_ok() {
-                    result = Err(error);
-                }
-            }
-        }
-        if let Err(error) = result.as_ref() {
+                    self.finish_merge_under_lock(&mut state, merge, success.get())
+                },
+            )
+        });
+        if let Err(thrown) = merged {
             // Important that this runs after `merge_finish`, or a waiter blocks
             // on a merge that never leaves the running set.
-            self.tragic_event(error, "merge")?;
+            self.tragic_event(&thrown.to_error(), "merge")?;
+            return Err(thrown.rethrow());
         }
-        if let (Err(_), Some(payload)) = (result.as_ref(), thrown) {
-            // `throw t`: the original throwable, a panic, is rethrown.
-            std::panic::resume_unwind(payload);
-        }
-        result?;
-        // `IndexWriter.java:4894-4905`.
+        // `IndexWriter.java:5236-5247`.
         if !merge.is_aborted() && self.info_stream.is_enabled(IW) {
             if let Some(info) = merge.get_merge_info() {
                 self.info_stream.message(
@@ -6853,15 +6833,14 @@ impl IndexWriter {
     }
 
     /// The rest of `merge`'s `synchronized` `finally` once the readers are
-    /// closed (`IndexWriter.java:4872-4884`): finish the merge, and either
+    /// closed (`IndexWriter.java:5214-5226`): finish the merge, and either
     /// report the failure or ask the policy for the merges it enables.
     fn finish_merge_under_lock(
         &self,
         state: &mut WriterState,
         merge: &mut OneMerge,
         success: bool,
-        result: &mut Result<()>,
-    ) {
+    ) -> Result<()> {
         self.merge_finish(state, merge);
         self.on_merge_finished_with(state, merge);
         if !success {
@@ -6875,17 +6854,14 @@ impl IndexWriter {
             // This merge — and, generally, any change to the segments — may
             // now enable new merges, so ask the policy again.
             let merge_policy = self.config.merge_policy();
-            if let Err(error) = self.update_pending_merges_with_policy_with(
+            self.update_pending_merges_with_policy_with(
                 state,
                 merge_policy.as_ref(),
                 MergeTrigger::MergeFinished,
                 merge.max_num_segments(),
-            ) {
-                if result.is_ok() {
-                    *result = Err(error);
-                }
-            }
+            )?;
         }
+        Ok(())
     }
 }
 
@@ -7015,7 +6991,7 @@ impl Bits for HardAndWrappedLiveDocs {
     }
 
     /// Forwards to the wrapped bits' `try_get`, so that an error they raise
-    /// (`ExitableDirectoryReader.java:359-387`, whose `get` throws through
+    /// (`ExitableDirectoryReader.java:370-398`, whose `get` throws through
     /// every wrapper that delegates to it) is not swallowed here.
     /// Both operands are asked through `try_get`, with `&&`'s short circuit.
     fn try_get(&self, index: usize) -> Result<bool> {
@@ -7053,12 +7029,12 @@ fn radix_36(mut value: i64) -> String {
 /// The parts of an [`IndexWriter`] its segment rendering reads.
 ///
 /// `IndexWriter.segString(SegmentCommitInfo)` renders a segment with the
-/// deletions the writer has pending against it (`IndexWriter.java:5636-5638`),
+/// deletions the writer has pending against it (`IndexWriter.java:5982-5984`),
 /// counted by `numDeletedDocs(SegmentCommitInfo)`: `ensureOpen(false)`,
 /// `validate(info)`, then the pooled reader's count or the segment's own
 /// (`IndexWriter.java:895-907`). `IndexFileDeleter`'s constructor renders the
 /// writer's segments while the writer is still being built
-/// (`IndexFileDeleter.java:206, 241`, reached from `IndexWriter.java:1171-1181`),
+/// (`IndexFileDeleter.java:206, 241`, reached from `IndexWriter.java:1172-1182`),
 /// before a Rust `IndexWriter` value exists, so the rendering works from the
 /// parts Java's methods read. `writer` is `None` exactly then, when Java's
 /// `ensureOpen(false)` cannot fail because the writer is not closed.
@@ -7095,10 +7071,10 @@ impl SegStringParts<'_> {
     }
 
     /// Equivalent to `IndexWriter.segString(SegmentCommitInfo)`
-    /// (`IndexWriter.java:5636-5638`):
+    /// (`IndexWriter.java:5982-5984`):
     /// `info.toString(numDeletedDocs(info) - info.getDelCount(softDeletesEnabled))`,
     /// where `SegmentCommitInfo.toString(int)` adds the segment's own delete
-    /// count back (`SegmentCommitInfo.java:351-353`).
+    /// count back (`SegmentCommitInfo.java:395-397`).
     fn seg_string_info(&self, live: &SegmentInfos, info: &SegmentCommitInfo) -> Result<String> {
         let pending = self.num_deleted_docs(live, info)?
             - info.get_del_count_with_soft(self.soft_deletes_enabled);
@@ -7106,7 +7082,7 @@ impl SegStringParts<'_> {
     }
 
     /// Equivalent to `IndexWriter.segString(Iterable<SegmentCommitInfo>)`
-    /// (`IndexWriter.java:5625-5629`): the segments joined by single spaces.
+    /// (`IndexWriter.java:5971-5975`): the segments joined by single spaces.
     fn seg_string(&self, live: &SegmentInfos, infos: &[SegmentCommitInfo]) -> Result<String> {
         let mut parts = Vec::with_capacity(infos.len());
         for info in infos {
@@ -7186,7 +7162,7 @@ pub struct DocStats {
 }
 
 /// The `(Long) f.numericValue()` cast of `IndexWriter.buildDocValuesUpdate`
-/// (`IndexWriter.java:2070`): a `Long` passes, any other boxed number fails
+/// (`IndexWriter.java:2119`): a `Long` passes, any other boxed number fails
 /// the cast.
 ///
 /// # Errors
@@ -7258,7 +7234,7 @@ impl IndexWriter {
     /// flushed because of an error.
     ///
     /// Equivalent to the `synchronized` `IndexWriter.flushFailed(SegmentInfo)`
-    /// (`IndexWriter.java:6023-6037`): only an `IllegalStateException` from
+    /// (`IndexWriter.java:6369-6383`): only an `IllegalStateException` from
     /// `info.files()` is caught, and means there is nothing to delete.
     fn flush_failed(&self, info: &SegmentInfo) -> Result<()> {
         let mut state = self.state()?;
@@ -7289,17 +7265,17 @@ impl IndexWriter {
         }
         // It's possible that we invoke this method more than once for the same
         // segment; we must only remove the docs once (`IndexWriter.java:
-        // 1843-1862`). The pending-docs adjustment runs from a `finally` in
+        // 1844-1863`). The pending-docs adjustment runs from a `finally` in
         // Java, so it happens even when dropping the reader fails.
         let mut drop_pending_docs = state.segment_infos.remove(info);
-        let dropped = ReaderPool::drop(&self.reader_pool, info);
+        let dropped = IOUtils::try_block(|| ReaderPool::drop(&self.reader_pool, info));
         if let Ok(true) = dropped {
             drop_pending_docs = true;
         }
         if drop_pending_docs {
             self.adjust_pending_num_docs(-i64::from(info.info.max_doc()?));
         }
-        dropped.map(|_| ())
+        dropped.map(|_| ()).map_err(Thrown::rethrow)
     }
 
     /// Returns the next segment name and marks the index as changed.
@@ -7318,7 +7294,7 @@ impl IndexWriter {
     /// Copies the segment counter into `infos`, which is where Lucene keeps it.
     ///
     /// Java has nothing to copy: `newSegmentName` increments
-    /// `segmentInfos.counter` in place (`IndexWriter.java:2140`), so the field
+    /// `segmentInfos.counter` in place (`IndexWriter.java:2192`), so the field
     /// that `SegmentInfos.write` serialises
     /// (`SegmentInfos.java`, `writeVLong(counter)`) is always current. This port
     /// keeps the counter in an atomic the indexing threads can reach without
@@ -7418,6 +7394,7 @@ impl IndexWriter {
     ///
     /// Equivalent to `IndexWriter.getNumBufferedDocuments()`.
     pub fn get_num_buffered_documents(&self) -> i32 {
+        let _state = self.state();
         self.documents_writer.num_docs()
     }
 
@@ -7456,6 +7433,13 @@ impl IndexWriter {
     /// Returns whether this writer has been closed.
     ///
     /// Equivalent to `IndexWriter.isClosed()`.
+    ///
+    /// **Divergence from Lucene 10.6.1.** Java's method is `synchronized`
+    /// (`IndexWriter.java:6286`), so another thread sees the writer closed only
+    /// once the closing thread has left its critical section. This one reads
+    /// the flag without the writer's lock: the lock of the directory asks it
+    /// while it is released under that lock, which Java's reentrant monitor
+    /// allows and a Rust mutex does not.
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
@@ -7530,7 +7514,7 @@ impl IndexWriter {
     /// and through it `readerPool.get` and the segment infos, while the caller
     /// is already inside a `synchronized` block — which is exactly what
     /// `startCommit` does when it renders the segments for the info stream
-    /// (`IndexWriter.java:5687-5692`). A Rust `Mutex` is not reentrant, so
+    /// (`IndexWriter.java:6033-6038`). A Rust `Mutex` is not reentrant, so
     /// re-locking there deadlocks the committing thread against itself. This
     /// variant reuses the caller's guard instead of taking a second one.
     fn num_deleted_docs_with(&self, state: &WriterState, info: &SegmentCommitInfo) -> Result<i32> {
@@ -7555,8 +7539,8 @@ impl IndexWriter {
         let hook = self
             .point_in_time_merge_registered_hook
             .lock()
-            .ok()
-            .and_then(|hook| hook.clone());
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         if let Some(hook) = hook {
             hook();
         }
@@ -7570,7 +7554,7 @@ impl IndexWriter {
                 IW,
                 &format!(
                     "\ndir={}\nindex={}\nversion={}\n{}",
-                    // `"\ndir=" + directoryOrig` (`IndexWriter.java:1301-1303`).
+                    // `"\ndir=" + directoryOrig` (`IndexWriter.java:1302-1304`).
                     self.directory_orig.directory_to_string(),
                     self.seg_string_of(state, state.segment_infos.as_slice())?,
                     Version::LATEST,
@@ -7586,7 +7570,7 @@ impl IndexWriter {
     /// Fails when a segment of the index carries a sort incompatible with the
     /// configured one.
     ///
-    /// Equivalent to `IndexWriter.validateIndexSort()` (`IndexWriter.java:1221-1236`),
+    /// Equivalent to `IndexWriter.validateIndexSort()` (`IndexWriter.java:1222-1237`),
     /// which the constructor calls once the field numbers are loaded
     /// (`IndexWriter.java:1138`). Java reads the writer's fields; the
     /// constructor here runs before the writer exists, so the configuration and
@@ -7642,7 +7626,7 @@ impl IndexWriter {
             )));
         }
         if created >= 7 && meta.min_version().is_none() {
-            // `"... but " + leaf + " hides it"` (`IndexWriter.java:3227-3231`).
+            // `"... but " + leaf + " hides it"` (`IndexWriter.java:3279-3283`).
             return Err(LuceneError::illegal_state(format!(
                 "Indexes created on or after Lucene 7 must record the created version major, but {leaf} hides it"
             )));
@@ -7654,7 +7638,7 @@ impl IndexWriter {
                 .unwrap_or(false);
             if !congruent {
                 // `"cannot change index sort from " + leafIndexSort + " to " +
-                // config.getIndexSort()` (`IndexWriter.java:3234-3239`).
+                // config.getIndexSort()` (`IndexWriter.java:3286-3291`).
                 return Err(LuceneError::illegal_argument(format!(
                     "cannot change index sort from {} to {index_sort}",
                     sort_or_null(leaf_sort)
@@ -7676,7 +7660,7 @@ impl IndexWriter {
     /// Records the standard diagnostics plus `details` on a segment.
     ///
     /// Equivalent to the private `IndexWriter.setDiagnostics(SegmentInfo,
-    /// String, Map)` (`IndexWriter.java:5135-5149`), which records eight keys
+    /// String, Map)` (`IndexWriter.java:5478-5491`), which records eight keys
     /// and then `details`. Each value is the port of the Java expression that
     /// computes it:
     ///
@@ -7815,19 +7799,19 @@ impl IndexWriter {
 
     /// [`to_live_infos`](Self::to_live_infos) for a caller that already holds
     /// the writer's lock, as Java's `synchronized` method runs inside
-    /// `startCommit`'s `synchronized (this)` (`IndexWriter.java:5727-5731`).
+    /// `startCommit`'s `synchronized (this)` (`IndexWriter.java:6073-6077`).
     fn to_live_infos_with(state: &WriterState, sis: &SegmentInfos) -> Result<SegmentInfos> {
         Self::to_live_infos_in(&state.segment_infos, sis)
     }
 
     /// [`to_live_infos`](Self::to_live_infos) with `live` the writer's
-    /// `segmentInfos` (`IndexWriter.java:5670-5685`).
+    /// `segmentInfos` (`IndexWriter.java:6016-6031`).
     fn to_live_infos_in(live: &SegmentInfos, sis: &SegmentInfos) -> Result<SegmentInfos> {
         let mut new_sis = SegmentInfos::new(sis.index_created_version_major())?;
         for info in sis.iter() {
             // `liveSIS.get(info)`: a `HashMap` keyed by the object's
             // identity, `SegmentCommitInfo` overriding neither `equals` nor
-            // `hashCode` (`IndexWriter.java:5672-5679`).
+            // `hashCode` (`IndexWriter.java:6018-6025`).
             let live = live.iter().find(|live| live.same_object(info)).cloned();
             new_sis.add(live.unwrap_or_else(|| info.clone()))?;
         }
@@ -7843,9 +7827,9 @@ impl IndexWriter {
     /// Returns [`LuceneErrorKind::AlreadyClosed`] when the writer is closed or
     /// hit a tragic event, as Java's `ensureOpen()` throws.
     pub fn nrt_is_current(&self, infos: &SegmentInfos) -> Result<bool> {
-        self.ensure_open()?;
         let state = self.state()?;
-        // `IndexWriter.java:5920-5924`.
+        self.ensure_open()?;
+        // `IndexWriter.java:6266-6270`.
         let is_current = infos.version() == state.segment_infos.version()
             && !self.documents_writer.any_changes()
             && !self.buffered_updates_stream.any()
@@ -7897,7 +7881,7 @@ impl IndexWriter {
     /// Releases the segments a merge held, whatever its outcome.
     ///
     /// Equivalent to `IndexWriter.mergeFinish(OneMerge)`
-    /// (`IndexWriter.java:5156-5173`), which first wakes the waiters:
+    /// (`IndexWriter.java:5498-5515`), which first wakes the waiters:
     /// `forceMerge`, `addIndexes` or `waitForMerges` may be waiting on merges
     /// to finish.
     fn merge_finish(&self, state: &mut WriterState, merge: &mut OneMerge) {
@@ -7947,30 +7931,31 @@ impl IndexWriter {
     /// An aborted merge is expected — `rollback` and `delete_all` abort merges —
     /// and is swallowed unless the merge read from an external directory.
     /// Any other error is returned unchanged, as Java rethrows the original
-    /// throwable (`IndexWriter.java:4808-4835`): the caller sees the class and
+    /// throwable (`IndexWriter.java:5150-5177`): the caller sees the class and
     /// message the merge itself raised.
-    fn handle_merge_exception(&self, error: LuceneError, merge: &mut OneMerge) -> Result<()> {
-        self.handle_merge_exception_with(None, error, merge)
+    fn handle_merge_exception(&self, thrown: Thrown, merge: &mut OneMerge) -> Result<()> {
+        self.handle_merge_exception_with(None, thrown, merge)
     }
 
     /// [`handle_merge_exception`](Self::handle_merge_exception), for a caller
     /// that may already hold the writer's lock.
     ///
     /// Java's `segString` and `addMergeException` are `synchronized`
-    /// (`IndexWriter.java:5625, 5599`), and its monitor is reentrant: a caller
+    /// (`IndexWriter.java:5971, 5945`), and its monitor is reentrant: a caller
     /// inside `synchronized (this)` — the compound-file `catch` of
-    /// `mergeMiddle` (`IndexWriter.java:5482-5495`) — runs both under its own
+    /// `mergeMiddle` (`IndexWriter.java:5828-5841`) — runs both under its own
     /// hold. With `Some(state)` they use the hold passed in; with `None` each
     /// takes the lock for itself, as an unsynchronized caller's do.
     fn handle_merge_exception_with(
         &self,
         held: Option<&mut WriterState>,
-        error: LuceneError,
+        thrown: Thrown,
         merge: &mut OneMerge,
     ) -> Result<()> {
+        let error = thrown.to_error();
         if self.info_stream.is_enabled(IW) {
             // `"handleMergeException: merge=" + segString(merge.segments) +
-            // " exc=" + t` (`IndexWriter.java:4810-4813`): the writer's
+            // " exc=" + t` (`IndexWriter.java:5152-5155`): the writer's
             // rendering of the merged segments, which takes its lock.
             let segments = match held.as_deref() {
                 Some(state) => self.seg_string_of(state, &merge.segments)?,
@@ -7992,14 +7977,14 @@ impl IndexWriter {
         if matches!(&error.kind, LuceneErrorKind::MergeAborted(_)) && !merge.is_external {
             return Ok(());
         }
-        Err(error)
+        Err(thrown.rethrow())
     }
 
     /// Aborts one merge and closes its readers, for a caller holding the
     /// writer's lock.
     ///
     /// Equivalent to `IndexWriter.abortOneMerge(OneMerge)`
-    /// (`IndexWriter.java:4911-4914`): `merge.setAborted()`, then
+    /// (`IndexWriter.java:5253-5256`): `merge.setAborted()`, then
     /// `closeMergeReaders(merge, true, false)`, which completes the merge as
     /// unsuccessful, runs its `mergeFinished` hook and releases its readers.
     ///
@@ -8015,18 +8000,18 @@ impl IndexWriter {
     /// Aborts every pending and running merge, and waits for the running ones
     /// to stop.
     ///
-    /// Equivalent to `IndexWriter.abortMerges()` (`IndexWriter.java:2788-2840`),
+    /// Equivalent to `IndexWriter.abortMerges()` (`IndexWriter.java:2840-2892`),
     /// which runs under the writer's monitor and releases it only while it
     /// waits; so does this, taking and handing back the held lock. The merges
     /// `addIndexes(CodecReader...)` queued and the scheduler has not taken are
     /// aborted too (`addIndexesMergeSource.abortPendingMerges()`,
-    /// `IndexWriter.java:2803-2804`), and the wait covers its running mergers.
+    /// `IndexWriter.java:2855-2856`), and the wait covers its running mergers.
     ///
     /// The pending merges are aborted with `IOUtils.applyToAll`
-    /// (`IndexWriter.java:2792-2800`): every one is logged, aborted and
+    /// (`IndexWriter.java:2844-2852`): every one is logged, aborted and
     /// finished even after another one failed, a merge whose step fails skips
     /// its remaining steps, and the first failure is raised once all were
-    /// tried. `pendingMerges.clear()` (`IndexWriter.java:2801`) is then not
+    /// tried. `pendingMerges.clear()` (`IndexWriter.java:2853`) is then not
     /// reached, so the queue keeps the merges, and nothing after it runs.
     ///
     /// # Errors
@@ -8041,24 +8026,26 @@ impl IndexWriter {
         state.stop_merges = true;
         // Abort all pending & running merges.
         let mut pending: Vec<OneMerge> = std::mem::take(&mut state.pending_merges);
-        let aborted = crate::util::IOUtils::apply_to_all(
-            pending.iter_mut().map(Some).collect(),
-            |merge: &mut OneMerge| -> Result<()> {
-                if self.info_stream.is_enabled(IW) {
-                    // `segString(merge.segments)`, the writer's rendering of
-                    // the merge's segments (`IndexWriter.java:2794-2797`).
-                    let segments = self.seg_string_of(&state, &merge.segments)?;
-                    self.info_stream
-                        .message(IW, &format!("now abort pending merge {segments}"));
-                }
-                self.abort_one_merge(&mut state, merge)?;
-                self.merge_finish(&mut state, merge);
-                Ok(())
-            },
-        );
-        if let Err(error) = aborted {
+        let aborted = IOUtils::try_block(|| {
+            IOUtils::apply_to_all(
+                pending.iter_mut().map(Some).collect(),
+                |merge: &mut OneMerge| -> Result<()> {
+                    if self.info_stream.is_enabled(IW) {
+                        // `segString(merge.segments)`, the writer's rendering of
+                        // the merge's segments (`IndexWriter.java:2846-2849`).
+                        let segments = self.seg_string_of(&state, &merge.segments)?;
+                        self.info_stream
+                            .message(IW, &format!("now abort pending merge {segments}"));
+                    }
+                    self.abort_one_merge(&mut state, merge)?;
+                    self.merge_finish(&mut state, merge);
+                    Ok(())
+                },
+            )
+        });
+        if let Err(thrown) = aborted {
             state.pending_merges = pending;
-            return Err(error);
+            return Err(thrown.rethrow());
         }
 
         // Abort any merges pending from addIndexes(CodecReader...).
@@ -8066,7 +8053,7 @@ impl IndexWriter {
 
         for merge in &state.running_merges {
             if self.info_stream.is_enabled(IW) {
-                // `segString(merge.segments)` (`IndexWriter.java:2806-2809`).
+                // `segString(merge.segments)` (`IndexWriter.java:2858-2861`).
                 let segments = self.seg_string_of(&state, &merge.segments)?;
                 self.info_stream
                     .message(IW, &format!("now abort running merge {segments}"));
@@ -8126,11 +8113,10 @@ impl IndexWriter {
     /// Runs one flush, returning whether a segment was flushed or deletes were
     /// applied.
     ///
-    /// Equivalent to `IndexWriter.doFlush(boolean)` (`IndexWriter.java:4363-4423`).
+    /// Equivalent to `IndexWriter.doFlush(boolean)` (`IndexWriter.java:4428-4486`).
     ///
-    /// Java's `catch (Error tragedy)` (`IndexWriter.java:4412-4414`) records
-    /// [`LuceneErrorKind::AssertionError`], this port's counterpart of a Java
-    /// `Error`, as the tragedy and closes the writer.
+    /// Java's `catch (Error tragedy)` (`IndexWriter.java:4475-4477`) records a
+    /// Java `Error` as the tragedy and closes the writer.
     fn do_flush_internal(&self, apply_all_deletes: bool) -> Result<bool> {
         if let Some(tragedy) = self.get_tragic_exception() {
             return Err(LuceneError::illegal_state_with_cause(
@@ -8140,14 +8126,14 @@ impl IndexWriter {
         }
         self.do_before_flush()?;
         self.test_point("startDoFlush");
-        let outcome = (|| -> Result<bool> {
-            // Inside Java's `try` (`IndexWriter.java:4375-4380`).
+        let outcome = IOUtils::try_block(|| {
+            // Inside Java's `try` (`IndexWriter.java:4438-4443`).
             if self.info_stream.is_enabled(IW) {
                 self.info_stream.message(
                     IW,
                     &format!("  start flush: applyAllDeletes={apply_all_deletes}"),
                 );
-                // `"  index before flush " + segString()` (`IndexWriter.java:4379`).
+                // `"  index before flush " + segString()` (`IndexWriter.java:4442`).
                 self.info_stream
                     .message(IW, &format!("  index before flush {}", self.seg_string()?));
             }
@@ -8165,10 +8151,10 @@ impl IndexWriter {
             self.write_reader_pool_with(&mut state, apply_all_deletes)?;
             self.do_after_flush()?;
             Ok(any_changes)
-        })();
-        // `catch (Error tragedy)` (`IndexWriter.java:4412-4414`).
-        let outcome = self.catch_error_as_tragedy(outcome, "doFlush");
-        // The `finally` of `IndexWriter.java:4415-4421`: a failed flush closes
+        });
+        // `catch (Error tragedy)` (`IndexWriter.java:4475-4477`).
+        let outcome = self.catch_tragedy(outcome, "doFlush");
+        // The `finally` of `IndexWriter.java:4478-4484`: a failed flush closes
         // the writer when it recorded a tragedy — the aborting failure of a
         // per-thread writer does, through
         // `FlushNotifications.onTragicEvent` — and a failure to close replaces
@@ -8179,31 +8165,33 @@ impl IndexWriter {
             }
             self.maybe_close_on_tragic_event()?;
         }
-        outcome
+        outcome.map_err(Thrown::rethrow)
     }
 
     /// Flushes the largest buffer without flushing the others.
     ///
     /// Equivalent to `IndexWriter.flushNextBuffer()`.
     ///
-    /// Java's `catch (Error tragedy)` (`IndexWriter.java:3742-3744`) records
-    /// [`LuceneErrorKind::AssertionError`], this port's only counterpart of a Java
-    /// `Error`, as the tragedy and closes the writer. An aborting failure of
+    /// Java's `catch (Error tragedy)` (`IndexWriter.java:3805-3807`) records a
+    /// Java `Error` as the tragedy and closes the writer. An aborting failure of
     /// the flushed per-thread writer is still the writer's tragedy: the
     /// per-thread writer reports it through
     /// [`FlushNotifications::on_tragic_event`] before the error reaches here.
     pub fn flush_next_buffer(&self) -> Result<bool> {
-        let outcome = match self.documents_writer.flush_one_dwpt() {
-            // We wrote a segment.
-            Ok(true) => self.process_events(true).map(|()| true),
-            other => other,
-        };
-        let outcome = self.catch_error_as_tragedy(outcome, "flushNextBuffer");
+        let outcome = IOUtils::try_block(|| {
+            let flushed = self.documents_writer.flush_one_dwpt()?;
+            if flushed {
+                // We wrote a segment.
+                self.process_events(true)?;
+            }
+            Ok(flushed)
+        });
+        let outcome = self.catch_tragedy(outcome, "flushNextBuffer");
         // The `finally { maybeCloseOnTragicEvent(); }` of
-        // `IndexWriter.java:3745-3747`: a failure to close replaces the
+        // `IndexWriter.java:3808-3810`: a failure to close replaces the
         // original one, as an exception thrown from `finally` does.
         self.maybe_close_on_tragic_event()?;
-        outcome
+        outcome.map_err(Thrown::rethrow)
     }
 
     /// Applies every buffered delete and doc-values update.
@@ -8238,13 +8226,13 @@ impl IndexWriter {
     /// holds.
     ///
     /// Equivalent to `IndexWriter.writeReaderPool(boolean)`
-    /// (`IndexWriter.java:4100-4129`), which asserts that the caller holds the
-    /// writer's lock (`IndexWriter.java:4101`); every Java caller does —
-    /// `getReader` (`:603`), `prepareCommitInternal` (`:3805`) and `doFlush`
-    /// (`:4407`) — and so does each of their ports, which hand over the guard.
+    /// (`IndexWriter.java:4163-4192`), which asserts that the caller holds the
+    /// writer's lock (`IndexWriter.java:4164`); every Java caller does —
+    /// `getReader` (`:603`), `prepareCommitInternal` (`:3868`) and `doFlush`
+    /// (`:4470`) — and so does each of their ports, which hand over the guard.
     fn write_reader_pool_with(&self, state: &mut WriterState, write_deletes: bool) -> Result<()> {
         self.ensure_open_with(false)?;
-        // `IndexWriter.java:4102-4110`: with deletes, `readerPool.commit` writes
+        // `IndexWriter.java:4165-4173`: with deletes, `readerPool.commit` writes
         // every pooled reader's live docs and doc-values updates and the writer
         // checkpoints without bumping the version; without them only the
         // doc-values updates are written, followed by a full checkpoint.
@@ -8262,7 +8250,7 @@ impl IndexWriter {
             }
         }
         // Now do some best effort to check if a segment is fully deleted
-        // (`IndexWriter.java:4112-4127`); don't modify the segment infos in
+        // (`IndexWriter.java:4175-4190`); don't modify the segment infos in
         // place while walking them.
         let mut to_drop: Vec<SegmentCommitInfo> = Vec::new();
         for info in state.segment_infos.iter() {
@@ -8386,7 +8374,7 @@ impl IndexWriter {
     /// the segment may be dropped.
     ///
     /// Equivalent to `IndexWriter.isFullyDeleted(ReadersAndUpdates)`
-    /// (`IndexWriter.java:6230-6236`), which answers `true` only when the merge
+    /// (`IndexWriter.java:6576-6582`), which answers `true` only when the merge
     /// policy does *not* want the emptied segment kept — a
     /// `SoftDeletesRetentionMergePolicy` keeps it so that its soft-deleted
     /// documents stay readable.
@@ -8419,7 +8407,7 @@ impl IndexWriter {
     }
 
     /// [`release`](Self::release) for a caller that already holds the writer's
-    /// lock, which Java asserts (`IndexWriter.java:6267-6276`).
+    /// lock, which Java asserts (`IndexWriter.java:6613-6622`).
     ///
     /// When releasing wrote live docs or doc-values updates, the writer
     /// checkpoints without bumping the segment infos' version, so the deleter
@@ -8444,40 +8432,59 @@ impl IndexWriter {
     /// Records a tragic error and closes the writer.
     ///
     /// Equivalent to `IndexWriter.tragicEvent(Throwable, String)`
-    /// (`IndexWriter.java:5868-5874`), which does not rethrow `error`.
+    /// (`IndexWriter.java:6214-6220`), which does not rethrow `error`.
     ///
     /// # Errors
     ///
     /// Propagates what closing the writer raised, as Java's
     /// `maybeCloseOnTragicEvent` throws it from the `finally` block.
     fn tragic_event(&self, error: &LuceneError, location: &str) -> Result<()> {
-        self.on_tragic_event(error, location);
-        self.maybe_close_on_tragic_event()
+        IOUtils::try_finally(
+            &mut (),
+            |()| {
+                self.on_tragic_event(error, location);
+                Ok(())
+            },
+            |()| self.maybe_close_on_tragic_event(),
+        )
     }
 
     /// Java's `catch (Error tragedy) { tragicEvent(tragedy, location); throw
     /// tragedy; }`.
     ///
-    /// [`LuceneErrorKind::AssertionError`] is this port's only counterpart of a
-    /// Java `Error`: it is recorded as the tragedy, the writer is closed, and
-    /// it is returned again — unless closing failed, whose error replaces it,
-    /// as an exception thrown from `tragicEvent`'s `finally` does. Every other
-    /// outcome is returned unchanged.
-    fn catch_error_as_tragedy<T>(&self, outcome: Result<T>, location: &str) -> Result<T> {
-        match outcome {
-            Err(error) if matches!(error.kind, LuceneErrorKind::AssertionError(_)) => {
-                self.tragic_event(&error, location)?;
-                Err(error)
+    /// A Java `Error` — an [`LuceneErrorKind::AssertionError`], or a panic that
+    /// does not name an exception class — is recorded as the tragedy, the
+    /// writer is closed, and it is handed back — unless closing failed, whose
+    /// failure replaces it, as an exception thrown from `tragicEvent`'s
+    /// `finally` does. Every other outcome is handed back unchanged.
+    fn catch_tragedy<T>(
+        &self,
+        outcome: std::result::Result<T, Thrown>,
+        location: &str,
+    ) -> std::result::Result<T, Thrown> {
+        outcome.map_err(|thrown| {
+            if !thrown.is_java_error() {
+                return thrown;
             }
-            other => other,
-        }
+            IOUtils::try_block(|| self.tragic_event(&thrown.to_error(), location))
+                .err()
+                .unwrap_or(thrown)
+        })
+    }
+
+    /// Java's `try { body } catch (Error tragedy) { tragicEvent(tragedy,
+    /// location); throw tragedy; }`: [`catch_tragedy`](Self::catch_tragedy)
+    /// around `body`, which must release every lock of the writer it takes.
+    fn try_tragedy<T>(&self, location: &str, body: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.catch_tragedy(IOUtils::try_block(body), location)
+            .map_err(Thrown::rethrow)
     }
 
     /// Closes the writer once a tragedy has been recorded, unless it is
     /// already closed or another thread is closing it.
     ///
     /// Equivalent to `IndexWriter.maybeCloseOnTragicEvent()`
-    /// (`IndexWriter.java:5876-5884`): `shouldClose(false)`, then
+    /// (`IndexWriter.java:6222-6230`): `shouldClose(false)`, then
     /// `rollbackInternal()`, which aborts the merges, closes the merge
     /// scheduler and the reader pool and releases the write lock. The caller
     /// must not hold the writer's state lock or the full-flush lock, as Java
@@ -8500,7 +8507,7 @@ impl IndexWriter {
     /// Equivalent to `IndexWriter.processEvents(boolean)`.
     fn process_events(&self, trigger_merge: bool) -> Result<()> {
         // Java drains the event queue first, and skips it once the writer is
-        // tragic (`IndexWriter.java:6136-6144`).
+        // tragic (`IndexWriter.java:6482-6490`).
         if self.get_tragic_exception().is_none() {
             self.event_queue.process_events_with(self)?;
         }
@@ -8529,7 +8536,7 @@ impl IndexWriter {
     /// Closes the event queue, running what it still holds unless the writer
     /// is tragic.
     ///
-    /// Equivalent to `eventQueue.close()` (`IndexWriter.java:2600`).
+    /// Equivalent to `eventQueue.close()` (`IndexWriter.java:2652`).
     ///
     /// # Errors
     ///
@@ -8555,7 +8562,7 @@ impl IndexWriter {
     /// map.
     ///
     /// Equivalent to the private `IndexWriter.getFieldNumberMap()`
-    /// (`IndexWriter.java:1275-1286`), which reads the writer's
+    /// (`IndexWriter.java:1276-1287`), which reads the writer's
     /// `segmentInfos` and configuration; the constructor calls it before the
     /// writer exists, so they are arguments here.
     ///
@@ -8607,16 +8614,16 @@ impl IndexWriter {
             )
         } else if si.info.get_use_compound_file() {
             // `try (Directory cfs = codec.compoundFormat().getCompoundReader(...))`
-            // (`IndexWriter.java:1262-1264`): closed whatever the read did; a
-            // failure to close is reported only when the read succeeded.
-            let cfs = codec
+            // (`IndexWriter.java:1263-1265`): closed whatever the read did; a
+            // failure to close is suppressed when the read failed.
+            let mut cfs = codec
                 .compound_format()
                 .get_compound_reader(&si.info.directory, &si.info)?;
-            let read = reader.read(&*cfs, &si.info, "", context);
-            let closed = cfs.close();
-            let field_infos = read?;
-            closed?;
-            Ok(field_infos)
+            IOUtils::try_with_resource(
+                cfs.as_mut(),
+                |cfs| reader.read(&*cfs, &si.info, "", context),
+                |cfs| cfs.close(),
+            )
         } else {
             reader.read(si.info.directory.as_ref(), &si.info, "", context)
         }
@@ -8628,15 +8635,15 @@ impl IndexWriter {
     /// this writer was opened on.
     ///
     /// Equivalent to `IndexWriter.noDupDirs(Directory...)`
-    /// (`IndexWriter.java:3017-3026`), whose self check compares against
-    /// `directoryOrig` (`IndexWriter.java:3022-3023`).
+    /// (`IndexWriter.java:3069-3078`), whose self check compares against
+    /// `directoryOrig` (`IndexWriter.java:3074-3075`).
     fn no_dup_dirs(&self, dirs: &[Arc<dyn Directory>]) -> Result<()> {
         let mut seen: Vec<*const ()> = Vec::with_capacity(dirs.len());
         for dir in dirs {
             let ptr = Arc::as_ptr(dir) as *const ();
             if seen.contains(&ptr) {
                 // `"Directory " + dirs[i] + " appears more than once"`
-                // (`IndexWriter.java:3021`).
+                // (`IndexWriter.java:3073`).
                 return Err(LuceneError::illegal_argument(format!(
                     "Directory {} appears more than once",
                     dir.directory_to_string()
@@ -8655,7 +8662,7 @@ impl IndexWriter {
     /// Takes the write lock of every directory `add_indexes` will read.
     ///
     /// Equivalent to `IndexWriter.acquireWriteLocks(Directory...)`
-    /// (`IndexWriter.java:3032-3049`), which holds the locks for the whole
+    /// (`IndexWriter.java:3084-3101`), which holds the locks for the whole
     /// operation so no other writer may change the source indexes underneath
     /// it. When one lock cannot be obtained, every lock already taken is
     /// released first, ignoring a failure to release one —
@@ -8664,7 +8671,7 @@ impl IndexWriter {
     fn acquire_write_locks(dirs: &[Arc<dyn Directory>]) -> Result<Vec<Box<dyn Lock>>> {
         let mut locks: Vec<Box<dyn Lock>> = Vec::with_capacity(dirs.len());
         for dir in dirs {
-            match dir.obtain_lock(WRITE_LOCK_NAME) {
+            match IOUtils::try_block(|| dir.obtain_lock(WRITE_LOCK_NAME)) {
                 Ok(lock) => locks.push(lock),
                 Err(error) => {
                     // Release all previously acquired locks.
@@ -8672,7 +8679,7 @@ impl IndexWriter {
                     crate::util::IOUtils::close_while_handling_exception(
                         locks.iter().map(|lock| Some(|| lock.close())),
                     )?;
-                    return Err(error);
+                    return Err(error.rethrow());
                 }
             }
         }
@@ -8752,7 +8759,7 @@ impl IndexWriter {
     ///
     /// Equivalent to the `synchronized`
     /// `IndexWriter.tryUpdateDocValue(IndexReader, int, Field...)`
-    /// (`IndexWriter.java:1718-1790`).
+    /// (`IndexWriter.java:1720-1791`).
     pub fn try_update_doc_value(
         &self,
         reader_in: &Arc<dyn crate::index::index_reader::IndexReader>,
@@ -8766,7 +8773,7 @@ impl IndexWriter {
         let dv_updates = self.build_doc_values_update(&Term::empty(""), fields)?;
         self.try_modify_document(state, reader_in, doc_id, move |leaf_doc_id, rld, state| {
             let next_gen = self.buffered_updates_stream.get_next_gen();
-            let outcome = (|| -> Result<()> {
+            let updated = IOUtils::try_block(|| {
                 let max_doc = rld.info().info.max_doc()?;
                 let mut field_updates_map: JavaHashMap<DocValuesFieldUpdates> = JavaHashMap::new();
                 for update in &dv_updates {
@@ -8793,9 +8800,10 @@ impl IndexWriter {
                     rld.add_dv_update(updates)?;
                 }
                 Ok(())
-            })();
+            });
+            // The `finally` of `IndexWriter.java:1790-1792`.
             self.buffered_updates_stream.finished_segment(next_gen);
-            outcome?;
+            updated.map_err(Thrown::rethrow)?;
             // Must bump the change count so that, even if nothing else changed,
             // this change is still committed.
             self.changed_locked(state);
@@ -8808,7 +8816,7 @@ impl IndexWriter {
     ///
     /// Equivalent to the `synchronized`
     /// `IndexWriter.tryModifyDocument(IndexReader, int, DocModifier)`
-    /// (`IndexWriter.java:1802-1840`): the segment check, `toApply` and the
+    /// (`IndexWriter.java:1804-1841`): the segment check, `toApply` and the
     /// sequence number run under the hold of the writer's lock `state` the
     /// caller took, which `to_apply` receives, and `toApply` under the
     /// buffered-updates stream's monitor as well. Returns `-1` when the segment is no longer part of
@@ -8829,7 +8837,7 @@ impl IndexWriter {
     {
         // Java reads `readerIn.leaves()`, and with it `ensureOpen()`, only for
         // a composite reader; a leaf reader is used as it is
-        // (`IndexWriter.java:1806-1817`).
+        // (`IndexWriter.java:1807-1818`).
         let top = Arc::clone(reader_in).build_context(None, 0, 0, 0, 0);
         let is_leaf = top.is_leaf_context();
         let leaves = top.leaves();
@@ -8926,16 +8934,18 @@ impl IndexWriter {
     /// under a fresh segment name, so the operation costs one file copy per
     /// file and preserves the source codec exactly.
     ///
-    /// Java's `catch (Error tragedy)` (`IndexWriter.java:3202-3204`) records
+    /// Java's `catch (Error tragedy)` (`IndexWriter.java:3254-3256`) records
     /// [`LuceneErrorKind::AssertionError`] as the tragedy and closes the writer
     /// before its `finally` releases the source directories' write locks.
     pub fn add_indexes_dirs(&self, dirs: &[Arc<dyn Directory>]) -> Result<i64> {
         self.ensure_open()?;
         self.no_dup_dirs(dirs)?;
         let locks = Self::acquire_write_locks(dirs)?;
-        let outcome = self.add_indexes_dirs_locked(dirs);
-        let outcome = self.catch_error_as_tragedy(outcome, "addIndexes(Directory...)");
-        // The `finally` (`IndexWriter.java:3204-3211`): on success
+        let outcome = self.catch_tragedy(
+            IOUtils::try_block(|| self.add_indexes_dirs_locked(dirs)),
+            "addIndexes(Directory...)",
+        );
+        // The `finally` (`IndexWriter.java:3256-3263`): on success
         // `IOUtils.close(locks)` closes every lock and then throws the first
         // failure; otherwise `IOUtils.closeWhileHandlingException(locks)`
         // ignores them but a Java `Error`, so the original error wins.
@@ -8947,7 +8957,7 @@ impl IndexWriter {
             }
             Err(error) => {
                 crate::util::IOUtils::close_while_handling_exception(closeables)?;
-                return Err(error);
+                return Err(error.rethrow());
             }
         };
         self.maybe_merge()?;
@@ -8955,7 +8965,7 @@ impl IndexWriter {
     }
 
     /// The `try` block of `IndexWriter.addIndexes(Directory...)`
-    /// (`IndexWriter.java:3094-3201`).
+    /// (`IndexWriter.java:3146-3253`).
     fn add_indexes_dirs_locked(&self, dirs: &[Arc<dyn Directory>]) -> Result<i64> {
         let index_sort = self.config.index_sort();
 
@@ -8971,7 +8981,7 @@ impl IndexWriter {
         let created = { self.state()?.segment_infos.index_created_version_major() };
         for dir in dirs {
             if self.info_stream.is_enabled(IW) {
-                // `"addIndexes: process directory " + dir` (`IndexWriter.java:3107`).
+                // `"addIndexes: process directory " + dir` (`IndexWriter.java:3159`).
                 self.info_stream.message(
                     IW,
                     &format!(
@@ -8995,7 +9005,7 @@ impl IndexWriter {
         self.test_reserve_docs(total_max_doc)?;
 
         let mut infos: Vec<SegmentCommitInfo> = Vec::new();
-        let outcome = (|| -> Result<()> {
+        let outcome = IOUtils::try_block(|| {
             for sis in &commits {
                 for info in sis.iter() {
                     let segment_index_sort = info.info.index_sort();
@@ -9004,7 +9014,7 @@ impl IndexWriter {
                             !Self::is_congruent_sort(index_sort, segment_index_sort)
                         }) {
                             // `"cannot change index sort from " + segmentIndexSort
-                            // + " to " + indexSort` (`IndexWriter.java:3135-3139`).
+                            // + " to " + indexSort` (`IndexWriter.java:3187-3191`).
                             return Err(LuceneError::illegal_argument(format!(
                                 "cannot change index sort from {} to {index_sort}",
                                 sort_or_null(segment_index_sort)
@@ -9040,37 +9050,37 @@ impl IndexWriter {
                 }
             }
             Ok(())
-        })();
-        if let Err(error) = outcome {
+        });
+        if let Err(thrown) = outcome {
             for sipc in &infos {
                 // Safe: these files must exist.
                 self.delete_new_files(sipc.files()?)?;
             }
-            return Err(error);
+            return Err(thrown.rethrow());
         }
 
         // `synchronized (this) { success = false; try { ensureOpen();
         // reserveDocs(totalMaxDoc); seqNo = docWriter.getNextSequenceNumber();
         // success = true; } finally { if (!success) { for (sipc : infos)
         // deleteNewFiles(sipc.files()); } } segmentInfos.addAll(infos);
-        // checkpoint(); }` (`IndexWriter.java:3177-3198`).
+        // checkpoint(); }` (`IndexWriter.java:3229-3250`).
         let mut state = self.state()?;
-        let reserved = (|| -> Result<i64> {
+        let reserved = IOUtils::try_block(|| {
             self.ensure_open()?;
             // Reserve the docs only now, just before `segment_infos` is updated.
             self.reserve_docs(total_max_doc)?;
             Ok(self.documents_writer.next_sequence_number())
-        })();
+        });
         let seq_no = match reserved {
             Ok(seq_no) => seq_no,
-            Err(error) => {
+            Err(thrown) => {
                 for sipc in &infos {
                     // Safe: these files must exist. A failure here replaces
                     // the original one, as an exception thrown by Java's
                     // `finally` does.
                     state.deleter.delete_new_files(sipc.files()?)?;
                 }
-                return Err(error);
+                return Err(thrown.rethrow());
             }
         };
         state.segment_infos.add_all(infos)?;
@@ -9089,7 +9099,7 @@ impl IndexWriter {
         context: &dyn IOContext,
     ) -> Result<SegmentCommitInfo> {
         // The same `SegmentInfo` as before, but with a new directory and name:
-        // `directoryOrig` (`IndexWriter.java:3632-3634`). Java passes
+        // `directoryOrig` (`IndexWriter.java:3688-3690`). Java passes
         // `info.info.getCodec()` through as it is, `null` included.
         let mut new_info = SegmentInfo::new_without_codec(
             Arc::clone(&self.directory_orig),
@@ -9132,25 +9142,26 @@ impl IndexWriter {
         }
 
         let mut copied_files: HashSet<String> = HashSet::new();
-        let outcome = (|| -> Result<()> {
-            for file in info.files()? {
-                let new_file_name = new_info_per_commit.info.named_for_this_segment(&file);
+        let outcome = IOUtils::try_block(|| {
+            for file in info.files_ordered()? {
+                let file = file.as_str();
+                let new_file_name = new_info_per_commit.info.named_for_this_segment(file);
                 // `directory.copyFrom(info.info.dir, file, newFileName, context)`
-                // (`IndexWriter.java:3667`).
+                // (`IndexWriter.java:3730`).
                 self.directory.copy_from(
                     info.info.directory.as_ref(),
-                    &file,
+                    file,
                     &new_file_name,
                     context,
                 )?;
                 copied_files.insert(new_file_name);
             }
             Ok(())
-        })();
+        });
         if let Err(error) = outcome {
             // Safe: these files must exist.
             self.delete_new_files(copied_files)?;
-            return Err(error);
+            return Err(error.rethrow());
         }
         debug_assert!(
             {
@@ -9185,10 +9196,12 @@ impl IndexWriter {
         let codec = info
             .codec()
             .ok_or_else(crate::error::LuceneError::null_pointer)?;
-        if let Err(error) = codec.compound_format().write(directory, info, context) {
+        if let Err(error) =
+            IOUtils::try_block(|| codec.compound_format().write(directory, info, context))
+        {
             // Safe: these files must exist.
             delete_files(directory.get_created_files())?;
-            return Err(error);
+            return Err(error.rethrow());
         }
         // Replace all previous files with the CFS/CFE files.
         info.set_files(crate::index::documents_writer::copy_of_created_files(
@@ -9203,7 +9216,7 @@ impl IndexWriter {
     /// finish.
     ///
     /// Equivalent to `IndexWriter.forceMerge(int, boolean)`
-    /// (`IndexWriter.java:2196-2280`): every segment present now is marked for
+    /// (`IndexWriter.java:2248-2332`): every segment present now is marked for
     /// the forced merge, as are the pending and running merges, the policy is
     /// asked for forced merges, and with `do_wait` the call blocks until no
     /// forced merge is pending or running.
@@ -9246,10 +9259,10 @@ impl IndexWriter {
             // names its segment.
             //
             // Java assigns the field of the one `OneMerge` object the merge
-            // thread also runs (`IndexWriter.java:2229-2237`); the clone kept
+            // thread also runs (`IndexWriter.java:2282-2289`); the clone kept
             // here shares the value with the merge thread's copy, so a merge
             // already running sees it too, and asks the policy for the next
-            // forced merge when it finishes (`IndexWriter.java:4877-4883`).
+            // forced merge when it finishes (`IndexWriter.java:5220-5225`).
             let state = &mut *state;
             for merge in state
                 .pending_merges
@@ -9316,7 +9329,7 @@ impl IndexWriter {
     /// returns an observer of the merges it started.
     ///
     /// Equivalent to `IndexWriter.forceMergeDeletes(boolean)`
-    /// (`IndexWriter.java:2305-2366`): flush, ask the policy for
+    /// (`IndexWriter.java:2357-2418`): flush, ask the policy for
     /// `findForcedDeletesMerges`, register every merge it returns, hand the
     /// pending merges to the merge scheduler, and — when `do_wait` is set and
     /// merges were found — wait until none of them is pending or running,
@@ -9324,12 +9337,8 @@ impl IndexWriter {
     /// [`MergeObserver`] holds every merge the policy chose; it holds none when
     /// the policy found nothing to merge.
     ///
-    /// Java runs the policy and registers its merges under one hold of the
-    /// writer's monitor, which is reentrant; this port's state lock is not, so
-    /// it is released while the policy runs — a policy asks the writer which
-    /// segments are merging — and taken again to register what it returned,
-    /// as `update_pending_merges_with_policy`
-    /// does.
+    /// The policy runs and its merges are registered under one hold of the
+    /// writer's lock, as in Java (`IndexWriter.java:2370-2377`).
     ///
     /// # Errors
     ///
@@ -9349,7 +9358,7 @@ impl IndexWriter {
         }
 
         let merge_policy = self.config.merge_policy();
-        // `synchronized (this)` (`IndexWriter.java:2318-2325`): the policy reads
+        // `synchronized (this)` (`IndexWriter.java:2370-2377`): the policy reads
         // the live segments and its merges are registered under one hold of
         // the writer's lock, so no delete applied in between can make a
         // selected segment differ from the one in the index.
@@ -9466,7 +9475,7 @@ impl IndexWriter {
     /// Waits on the writer's monitor for a condition another thread will
     /// satisfy, releasing the monitor meanwhile.
     ///
-    /// Equivalent to `IndexWriter.doWait()` (`IndexWriter.java:5640-5652`):
+    /// Equivalent to `IndexWriter.doWait()` (`IndexWriter.java:5986-5998`):
     /// the callers could in theory simply wait, but as a defence against a
     /// missed `notifyAll()` the wait lasts at most one second, after which the
     /// caller re-checks its condition; the `InterruptedException` of an
@@ -9562,7 +9571,7 @@ impl IndexWriter {
                     current_hard_live_docs.is_none_or(|bits| bits.length() == max_doc as usize)
                 );
                 // The live docs are copy-on-write: `if (currentHardLiveDocs !=
-                // prevHardLiveDocs)` (`IndexWriter.java:4642`), an identity
+                // prevHardLiveDocs)` (`IndexWriter.java:4984`), an identity
                 // test, tells whether deletes were applied since the merge
                 // started; only then are they merged one document at a time.
                 let unchanged = current_hard_live_docs.is_some_and(|current| {
@@ -9652,18 +9661,20 @@ impl IndexWriter {
         // consumer from the `finally` of the same `try`. The merge completes
         // with Java's success flag, `!suppressExceptions`.
         merge.complete(!suppress_exceptions);
-        let hook_outcome = merge.merge_finished(
-            !suppress_exceptions,
-            dropped_segment,
-            Some(&mut state.deleter),
-        );
-        let mut first_error: Option<LuceneError> = None;
+        let hook_outcome = IOUtils::try_block(|| {
+            merge.merge_finished(
+                !suppress_exceptions,
+                dropped_segment,
+                Some(&mut state.deleter),
+            )
+        });
+        let mut first_error: Option<Thrown> = None;
         let readers = merge.take_merge_readers();
         for merge_reader in readers {
             let Some(sr) = merge_reader.reader.as_ref() else {
                 continue;
             };
-            let outcome = (|| -> Result<()> {
+            let outcome = IOUtils::try_block(|| {
                 if merge.uses_pooled_readers {
                     // We still hold a ref, so it should not have been removed.
                     let rld = self.get_pooled_instance_with(
@@ -9673,7 +9684,7 @@ impl IndexWriter {
                     )?;
                     debug_assert!(rld.is_some());
                     // Without assertions Java dereferences the null `rld`
-                    // (`IndexWriter.java:5191-5195`): the JDK helpful NPE
+                    // (`IndexWriter.java:5533-5537`): the JDK helpful NPE
                     // names the first call on it.
                     let rld = rld.ok_or_else(|| {
                         LuceneError::null_pointer_with_message(if drop {
@@ -9698,10 +9709,11 @@ impl IndexWriter {
                 state
                     .deleter
                     .dec_ref_files(sr.get_segment_info().files()?.iter())
-            })();
+            });
             if let Err(err) = outcome {
-                if first_error.is_none() {
-                    first_error = Some(err);
+                match &mut first_error {
+                    Some(first) => first.add_suppressed(err),
+                    None => first_error = Some(err),
                 }
             }
         }
@@ -9712,20 +9724,24 @@ impl IndexWriter {
         // reader failure wins over the hook's, which is lost. Only when the
         // readers all close does the hook's failure propagate.
         // `closeMergeReaders` catches nothing whatever `suppressExceptions`
-        // says (`IndexWriter.java:5176-5209`): the flag only picks the merge's
+        // says (`IndexWriter.java:5518-5551`): the flag only picks the merge's
         // success and whether the pooled state is dropped.
         match first_error {
-            Some(err) => Err(err),
-            None => hook_outcome,
+            Some(err) => Err(err.rethrow()),
+            None => hook_outcome.map_err(Thrown::rethrow),
         }
     }
 
     /// Pushes a frozen packet of deletes onto the stream and returns its
     /// generation.
     ///
-    /// Equivalent to `IndexWriter.publishFrozenUpdates(FrozenBufferedUpdates)`.
+    /// Equivalent to `IndexWriter.publishFrozenUpdates(FrozenBufferedUpdates)`,
+    /// which is `synchronized` (`IndexWriter.java:2947`): the caller lends the
+    /// state its hold of the writer's lock guards, so the push and the event
+    /// are one step for a thread that takes that lock.
     fn publish_frozen_updates(
         &self,
+        _state: &mut WriterState,
         packet: Arc<crate::index::documents_writer::FrozenBufferedUpdates>,
     ) -> Result<i64> {
         debug_assert!(!packet.is_empty());
@@ -9736,9 +9752,18 @@ impl IndexWriter {
             // We call `tryApply` here since we don't want to block if a
             // refresh or a flush is already applying the packet. The flush
             // will retry this packet anyway to ensure all of them are applied.
-            if let Err(error) = w.try_apply(&packet) {
-                w.on_tragic_event(&error, "applyUpdatesPacket");
-                return Err(error);
+            if let Err(mut thrown) = IOUtils::try_block(|| w.try_apply(&packet)) {
+                // `catch (Throwable t) { try { w.onTragicEvent(t,
+                // "applyUpdatesPacket"); } catch (Throwable t1) {
+                // t.addSuppressed(t1); } throw t; }`
+                // (`IndexWriter.java:2959-2966`).
+                if let Err(suppressed) = IOUtils::try_block(|| {
+                    w.on_tragic_event(&thrown.to_error(), "applyUpdatesPacket");
+                    Ok(())
+                }) {
+                    thrown.add_suppressed(suppressed);
+                }
+                return Err(thrown.rethrow());
             }
             w.flush_deletes_count.fetch_add(1, Ordering::AcqRel);
             Ok(())
@@ -9789,12 +9814,18 @@ impl IndexWriter {
     /// `sort_map` is the permutation the index sort applied to the segment.
     /// When the segment has segment-private updates and was sorted, it is
     /// handed to the segment's pooled `ReadersAndUpdates`, so those updates
-    /// are resolved in the right doc space (`IndexWriter.java:2964-2970`).
+    /// are resolved in the right doc space (`IndexWriter.java:3016-3022`).
     ///
     /// `field_infos` are the new segment's field infos: when documents of the
     /// segment soft-deleted themselves at indexing time, or every document is
     /// hard-deleted, the segment is checked for being fully deleted and dropped
-    /// if it is (`IndexWriter.java:2971-2999`).
+    /// if it is (`IndexWriter.java:3023-3051`).
+    ///
+    /// **Divergence from Lucene 10.6.1.** Java calls `doAfterFlush()` from the
+    /// `finally` of this `synchronized` method, so an override runs in the
+    /// writer's monitor, which it may enter again. The override here is given
+    /// the writer, whose lock is not reentrant, so it runs just after the lock
+    /// is released. Every other step of the `finally` runs under the lock.
     pub fn publish_flushed_segment(
         &self,
         new_segment: SegmentCommitInfo,
@@ -9805,15 +9836,25 @@ impl IndexWriter {
     ) -> Result<()> {
         let max_doc = new_segment.info.max_doc();
         let mut published = false;
-        let outcome = self.publish_flushed_segment_locked(
-            new_segment,
-            field_infos,
-            packet,
-            global_packet,
-            sort_map,
-            &mut published,
-        );
-        // Java's `finally` (`IndexWriter.java:3003-3009`): a segment that was
+        // `publishFlushedSegment` is `synchronized` (`IndexWriter.java:2976-3061`):
+        // the packets are pushed, the segment is added and its sort map is set
+        // under one hold of the writer's lock, so a concurrent `forceApply` —
+        // which reads the segments under the same lock — never sees the
+        // private packet without its segment, nor the segment without its sort
+        // map. Lock order IW -> BDS.
+        let mut state = self.state()?;
+        let outcome = IOUtils::try_block(|| {
+            self.publish_flushed_segment_locked(
+                &mut state,
+                new_segment,
+                field_infos,
+                packet,
+                global_packet,
+                sort_map,
+                &mut published,
+            )
+        });
+        // Java's `finally` (`IndexWriter.java:3055-3061`): a segment that was
         // never added gives its documents back, and the flush is counted and
         // closed either way.
         if !published {
@@ -9822,16 +9863,20 @@ impl IndexWriter {
             }
         }
         self.flush_count.fetch_add(1, Ordering::AcqRel);
+        drop(state);
         // An exception of `doAfterFlush` in the `finally` replaces the body's.
         self.do_after_flush()?;
-        outcome
+        outcome.map_err(Thrown::rethrow)
     }
 
-    /// The `synchronized` body of
-    /// [`publish_flushed_segment`](Self::publish_flushed_segment); `published`
-    /// records whether the segment reached the segment infos.
+    /// The `try` block of
+    /// [`publish_flushed_segment`](Self::publish_flushed_segment), for a caller
+    /// that holds the writer's lock; `published` records whether the segment
+    /// reached the segment infos.
+    #[allow(clippy::too_many_arguments)]
     fn publish_flushed_segment_locked(
         &self,
+        state: &mut WriterState,
         new_segment: SegmentCommitInfo,
         field_infos: &crate::index::field_infos::FieldInfos,
         packet: Option<crate::index::documents_writer::FrozenBufferedUpdates>,
@@ -9839,16 +9884,9 @@ impl IndexWriter {
         sort_map: Option<Arc<crate::index::index_sorter::SorterDocMap>>,
         published: &mut bool,
     ) -> Result<()> {
-        // `publishFlushedSegment` is `synchronized` (`IndexWriter.java:2924-2967`):
-        // the packets are pushed, the segment is added and its sort map is set
-        // under one hold of the writer's lock, so a concurrent `forceApply` —
-        // which reads the segments under the same lock — never sees the
-        // private packet without its segment, nor the segment without its sort
-        // map. Lock order IW -> BDS.
-        let mut state = self.state()?;
         self.ensure_open_with(false)?;
         if self.info_stream.is_enabled(IW) {
-            // `IndexWriter.java:2936-2938`.
+            // `IndexWriter.java:2988-2990`.
             self.info_stream.message(
                 IW,
                 &format!("publishFlushedSegment {}", new_segment.to_string_verbose()),
@@ -9858,12 +9896,14 @@ impl IndexWriter {
 
         if let Some(global_packet) = global_packet {
             if !global_packet.is_empty() {
-                self.publish_frozen_updates(Arc::new(global_packet))?;
+                self.publish_frozen_updates(state, Arc::new(global_packet))?;
             }
         }
 
         let next_gen = match packet {
-            Some(packet) if !packet.is_empty() => self.publish_frozen_updates(Arc::new(packet))?,
+            Some(packet) if !packet.is_empty() => {
+                self.publish_frozen_updates(state, Arc::new(packet))?
+            }
             _ => {
                 // With no delete packet to apply, a generation can be taken and
                 // marked finished immediately.
@@ -9873,7 +9913,7 @@ impl IndexWriter {
             }
         };
         if self.info_stream.is_enabled(IW) {
-            // `" seg=" + segString(newSegment)` (`IndexWriter.java:2956-2958`).
+            // `" seg=" + segString(newSegment)` (`IndexWriter.java:3008-3010`).
             let segment = self
                 .seg_string_parts()
                 .seg_string_info(&state.segment_infos, &new_segment)?;
@@ -9889,7 +9929,7 @@ impl IndexWriter {
         // The name of the segment just added came from the atomic counter, so
         // the `SegmentInfos` that now holds it must record the counter too.
         self.publish_segment_counter(&mut state.segment_infos);
-        self.checkpoint(&mut state)?;
+        self.checkpoint(state)?;
         if let (true, Some(sort_map)) = (packet_any, sort_map) {
             // Not great to do this heavyish op while holding the writer's
             // lock, but it only applies when an index is sorted and doc values
@@ -9925,20 +9965,21 @@ impl IndexWriter {
             // created-version.
             let created = state.segment_infos.index_created_version_major();
             if let Some(rld) = self.reader_pool.get(&new_segment, true, created)? {
-                let outcome = (|| -> Result<()> {
-                    if self.is_fully_deleted(&rld)? {
-                        self.drop_deleted_segment(&mut state, &new_segment)?;
-                        self.checkpoint(&mut state)?;
-                    }
-                    Ok(())
-                })();
-                // `finally { release(rld); }` (`IndexWriter.java:2998-3000`):
-                // an exception of the release replaces the body's.
-                self.release_with(&mut state, &rld, true)?;
-                outcome?;
+                IOUtils::try_finally(
+                    state,
+                    |state| {
+                        if self.is_fully_deleted(&rld)? {
+                            self.drop_deleted_segment(state, &new_segment)?;
+                            self.checkpoint(state)?;
+                        }
+                        Ok(())
+                    },
+                    // `finally { release(rld); }` (`IndexWriter.java:3050-3052`):
+                    // an exception of the release replaces the body's.
+                    |state| self.release_with(state, &rld, true),
+                )?;
             }
         }
-        drop(state);
         Ok(())
     }
 }
@@ -9952,7 +9993,7 @@ impl IndexWriter {
     /// seen the packet, and one already in `already_seen_segments` is being
     /// handled by another pass. When opening a state fails — with an error, or
     /// with a panic, which Java's `catch (Throwable t)` catches as an
-    /// unchecked exception (`IndexWriter.java:6591-6598`) — the states already
+    /// unchecked exception (`IndexWriter.java:6937-6944`) — the states already
     /// opened are closed and the failure is rethrown.
     fn open_segment_states(
         &self,
@@ -9962,9 +10003,8 @@ impl IndexWriter {
         del_gen: i64,
     ) -> Result<Vec<crate::index::buffered_updates_stream::SegmentState>> {
         let mut seg_states = Vec::new();
-        // `catch (Throwable t)` (`IndexWriter.java:6591`): an error, or a
-        // panic, the port's form of an unchecked throwable.
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+        // `catch (Throwable t)` (`IndexWriter.java:6937`).
+        let outcome = IOUtils::try_block(|| {
             for info in infos {
                 if info.get_buffered_deletes_gen() <= del_gen
                     && !already_seen_segments.contains(&info.info.name)
@@ -9979,26 +10019,21 @@ impl IndexWriter {
                 }
             }
             Ok(())
-        }));
-        let throwable = match outcome {
-            Ok(Ok(())) => return Ok(seg_states),
-            Ok(Err(error)) => Ok(error),
-            Err(payload) => Err(payload),
+        });
+        let Err(mut thrown) = outcome else {
+            return Ok(seg_states);
         };
         // `try { IOUtils.close(segStates); } catch (Throwable t1) {
-        // t.addSuppressed(t1); } throw t;` (`IndexWriter.java:6592-6597`):
-        // whatever the closing raises — its error, or its panic — is
-        // suppressed, and the original throwable is rethrown.
+        // t.addSuppressed(t1); } throw t;` (`IndexWriter.java:6938-6943`).
         let state = std::cell::RefCell::new(state);
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::util::IOUtils::close(seg_states.iter().map(|seg_state| {
+        if let Err(suppressed) = IOUtils::try_block(|| {
+            IOUtils::close(seg_states.iter().map(|seg_state| {
                 Some(|| self.close_segment_state(&mut state.borrow_mut(), seg_state))
             }))
-        }));
-        match throwable {
-            Ok(error) => Err(error),
-            Err(payload) => std::panic::resume_unwind(payload),
+        }) {
+            thrown.add_suppressed(suppressed);
         }
+        Err(thrown.rethrow())
     }
 
     /// Closes one segment state: releases the reader it pinned, then hands its
@@ -10008,7 +10043,7 @@ impl IndexWriter {
     /// (`BufferedUpdatesStream.java:289-292`), `IOUtils.close(() ->
     /// rld.release(reader), () -> onClose.accept(rld))`, whose `onClose` is
     /// `IndexWriter::release`, `release(rld, true)`
-    /// (`IndexWriter.java:6263-6265`, `:6599`). The pool is the writer's, so
+    /// (`IndexWriter.java:6609-6611`, `:6933`). The pool is the writer's, so
     /// the writer runs the second half with the lock it holds.
     ///
     /// # Errors
@@ -10030,15 +10065,19 @@ impl IndexWriter {
     ///
     /// Equivalent to `IndexWriter.closeSegmentStates(SegmentState[], boolean)`.
     /// A segment that lost its last live document is named in the result, so
-    /// the caller can drop it — unless the merge policy asks to keep it.
+    /// the caller can drop it — unless the merge policy asks to keep it. The
+    /// caller holds the writer's lock, as Java's does
+    /// (`IndexWriter.java:6856-6861`), so `keepFullyDeletedSegment` must not
+    /// call a method of the writer that takes it.
     fn close_segment_states(
         &self,
+        state: &mut WriterState,
         seg_states: &[crate::index::buffered_updates_stream::SegmentState],
         success: bool,
     ) -> Result<crate::index::buffered_updates_stream::ApplyDeletesResult> {
         let mut all_deleted: Vec<SegmentCommitInfo> = Vec::new();
         let mut tot_del_count = 0i64;
-        let outcome = (|| -> Result<()> {
+        let outcome = IOUtils::try_block(|| {
             for seg_state in seg_states {
                 if success {
                     tot_del_count +=
@@ -10048,7 +10087,7 @@ impl IndexWriter {
                     );
                     // `segState.rld.isFullyDeleted() && getConfig().getMergePolicy()
                     // .keepFullyDeletedSegment(() -> segState.reader) == false`
-                    // (`IndexWriter.java:6550-6552`).
+                    // (`IndexWriter.java:6896-6898`).
                     if seg_state.rld.is_fully_deleted()? {
                         let reader = Arc::clone(&seg_state.reader);
                         let keep =
@@ -10065,19 +10104,15 @@ impl IndexWriter {
                 }
             }
             Ok(())
-        })();
-        // `finally { IOUtils.close(segStates); }` (`IndexWriter.java:6560-6562`):
+        });
+        // `finally { IOUtils.close(segStates); }` (`IndexWriter.java:6906-6908`):
         // every state is closed whatever happened, and a failure to close one
-        // replaces the failure in flight. `closeSegmentStates` is
-        // `synchronized`, and `release` asserts the lock.
-        let closed = {
-            let state = std::cell::RefCell::new(self.state()?);
-            crate::util::IOUtils::close(seg_states.iter().map(|seg_state| {
-                Some(|| self.close_segment_state(&mut state.borrow_mut(), seg_state))
-            }))
-        };
-        closed?;
-        outcome?;
+        // replaces the failure in flight.
+        let state = std::cell::RefCell::new(state);
+        IOUtils::close(seg_states.iter().map(|seg_state| {
+            Some(|| self.close_segment_state(&mut state.borrow_mut(), seg_state))
+        }))?;
+        outcome.map_err(Thrown::rethrow)?;
         if self.info_stream.is_enabled("BD") {
             self.info_stream.message(
                 "BD",
@@ -10099,35 +10134,36 @@ impl IndexWriter {
     ///
     /// Equivalent to `IndexWriter.finishApply(SegmentState[], boolean, Set)`.
     /// A packet that deleted anything forces a checkpoint, and a segment left
-    /// wholly deleted is dropped.
+    /// wholly deleted is dropped. The whole method is one hold of the writer's
+    /// lock, Java's `synchronized (this)` (`IndexWriter.java:6856-6880`): no
+    /// other thread sees a segment without live documents between the closing
+    /// of the states and the checkpoint that follows its removal.
     fn finish_apply(
         &self,
         seg_states: &[crate::index::buffered_updates_stream::SegmentState],
         success: bool,
         del_files: &HashSet<String>,
     ) -> Result<()> {
-        let result = self.close_segment_states(seg_states, success);
-        {
-            // `finally { deleter.decRef(delFiles); }` (`IndexWriter.java:6514-6519`):
+        let mut state = self.state()?;
+        let result = IOUtils::try_finally(
+            &mut *state,
+            |state| self.close_segment_states(state, seg_states, success),
+            // `finally { deleter.decRef(delFiles); }` (`IndexWriter.java:6860-6865`):
             // matches the reference taken before the packet was applied,
             // released only after the segment states have closed — or the
             // deleter cannot remove the still-open files — and whether or not
             // closing them failed; a failure here replaces the one in flight.
-            let mut state = self.state()?;
-            state.deleter.dec_ref_files(del_files.iter())?;
-        }
-        let result = result?;
+            |state| state.deleter.dec_ref_files(del_files.iter()),
+        )?;
 
         if result.any_deletes {
-            let mut state = self.state()?;
             self.maybe_merge.store(true, Ordering::Release);
             self.checkpoint(&mut state)?;
         }
         if !result.all_deleted.is_empty() {
-            let mut state = self.state()?;
             if self.info_stream.is_enabled(IW) {
                 // `"drop 100% deleted segments: " + segString(result.allDeleted())`
-                // (`IndexWriter.java:6527-6529`).
+                // (`IndexWriter.java:6873-6875`).
                 let segments = self.seg_string_of(&state, &result.all_deleted)?;
                 self.info_stream
                     .message(IW, &format!("drop 100% deleted segments: {segments}"));
@@ -10211,7 +10247,7 @@ impl IndexWriter {
     ///
     /// Equivalent to the optimistic loop inside
     /// `IndexWriter.forceApply(FrozenBufferedUpdates)` (`IndexWriter.java:
-    /// 6320-6461`): assume we are free to resolve the deletes against all
+    /// 6666-6807`): assume we are free to resolve the deletes against all
     /// current segments in the index, despite that concurrent merges are
     /// running. Once done, check whether a merge completed while we were
     /// running; if so, retry resolving against the newly merged segment(s).
@@ -10232,7 +10268,7 @@ impl IndexWriter {
         // the same space `SegmentCommitInfo.buffered_deletes_gen` is stamped
         // from — not the delete queue's own generation.
         let del_gen = updates.del_gen();
-        // `long startNS = System.nanoTime()` (`IndexWriter.java:6316`).
+        // `long startNS = System.nanoTime()` (`IndexWriter.java:6662`).
         let start_ns = crate::index::merge_scheduler::now_ns();
         // `this` in the messages' `String.format(..., this, ...)`: the
         // writer, rendered by `Object.toString()`.
@@ -10296,21 +10332,20 @@ impl IndexWriter {
             // deletes/updates concurrently. The states are closed by
             // `finish_apply` whether or not resolving succeeded, as Java's
             // try-with-resources does.
-            let outcome = updates.apply(&seg_states, &*self.info_stream);
-            let finalized = self.finish_apply(&seg_states, outcome.is_ok(), &del_files);
-            // `try (Closeable finalizer = ...)` (`IndexWriter.java:6391-6397`):
+            // `try (Closeable finalizer = ...)` (`IndexWriter.java:6737-6743`):
             // the body's exception stays primary and the finalizer's is added
             // to it as suppressed; the finalizer's is thrown only when the
             // body succeeded.
-            let del_count = match (outcome, finalized) {
-                (Ok(del_count), Ok(())) => del_count,
-                (Ok(_), Err(finalizer_error)) => return Err(finalizer_error),
-                (Err(mut error), Err(finalizer_error)) => {
-                    error.add_suppressed(finalizer_error);
-                    return Err(error);
-                }
-                (Err(error), Ok(())) => return Err(error),
-            };
+            let success = std::cell::Cell::new(false);
+            let del_count = IOUtils::try_with_resource(
+                &mut (),
+                |()| {
+                    let del_count = updates.apply(&seg_states, &*self.info_stream)?;
+                    success.set(true);
+                    Ok(del_count)
+                },
+                |()| self.finish_apply(&seg_states, success.get(), &del_files),
+            )?;
 
             // Since we just resolved some more deletes/updates, now is a good
             // time to write them.
@@ -10372,7 +10407,7 @@ impl IndexWriter {
         }
 
         if self.info_stream.is_enabled("BD") {
-            // `IndexWriter.java:6466-6480`.
+            // `IndexWriter.java:6812-6826`.
             let mut message = format!(
                 "done apply del packet ({this}) to {total_segment_count} segments; \
                  {total_del_count} new deletes/updates; took {:.3} sec",
@@ -10410,11 +10445,11 @@ struct GetReaderState {
     /// The readers the point-in-time merges produced, by segment name.
     ///
     /// Equivalent to `getReader`'s `mergedReaders`.
-    merged_readers: Arc<Mutex<HashMap<String, Arc<SegmentReader>>>>,
+    merged_readers: Arc<Mutex<JavaHashMap<Arc<SegmentReader>>>>,
     /// The read-only clones the reader factory opened, by segment name.
     ///
     /// Equivalent to `getReader`'s `openedReadOnlyClones`.
-    opened_read_only_clones: Arc<Mutex<HashMap<String, Arc<SegmentReader>>>>,
+    opened_read_only_clones: Arc<Mutex<JavaHashMap<Arc<SegmentReader>>>>,
     /// How long a merge on getReader may hold the caller up.
     ///
     /// Equivalent to `getReader`'s `maxFullFlushMergeWaitMillis`.
@@ -10449,8 +10484,8 @@ impl GetReaderState {
     fn new(max_full_flush_merge_wait_millis: i64) -> Self {
         Self {
             stop_collecting_merged_readers: Arc::new(AtomicBool::new(false)),
-            merged_readers: Arc::new(Mutex::new(HashMap::new())),
-            opened_read_only_clones: Arc::new(Mutex::new(HashMap::new())),
+            merged_readers: Arc::new(Mutex::new(JavaHashMap::new())),
+            opened_read_only_clones: Arc::new(Mutex::new(JavaHashMap::new())),
             max_full_flush_merge_wait_millis,
             on_get_reader_merges: None,
             on_get_reader_merge_resources: false,
@@ -10467,15 +10502,18 @@ impl GetReaderState {
 /// Rust needs the sharing spelled out. Java has no lock poisoning, so a
 /// poisoned lock continues with the map it guards.
 fn lock_reader_map(
-    map: &Mutex<HashMap<String, Arc<SegmentReader>>>,
-) -> Result<MutexGuard<'_, HashMap<String, Arc<SegmentReader>>>> {
+    map: &Mutex<JavaHashMap<Arc<SegmentReader>>>,
+) -> Result<MutexGuard<'_, JavaHashMap<Arc<SegmentReader>>>> {
     Ok(map
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
 /// The `mergeFinished` callback of the merges collected for a full flush.
-type MergeFinishedFn = Arc<dyn Fn(&SegmentCommitInfo) -> Result<()> + Send + Sync>;
+///
+/// Runs under the writer's lock, whose state it receives.
+type MergeFinishedFn =
+    Arc<dyn Fn(&SegmentCommitInfo, &mut WriterState) -> Result<()> + Send + Sync>;
 impl IndexWriter {
     /// Takes `commit_lock`, which the calling thread may already hold.
     fn lock_commit(&self) -> Result<ReentrantGuard<'_>> {
@@ -10503,7 +10541,9 @@ impl IndexWriter {
     /// readerFactory` `IndexWriter.getReader` declares
     /// (`IndexWriter.java:545-559`): the clone is pulled through the reader
     /// pool so the reader is pooled and can be reused, and it is recorded when
-    /// a merge on getReader may later want it back.
+    /// a merge on getReader may later want it back. The caller holds the
+    /// writer's lock, as `getReader` does while it opens the reader
+    /// (`IndexWriter.java:593-609`) and `commitMerge` while a merge completes.
     ///
     /// # Errors
     ///
@@ -10511,28 +10551,10 @@ impl IndexWriter {
     /// releasing the pooled entry raises.
     fn nrt_reader_factory(
         &self,
-        sci: &SegmentCommitInfo,
-        max_full_flush_merge_wait_millis: i64,
-        opened_read_only_clones: &Mutex<HashMap<String, Arc<SegmentReader>>>,
-    ) -> Result<Arc<SegmentReader>> {
-        let mut state = self.state()?;
-        self.nrt_reader_factory_with(
-            &mut state,
-            sci,
-            max_full_flush_merge_wait_millis,
-            opened_read_only_clones,
-        )
-    }
-
-    /// [`nrt_reader_factory`](Self::nrt_reader_factory) for a caller that
-    /// holds the writer's lock, as `getReader` does while it opens the reader
-    /// (`IndexWriter.java:593-609`).
-    fn nrt_reader_factory_with(
-        &self,
         state: &mut WriterState,
         sci: &SegmentCommitInfo,
         max_full_flush_merge_wait_millis: i64,
-        opened_read_only_clones: &Mutex<HashMap<String, Arc<SegmentReader>>>,
+        opened_read_only_clones: &Mutex<JavaHashMap<Arc<SegmentReader>>>,
     ) -> Result<Arc<SegmentReader>> {
         let rld = self
             .get_pooled_instance_with(state, sci, true)?
@@ -10540,7 +10562,7 @@ impl IndexWriter {
         // `try { ... return segmentReader; } finally { release(rld); }`
         // (`IndexWriter.java:545-555`): the release runs whatever the body
         // did, and an exception it throws replaces the body's outcome.
-        let body = (|| -> Result<Arc<SegmentReader>> {
+        let body = IOUtils::try_block(|| {
             let segment_reader = rld.get_read_only_clone(&*DEFAULT_IO_CONTEXT)?;
             // Only track this if we actually do fullFlush merges.
             if max_full_flush_merge_wait_millis > 0 {
@@ -10548,9 +10570,9 @@ impl IndexWriter {
                     .insert(sci.info.name.clone(), Arc::clone(&segment_reader));
             }
             Ok(segment_reader)
-        })();
+        });
         self.release_with(state, &rld, true)?;
-        body
+        body.map_err(Thrown::rethrow)
     }
 
     /// Flushes everything in memory and opens the reader over the result.
@@ -10604,13 +10626,13 @@ impl IndexWriter {
             // SegmentReader.
             self.write_reader_pool_with(state, write_all_deletes)?;
             // Prevent segmentInfos from changing while opening the reader.
-            // Java passes `segmentInfos` itself (`IndexWriter.java:624`).
+            // Java passes `segmentInfos` itself (`IndexWriter.java:610`).
             let infos = state.segment_infos.shallow_copy();
             let held = std::cell::RefCell::new(state);
             StandardDirectoryReader::open_from_writer(
                 Arc::clone(&writer_handle) as Arc<dyn IndexWriterTrait>,
                 &mut |sci| {
-                    self.nrt_reader_factory_with(
+                    self.nrt_reader_factory(
                         &mut held.borrow_mut(),
                         sci,
                         max_wait,
@@ -10625,6 +10647,9 @@ impl IndexWriter {
                 write_all_deletes,
             )?
         };
+        // Java's `r` is set before the message, so that the `finally` of
+        // `getReader` closes it when the message fails.
+        nrt.reader = Some(Arc::clone(&reader));
         if self.info_stream.is_enabled(IW) {
             self.info_stream.message(
                 IW,
@@ -10634,7 +10659,6 @@ impl IndexWriter {
                 ),
             );
         }
-        nrt.reader = Some(Arc::clone(&reader));
 
         if max_wait > 0 {
             // We take the SIS from the reader which has already pruned away
@@ -10652,26 +10676,31 @@ impl IndexWriter {
             // writer keeps — so it holds a weak handle on the writer rather
             // than borrowing it.
             let writer = Arc::downgrade(&writer_handle);
-            let merge_finished: MergeFinishedFn = Arc::new(move |sci: &SegmentCommitInfo| {
-                debug_assert!(
-                    !stop.load(Ordering::Acquire),
-                    "illegal state  merge reader must be not pulled since we already stopped \
+            let merge_finished: MergeFinishedFn =
+                Arc::new(move |sci: &SegmentCommitInfo, state: &mut WriterState| {
+                    debug_assert!(
+                        !stop.load(Ordering::Acquire),
+                        "illegal state  merge reader must be not pulled since we already stopped \
                          waiting for merges"
-                );
-                // A dropped writer has no reader left to hand out; there is
-                // nothing to collect and nothing to protect.
-                let Some(writer) = writer.upgrade() else {
-                    return Ok(());
-                };
-                let apply = writer.nrt_reader_factory(sci, max_wait, &opened_read_only_clones)?;
-                lock_reader_map(&merged_readers)?.insert(sci.info.name.clone(), apply);
-                // We need to incRef the files of the opened SR otherwise
-                // it's possible that another merge removes the segment
-                // before we pass it on to the SDR.
-                let mut state = writer.state()?;
-                state.deleter.inc_ref_files(sci.files()?.iter());
-                Ok(())
-            });
+                    );
+                    // A dropped writer has no reader left to hand out; there is
+                    // nothing to collect and nothing to protect.
+                    let Some(writer) = writer.upgrade() else {
+                        return Ok(());
+                    };
+                    let apply = writer.nrt_reader_factory(
+                        state,
+                        sci,
+                        max_wait,
+                        &opened_read_only_clones,
+                    )?;
+                    lock_reader_map(&merged_readers)?.insert(sci.info.name.clone(), apply);
+                    // We need to incRef the files of the opened SR otherwise
+                    // it's possible that another merge removes the segment
+                    // before we pass it on to the SDR.
+                    state.deleter.inc_ref_files(sci.files()?.iter());
+                    Ok(())
+                });
 
             nrt.on_get_reader_merges = self.prepare_point_in_time_merge(
                 &mut guard,
@@ -10698,8 +10727,8 @@ impl IndexWriter {
     fn finish_get_reader_merge(
         &self,
         stop_collecting_merged_readers: &AtomicBool,
-        merged_readers: &Mutex<HashMap<String, Arc<SegmentReader>>>,
-        opened_read_only_clones: &Mutex<HashMap<String, Arc<SegmentReader>>>,
+        merged_readers: &Mutex<JavaHashMap<Arc<SegmentReader>>>,
+        opened_read_only_clones: &Mutex<JavaHashMap<Arc<SegmentReader>>>,
         opening_segment_infos: &Mutex<SegmentInfos>,
         apply_all_deletes: bool,
         write_all_deletes: bool,
@@ -10707,7 +10736,7 @@ impl IndexWriter {
         max_commit_merge_wait_millis: i64,
     ) -> Result<Option<Arc<StandardDirectoryReader>>> {
         self.execute_merge(MergeTrigger::GetReader)?;
-        point_in_time_merges.r#await(max_commit_merge_wait_millis);
+        point_in_time_merges.r#await(max_commit_merge_wait_millis)?;
 
         // `synchronized (this)` (`IndexWriter.java:743-755`).
         let mut state = self.state()?;
@@ -10755,8 +10784,8 @@ impl IndexWriter {
     fn maybe_reopen_merged_nrt_reader_with(
         &self,
         state: &mut WriterState,
-        merged_readers: &Mutex<HashMap<String, Arc<SegmentReader>>>,
-        opened_read_only_clones: &Mutex<HashMap<String, Arc<SegmentReader>>>,
+        merged_readers: &Mutex<JavaHashMap<Arc<SegmentReader>>>,
+        opened_read_only_clones: &Mutex<JavaHashMap<Arc<SegmentReader>>>,
         opening_segment_infos: &SegmentInfos,
         apply_all_deletes: bool,
         write_all_deletes: bool,
@@ -10767,47 +10796,51 @@ impl IndexWriter {
         let files: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let writer = self.shared_self()?;
         let held = std::cell::RefCell::new(state);
-        let opened = StandardDirectoryReader::open_from_writer(
-            writer as Arc<dyn IndexWriterTrait>,
-            &mut |sci| {
-                // As soon as we remove the reader and return it the
-                // StandardDirectoryReader#open will take care of closing it. We
-                // only need to handle the readers that remain in the
-                // mergedReaders map and close them.
-                let removed = lock_reader_map(merged_readers)?.remove(&sci.info.name);
-                match removed {
-                    Some(reader) => {
-                        files
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .extend(reader.get_segment_info().files()?);
-                        Ok(reader)
-                    }
-                    None => {
-                        let reader =
-                            lock_reader_map(opened_read_only_clones)?.remove(&sci.info.name);
-                        debug_assert!(reader.is_some());
-                        // Without assertions Java dereferences the null
-                        // `remove` (`IndexWriter.java:781`).
-                        let reader = reader.ok_or_else(|| {
-                            LuceneError::null_pointer_with_message(
+        let opened = IOUtils::try_block(|| {
+            StandardDirectoryReader::open_from_writer(
+                writer as Arc<dyn IndexWriterTrait>,
+                &mut |sci| {
+                    // As soon as we remove the reader and return it the
+                    // StandardDirectoryReader#open will take care of closing it. We
+                    // only need to handle the readers that remain in the
+                    // mergedReaders map and close them.
+                    let removed = lock_reader_map(merged_readers)?.remove(&sci.info.name);
+                    match removed {
+                        Some(reader) => {
+                            files
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .extend(reader.get_segment_info().files()?);
+                            Ok(reader)
+                        }
+                        None => {
+                            let reader =
+                                lock_reader_map(opened_read_only_clones)?.remove(&sci.info.name);
+                            debug_assert!(reader.is_some());
+                            // Without assertions Java dereferences the null
+                            // `remove` (`IndexWriter.java:781`).
+                            let reader = reader.ok_or_else(|| {
+                                LuceneError::null_pointer_with_message(
                                 "Cannot invoke \"org.apache.lucene.index.SegmentReader.incRef()\" \
                                  because \"remove\" is null",
                             )
-                        })?;
-                        // Each of the readers we reuse from the previous reader
-                        // needs to be incRef'd since we reuse them but don't
-                        // have an implicit incRef in the SDR:open call.
-                        IndexReader::inc_ref(reader.as_ref())?;
-                        Ok(reader)
+                            })?;
+                            // Each of the readers we reuse from the previous reader
+                            // needs to be incRef'd since we reuse them but don't
+                            // have an implicit incRef in the SDR:open call.
+                            IndexReader::inc_ref(reader.as_ref())?;
+                            Ok(reader)
+                        }
                     }
-                }
-            },
-            &mut |segment_infos| self.inc_ref_deleter_with(&mut held.borrow_mut(), segment_infos),
-            opening_segment_infos,
-            apply_all_deletes,
-            write_all_deletes,
-        );
+                },
+                &mut |segment_infos| {
+                    self.inc_ref_deleter_with(&mut held.borrow_mut(), segment_infos)
+                },
+                opening_segment_infos,
+                apply_all_deletes,
+                write_all_deletes,
+            )
+        });
         // Now the SDR#open call has incRef'd the files so we can let them go.
         let files = files
             .into_inner()
@@ -10815,7 +10848,7 @@ impl IndexWriter {
         // `finally { deleter.decRef(files); }` (`IndexWriter.java:790-793`):
         // an exception of the release replaces the open's outcome.
         held.into_inner().deleter.dec_ref_files(files.iter())?;
-        Ok(Some(opened?))
+        opened.map(Some).map_err(Thrown::rethrow)
     }
 
     /// Releases everything the merges on getReader opened, whatever the outcome.
@@ -10832,29 +10865,37 @@ impl IndexWriter {
     fn close_get_reader_merge_resources(
         &self,
         stop_collecting_merged_readers: &AtomicBool,
-        merged_readers: &Mutex<HashMap<String, Arc<SegmentReader>>>,
+        merged_readers: &Mutex<JavaHashMap<Arc<SegmentReader>>>,
     ) -> Result<()> {
+        // `synchronized (this)` around the whole body (`IndexWriter.java:651`): a
+        // merge being committed either has collected its reader, which is
+        // released here, or sees the stop.
+        let state = std::cell::RefCell::new(self.state()?);
         stop_collecting_merged_readers.store(true, Ordering::Release);
         // This only happens for readers that haven't been removed from the
         // mergedReaders and released elsewhere; draining the map is how a
         // second call is made harmless.
-        let readers: Vec<Arc<SegmentReader>> = lock_reader_map(merged_readers)?
-            .drain()
-            .map(|(_, reader)| reader)
-            .collect();
+        let readers: Vec<Arc<SegmentReader>> =
+            std::mem::take(&mut *lock_reader_map(merged_readers)?)
+                .into_iter()
+                .map(|(_, reader)| reader)
+                .collect();
         // `IOUtils.close(mergedReaders.values().stream().map(sr -> () -> { try
         // { deleter.decRef(sr.getSegmentInfo().files()); } finally {
         // sr.close(); } }))` (`IndexWriter.java:653-668`).
         crate::util::IOUtils::close(readers.iter().map(|reader| {
             Some(|| {
-                let released = (|| -> Result<()> {
-                    let mut state = self.state()?;
-                    state
-                        .deleter
-                        .dec_ref_files(reader.get_segment_info().files()?.iter())
-                })();
                 // `finally`: a failure to close replaces the one from decRef.
-                IndexReader::close(reader.as_ref()).and(released)
+                IOUtils::try_finally(
+                    &mut (),
+                    |()| {
+                        state
+                            .borrow_mut()
+                            .deleter
+                            .dec_ref_files(reader.get_segment_info().files()?.iter())
+                    },
+                    |()| IndexReader::close(reader.as_ref()),
+                )
             })
         }))
     }
@@ -10864,7 +10905,7 @@ impl IndexWriter {
     ///
     /// Equivalent to the `if` branch of the anonymous `OneMerge.mergeFinished`
     /// override `IndexWriter.preparePointInTimeMerge` installs
-    /// (`IndexWriter.java:3957-4000`). Java's override reaches the writer's
+    /// (`IndexWriter.java:4020-4063`). Java's override reaches the writer's
     /// deleter as a field; here the writer hands it in, borrowed from the guard
     /// it holds, and it is `None` when the merge is finished outside the writer.
     ///
@@ -10896,7 +10937,7 @@ impl IndexWriter {
         }
 
         // Without assertions Java dereferences the null `origInfo` next
-        // (`IndexWriter.java:3973,3996`), before any other side effect: in
+        // (`IndexWriter.java:4036,4059`), before any other side effect: in
         // `origInfo.files()` on a commit, else in `origInfo.info`.
         let orig_info = orig_info.ok_or_else(|| {
             LuceneError::null_pointer_with_message(if matches!(trigger, MergeTrigger::Commit) {
@@ -10938,7 +10979,7 @@ impl IndexWriter {
         }
 
         // `Long.parseLong(origInfo.info.name.substring(1),
-        // Character.MAX_RADIX)` (`IndexWriter.java:3996`).
+        // Character.MAX_RADIX)` (`IndexWriter.java:4059`).
         let counter_digits = {
             let mut chars = orig_info.info.name.chars();
             if chars.next().is_none() {
@@ -10970,7 +11011,7 @@ impl IndexWriter {
     /// not belong to the segment can be seen.
     ///
     /// The caller holds the writer's lock (`state`), as Java asserts
-    /// `holdsLock(this)` (`IndexWriter.java:3935`): the merges are registered
+    /// `holdsLock(this)` (`IndexWriter.java:3998`): the merges are registered
     /// and their readers opened under that one hold, so no merge thread can
     /// take a merge whose readers are not open yet.
     ///
@@ -11016,7 +11057,7 @@ impl IndexWriter {
         let wrap: Arc<dyn Fn(OneMerge) -> OneMerge + Send + Sync> = Arc::new(move |mut to_wrap| {
             // Equivalent to the anonymous subclass's `origInfo` field, written
             // by `onMergeComplete` and read by `mergeFinished`: one per merge
-            // (`IndexWriter.java:3944`), since the merges of one specification
+            // (`IndexWriter.java:4007`), since the merges of one specification
             // run concurrently.
             let orig_info: Arc<Mutex<Option<SegmentCommitInfo>>> = Arc::new(Mutex::new(None));
             // We do this only once below to pull readers as point in time
@@ -11029,17 +11070,16 @@ impl IndexWriter {
                 let orig_info = Arc::clone(&orig_info);
                 // The wrapped merge's own `onMergeComplete`, which Java's
                 // override calls once it has done its part
-                // (`IndexWriter.java:4022`): replacing the hook would silently
-                // drop it.
-                let to_wrap_on_merge_complete = to_wrap.on_merge_complete_hook();
-                to_wrap.set_on_merge_complete(Arc::new(move |merge: &OneMerge| {
+                // (`IndexWriter.java:4085`), stays installed beside this one;
+                // `commit_merge` runs both.
+                to_wrap.set_on_point_in_time_merge_complete(Arc::new(move |merge, state| {
                     if let Some(info) = merge.get_merge_info() {
                         // Never do this if the segment is dropped / empty.
                         if !stop.load(Ordering::Acquire)
                             && !merge.is_aborted()
                             && info.info.max_doc()? > 0
                         {
-                            consumer(&info)?;
+                            consumer(&info, state)?;
                             // Clone the target info to make sure we have the
                             // original info without the updated del and update
                             // gens.
@@ -11049,11 +11089,6 @@ impl IndexWriter {
                                 Some(info.java_clone());
                         }
                     }
-                    if let Some(to_wrap_on_merge_complete) = to_wrap_on_merge_complete.as_ref() {
-                        to_wrap_on_merge_complete(merge)?;
-                    }
-                    // `super.onMergeComplete()` (`IndexWriter.java:4023`):
-                    // `OneMerge`'s own implementation does nothing.
                     Ok(())
                 }));
             }
@@ -11065,7 +11100,7 @@ impl IndexWriter {
                 let info_stream = Arc::clone(&info_stream);
                 // The wrapped merge's own `mergeFinished`, which Java's
                 // override calls once it has done its part
-                // (`IndexWriter.java:4006`): a merge policy's `OneMerge` may
+                // (`IndexWriter.java:4069`): a merge policy's `OneMerge` may
                 // override it, and replacing the hook would silently drop it.
                 let to_wrap_merge_finished = to_wrap.merge_finished_hook();
                 to_wrap.set_merge_finished(Arc::new(
@@ -11126,7 +11161,7 @@ impl IndexWriter {
             return Ok(None);
         };
 
-        let opened = (|| -> Result<()> {
+        let opened = IOUtils::try_block(|| {
             for merge in &point_in_time_merges.merges {
                 let context = crate::store::merge_io_context(merge.get_store_merge_info());
                 merge.init_merge_readers(|sci| {
@@ -11150,34 +11185,38 @@ impl IndexWriter {
                 })?;
             }
             Ok(())
-        })();
+        });
 
         if let Err(error) = opened {
             // That merge is broken; we need to clean up after it — it is fine,
             // we still have the writer's lock to do this. Every merge is
             // aborted and finished even after one failed to abort, and the
             // first failure replaces `error`, as Java's `IOUtils.applyToAll`
-            // in a `finally` does (`IndexWriter.java:4074-4090`).
-            let mut first_failure: Option<LuceneError> = None;
-            for merge in &point_in_time_merges.merges {
-                let position = state
-                    .pending_merges
-                    .iter()
-                    .position(|pending| pending.segments == merge.segments);
-                debug_assert!(
-                    position.is_some(),
-                    "merge should be pending but isn't: {}",
-                    merge.seg_string()
-                );
-                let Some(position) = position else { continue };
-                let mut pending = state.pending_merges.remove(position);
-                let aborted = self.abort_one_merge(state, &pending);
-                self.merge_finish(state, &mut pending);
-                if let Err(failure) = aborted {
-                    first_failure.get_or_insert(failure);
-                }
-            }
-            return Err(first_failure.unwrap_or(error));
+            // in a `finally` does (`IndexWriter.java:4137-4153`).
+            IOUtils::apply_to_all(
+                point_in_time_merges.merges.iter().map(Some).collect(),
+                |merge: &OneMerge| {
+                    let position = state
+                        .pending_merges
+                        .iter()
+                        .position(|pending| pending.segments == merge.segments);
+                    debug_assert!(
+                        position.is_some(),
+                        "merge should be pending but isn't: {}",
+                        merge.seg_string()
+                    );
+                    let mut pending = match position {
+                        Some(position) => state.pending_merges.remove(position),
+                        None => merge.clone(),
+                    };
+                    // `try { abortOneMerge(merge); } finally {
+                    // mergeFinish(merge); }`.
+                    let aborted = IOUtils::try_block(|| self.abort_one_merge(state, &pending));
+                    self.merge_finish(state, &mut pending);
+                    aborted.map_err(Thrown::rethrow)
+                },
+            )?;
+            return Err(error.rethrow());
         }
 
         Ok(Some(point_in_time_merges))
@@ -11263,7 +11302,7 @@ impl IndexWriterTrait for IndexWriter {
 
         // Equivalent to the body of Java's outer `try`; the cleanup below is its
         // `finally`, which Rust has to spell out.
-        let outcome = (|| -> Result<()> {
+        let outcome = IOUtils::try_block(|| {
             {
                 /*
                  * For releasing a NRT reader we must ensure that DW doesn't add
@@ -11272,8 +11311,9 @@ impl IndexWriterTrait for IndexWriter {
                  * we are done opening the directory reader.
                  */
                 let _full_flush = self.lock_full_flush()?;
-                let flushed =
-                    self.get_reader_full_flush(apply_all_deletes, write_all_deletes, &mut nrt);
+                let flushed = IOUtils::try_block(|| {
+                    self.get_reader_full_flush(apply_all_deletes, write_all_deletes, &mut nrt)
+                });
                 let success = flushed.is_ok();
                 // Done: finish the full flush! The `finally` of
                 // `IndexWriter.java:671-683`: a failure of `finishFullFlush`
@@ -11287,7 +11327,7 @@ impl IndexWriterTrait for IndexWriter {
                     self.info_stream
                         .message(IW, "hit exception during NRT reader");
                 }
-                flushed?;
+                flushed.map_err(Thrown::rethrow)?;
             }
 
             // Only relevant if we do merge on getReader.
@@ -11331,10 +11371,10 @@ impl IndexWriterTrait for IndexWriter {
                 );
             }
             Ok(())
-        })();
+        });
         // `catch (Error tragedy)` (`IndexWriter.java:713-715`), before the
         // `finally` releases the reader.
-        let outcome = self.catch_error_as_tragedy(outcome, "getReader");
+        let outcome = self.catch_tragedy(outcome, "getReader");
 
         // `onGetReaderMergeResources`, a `Closeable` that is `null` unless the
         // merges on getReader were prepared.
@@ -11360,17 +11400,21 @@ impl IndexWriterTrait for IndexWriter {
                 // maybeCloseOnTragicEvent(); }`: both are released and the
                 // original failure kept, unless closing hit a Java `Error`.
                 let reader = nrt.reader.take();
-                let closed = crate::util::IOUtils::close_while_handling_exception([
-                    reader.map(|reader| {
-                        Box::new(move || IndexReader::close(reader.as_ref()))
-                            as crate::util::Closer<'_>
-                    }),
-                    on_get_reader_merge_resources
-                        .map(|close| Box::new(close) as crate::util::Closer<'_>),
-                ]);
-                self.maybe_close_on_tragic_event()?;
-                closed?;
-                Err(error)
+                IOUtils::try_finally(
+                    &mut (),
+                    |()| {
+                        IOUtils::close_while_handling_exception([
+                            reader.map(|reader| {
+                                Box::new(move || IndexReader::close(reader.as_ref()))
+                                    as crate::util::Closer<'_>
+                            }),
+                            on_get_reader_merge_resources
+                                .map(|close| Box::new(close) as crate::util::Closer<'_>),
+                        ])
+                    },
+                    |()| self.maybe_close_on_tragic_event(),
+                )?;
+                Err(error.rethrow())
             }
         }
     }
@@ -11393,7 +11437,7 @@ impl IndexWriterTrait for IndexWriter {
     /// Returns the directory this writer writes to.
     ///
     /// Equivalent to `IndexWriter.getDirectory()`, which returns
-    /// `directoryOrig` (`IndexWriter.java:1404-1407`).
+    /// `directoryOrig` (`IndexWriter.java:1405-1408`).
     fn get_directory(&self) -> Arc<dyn Directory> {
         Arc::clone(&self.directory_orig)
     }
@@ -11450,7 +11494,7 @@ impl IndexWriterTrait for IndexWriter {
 /// [`TestSecrets`](crate::internal::tests_hooks::TestSecrets).
 ///
 /// Equivalent to the anonymous `IndexWriterAccess` of `IndexWriter`'s static
-/// initializer (`IndexWriter.java:6714-6751`).
+/// initializer (`IndexWriter.java:7060-7097`).
 #[derive(Debug)]
 struct IndexWriterAccessImpl;
 
@@ -11496,7 +11540,7 @@ impl crate::internal::tests_hooks::IndexWriterAccess for IndexWriterAccessImpl {
 /// whole package ("Piggyback general package-scope accessors").
 ///
 /// Equivalent to the anonymous `IndexPackageAccess` of `IndexWriter`'s static
-/// initializer (`IndexWriter.java:6753-6793`).
+/// initializer (`IndexWriter.java:7099-7139`).
 #[derive(Debug)]
 struct IndexPackageAccessImpl;
 
@@ -11529,7 +11573,7 @@ impl crate::internal::tests_hooks::IndexPackageAccess for IndexPackageAccessImpl
 }
 
 /// The `FieldInfosBuilder` `IndexPackageAccess.newFieldInfosBuilder` returns: a
-/// `FieldInfos.Builder` over fresh `FieldNumbers` (`IndexWriter.java:6767-6786`).
+/// `FieldInfos.Builder` over fresh `FieldNumbers` (`IndexWriter.java:7113-7132`).
 struct PackageFieldInfosBuilder {
     builder: crate::index::field_infos::FieldInfosBuilder,
 }
@@ -11548,7 +11592,7 @@ impl crate::internal::tests_hooks::FieldInfosBuilder for PackageFieldInfosBuilde
 /// Registers `IndexWriter`'s accessors with
 /// [`TestSecrets`](crate::internal::tests_hooks::TestSecrets), once.
 ///
-/// Equivalent to `IndexWriter`'s `static {}` block (`IndexWriter.java:6713-6794`),
+/// Equivalent to `IndexWriter`'s `static {}` block (`IndexWriter.java:7059-7140`),
 /// which the class loader runs before the class is first used and which
 /// `TestSecrets.ensureInitialized(IndexWriter.class)` triggers. The setters
 /// check that they are called from this file, as Java checks the calling
@@ -11575,10 +11619,30 @@ mod tests {
     use crate::store::ByteBuffersDirectory;
     use crate::util::InfoStream;
 
+    /// Java keeps the tragedy in an `AtomicReference`: a panic of another
+    /// thread does not keep it from being set, once.
+    #[test]
+    fn a_tragic_event_is_kept_despite_a_poisoned_lock() {
+        let _ = crate::codecs::register_codec("Lucene104", crate::codecs::Lucene104Codec::new());
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let writer = IndexWriter::new(dir, IndexWriterConfig::new()).unwrap();
+        crate::util::poison(&writer.tragedy);
+
+        writer.on_tragic_event(&LuceneError::illegal_state("first"), "test");
+        writer.on_tragic_event(&LuceneError::illegal_state("second"), "test");
+        assert!(
+            writer
+                .get_tragic_exception()
+                .is_some_and(|tragedy| tragedy.to_string().contains("first")),
+            "the tragedy was lost"
+        );
+        writer.rollback().unwrap();
+    }
+
     /// A merge prepared during a commit is registered and its readers are
     /// opened under one hold of the writer's lock: `preparePointInTimeMerge`
-    /// asserts `holdsLock(this)` (`IndexWriter.java:3935`), and its caller holds
-    /// the monitor from the `toCommit` clone on (`IndexWriter.java:3822-3855`).
+    /// asserts `holdsLock(this)` (`IndexWriter.java:3998`), and its caller holds
+    /// the monitor from the `toCommit` clone on (`IndexWriter.java:3886-3918`).
     /// Here another thread's merge scheduler pulls the pending merges while
     /// the readers are being opened. Were the lock released in between, that thread would take
     /// the merge, find its once-only reader initialisation already claimed,
@@ -11701,7 +11765,7 @@ mod tests {
 
     /// A commit syncs its files in the iteration order of the `HashSet`
     /// `SegmentInfos.files(false)` builds, the collection Java hands to
-    /// `directory.sync` (`IndexWriter.java:5773-5774`), and not in an order
+    /// `directory.sync` (`IndexWriter.java:6119-6120`), and not in an order
     /// of the port's own.
     #[test]
     fn a_commit_syncs_its_files_in_the_java_hash_set_order() {
@@ -11747,7 +11811,7 @@ mod tests {
     }
 
     /// #602: `startCommit` hands `directory.sync` the names of the file set
-    /// itself (`IndexWriter.java:5773-5774`, `sync(toSync.files(false))`):
+    /// itself (`IndexWriter.java:6119-6120`, `sync(toSync.files(false))`):
     /// every name the commit syncs is the segment's own shared name, not a
     /// copy made for the call.
     #[test]
@@ -11817,7 +11881,7 @@ mod tests {
         doc
     }
 
-    /// `IndexWriter.doWait()` (`IndexWriter.java:5640-5652`) catches the
+    /// `IndexWriter.doWait()` (`IndexWriter.java:5986-5998`) catches the
     /// `InterruptedException` of its `wait(1000)` and throws
     /// `ThreadInterruptedException`; the oracle (`oracle/passG/InterruptOracle.java`)
     /// pins the class, the message `java.lang.InterruptedException` and the
@@ -11975,7 +12039,7 @@ mod tests {
     }
 
     /// `startCommit` describes the segments it syncs through
-    /// `segString(toLiveInfos(toSync))` (`IndexWriter.java:5727-5731`).
+    /// `segString(toLiveInfos(toSync))` (`IndexWriter.java:6073-6077`).
     #[test]
     fn start_commit_describes_the_live_segments() {
         let (stream, writer) = recording_writer();
@@ -11991,7 +12055,7 @@ mod tests {
     }
 
     /// `deleteDocuments(Query...)` turns an exact `MatchAllDocsQuery` into
-    /// `deleteAll()` (`IndexWriter.java:1898-1903`, LUCENE-6379), which drops
+    /// `deleteAll()` (`IndexWriter.java:1899-1904`, LUCENE-6379), which drops
     /// every segment and forgets every field at once instead of buffering a
     /// delete.
     #[test]
@@ -12013,7 +12077,7 @@ mod tests {
 
     /// An NRT reader is not current while frozen updates wait in the buffered
     /// updates stream, nor while the pool holds doc-values updates that were
-    /// not written (`IndexWriter.java:5918-5937`).
+    /// not written (`IndexWriter.java:6264-6283`).
     #[test]
     fn an_nrt_reader_is_not_current_while_updates_are_pending() {
         let (stream, writer) = recording_writer();
@@ -12054,7 +12118,7 @@ mod tests {
         writer2
             .buffered_updates_stream
             .push(Arc::new(
-                crate::index::documents_writer::FrozenBufferedUpdates::new(updates, None),
+                crate::index::documents_writer::FrozenBufferedUpdates::new(None, updates, None),
             ))
             .unwrap();
         assert!(!writer2.nrt_is_current(&infos2).unwrap());
@@ -12165,7 +12229,7 @@ mod tests {
     }
 
     /// `FrozenBufferedUpdates.applyDocValuesUpdates`
-    /// (`FrozenBufferedUpdates.java:284-298`) resolves the updates of a numeric
+    /// (`FrozenBufferedUpdates.java:284-304`) resolves the updates of a numeric
     /// field whose buffer holds one value into
     /// `SingleValueNumericDocValuesFieldUpdates`, and any other numeric updates
     /// into the general form. The written files are the same either way, so
@@ -12234,9 +12298,9 @@ mod tests {
         }
     }
 
-    /// `publishFlushedSegment` is `synchronized` (`IndexWriter.java:2924-2967`):
+    /// `publishFlushedSegment` is `synchronized` (`IndexWriter.java:2976-3019`):
     /// a concurrent `forceApply` reads the segments under the same monitor
-    /// (`IndexWriter.java:6349-6361`), so it can never see the new segment's
+    /// (`IndexWriter.java:6695-6707`), so it can never see the new segment's
     /// private packet without the segment. Here a delete-by-query is buffered
     /// while its documents are still in memory, which makes it private to the
     /// flushed segment, and another thread resolves the pending packets in the
@@ -12287,7 +12351,7 @@ mod tests {
     }
 
     /// `forceMergeDeletes` asks the policy for merges and registers them under
-    /// one hold of the writer's monitor (`IndexWriter.java:2318-2325`), so no
+    /// one hold of the writer's monitor (`IndexWriter.java:2370-2377`), so no
     /// delete committed meanwhile can make a selected segment differ from the
     /// one in the index. Here another thread deletes one more document of the
     /// selected segment and commits it while the policy is still choosing; had
@@ -12388,7 +12452,7 @@ mod tests {
     }
 
     /// `rollbackInternalNoCommit` closes the documents writer before it
-    /// aborts it (`IndexWriter.java:2593`), so a thread that passed
+    /// aborts it (`IndexWriter.java:2645`), so a thread that passed
     /// `IndexWriter.ensureOpen` before the rollback cannot obtain a new
     /// per-thread writer afterwards — and so cannot flush it after the write
     /// lock is released. It fails with `AlreadyClosed` instead.
@@ -12419,7 +12483,7 @@ mod tests {
 
     /// `rollbackInternalNoCommit` empties the flush ticket queue with
     /// `publishFlushedSegments(true)` after waiting for the running flushes
-    /// (`IndexWriter.java:2596-2599`): a ticket a concurrent flush left behind
+    /// (`IndexWriter.java:2648-2651`): a ticket a concurrent flush left behind
     /// — its own non-forced publication skipped because another thread was
     /// publishing — is not left in the queue of a closed writer.
     #[test]
@@ -12443,7 +12507,7 @@ mod tests {
     }
 
     /// The writer's event queue is closed by the rollback
-    /// (`IndexWriter.java:2600`): adding an event afterwards fails with
+    /// (`IndexWriter.java:2652`): adding an event afterwards fails with
     /// `AlreadyClosed`, as `EventQueue.add` does (`IndexWriter.java:307-324`).
     #[test]
     fn rollback_closes_the_event_queue() {
@@ -12459,8 +12523,8 @@ mod tests {
 
     /// `rollbackInternalNoCommit` restores the segments the writer recorded
     /// when it opened or last committed — `rollbackSegments`, cloned by
-    /// `createBackupSegmentInfos` (`IndexWriter.java:1020, 1117, 4295`) —
-    /// not the newest commit on disk (`IndexWriter.java:2615`). A writer that
+    /// `createBackupSegmentInfos` (`IndexWriter.java:1020, 1117, 4358`) —
+    /// not the newest commit on disk (`IndexWriter.java:2667`). A writer that
     /// opened an existing index with `OpenMode.CREATE` recorded no segment,
     /// so it rolls back to none, although the old commit is still on disk.
     #[test]
@@ -12492,7 +12556,7 @@ mod tests {
     }
 
     /// `deleteAll` re-enables merges through `Merges.enable()`, which calls
-    /// `ensureOpen()` first (`IndexWriter.java:6705-6709`): on a closing
+    /// `ensureOpen()` first (`IndexWriter.java:7052-7055`): on a closing
     /// writer it fails and merges stay disabled.
     #[test]
     fn merges_are_reenabled_only_on_an_open_writer() {
@@ -12562,10 +12626,10 @@ mod tests {
     /// attributes of a file that is gone and throws `NoSuchFileException`,
     /// whose message is the lock's path (`NativeFSLockFactory.java:177`), so
     /// the commit's first write — the
-    /// `pending_segments_1` of `prepareCommit` (`IndexWriter.java:5754`) —
+    /// `pending_segments_1` of `prepareCommit` (`IndexWriter.java:6100`) —
     /// fails. `getDirectory()` is still the caller's directory
-    /// (`IndexWriter.java:1404-1407`), and the rollback still releases the
-    /// lock (`IndexWriter.java:2645, 2671`).
+    /// (`IndexWriter.java:1405-1408`), and the rollback still releases the
+    /// lock (`IndexWriter.java:2697, 2723`).
     #[test]
     fn a_commit_after_the_lock_file_was_deleted_fails() {
         let tmp = tempfile::tempdir().unwrap();
@@ -12641,10 +12705,10 @@ mod tests {
     }
 
     /// A constructor that fails after it obtained the write lock releases it
-    /// (`IndexWriter.java:1209-1216`): opening an empty directory in `APPEND`
+    /// (`IndexWriter.java:1210-1217`): opening an empty directory in `APPEND`
     /// mode throws `IndexNotFoundException("no segments* file found in " +
     /// directory + ": files: " + Arrays.toString(files))`
-    /// (`IndexWriter.java:1081-1086`), naming the lock-validating directory,
+    /// (`IndexWriter.java:1082-1086`), naming the lock-validating directory,
     /// and the lock can be obtained again at once.
     #[test]
     fn a_failed_constructor_releases_the_write_lock() {
@@ -12808,7 +12872,7 @@ mod tests {
     /// Opening on an NRT reader's commit carries over the segments the reader
     /// sees but no commit holds yet: the writer clones the reader's
     /// `SegmentInfos` (`IndexWriter.java:1053-1055`), enrols the reader's
-    /// segment readers in its pool (`ReaderPool.java:87-111`) and protects
+    /// segment readers in its pool (`ReaderPool.java:90-115`) and protects
     /// their files (`isReaderInit`, `IndexFileDeleter.java:203-207`).
     #[test]
     fn a_writer_opens_on_an_nrt_readers_uncommitted_segments() {
@@ -12861,7 +12925,7 @@ mod tests {
 
     /// The deletions an NRT reader holds in memory carry over too: the pool
     /// enrols the reader's segment readers with their live docs
-    /// (`ReaderPool.java:87-111`), and `PendingDeletes(SegmentReader,
+    /// (`ReaderPool.java:90-115`), and `PendingDeletes(SegmentReader,
     /// SegmentCommitInfo)` counts the deletions no commit holds yet
     /// (`PendingDeletes.java:41-44`), which the writer's next commit writes.
     #[test]
@@ -13061,7 +13125,7 @@ mod tests {
         (dir, sci)
     }
 
-    /// The message of a finished merge (`IndexWriter.java:5405-5444`): the
+    /// The message of a finished merge (`IndexWriter.java:5751-5790`): the
     /// pause times over `0`, each `"%.1f sec %s"` with the reason's lower-case
     /// name, joined by `", "` inside `" (...)"`, then the merged-fields clause
     /// and `"%.1f sec%s to merge segment [%.2f MB, %.2f MB/sec]"`. `0.25` s
@@ -13101,7 +13165,7 @@ mod tests {
     }
 
     /// A forced merge reports the merged segment's fields
-    /// (`IndexWriter.java:5424-5444`).
+    /// (`IndexWriter.java:5770-5790`).
     #[test]
     fn a_forced_merge_describes_the_merged_segment() {
         let (stream, writer) = recording_writer();
@@ -13136,8 +13200,8 @@ mod tests {
     /// `writer.segString(writer.toLiveInfos(segmentInfos))`
     /// (`IndexFileDeleter.java:557-561`), and `segString(SegmentCommitInfo)`
     /// renders `info.toString(numDeletedDocs(info) - info.getDelCount(...))`,
-    /// which adds the segment's own deletes back (`IndexWriter.java:5636-5638`,
-    /// `SegmentCommitInfo.java:351-353`): a committed segment of three
+    /// which adds the segment's own deletes back (`IndexWriter.java:5982-5984`,
+    /// `SegmentCommitInfo.java:395-397`): a committed segment of three
     /// documents with one deleted renders `c3/1`.
     #[test]
     fn a_commit_checkpoint_describes_the_live_segments_with_their_deletes() {
@@ -13224,8 +13288,8 @@ mod tests {
     /// (`IndexWriter.java:951`), and the configuration it keeps renders as
     /// `IndexWriterConfig.toString()` does, ending with
     /// `writer=org.apache.lucene.index.IndexWriter@...`
-    /// (`IndexWriterConfig.java:499-504`) — in `getConfig().toString()` and in
-    /// the `messageState` banner (`IndexWriter.java:1296-1310`).
+    /// (`IndexWriterConfig.java:530-535`) — in `getConfig().toString()` and in
+    /// the `messageState` banner (`IndexWriter.java:1298-1311`).
     #[test]
     fn the_writer_attaches_itself_to_its_configuration() {
         let (stream, writer) = recording_writer();
@@ -13295,7 +13359,7 @@ mod tests {
     }
 
     /// `acquireWriteLocks` releases the locks it already took when one cannot
-    /// be obtained (`IndexWriter.java:3032-3049`): after a failed
+    /// be obtained (`IndexWriter.java:3084-3101`): after a failed
     /// `addIndexes(d1, d2)` whose `d2` is locked, `d1`'s lock can be taken
     /// again. Measured against `lucene-core-10.5.0.jar` (`Probe2`).
     #[test]
@@ -13330,7 +13394,7 @@ mod tests {
 
     /// `noDupDirs` names the repeated directory:
     /// `"Directory " + dirs[i] + " appears more than once"`
-    /// (`IndexWriter.java:3021`).
+    /// (`IndexWriter.java:3073`).
     #[test]
     fn adding_a_directory_twice_names_it() {
         register_default_codec();
@@ -13355,7 +13419,7 @@ mod tests {
     }
 
     /// `getDocStats` subtracts `numDeletedDocs(info)` per segment
-    /// (`IndexWriter.java:6630`): the pooled segment's deletes once an NRT
+    /// (`IndexWriter.java:6976`): the pooled segment's deletes once an NRT
     /// reader applied them, the deletes an NRT reader carries into a writer
     /// opened on it, and committed soft deletes. Measured against
     /// `lucene-core-10.5.0.jar` (`Probe`, `Probe5`): 2/2 before the NRT open,
@@ -13458,7 +13522,7 @@ mod tests {
 
     /// `updatePendingMerges` registers every merge the policy returns and
     /// returns the policy's specification, merges `registerMerge` refused
-    /// included (`IndexWriter.java:2471-2477`). Measured against
+    /// included (`IndexWriter.java:2523-2529`). Measured against
     /// `lucene-core-10.5.0.jar` (`oracle8/Probe22.java`, case S, the private
     /// method reached by reflection): for `[_0, _1]` and `[_1, _2]` the spec
     /// holds both merges, the first is added to the pending merges and the
@@ -13504,10 +13568,10 @@ mod tests {
     }
 
     /// `getMergingSegments()` returns `mergingSegments` as it stands
-    /// (`IndexWriter.java:2488-2490`), with no filter against the live infos.
+    /// (`IndexWriter.java:2540-2542`), with no filter against the live infos.
     /// The two differ between `commitMerge`, which takes the merged-away
-    /// segments out of the live infos (`IndexWriter.java:4764`), and the
-    /// `mergeFinish` of `merge`'s `finally` (`IndexWriter.java:4872`), which
+    /// segments out of the live infos (`IndexWriter.java:5106`), and the
+    /// `mergeFinish` of `merge`'s `finally` (`IndexWriter.java:5214`), which
     /// runs under a later hold of the lock. That window has no hook, so the
     /// test builds its state: a registered merge of `_0` and `_1` whose `_1`
     /// has left the live infos.
@@ -13694,7 +13758,7 @@ mod tests {
 
     /// `ReadersAndUpdates.numDeletesToMerge` is
     /// `pendingDeletes.numDeletesToMerge(policy, this::getLatestReader)`
-    /// (`ReadersAndUpdates.java:238-240`): the policy sees the tracker's
+    /// (`ReadersAndUpdates.java:272-274`): the policy sees the tracker's
     /// delete count — `PendingSoftDeletes`'s when soft deletes are on — and a
     /// supplier of the segment's refreshed reader. A writer opened on an NRT
     /// reader with an uncommitted hard delete and soft deletes on counts the
@@ -13825,7 +13889,7 @@ mod tests {
     }
 
     /// The constructor's `finally` releases the write lock on an `Error` too
-    /// (`IndexWriter.java:1209-1216`): after the assertion above, the lock is
+    /// (`IndexWriter.java:1210-1217`): after the assertion above, the lock is
     /// free and the release was reported. Measured against
     /// `lucene-core-10.5.0.jar` under `-ea` (`Probe2`): "lock released after
     /// failed ctor: OK".
@@ -13866,7 +13930,7 @@ mod tests {
 
     /// `TestIndexWriterFromReader.testOnClosedReader`: the pool enrols the
     /// reader's leaves through `reader.leaves()`, whose `ensureOpen()` refuses
-    /// a closed reader (`ReaderPool.java:91`, `IndexReader.java:270-272`).
+    /// a closed reader (`ReaderPool.java:94`, `IndexReader.java:270-272`).
     /// Measured against `lucene-core-10.5.0.jar` (`Probe3`):
     /// `AlreadyClosedException: this IndexReader is closed`.
     #[test]
@@ -14066,7 +14130,7 @@ mod tests {
     /// fields are merged into one new segment of the target index
     /// (`MergePolicy.findMerges(CodecReader...)`, `MergePolicy.java:642-646`),
     /// which records `source=addIndexes(CodecReader...)`
-    /// (`IndexWriter.java:3591`) and keeps each document's stored fields.
+    /// (`IndexWriter.java:3647`) and keeps each document's stored fields.
     #[test]
     fn add_indexes_codec_readers_merges_the_readers_documents_and_fields() {
         let r1 = reader_over(&[stored_doc("1", "f1", "doc1 field1")]);
@@ -14113,7 +14177,7 @@ mod tests {
     }
 
     /// Adding no reader adds no segment: the merge of no reader has nothing to
-    /// merge (`SegmentMerger.shouldMerge()`, `IndexWriter.java:3567-3569`).
+    /// merge (`SegmentMerger.shouldMerge()`, `IndexWriter.java:3621-3623`).
     #[test]
     fn add_indexes_codec_readers_of_no_reader_adds_no_segment() {
         register_default_codec();
@@ -14197,7 +14261,7 @@ mod tests {
 
     /// Every incoming field is checked against the index's schema before
     /// anything is merged (`globalFieldNumberMap.verifyFieldInfo(fi)`,
-    /// `IndexWriter.java:3280-3282`), and a refused reader leaves the index
+    /// `IndexWriter.java:3332-3334`), and a refused reader leaves the index
     /// untouched. Measured against `lucene-core-10.5.0.jar` (`Probe5`):
     /// `cannot change field "f" from index options=DOCS to inconsistent index
     /// options=DOCS_AND_FREQS_AND_POSITIONS`. Also
@@ -14482,9 +14546,9 @@ mod tests {
     }
 
     /// While `addIndexes(CodecReader...)` merges a segment, its merger counts
-    /// as a running `addIndexes` merge (`IndexWriter.java:3573-3584`), which a
+    /// as a running `addIndexes` merge (`IndexWriter.java:3626-3637`), which a
     /// rollback's `abortMerges` reports and waits for
-    /// (`IndexWriter.java:2816-2828`); the aborted call then fails.
+    /// (`IndexWriter.java:2868-2880`); the aborted call then fails.
     #[test]
     fn a_rollback_waits_for_a_running_add_indexes_merge() {
         let source = reader_over(&[id_body_doc("a"), id_body_doc("b")]);
@@ -14529,9 +14593,9 @@ mod tests {
 
     /// A merge `addIndexes(CodecReader...)` queued and no scheduler took is
     /// aborted by a rollback (`AddIndexesMergeSource.abortPendingMerges()`,
-    /// `IndexWriter.java:3432-3446`): it completes unsuccessfully, which
+    /// `IndexWriter.java:3484-3498`): it completes unsuccessfully, which
     /// releases the `addIndexes` call waiting on it, and that call fails with
-    /// `MergeAbortedException("merge was aborted.")` (`IndexWriter.java:3365-3368`).
+    /// `MergeAbortedException("merge was aborted.")` (`IndexWriter.java:3417-3420`).
     #[test]
     fn a_rollback_aborts_the_add_indexes_merges_no_scheduler_took() {
         let source = reader_over(&[id_body_doc("a")]);
@@ -14663,7 +14727,7 @@ mod tests {
     /// When a merge of `addIndexes(CodecReader...)` fails off the calling
     /// thread, the call fails with that merge's own error
     /// (`IOUtils.rethrowAlways(merge.getException())`,
-    /// `IndexWriter.java:3369-3372`), and nothing is added.
+    /// `IndexWriter.java:3421-3424`), and nothing is added.
     #[test]
     fn a_failed_reader_merge_fails_add_indexes_with_its_error() {
         let source = reader_over(&[id_body_doc("a")]);
@@ -14688,9 +14752,9 @@ mod tests {
     }
 
     /// The compound-file decision of `addIndexes(CodecReader...)` is the
-    /// policy's `useCompoundFile` (`IndexWriter.java:3594-3597`), and the
+    /// policy's `useCompoundFile` (`IndexWriter.java:3650-3653`), and the
     /// compound file is written through the scheduler's merge directory
-    /// (`IndexWriter.java:3603`). Measured against `lucene-core-10.5.0.jar`
+    /// (`IndexWriter.java:3659`). Measured against `lucene-core-10.5.0.jar`
     /// (`Probe5`, `LogDocMergePolicy`, no-CFS ratio 1.0 then 0.0):
     /// `[_0.cfe, _0.cfs, _0.si]`, then the plain files and no compound file.
     #[test]
@@ -14745,7 +14809,7 @@ mod tests {
         }
     }
 
-    /// `IndexWriter.updateDocuments(Query, Iterable)` (`IndexWriter.java:1626-1631`)
+    /// `IndexWriter.updateDocuments(Query, Iterable)` (`IndexWriter.java:1627-1632`)
     /// deletes the documents the query matches and adds the block in one
     /// operation: a reader opened before sees neither change, one opened after
     /// sees both.
@@ -14938,7 +15002,7 @@ mod tests {
     }
 
     /// `TestColumnBatchIndexing.testUpdateDocumentsByQuery`:
-    /// `IndexWriter.updateDocuments(Query, ColumnBatch)` (`IndexWriter.java:1578-1581`)
+    /// `IndexWriter.updateDocuments(Query, ColumnBatch)` (`IndexWriter.java:1579-1582`)
     /// deletes the documents the query matches and adds the batch in one
     /// operation, which a reader opened before does not see and a reader
     /// opened after sees whole.
@@ -14981,7 +15045,7 @@ mod tests {
 
     /// `commitMerge` of an aborted merge drops any reader pooled for the
     /// merged segment and deletes its files under the writer's lock
-    /// (`IndexWriter.java:4692-4709`). Java's `OneMerge.segString()` takes no
+    /// (`IndexWriter.java:5034-5051`). Java's `OneMerge.segString()` takes no
     /// lock, so a thread holding the writer's lock can render the merge at any
     /// time; this port's reads `OneMerge::info`'s mutex, so the commit must
     /// not hold it while it takes the writer's lock. Here the writer's lock is
@@ -15046,8 +15110,8 @@ mod tests {
 
     /// `addIndexes(CodecReader...)` registers the incoming fields in the
     /// global field numbers only in `SegmentMerger.merge()`, through
-    /// `mergeFieldInfos()` (`SegmentMerger.java:115-119`), which runs after
-    /// `shouldMerge()` and `checkAborted()` (`IndexWriter.java:3568-3578`): a
+    /// `mergeFieldInfos()` (`SegmentMerger.java:117-121`), which runs after
+    /// `shouldMerge()` and `checkAborted()` (`IndexWriter.java:3621-3625`): a
     /// reader with no live document registers no field. Measured against
     /// `lucene-core-10.5.0.jar` (`Probe9`): after such a reader with
     /// `StringField("f")`, `addDocument(StoredField("f"))` succeeds and the
@@ -15113,7 +15177,7 @@ mod tests {
     /// `TestAddIndexes.testIllegalIndexSortChange1` and `2`
     /// (`TestAddIndexes.java:1625-1680`): both `addIndexes` overloads refuse
     /// an index sorted otherwise, and the message renders both sorts with
-    /// `Sort.toString()` (`IndexWriter.java:3135-3139, 3234-3239`). A source
+    /// `Sort.toString()` (`IndexWriter.java:3187-3191, 3286-3291`). A source
     /// without an index sort renders as `null`; measured against
     /// `lucene-core-10.5.0.jar` (`Probe11`): `cannot change index sort from
     /// null to <string: "foo">` for both overloads.
@@ -15219,7 +15283,7 @@ mod tests {
     }
 
     /// `processBatch` checks a column's own validity before it refuses the
-    /// reserved parent field (`IndexingChain.java:733-754`). Measured against
+    /// reserved parent field (`IndexingChain.java:736-757`). Measured against
     /// `lucene-core-10.5.0.jar` (scratch `BatchOrderProbe`): a `LongColumn`
     /// named as the parent field whose type has two point dimensions fails
     /// with the column's message, and a valid one with the reserved-field
@@ -15272,7 +15336,7 @@ mod tests {
     /// `try` that calls `mergeFinished` (`MergePolicy.java:277-291`), so a
     /// failure of the consumer replaces the hook's, which is lost. Here the
     /// consumer fails because a merged segment left the reader pool: Java's
-    /// `assert rld != null` (`IndexWriter.java:5188-5190`), then the
+    /// `assert rld != null` (`IndexWriter.java:5530-5532`), then the
     /// dereference of `null`: a `NullPointerException`.
     /// With assertions enabled (debug builds, Java's `-ea`) the assert
     /// itself fails.
@@ -15312,7 +15376,7 @@ mod tests {
         }));
         let context: Arc<dyn IOContext> =
             Arc::from(crate::store::merge_io_context(merge.get_store_merge_info()));
-        // `mergeMiddle`'s `initMergeReaders` (`IndexWriter.java:5268-5275`).
+        // `mergeMiddle`'s `initMergeReaders` (`IndexWriter.java:5610-5617`).
         merge
             .init_merge_readers(|sci| {
                 let rld = writer.get_pooled_instance(sci, true)?.unwrap();
@@ -15337,7 +15401,7 @@ mod tests {
     }
 
     /// `updateBatch` records an `Error` as the writer's tragedy before it
-    /// logs the failure and closes on it (`IndexWriter.java:1588-1597`).
+    /// logs the failure and closes on it (`IndexWriter.java:1589-1598`).
     /// Measured against `lucene-core-10.5.0.jar` (`Probe11`): a column cursor
     /// throwing `AssertionError("cursor boom")` makes `addBatch` throw it, the
     /// writer is closed with it as its tragic exception, the info stream reads
@@ -15391,9 +15455,9 @@ mod tests {
 
     /// A forced merge is logged with the writer's rendering of its segments,
     /// `segString(merge.segments)`, not `OneMerge.segString()`: by
-    /// `registerMerge` (`IndexWriter.java:4986-4994`), `_mergeInit`
-    /// (`IndexWriter.java:5126-5129`) and `commitMerge`
-    /// (`IndexWriter.java:4679-4682`), so neither `" into _2"` nor
+    /// `registerMerge` (`IndexWriter.java:5328-5336`), `_mergeInit`
+    /// (`IndexWriter.java:5468-5471`) and `commitMerge`
+    /// (`IndexWriter.java:5021-5024`), so neither `" into _2"` nor
     /// `" [maxNumSegments=1]"` appears. Measured against
     /// `lucene-core-10.5.0.jar` (`oracle7/Probe16.java`, case F1).
     #[test]
@@ -15425,7 +15489,7 @@ mod tests {
     }
 
     /// `registerMerge` renders a merge as `segString(merge.segments)` and a
-    /// segment as `segString(info)` (`IndexWriter.java:4943-4970`): with the
+    /// segment as `segString(info)` (`IndexWriter.java:5285-5312`): with the
     /// writer's pending deletes (`_1(10.5.0):c2/1`, where
     /// `OneMerge.segString()` shows `_1(10.5.0):c2`), and without the
     /// `[ABORTED]` of a merge refused because merges are disabled. Measured
@@ -15532,6 +15596,50 @@ mod tests {
         );
     }
 
+    /// `registerMerge` sets `maxNumSegments` in the loop that looks for a
+    /// reason to reject the merge (`IndexWriter.java:5290-5322`), so a merge
+    /// that a later segment rejects keeps it.
+    #[test]
+    fn a_rejected_merge_has_the_max_num_segments_of_the_forced_merge() {
+        register_default_codec();
+        let config = IndexWriterConfig::new();
+        config
+            .set_merge_scheduler(Some(
+                crate::index::merge_scheduler::NoMergeScheduler::instance(),
+            ))
+            .unwrap();
+        config
+            .set_merge_policy(Some(crate::index::merge_policy::NoMergePolicy::instance()))
+            .unwrap();
+        let writer = IndexWriter::new(Arc::new(ByteBuffersDirectory::new()), config).unwrap();
+        for id in ["0", "1"] {
+            writer.add_document(&id_body_doc(id)).unwrap();
+            writer.commit().unwrap();
+        }
+        let rejected = {
+            let mut state = writer.state().unwrap();
+            let live: Vec<SegmentCommitInfo> = state.segment_infos.iter().cloned().collect();
+            // `_1` is merging; `_0` belongs to a forced merge to 3 segments.
+            assert!(writer
+                .register_merge(&mut state, OneMerge::new(vec![live[1].clone()]).unwrap())
+                .unwrap());
+            state
+                .segments_to_merge
+                .insert(live[0].info.name.clone(), true);
+            state.merge_max_num_segments = 3;
+            let merge = OneMerge::new(live).unwrap();
+            assert_eq!(merge.max_num_segments(), UNBOUNDED_MAX_MERGE_SEGMENTS);
+            assert!(
+                !writer.register_merge(&mut state, merge.clone()).unwrap(),
+                "`_1` is already merging"
+            );
+            state.segments_to_merge.clear();
+            merge
+        };
+        writer.rollback().unwrap();
+        assert_eq!(rejected.max_num_segments(), 3);
+    }
+
     /// A merge scheduler whose every `close()` fails: the first with an
     /// `IOException` when `first_is_io`, else — and always the second — with
     /// an `AssertionError`, or the second with a panic when `panic_second`.
@@ -15582,7 +15690,7 @@ mod tests {
 
     /// `IndexWriter.rollbackInternalNoCommit()` closes after a failed rollback
     /// inside `try { ... } catch (Throwable t) { throwable.addSuppressed(t); }`
-    /// (`IndexWriter.java:2648-2676`), so the original error is rethrown
+    /// (`IndexWriter.java:2700-2728`), so the original error is rethrown
     /// whatever the closing raises, and an `Error` is the tragic exception.
     /// Java oracle (`oracle/passG2/RollbackCloseOracle.java`, pinned in
     /// `rollback_java.txt`): "firstIsIo=false thrown=java.lang.AssertionError:
@@ -15650,7 +15758,7 @@ mod tests {
     }
 
     /// `IndexWriter.rollbackInternalNoCommit()` catches `Throwable`
-    /// (`IndexWriter.java:2647`), so an unchecked exception of its `try`
+    /// (`IndexWriter.java:2699`), so an unchecked exception of its `try`
     /// block — here the merge scheduler's first close, the port's panic — runs
     /// the same closing before it is rethrown, and records no tragedy, not
     /// being an `Error`. Java oracle (`oracle/passH1/RollbackPanicOracle.java`,
@@ -15690,7 +15798,7 @@ mod tests {
     }
 
     /// `IndexWriter.openSegmentStates` catches `Throwable`
-    /// (`IndexWriter.java:6591`), so an unchecked exception opening a state —
+    /// (`IndexWriter.java:6937`), so an unchecked exception opening a state —
     /// here opening `_1.cfs`, the port's panic — closes the states already
     /// opened before it is rethrown: the one over `_0` drops its unpooled
     /// reader, closing `_0.cfs`. Java oracle
@@ -15736,7 +15844,7 @@ mod tests {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| writer.rollback()));
     }
 
-    /// `IndexWriter.openSegmentStates` (`IndexWriter.java:6576-6600`) closes
+    /// `IndexWriter.openSegmentStates` (`IndexWriter.java:6923-6946`) closes
     /// the states it opened when opening the next one fails, inside `try {
     /// IOUtils.close(segStates); } catch (Throwable t1) { t.addSuppressed(t1);
     /// }`: a panic while closing — here closing `_0.cfs`, as the unpooled
@@ -15951,7 +16059,7 @@ mod tests {
         let config = IndexWriterConfig::new();
         config.set_soft_deletes_field(Some("soft".to_string()));
         // Not pooled, so `commitMerge`'s `release` writes the merged segment's
-        // live docs at once (`ReaderPool.java:216-237`).
+        // live docs at once (`ReaderPool.java:221-241`).
         config.set_reader_pooling(false);
         // A merge policy that merges a lone segment only when forced, so the
         // merged segment survives the commits below.
@@ -15975,7 +16083,7 @@ mod tests {
     }
 
     /// `commitMerge` releases the merged segment's pooled entry before
-    /// `applyMergeChanges` inserts `merge.info` (`IndexWriter.java:4737-4759`).
+    /// `applyMergeChanges` inserts `merge.info` (`IndexWriter.java:5079-5101`).
     /// Java's entry holds `merge.info` itself, so the live docs `release`
     /// writes for a delete carried over during the merge (`_2_1.liv`) are on
     /// the inserted segment. A copy left stale lost the carried-over delete
@@ -16018,7 +16126,7 @@ mod tests {
     }
 
     /// `commitMergedDeletesAndUpdates` stamps the buffered-deletes generation
-    /// on `merge.info` (`IndexWriter.java:4600`), which is the `info` of the
+    /// on `merge.info` (`IndexWriter.java:4602`), which is the `info` of the
     /// merged segment's pooled entry. With readers pooled (an NRT reader
     /// open), that entry stays pooled, and writing its live docs later copies
     /// its commit back into the writer's infos; the copy must carry the
@@ -16058,6 +16166,410 @@ mod tests {
             assert_eq!(merged.get_buffered_deletes_gen(), stamped);
         }
         IndexReader::close(nrt.as_ref()).unwrap();
+        writer.close().unwrap();
+    }
+
+    /// Records, at every message and test point of the writer, whether its lock
+    /// is held, and checks that no merge's `info` slot is: the slot comes last
+    /// in the lock order (see `OneMerge::info`), and a message renders the
+    /// segments under it.
+    #[derive(Default)]
+    struct LockProbe {
+        writer: std::sync::OnceLock<std::sync::Weak<IndexWriter>>,
+        merges: Mutex<Vec<OneMerge>>,
+        seen: Mutex<Vec<(String, bool)>>,
+        slots_held: Mutex<Vec<String>>,
+        /// Rolls the writer back, from another thread, when a merge reaches
+        /// `startCommitMerge`, and lets the merge go on once it is aborted.
+        roll_back: std::sync::atomic::AtomicBool,
+        rolling_back: Mutex<Option<std::thread::JoinHandle<Result<()>>>>,
+    }
+
+    impl std::fmt::Debug for LockProbe {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("LockProbe")
+        }
+    }
+
+    /// Whether `condition` comes true within `limit`.
+    fn becomes_true(limit: std::time::Duration, condition: impl Fn() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        while !condition() {
+            if std::time::Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        true
+    }
+
+    impl InfoStream for LockProbe {
+        fn java_class_name(&self) -> &'static str {
+            "org.apache.lucene.tests.util.LockProbe"
+        }
+
+        fn message(&self, component: &str, message: &str) {
+            if component != "IW" && component != "TP" {
+                return;
+            }
+            let Some(writer) = self.writer.get().and_then(std::sync::Weak::upgrade) else {
+                return;
+            };
+            let held = matches!(
+                writer.state.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            );
+            self.seen.lock().unwrap().push((message.to_string(), held));
+            let merges = self.merges.lock().unwrap().clone();
+            // Another thread may hold a slot for a moment; one held by this
+            // thread is never released.
+            if !becomes_true(std::time::Duration::from_secs(2), || {
+                merges.iter().all(OneMerge::info_is_free)
+            }) {
+                self.slots_held.lock().unwrap().push(message.to_string());
+            }
+            if message == "startCommitMerge" && self.roll_back.swap(false, Ordering::SeqCst) {
+                let handle = std::thread::spawn(move || writer.rollback());
+                *self.rolling_back.lock().unwrap() = Some(handle);
+                becomes_true(std::time::Duration::from_secs(30), || {
+                    merges.iter().all(OneMerge::is_aborted)
+                });
+            }
+        }
+
+        fn is_enabled(&self, _component: &str) -> bool {
+            true
+        }
+
+        fn close(&self) {}
+    }
+
+    /// Two segments, `forceMerge(1)` under `scheduler`, then a rollback: from
+    /// another thread while the merge runs when `roll_back`, else after it.
+    fn probe_locks(
+        scheduler: Arc<dyn crate::index::merge_scheduler::MergeScheduler>,
+        roll_back: bool,
+    ) -> Arc<LockProbe> {
+        register_default_codec();
+        let probe = Arc::new(LockProbe::default());
+        let config = IndexWriterConfig::new();
+        config.set_merge_scheduler(Some(scheduler)).unwrap();
+        let merges = Arc::downgrade(&probe);
+        config
+            .set_merge_policy(Some(Arc::new(
+                crate::index::merge_policy::OneMergeWrappingMergePolicy::new(
+                    Arc::new(crate::index::merge_policy::LogMergePolicy::by_doc_count()),
+                    Arc::new(move |merge: OneMerge| {
+                        if let Some(probe) = merges.upgrade() {
+                            probe.merges.lock().unwrap().push(merge.clone());
+                        }
+                        merge
+                    }),
+                ),
+            )))
+            .unwrap();
+        config
+            .set_info_stream(Arc::clone(&probe) as Arc<dyn InfoStream>)
+            .unwrap();
+        let writer =
+            IndexWriter::new_with_test_points(Arc::new(ByteBuffersDirectory::new()), config)
+                .unwrap();
+        for id in ["a", "b"] {
+            writer.add_document(&id_body_doc(id)).unwrap();
+            writer.flush().unwrap();
+        }
+        probe.writer.set(Arc::downgrade(&writer)).unwrap();
+        probe.roll_back.store(roll_back, Ordering::SeqCst);
+        let merged = writer.force_merge_with(1, false);
+        if roll_back {
+            let rolling_back = probe.rolling_back.lock().unwrap().take();
+            rolling_back
+                .expect("the merge reached startCommitMerge")
+                .join()
+                .unwrap()
+                .unwrap();
+        } else {
+            merged.unwrap();
+            writer.rollback().unwrap();
+        }
+        assert!(!probe.merges.lock().unwrap().is_empty(), "nothing merged");
+        assert_eq!(
+            *probe.slots_held.lock().unwrap(),
+            Vec::<String>::new(),
+            "messages written with a merge's info slot locked"
+        );
+        probe
+    }
+
+    impl LockProbe {
+        /// Asserts that every message starting with `prefix` was written with
+        /// the writer's lock held, or not held, and that there was one.
+        fn assert_lock(&self, prefix: &str, expected: bool) {
+            let seen = self.seen.lock().unwrap();
+            let held: Vec<bool> = seen
+                .iter()
+                .filter(|(message, _)| message.starts_with(prefix))
+                .map(|(_, held)| *held)
+                .collect();
+            assert!(!held.is_empty(), "no message {prefix:?} in {seen:#?}");
+            assert!(
+                held.iter().all(|held| *held == expected),
+                "{prefix:?}: the writer's lock held: {held:?}, expected {expected}"
+            );
+        }
+    }
+
+    /// The lock order of a merge that commits: `mergeInit` and `commitMerge`
+    /// are `synchronized` as a whole (`IndexWriter.java:5395, 5011`), the merge
+    /// itself is not. The abort check of `commitMerge` ran before the lock was
+    /// taken once, and an abort could land between the two.
+    #[test]
+    fn commit_merge_holds_the_writers_lock_from_its_abort_check_on() {
+        let probe = probe_locks(
+            Arc::new(crate::index::merge_scheduler::SerialMergeScheduler::new()),
+            false,
+        );
+        probe.assert_lock("startMergeInit", true);
+        probe.assert_lock("merge seg=", true);
+        probe.assert_lock("mergeMiddleStart", false);
+        assert!(probe
+            .seen
+            .lock()
+            .unwrap()
+            .contains(&("startCommitMerge".to_string(), false)));
+        probe.assert_lock("commitMerge: ", true);
+        probe.assert_lock("startCommitMergeDeletes", true);
+        probe.assert_lock("commitMergeDeletes ", true);
+        probe.assert_lock("after commitMerge: ", true);
+    }
+
+    /// The lock order of `abortMerges` (`IndexWriter.java:2840-2890`), for a
+    /// merge that runs and for one that is pending: both are aborted under the
+    /// writer's lock, and the running one is then skipped by `commitMerge`
+    /// under the same lock.
+    #[test]
+    fn abort_merges_holds_the_writers_lock_and_no_info_slot() {
+        let probe = probe_locks(
+            Arc::new(crate::index::merge_scheduler::SerialMergeScheduler::new()),
+            true,
+        );
+        probe.assert_lock("now abort running merge ", true);
+        probe.assert_lock("now wait for ", true);
+        probe.assert_lock("commitMerge: skip: it was aborted", true);
+        probe.assert_lock("all running merges have aborted", true);
+
+        let probe = probe_locks(
+            crate::index::merge_scheduler::NoMergeScheduler::instance(),
+            false,
+        );
+        probe.assert_lock("now abort pending merge ", true);
+        probe.assert_lock("all running merges have aborted", true);
+    }
+
+    /// At `closeSegmentStates: `, sends another thread for the writer's lock
+    /// and gives it time to take it; records the order in which that thread
+    /// and the messages of `finishApply` came.
+    #[derive(Default)]
+    struct FinishApplyProbe {
+        writer: std::sync::OnceLock<std::sync::Weak<IndexWriter>>,
+        steps: Arc<Mutex<Vec<String>>>,
+        contender: Mutex<Option<std::thread::JoinHandle<()>>>,
+    }
+
+    impl std::fmt::Debug for FinishApplyProbe {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("FinishApplyProbe")
+        }
+    }
+
+    impl InfoStream for FinishApplyProbe {
+        fn java_class_name(&self) -> &'static str {
+            "org.apache.lucene.tests.util.FinishApplyProbe"
+        }
+
+        fn message(&self, _component: &str, message: &str) {
+            let Some(writer) = self.writer.get().and_then(std::sync::Weak::upgrade) else {
+                return;
+            };
+            if message.starts_with("drop 100% deleted segments: ") {
+                self.steps.lock().unwrap().push("drop".to_string());
+            } else if message.starts_with("closeSegmentStates: ") {
+                self.steps.lock().unwrap().push("close".to_string());
+                let steps = Arc::clone(&self.steps);
+                let contender = std::thread::spawn(move || {
+                    let segments = writer.state().unwrap().segment_infos.size();
+                    steps
+                        .lock()
+                        .unwrap()
+                        .push(format!("other thread: {segments} segments"));
+                });
+                let ended = becomes_true(std::time::Duration::from_millis(500), || {
+                    contender.is_finished()
+                });
+                *self.contender.lock().unwrap() = (!ended).then_some(contender);
+            }
+        }
+
+        fn is_enabled(&self, component: &str) -> bool {
+            component == "IW" || component == "BD"
+        }
+
+        fn close(&self) {}
+    }
+
+    /// `finishApply` is one `synchronized (this)` block
+    /// (`IndexWriter.java:6856-6880`): a thread that asks for the lock once the
+    /// segment states are closed gets it only after the segment left without
+    /// live documents is dropped. The lock was released between the steps once,
+    /// and that thread saw the two segments.
+    #[test]
+    fn no_other_thread_takes_the_lock_between_the_steps_of_finish_apply() {
+        register_default_codec();
+        let probe = Arc::new(FinishApplyProbe::default());
+        let config = IndexWriterConfig::new();
+        config
+            .set_merge_policy(Some(crate::index::merge_policy::NoMergePolicy::instance()))
+            .unwrap();
+        config
+            .set_info_stream(Arc::clone(&probe) as Arc<dyn InfoStream>)
+            .unwrap();
+        let writer = IndexWriter::new(Arc::new(ByteBuffersDirectory::new()), config).unwrap();
+        for id in ["a", "b"] {
+            writer.add_document(&id_body_doc(id)).unwrap();
+            writer.flush().unwrap();
+        }
+        probe.writer.set(Arc::downgrade(&writer)).unwrap();
+        writer
+            .delete_documents_by_terms(vec![Term::new(
+                "id",
+                crate::util::BytesRef::new(b"a".to_vec()),
+            )])
+            .unwrap();
+        writer.commit().unwrap();
+        if let Some(contender) = probe.contender.lock().unwrap().take() {
+            contender.join().unwrap();
+        }
+        assert_eq!(
+            *probe.steps.lock().unwrap(),
+            ["close", "drop", "other thread: 1 segments"]
+        );
+        writer.close().unwrap();
+    }
+
+    /// The `synchronized` methods that start with `ensureOpen()` check it in
+    /// the monitor (`IndexWriter.java:1426, 1439, 1458, 4508, 6264, 6311, 6454,
+    /// 6970`): a call that waits for the lock while the writer closes fails. The
+    /// check ran before the lock was taken once, and the call went on over a
+    /// closed writer.
+    #[test]
+    fn a_call_that_waits_for_the_lock_of_a_closing_writer_fails() {
+        type Call = fn(&IndexWriter, &SegmentInfos) -> Result<()>;
+        let calls: [(&str, Call); 8] = [
+            ("advanceSegmentInfosVersion", |w, _| {
+                w.advance_segment_infos_version(1)
+            }),
+            ("advanceSegmentInfosCounter", |w, _| {
+                w.advance_segment_infos_counter(1)
+            }),
+            ("hasDeletions", |w, _| w.has_deletions().map(|_| ())),
+            ("numRamDocs", |w, _| w.num_ram_docs().map(|_| ())),
+            ("nrtIsCurrent", |w, infos| {
+                w.nrt_is_current(infos).map(|_| ())
+            }),
+            ("deleteUnusedFiles", |w, _| w.delete_unused_files()),
+            ("decRefDeleter", |w, infos| w.dec_ref_deleter(infos)),
+            ("getDocStats", |w, _| w.get_doc_stats().map(|_| ())),
+        ];
+        register_default_codec();
+        let writer = IndexWriter::new(
+            Arc::new(ByteBuffersDirectory::new()),
+            IndexWriterConfig::new(),
+        )
+        .unwrap();
+        writer.add_document(&id_body_doc("a")).unwrap();
+        writer.flush().unwrap();
+        for (name, call) in calls {
+            let infos = writer.clone_segment_infos().unwrap();
+            // Taken so that a `decRefDeleter` that goes on has one to give back.
+            writer.inc_ref_deleter(&infos).unwrap();
+            let state = writer.state().unwrap();
+            let (about_to_call, called) = std::sync::mpsc::channel();
+            let waiting = {
+                let writer = Arc::clone(&writer);
+                let infos = clone_infos(&infos).unwrap();
+                std::thread::spawn(move || {
+                    about_to_call.send(()).unwrap();
+                    call(&writer, &infos)
+                })
+            };
+            called.recv().unwrap();
+            // Time for the call to reach the lock; one that is late passes.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            writer.closed.store(true, Ordering::Release);
+            drop(state);
+            let outcome = waiting.join().unwrap();
+            writer.closed.store(false, Ordering::Release);
+            let error = outcome.expect_err(name);
+            assert!(
+                matches!(error.kind(), LuceneErrorKind::AlreadyClosed { .. }),
+                "{name}: {error:?}"
+            );
+            writer.dec_ref_deleter(&infos).unwrap();
+        }
+        writer.close().unwrap();
+    }
+
+    /// The maps the writer and its policies keep by segment name stand for
+    /// Java's maps keyed by the `SegmentCommitInfo` object: no two segments of
+    /// a writer share a name, whatever brought them in.
+    #[test]
+    fn no_two_segments_of_a_writer_share_a_name() {
+        register_default_codec();
+        let open = |dir: &Arc<dyn Directory>| {
+            let config = IndexWriterConfig::new();
+            config
+                .set_merge_scheduler(Some(Arc::new(
+                    crate::index::merge_scheduler::SerialMergeScheduler::new(),
+                )))
+                .unwrap();
+            IndexWriter::new(Arc::clone(dir), config).unwrap()
+        };
+        let new_dir = || Arc::new(ByteBuffersDirectory::new()) as Arc<dyn Directory>;
+        let flush_two = |writer: &Arc<IndexWriter>| {
+            for id in ["a", "b"] {
+                writer.add_document(&id_body_doc(id)).unwrap();
+                writer.flush().unwrap();
+            }
+        };
+        // Its segments are `_0` and `_1`, as the first of the other writer are.
+        let other = new_dir();
+        let writer = open(&other);
+        flush_two(&writer);
+        writer.close().unwrap();
+
+        let writer = open(&new_dir());
+        let mut segments: HashMap<String, SegmentCommitInfo> = HashMap::new();
+        let mut record = || {
+            for info in writer.state().unwrap().segment_infos.iter() {
+                let first = segments
+                    .entry(info.info.name.clone())
+                    .or_insert_with(|| info.clone());
+                assert!(first.same_object(info), "two segments {}", info.info.name);
+            }
+            segments.len()
+        };
+        flush_two(&writer);
+        assert_eq!(record(), 2);
+        writer
+            .add_indexes_dirs(std::slice::from_ref(&other))
+            .unwrap();
+        assert_eq!(record(), 4);
+        writer.force_merge(1).unwrap();
+        assert_eq!(record(), 5);
+        writer.commit().unwrap();
+        writer.delete_all().unwrap();
+        flush_two(&writer);
+        assert_eq!(record(), 7);
         writer.close().unwrap();
     }
 }

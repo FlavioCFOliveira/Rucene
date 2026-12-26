@@ -623,7 +623,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     ///
     /// Equivalent to `IndexableField.tokenStream(Analyzer, TokenStream)`.
     /// `analyzer` is `None` for Java's `null`, which an `IndexWriterConfig`
-    /// built without an analyzer passes (`IndexingChain.java:1908`).
+    /// built without an analyzer passes (`IndexingChain.java:1917`).
     ///
     /// `reuse` is Java's `reuse` argument, the stream the caller holds from
     /// the previous call: an implementation that reuses it takes it out of
@@ -631,7 +631,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     /// that fails leaves `reuse` holding the stream it held on entry, so the
     /// caller keeps it, as `IndexingChain`'s `tokenStream = field.tokenStream(
     /// analyzer, tokenStream)` keeps its previous value when the call throws
-    /// (`IndexingChain.java:1908`).
+    /// (`IndexingChain.java:1917`).
     ///
     /// # Errors
     ///
@@ -720,7 +720,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     /// Java has no such method on `IndexableField`:
     /// `IndexingChain.indexVectorValue` downcasts the field to
     /// `KnnFloatVectorField` and calls `vectorValue()`
-    /// (`IndexingChain.java:1695-1707`). Rust has no downcast, so the two
+    /// (`IndexingChain.java:1704-1716`). Rust has no downcast, so the two
     /// accessors Java reaches by casting are sibling methods here, defaulting
     /// to `None` for every field that carries no vector — which is exactly the
     /// set of fields Java never casts, because it only casts when
@@ -1035,8 +1035,8 @@ impl<D: DocumentsIterable + ?Sized> DocumentsIterable for DocumentsIterableRef<'
 }
 
 /// `List.of(doc)`: the one-document block `IndexWriter.updateDocument` and
-/// `softUpdateDocument` hand to `updateDocuments` (`IndexWriter.java:1925-1926,
-/// 1957-1958`).
+/// `softUpdateDocument` hand to `updateDocuments` (`IndexWriter.java:1926-1927,
+/// 1958-1959`).
 pub(crate) struct SingleDocument<'a, D: IndexableFieldIterable + ?Sized>(FieldIterableRef<'a, D>);
 
 impl<'a, D: IndexableFieldIterable + ?Sized> SingleDocument<'a, D> {

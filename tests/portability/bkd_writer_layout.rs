@@ -1,5 +1,5 @@
 //! Portability test for the bytes `BKDWriter` writes through `add()` and
-//! `finish()`, against Apache Lucene Core 10.5.0.
+//! `finish()`, against Apache Lucene Core 10.6.1.
 //!
 //! The Java fixture `BkdWriterLayoutFixture` writes the `meta`, `index` and
 //! `data` files of fixed scenarios with Lucene's `BKDWriter`; this test writes

@@ -92,7 +92,7 @@ impl IntervalMatchesIterator for BoxedIntervalMatchesIterator {
 /// references do: the interval iterator `IntervalMatches.wrapMatches` builds
 /// over it, and the matches iterator that reads its offsets and sub-matches.
 ///
-/// **This has no counterpart in Lucene 10.5.0.** Every call borrows the
+/// **This has no counterpart in Lucene 10.6.1.** Every call borrows the
 /// shared iterator for its duration only and forwards to it.
 #[derive(Clone)]
 pub(crate) struct SharedIntervalMatchesIterator(Rc<RefCell<dyn IntervalMatchesIterator>>);

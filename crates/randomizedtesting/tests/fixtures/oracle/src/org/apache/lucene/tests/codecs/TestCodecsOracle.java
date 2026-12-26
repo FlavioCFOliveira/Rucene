@@ -959,6 +959,20 @@ public final class TestCodecsOracle {
       }
     }
     org.apache.lucene.util.IOUtils.rm(work);
+    if (TestCodecsOracle.class.desiredAssertionStatus()) {
+      PostingsFormatOracle.withoutAssertions(
+          TestCodecsOracle.class,
+          "rucene-test-framework",
+          List.of(
+              "tc_bloom",
+              "tc_rot13",
+              "tc_strot13",
+              "tc_mockrandom_s1",
+              "tc_mockrandom_s2",
+              "tc_mockrandom_s3"),
+          List.of("testcodecs_misuse", "testcodecs_ramonly_reads", "testcodecs_ramonly_corpus"),
+          args);
+    }
   }
 
   interface Factory {

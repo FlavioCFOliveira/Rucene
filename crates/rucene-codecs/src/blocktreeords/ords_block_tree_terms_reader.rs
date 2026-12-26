@@ -29,6 +29,7 @@ use rucene::index::index_file_names::segment_file_name;
 use rucene::index::{Fields, IndexOptions, Terms};
 use rucene::store::{IndexInput, SharedIndexInput};
 use rucene::util::java_collections::java_compare_to;
+use rucene::util::IOUtils;
 
 use super::java_assert;
 use super::ords_block_tree_terms_writer::{
@@ -91,22 +92,28 @@ impl OrdsBlockTreeTermsReader {
             &state.segment_suffix,
             TERMS_EXTENSION,
         );
-        let mut input = match state.directory.open_input(&terms_file, state.context) {
+        let opened = IOUtils::try_block(|| state.directory.open_input(&terms_file, state.context));
+        let mut input = match opened {
             Ok(input) => input,
             Err(e) => {
                 // The format's `finally`: closeWhileHandlingException(postingsReader).
-                let _ = postings_reader.close();
-                return Err(e);
+                IOUtils::close_while_handling_exception([IOUtils::closeable(|| {
+                    postings_reader.close()
+                })])?;
+                return Err(e.rethrow());
             }
         };
 
         let mut index_in: Option<Box<dyn IndexInput>> = None;
-        match Self::read(
-            postings_reader.as_mut(),
-            state,
-            input.as_mut(),
-            &mut index_in,
-        ) {
+        let read = IOUtils::try_block(|| {
+            Self::read(
+                postings_reader.as_mut(),
+                state,
+                input.as_mut(),
+                &mut index_in,
+            )
+        });
+        match read {
             Ok(fields) => {
                 let mut field_names: Vec<String> = fields.keys().cloned().collect();
                 field_names.sort_by(|a, b| java_compare_to(a, b));
@@ -123,14 +130,30 @@ impl OrdsBlockTreeTermsReader {
                 })
             }
             Err(e) => {
-                // IOUtils.closeWhileHandlingException(indexIn, this): this.close()
-                // closes in and postingsReader.
-                if let Some(mut index_in) = index_in {
-                    let _ = index_in.close();
-                }
-                let _ = input.close();
-                let _ = postings_reader.close();
-                Err(e)
+                IOUtils::try_finally(
+                    &mut postings_reader,
+                    // IOUtils.closeWhileHandlingException(indexIn, this): this.close()
+                    // closes in and postingsReader.
+                    |postings_reader| {
+                        IOUtils::close_while_handling_exception([
+                            index_in
+                                .as_mut()
+                                .and_then(|i| IOUtils::closeable(move || i.close())),
+                            IOUtils::closeable(|| {
+                                IOUtils::close([
+                                    IOUtils::closeable(|| input.close()),
+                                    IOUtils::closeable(|| postings_reader.close()),
+                                ])
+                            }),
+                        ])
+                    },
+                    // The format's `finally` closes the postings reader again
+                    // (`BlockTreeOrdsPostingsFormat.java:93-97`).
+                    |postings_reader| {
+                        IOUtils::close_while_handling_exception([Some(|| postings_reader.close())])
+                    },
+                )?;
+                Err(e.rethrow())
             }
         }
     }

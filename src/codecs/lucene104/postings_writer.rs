@@ -600,7 +600,7 @@ impl PushPostingsWriterBase for Lucene104PostingsWriter {
             return Ok(());
         }
         self.closed = true;
-        let result: Result<()> = (|| {
+        let result = IOUtils::try_block(|| {
             write_footer(self.doc_out.as_mut())?;
             if let Some(pos_out) = self.pos_out.as_mut() {
                 write_footer(pos_out.as_mut())?;
@@ -624,7 +624,7 @@ impl PushPostingsWriterBase for Lucene104PostingsWriter {
             }
             write_footer(self.meta_out.as_mut())?;
             Ok(())
-        })();
+        });
 
         // `IOUtils.closeWhileHandlingException(metaOut, docOut, posOut,
         // payOut)` when the footers fail, `IOUtils.close(metaOut, docOut,
@@ -640,7 +640,7 @@ impl PushPostingsWriterBase for Lucene104PostingsWriter {
             Ok(()) => IOUtils::close(closeables),
             Err(error) => {
                 IOUtils::close_while_handling_exception(closeables)?;
-                Err(error)
+                Err(error.rethrow())
             }
         }
     }

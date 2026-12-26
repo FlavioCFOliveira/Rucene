@@ -295,7 +295,7 @@ mod tests {
         out
     }
 
-    /// As Java's constructor (`FSTEnum.java:45-50`), both constructors open
+    /// As Java's constructor (`FSTEnum.java:50-55`), both constructors open
     /// the reader every operation reads through, so a store that cannot be
     /// read fails the construction itself, not the first operation.
     #[test]

@@ -134,7 +134,7 @@ impl MemorySegmentIndexInputProvider {
         // PERF: one concatenation (`MemorySegmentIndexInputProvider.java:57`),
         // built straight into the string the input and its clones share; the
         // same `String` is handed to `map` and `newInstance`
-        // (`MemorySegmentIndexInputProvider.java:57-75`). The path is its
+        // (`MemorySegmentIndexInputProvider.java:57-81`). The path is its
         // `Display` text (`Path.toString()`).
         let resource_description = crate::store::concat_shared(&[
             "MemorySegmentIndexInput(path=\"",
@@ -152,54 +152,62 @@ impl MemorySegmentIndexInputProvider {
             self.get_shared_arena(group, arenas)?
         };
 
-        let opened = (|| -> Result<MemorySegmentIndexInput> {
+        // Set once the input exists: a failure to close the channel leaves the
+        // arena open.
+        let mut success = false;
+        let opened = crate::util::IOUtils::try_block(|| {
             // `try (var fc = FileChannel.open(path, StandardOpenOption.READ))`:
             // the channel is closed once the input exists, or on failure.
             let fc = <dyn crate::store::java_nio_file::FileChannel>::open(
                 &path,
                 &[crate::store::java_nio_file::OpenOption::Read],
             )?;
-            let input = (|| -> Result<MemorySegmentIndexInput> {
-                let file_size = fc.size()?;
-                let advice = to_read_advice(context);
-                // preloaded or within a page, any advice reads the same
-                let within_a_page = self
-                    .native_access
-                    .is_some_and(|native| file_size < native.get_page_size() as i64);
-                let segments = self.map(
-                    &arena,
-                    &resource_description,
-                    &*fc,
-                    advice,
-                    chunk_size_power,
-                    preload,
-                    file_size,
-                )?;
-                MemorySegmentIndexInput::new_instance(
-                    Arc::clone(&resource_description),
-                    Arc::clone(&arena),
-                    segments,
-                    file_size,
-                    chunk_size_power,
-                    confined,
-                    Arc::clone(&to_read_advice),
-                    if preload || within_a_page {
-                        None
-                    } else {
-                        Some(advice)
-                    },
-                )
-            })();
-            let closed = fc.close();
-            let input = input?;
-            closed?;
-            Ok(input)
-        })();
+            crate::util::IOUtils::try_with_resource(
+                &mut (),
+                |()| {
+                    let file_size = fc.size()?;
+                    let advice = to_read_advice(context);
+                    // preloaded or within a page, any advice reads the same
+                    let within_a_page = self
+                        .native_access
+                        .is_some_and(|native| file_size < native.get_page_size() as i64);
+                    let segments = self.map(
+                        &arena,
+                        &resource_description,
+                        &*fc,
+                        advice,
+                        chunk_size_power,
+                        preload,
+                        file_size,
+                    )?;
+                    let input = MemorySegmentIndexInput::new_instance(
+                        Arc::clone(&resource_description),
+                        Arc::clone(&arena),
+                        segments,
+                        file_size,
+                        chunk_size_power,
+                        confined,
+                        Arc::clone(&to_read_advice),
+                        if preload || within_a_page {
+                            None
+                        } else {
+                            Some(advice)
+                        },
+                    )?;
+                    success = true;
+                    Ok(input)
+                },
+                |()| fc.close().map_err(crate::error::LuceneError::from),
+            )
+        });
 
-        if opened.is_err() {
-            arena.close();
-        }
-        opened
+        opened.map_err(|thrown| {
+            // `finally { if (success == false) arena.close(); }`.
+            if !success {
+                arena.close();
+            }
+            thrown.rethrow()
+        })
     }
 
     /// Maps the whole file as a sequence of chunks.
@@ -393,8 +401,8 @@ impl MemorySegmentIndexInputProvider {
     ///
     /// Equivalent to
     /// `MMapDirectory.MMapIndexInputProvider.convertMapFailedIOException(IOException, String, long)`
-    /// (`MMapDirectory.java:354-394`), reached from the `catch (IOException ioe)`
-    /// around `fc.map(...)` (`MemorySegmentIndexInputProvider.java:125-129`):
+    /// (`MMapDirectory.java:356-396`), reached from the `catch (IOException ioe)`
+    /// around `fc.map(...)` (`MemorySegmentIndexInputProvider.java:123-127`):
     /// an error that is not an `IOException` passes through unchanged.
     ///
     /// When the mapping failed for lack of memory the JDK throws
@@ -454,7 +462,7 @@ mod census_gap_tests {
 
     /// G-428: `convertMapFailedIOException` reports a mapping that failed
     /// for lack of memory as the plain `"Map failed"` with no cause, and keeps
-    /// any other `IOException`'s message (`MMapDirectory.java:354-394`).
+    /// any other `IOException`'s message (`MMapDirectory.java:356-396`).
     #[test]
     fn gap_g428_map_failed_conversion() {
         let oom = LuceneError::from(LuceneErrorKind::Io(std::io::Error::new(

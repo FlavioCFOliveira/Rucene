@@ -279,7 +279,7 @@ pub trait RewriteMethod: Send + Sync + Debug {
     ///
     /// **Divergence from Lucene 10.6.1.** Java writes
     /// `method instanceof TopTermsRewrite` and casts to read `getSize()`
-    /// (`SpanMultiTermQueryWrapper.java:71-72`). Rust cannot test a
+    /// (`SpanMultiTermQueryWrapper.java:72-73`). Rust cannot test a
     /// `dyn RewriteMethod` for a trait, so the test is declared as a method
     /// whose default answers `None` — Java's `false` branch — and every
     /// implementation of [`TopTermsRewrite`] overrides it to return `self`.

@@ -33,6 +33,7 @@ use rucene::search::vector_scorer::{
 use rucene::search::{AcceptDocs, DocIdSetIterator};
 use rucene::store::{BufferedChecksumIndexInput, IndexInput, DEFAULT_IO_CONTEXT};
 use rucene::util::java_fmt::java_utf8_to_string;
+use rucene::util::IOUtils;
 
 use super::knn_vectors_format::{META_EXTENSION, VECTOR_EXTENSION};
 use super::knn_vectors_writer::{
@@ -84,10 +85,6 @@ impl FieldEntry {
     fn size(&self) -> i32 {
         self.ord_to_doc.len() as i32
     }
-}
-
-fn poisoned<T>(_: T) -> LuceneError {
-    LuceneError::illegal_state("vector data lock was poisoned".to_string())
 }
 
 /// `stripPrefix`.
@@ -143,7 +140,7 @@ impl SimpleTextKnnVectorsReader {
         // (`SimpleTextKnnVectorsReader.java:82-114`); on failure `this` — so
         // far nothing — is closed.
         let mut input = read_state.directory.open_checksum_input(&meta_file_name)?;
-        let read = (|| -> Result<_> {
+        let read = |input: &mut Box<BufferedChecksumIndexInput>| -> Result<_> {
             let mut scratch = JavaScratch::new();
             let mut field_entries: HashMap<i32, Arc<FieldEntry>> = HashMap::new();
             let mut field_number = read_int(input.as_mut(), &mut scratch, FIELD_NUMBER)?;
@@ -193,8 +190,9 @@ impl SimpleTextKnnVectorsReader {
                 .directory
                 .open_input(&vector_file_name, &*DEFAULT_IO_CONTEXT)?;
             Ok((field_entries, data_in))
-        })();
-        let (field_entries, data_in) = rucene::store::close_after(input.as_mut(), read)?;
+        };
+        let (field_entries, data_in) =
+            IOUtils::try_with_resource(&mut input, read, |input| input.close())?;
         Ok(Self {
             field_infos: Arc::new(read_state.field_infos.clone()),
             data_in: Arc::new(Mutex::new(Some(data_in))),
@@ -228,7 +226,10 @@ impl SimpleTextKnnVectorsReader {
                 field_entry.dimension
             )));
         }
-        let guard = self.data_in.lock().map_err(poisoned)?;
+        let guard = self
+            .data_in
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let data_in = guard
             .as_ref()
             .ok_or_else(|| LuceneError::already_closed("this IndexInput is closed"))?;
@@ -288,7 +289,10 @@ impl KnnVectorsReader for SimpleTextKnnVectorsReader {
 
     /// Port of `SimpleTextKnnVectorsReader.checkIntegrity`.
     fn check_integrity(&self) -> Result<()> {
-        let guard = self.data_in.lock().map_err(poisoned)?;
+        let guard = self
+            .data_in
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let data_in = guard
             .as_ref()
             .ok_or_else(|| LuceneError::already_closed("this IndexInput is closed"))?;
@@ -447,7 +451,11 @@ impl KnnVectorsReader for SimpleTextKnnVectorsReader {
     }
 
     fn close(&self) -> Result<()> {
-        let data_in = self.data_in.lock().map_err(poisoned)?.take();
+        let data_in = self
+            .data_in
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         match data_in {
             Some(mut data_in) => data_in.close(),
             None => Ok(()),
@@ -483,7 +491,7 @@ fn read_vector_parts(input: &mut dyn IndexInput, scratch: &mut Vec<u8>) -> Resul
 /// The loop of `readVector`: `value[i] = Float.parseFloat(floatStrings[i])`
 /// for every part, the parse before the store, so a part past `dimension`
 /// is parsed and then throws `ArrayIndexOutOfBoundsException`
-/// (`SimpleTextKnnVectorsReader.java:420-429`).
+/// (`SimpleTextKnnVectorsReader.java:430-439`).
 fn read_vector_values(parts: &[String], dimension: usize) -> Result<Vec<f32>> {
     debug_assert_eq!(
         parts.len(),

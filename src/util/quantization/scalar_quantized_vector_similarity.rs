@@ -21,7 +21,7 @@ pub trait ScalarQuantizedVectorSimilarity: Send + Sync {
     /// Scores `query_vector` against `stored_vector`.
     ///
     /// Equivalent to `ScalarQuantizedVectorSimilarity.score(byte[], float, byte[], float)`
-    /// (`ScalarQuantizedVectorSimilarity.java:55`).
+    /// (`ScalarQuantizedVectorSimilarity.java:54`).
     ///
     /// # Errors
     ///

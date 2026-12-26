@@ -57,9 +57,9 @@ import org.apache.lucene.store.FSDirectory;
 import org.apache.lucene.util.BytesRef;
 
 /**
- * Apache Lucene Core 10.5.0 oracle for the postings contracts of rmp #238, #240 and #241.
+ * Apache Lucene Core 10.6.1 oracle for the postings contracts of rmp #238, #240 and #241.
  *
- * <p>Usage: {@code java -cp lucene-core-10.5.0.jar PostingsSkipFixture.java <index-dir>
+ * <p>Usage: {@code java -cp lucene-core-10.6.1.jar PostingsSkipFixture.java <index-dir>
  * [<impacts-index-dir>]}.
  *
  * <ul>

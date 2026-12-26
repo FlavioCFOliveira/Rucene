@@ -30,6 +30,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import org.apache.lucene.analysis.TokenStream;
+import org.apache.lucene.analysis.tokenattributes.CharTermAttribute;
+import org.apache.lucene.analysis.tokenattributes.OffsetAttribute;
+import org.apache.lucene.analysis.tokenattributes.PayloadAttribute;
 import org.apache.lucene.codecs.Codec;
 import org.apache.lucene.codecs.KnnVectorsFormat;
 import org.apache.lucene.codecs.lucene104.Lucene104Codec;
@@ -81,6 +85,7 @@ import org.apache.lucene.index.SortedSetDocValues;
 import org.apache.lucene.index.Term;
 import org.apache.lucene.index.Terms;
 import org.apache.lucene.index.TermsEnum;
+import org.apache.lucene.index.TieredMergePolicy;
 import org.apache.lucene.index.VectorEncoding;
 import org.apache.lucene.index.VectorSimilarityFunction;
 import org.apache.lucene.search.DocIdSetIterator;
@@ -116,6 +121,7 @@ import org.apache.lucene.util.BytesRef;
  *
  * <pre>
  *   overlays N | merges | badsim FIELD     settings, before the first other operation
+ *   tiered                                 a TieredMergePolicy, where merges is a LogDocMergePolicy
  *   cfs                                    compound files, for flushes and merges
  *   codec speed|compression                the default codec in one stored-fields mode, with the
  *                                          vector fields named q... scalar-quantized
@@ -123,7 +129,8 @@ import org.apache.lucene.util.BytesRef;
  *   soft FIELD | parent FIELD              the soft-deletes field, the parent field
  *   doc ID GROUP FIELD:TYPE:VALUE...       TYPE: N numeric, B binary, S sorted-numeric (1,2,3),
  *                                          O sorted, T sorted-set (a,b), X text (words joined by _)
- *                                          XO text with offsets; NK, SK, OK, TK: N, S, O, T with a
+ *                                          XO text with offsets; XP text with offsets and
+ *                                          payloads (word|payload); NK, SK, OK, TK: N, S, O, T with a
  *                                          skip index; PI, PL, PF, PD points (dimensions 1,2);
  *                                          VF, VB float and byte vectors; HI, HL, HF, HD, HB stored
  *                                          numbers and bytes
@@ -164,6 +171,7 @@ public final class DocValuesOverlaysFixture {
 
   static final FieldType TEXT = new FieldType();
   static final FieldType TEXT_OFFSETS;
+  static final FieldType TEXT_PAYLOADS;
 
   static {
     TEXT.setIndexOptions(IndexOptions.DOCS_AND_FREQS_AND_POSITIONS);
@@ -176,6 +184,10 @@ public final class DocValuesOverlaysFixture {
     TEXT_OFFSETS.setIndexOptions(IndexOptions.DOCS_AND_FREQS_AND_POSITIONS_AND_OFFSETS);
     TEXT_OFFSETS.setStoreTermVectorOffsets(true);
     TEXT_OFFSETS.freeze();
+    TEXT_PAYLOADS = new FieldType(TEXT_OFFSETS);
+    TEXT_PAYLOADS.setStored(false);
+    TEXT_PAYLOADS.setStoreTermVectorPayloads(true);
+    TEXT_PAYLOADS.freeze();
   }
 
   static void write(PrintStream out, Path index, Path opsFile, Path snapshots) throws Exception {
@@ -186,6 +198,7 @@ public final class DocValuesOverlaysFixture {
     config.setMergeScheduler(new SerialMergeScheduler());
     int at = 0;
     LogDocMergePolicy merges = null;
+    TieredMergePolicy tiered = null;
     boolean cfs = false;
     for (; at < ops.size(); at++) {
       String[] op = ops.get(at).split(" ");
@@ -205,6 +218,8 @@ public final class DocValuesOverlaysFixture {
             .invoke(config, Integer.parseInt(op[1]));
       } else if (op[0].equals("merges")) {
         merges = new LogDocMergePolicy();
+      } else if (op[0].equals("tiered")) {
+        tiered = new TieredMergePolicy();
       } else if (op[0].equals("badsim")) {
         config.setSimilarity(new BadSimilarity(op[1]));
       } else {
@@ -215,6 +230,10 @@ public final class DocValuesOverlaysFixture {
     if (merges != null) {
       merges.setNoCFSRatio(cfs ? 1 : 0);
       config.setMergePolicy(merges);
+    }
+    if (tiered != null) {
+      tiered.setNoCFSRatio(cfs ? 1 : 0);
+      config.setMergePolicy(tiered);
     }
     int commits = 0;
     try (FSDirectory dir = FSDirectory.open(index);
@@ -359,6 +378,7 @@ public final class DocValuesOverlaysFixture {
         }
         case "X" -> doc.add(new Field(name, value.replace('_', ' '), TEXT));
         case "XO" -> doc.add(new Field(name, value.replace('_', ' '), TEXT_OFFSETS));
+        case "XP" -> doc.add(new Field(name, new ScriptedTokenStream(value), TEXT_PAYLOADS));
         case "NK" -> doc.add(NumericDocValuesField.indexedField(name, Long.parseLong(value)));
         case "SK" -> {
           for (String v : value.split(",")) {
@@ -405,6 +425,47 @@ public final class DocValuesOverlaysFixture {
       }
     }
     return doc;
+  }
+
+  /** The words of a text, joined by {@code _}, each with the payload behind its {@code |}. */
+  static final class ScriptedTokenStream extends TokenStream {
+    private final String[] words;
+    private final CharTermAttribute termAtt = addAttribute(CharTermAttribute.class);
+    private final OffsetAttribute offsetAtt = addAttribute(OffsetAttribute.class);
+    private final PayloadAttribute payloadAtt = addAttribute(PayloadAttribute.class);
+    private int upto;
+    private int start;
+
+    ScriptedTokenStream(String text) {
+      this.words = text.split("_");
+    }
+
+    @Override
+    public boolean incrementToken() {
+      if (upto == words.length) {
+        return false;
+      }
+      clearAttributes();
+      String[] word = words[upto++].split("\\|");
+      termAtt.append(word[0]);
+      offsetAtt.setOffset(start, start + word[0].length());
+      payloadAtt.setPayload(word.length == 1 ? null : new BytesRef(word[1]));
+      start += word[0].length() + 1;
+      return true;
+    }
+
+    @Override
+    public void reset() throws IOException {
+      super.reset();
+      upto = 0;
+      start = 0;
+    }
+
+    @Override
+    public void end() throws IOException {
+      super.end();
+      offsetAtt.setOffset(start - 1, start - 1);
+    }
   }
 
   static float[] floats(String value) {

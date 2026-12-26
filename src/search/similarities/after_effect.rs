@@ -30,7 +30,7 @@ pub trait AfterEffect: fmt::Display + Debug + Send + Sync {
     /// Returns the product of the after effect with `1 + tfn`.
     ///
     /// Equivalent to `AfterEffect.scoreTimes1pTfn(BasicStats)`
-    /// (`AfterEffect.java:36`). As the Java signature makes explicit, this
+    /// (`AfterEffect.java:39`). As the Java signature makes explicit, this
     /// product may not depend on `tfn`, which is what lets
     /// [`DFRSimilarity`](super::DFRSimilarity) hoist it out of the basic
     /// model's rearranged formula.

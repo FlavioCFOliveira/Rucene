@@ -45,7 +45,7 @@ const NO_DELETION_POLICY_IS_FINAL: bool = true;
 /// constructor the only one, reachable inside its module alone.
 const NO_DELETION_POLICY_CONSTRUCTORS: &[(&str, bool)] = &[("NoDeletionPolicy()", true)];
 
-/// The methods of `IndexDeletionPolicy` (`IndexDeletionPolicy.java:60-93`).
+/// The methods of `IndexDeletionPolicy` (`IndexDeletionPolicy.java:62-80`).
 const INDEX_DELETION_POLICY_METHODS: &[&str] = &["onInit", "onCommit"];
 
 /// The `IndexDeletionPolicy` methods `impl IndexDeletionPolicy for

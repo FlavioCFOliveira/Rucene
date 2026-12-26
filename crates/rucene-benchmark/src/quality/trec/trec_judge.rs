@@ -94,37 +94,39 @@ impl TrecJudge {
         let mut judgements: JavaHashMap<QRelJudgement> = JavaHashMap::new();
         let mut curr: Option<String> = None;
         let zero = "0";
-        let result = (|| -> Result<()> {
-            while let Some(line) = jdk::read_line(&mut reader)? {
-                let line = jdk::java_trim(&line);
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                let mut st = jdk::string_tokens(line);
-                let query_id = st.next().ok_or_else(jdk::no_such_element)?;
-                st.next().ok_or_else(jdk::no_such_element)?;
-                let doc_name = st.next().ok_or_else(jdk::no_such_element)?;
-                let relevant = zero != st.next().ok_or_else(jdk::no_such_element)?;
-                if relevant {
-                    // only keep relevant docs
-                    if curr.as_deref() != Some(query_id) {
-                        if judgements.get(query_id).is_none() {
-                            judgements.insert(query_id.to_string(), QRelJudgement::new(query_id));
-                        }
-                        curr = Some(query_id.to_string());
+        rucene::util::IOUtils::try_finally(
+            &mut reader,
+            |reader| {
+                while let Some(line) = jdk::read_line(reader)? {
+                    let line = jdk::java_trim(&line);
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
                     }
-                    let key = curr.as_deref().expect("set above");
-                    judgements
-                        .get_mut(key)
-                        .expect("present")
-                        .add_relevand_doc(doc_name);
+                    let mut st = jdk::string_tokens(line);
+                    let query_id = st.next().ok_or_else(jdk::no_such_element)?;
+                    st.next().ok_or_else(jdk::no_such_element)?;
+                    let doc_name = st.next().ok_or_else(jdk::no_such_element)?;
+                    let relevant = zero != st.next().ok_or_else(jdk::no_such_element)?;
+                    if relevant {
+                        // only keep relevant docs
+                        if curr.as_deref() != Some(query_id) {
+                            if judgements.get(query_id).is_none() {
+                                judgements
+                                    .insert(query_id.to_string(), QRelJudgement::new(query_id));
+                            }
+                            curr = Some(query_id.to_string());
+                        }
+                        let key = curr.as_deref().expect("set above");
+                        judgements
+                            .get_mut(key)
+                            .expect("present")
+                            .add_relevand_doc(doc_name);
+                    }
                 }
-            }
-            Ok(())
-        })();
-        let closed = reader.close();
-        result?;
-        closed?;
+                Ok(())
+            },
+            |reader| reader.close(),
+        )?;
         Ok(TrecJudge { judgements })
     }
 }

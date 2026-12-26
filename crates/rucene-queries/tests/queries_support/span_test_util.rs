@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of `SpanTestUtil.java` of Lucene 10.5.0
+//! Port of `SpanTestUtil.java` of Lucene 10.6.1
 //! `lucene/queries/src/test/org/apache/lucene/queries/spans/`: some
 //! utility methods used for testing span queries.
 //!

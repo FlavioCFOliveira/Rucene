@@ -664,7 +664,7 @@ impl<C: SlotComparator> LeafFieldComparator for SharedLeafComparator<C> {
 /// Whether `comparator` is a [`RelevanceComparator`].
 ///
 /// Equivalent to Java's `firstComparator instanceof RelevanceComparator`
-/// (`TopFieldCollector.java:323`).
+/// (`TopFieldCollector.java:342`).
 pub fn is_relevance_comparator(comparator: &dyn FieldComparator) -> bool {
     comparator
         .as_any()

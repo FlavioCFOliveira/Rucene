@@ -1,4 +1,4 @@
-//! Parity tests for `PrefixCodedTerms` against Apache Lucene Core 10.5.0.
+//! Parity tests for `PrefixCodedTerms` against Apache Lucene Core 10.6.1.
 //!
 //! Lucene keeps the prefix-coded payload as the `List<ByteBuffer>` a
 //! `ByteBuffersDataOutput` produced (`PrefixCodedTerms.java:37`, `:103`) and
@@ -9,7 +9,7 @@
 //! same 1040 for any packet that fits in one 1 KiB block and grows a block at a
 //! time after that.
 //!
-//! Both are compared against `lucene-core-10.5.0.jar` in the same run, so
+//! Both are compared against `lucene-core-10.6.1.jar` in the same run, so
 //! nothing here asserts the port against its own arithmetic.
 
 #[path = "../jvm_fixture/mod.rs"]
@@ -79,7 +79,7 @@ fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Runs every case through `lucene-core-10.5.0.jar`.
+/// Runs every case through `lucene-core-10.6.1.jar`.
 fn java_reports(cases: &[Case]) -> Vec<Report> {
     let _guard = HARNESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 

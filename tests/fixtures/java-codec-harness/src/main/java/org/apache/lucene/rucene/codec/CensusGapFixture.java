@@ -361,7 +361,7 @@ public final class CensusGapFixture {
 
   /**
    * G-028: the {@code ExitingReaderException} messages of an {@code ExitableDirectoryReader}
-   * whose timeout has fired, one per wrapped object ({@code ExitableDirectoryReader.java:439-914}).
+   * whose timeout has fired, one per wrapped object ({@code ExitableDirectoryReader.java:450-925}).
    */
   static void exitable() throws Exception {
     Directory dir = new ByteBuffersDirectory();

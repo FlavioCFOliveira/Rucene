@@ -76,13 +76,13 @@ fn oversize(s: usize) -> usize {
 }
 
 impl SparseFixedBitSet {
-    /// The package-private field `indices` (`SparseFixedBitSet.java:52`),
+    /// The package-private field `indices` (`SparseFixedBitSet.java:54`),
     /// which `TestSparseFixedBitSet` reads to check the set's invariants.
     pub fn indices(&self) -> &[u64] {
         &self.indices
     }
 
-    /// The package-private field `bits` (`SparseFixedBitSet.java:53`), a
+    /// The package-private field `bits` (`SparseFixedBitSet.java:54`), a
     /// `null` block as `None`, which `TestSparseFixedBitSet` reads to check
     /// the set's invariants.
     pub fn bits_blocks(&self) -> &[Option<Vec<u64>>] {
@@ -90,7 +90,7 @@ impl SparseFixedBitSet {
     }
 
     /// The package-private field `nonZeroLongCount`
-    /// (`SparseFixedBitSet.java:55`), which `TestSparseFixedBitSet` reads to
+    /// (`SparseFixedBitSet.java:56`), which `TestSparseFixedBitSet` reads to
     /// check the set's invariants.
     pub fn non_zero_long_count(&self) -> usize {
         self.non_zero_long_count
@@ -103,7 +103,7 @@ impl SparseFixedBitSet {
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) with Java's message, `length
-    /// needs to be >= 1`, when `length` is zero (`SparseFixedBitSet.java:63-66`).
+    /// needs to be >= 1`, when `length` is zero (`SparseFixedBitSet.java:64-67`).
     pub fn new(length: usize) -> Result<Self> {
         if length < 1 {
             return Err(LuceneError::illegal_argument(
@@ -144,10 +144,10 @@ impl SparseFixedBitSet {
     ///
     /// # Panics
     ///
-    /// Panics if `index` is out of bounds.
+    /// With debug assertions, if `index` is out of bounds, as Java's `assert`;
+    /// without them, only if it is past the last block of 4096 bits.
     pub fn get(&self, index: usize) -> bool {
         debug_assert!(self.consistent(index));
-        assert!(index < self.length, "index={index} out of bounds");
         let i4096 = index >> 12;
         let i64 = index >> 6;
         let index_word = self.indices[i4096];
@@ -166,10 +166,10 @@ impl SparseFixedBitSet {
     ///
     /// # Panics
     ///
-    /// Panics if `index` is out of bounds.
+    /// With debug assertions, if `index` is out of bounds, as Java's `assert`;
+    /// without them, only if it is past the last block of 4096 bits.
     pub fn set(&mut self, index: usize) {
         debug_assert!(self.consistent(index));
-        assert!(index < self.length, "index={index} out of bounds");
         let i4096 = index >> 12;
         let i64 = index >> 6;
         let i64bit = 1u64 << (i64 & 0x3f);
@@ -188,10 +188,10 @@ impl SparseFixedBitSet {
     ///
     /// # Panics
     ///
-    /// Panics if `index` is out of bounds.
+    /// With debug assertions, if `index` is out of bounds, as Java's `assert`;
+    /// without them, only if it is past the last block of 4096 bits.
     pub fn clear(&mut self, index: usize) {
         debug_assert!(self.consistent(index));
-        assert!(index < self.length, "index={index} out of bounds");
         let i4096 = index >> 12;
         let i64 = index >> 6;
         let mask = !(1u64 << (index & 0x3f));
@@ -326,7 +326,7 @@ impl SparseFixedBitSet {
     /// Returns the mask of the bits in `[from, to]`, both inclusive, within a
     /// 64-bit word.
     ///
-    /// Equivalent to `SparseFixedBitSet.mask(int, int)` (`SparseFixedBitSet.java:353-355`),
+    /// Equivalent to `SparseFixedBitSet.mask(int, int)` (`SparseFixedBitSet.java:354-356`),
     /// `((1L << (to - from) << 1) - 1) << from`. The double shift is deliberate:
     /// `1 << 64` is undefined, so the mask for a full word is built as two
     /// shifts of 63 and 1. Java takes every `long` shift distance modulo 64,
@@ -385,7 +385,7 @@ impl SparseFixedBitSet {
     ///
     /// Panics when the range falls outside the set.
     pub fn set_range(&mut self, start_index: usize, end_index: usize) {
-        // Java's assertions (`SparseFixedBitSet.java:252-254`).
+        // Java's assertions (`SparseFixedBitSet.java:253-255`).
         debug_assert!(
             start_index < self.length,
             "startIndex={start_index}, length={}",
@@ -422,7 +422,8 @@ impl SparseFixedBitSet {
     /// Equivalent to `SparseFixedBitSet.clear(int, int)`. A block that falls
     /// wholly inside the range is dropped rather than cleared word by word.
     pub fn clear_range(&mut self, from: usize, to: usize) {
-        assert!(to <= self.length, "to={to} out of bounds");
+        // Java only asserts this (`SparseFixedBitSet.java:333`).
+        debug_assert!(to <= self.length);
         if from >= to {
             return;
         }
@@ -686,7 +687,7 @@ impl SparseFixedBitSet {
     /// Ors every bit of `other` into this set, block by block.
     ///
     /// Equivalent to the private `SparseFixedBitSet.or(SparseFixedBitSet)`
-    /// (`SparseFixedBitSet.java:632-639`), which `or(DocIdSetIterator)` uses
+    /// (`SparseFixedBitSet.java:633-640`), which `or(DocIdSetIterator)` uses
     /// when the iterator wraps another sparse set.
     pub(crate) fn or_sparse(&mut self, other: &SparseFixedBitSet) {
         for (i, &index) in other.indices.iter().enumerate() {
@@ -991,7 +992,7 @@ impl Accountable for SparseFixedBitSet {
     /// which answers a `ramBytesUsed` field kept up to date as blocks are
     /// allocated. Java seeds that field with
     /// `BASE_RAM_BYTES_USED + sizeOf(indices) + shallowSizeOf(bits)` in the
-    /// constructor (`SparseFixedBitSet.java:71-74`) and adds `sizeOf(block)`
+    /// constructor (`SparseFixedBitSet.java:72-75`) and adds `sizeOf(block)`
     /// for each block it allocates; this port recomputes the same sum on
     /// demand, which is the same value.
     fn ram_bytes_used(&self) -> i64 {
@@ -1075,7 +1076,7 @@ pub struct RoaringDocIdSet {
 }
 
 /// The `DocIdSet` Java keeps for one block of a `RoaringDocIdSet`
-/// (`RoaringDocIdSet.java:68-107`).
+/// (`RoaringDocIdSet.java:69-107`).
 #[derive(Clone)]
 enum RoaringBlock {
     /// `AllDocIdSet.INSTANCE`: every doc of a full block is present.
@@ -1391,7 +1392,7 @@ impl DocIdSetIterator for RoaringBitSetIter {
         self.bits.cardinality() as i64
     }
 
-    /// `BitSetIterator.docIDRunEnd()` (`BitSetIterator.java:97-105`), the
+    /// `BitSetIterator.docIDRunEnd()` (`BitSetIterator.java:106-120`), the
     /// iterator a `BitDocIdSet` block hands out.
     fn doc_id_run_end(&mut self) -> Result<i32> {
         debug_assert!(self.doc != NO_MORE_DOCS);
@@ -2093,6 +2094,10 @@ impl Bits for DenseLiveDocs {
         Some(self)
     }
 
+    fn as_live_docs(&self) -> Option<&dyn LiveDocs> {
+        Some(self)
+    }
+
     /// `ScorerUtil.likelyLiveDocs` tests `acceptDocs instanceof DenseLiveDocs`
     /// (`ScorerUtil.java:100`).
     fn bits_as_any(&self) -> Option<&dyn std::any::Any> {
@@ -2271,6 +2276,10 @@ impl Bits for SparseLiveDocs {
         Some(self)
     }
 
+    fn as_live_docs(&self) -> Option<&dyn LiveDocs> {
+        Some(self)
+    }
+
     /// `ScorerUtil.likelyLiveDocs` tests `acceptDocs instanceof SparseLiveDocs`
     /// (`ScorerUtil.java:99`).
     fn bits_as_any(&self) -> Option<&dyn std::any::Any> {
@@ -2379,7 +2388,7 @@ mod tests {
     use crate::error::LuceneErrorKind;
     use crate::search::NO_MORE_DOCS;
 
-    /// `new SparseFixedBitSet(0)` throws (`SparseFixedBitSet.java:63-66`).
+    /// `new SparseFixedBitSet(0)` throws (`SparseFixedBitSet.java:64-67`).
     /// Measured against `lucene-core-10.5.0.jar` (`oracle/fix/MiscFix.java`,
     /// item 30): `IllegalArgumentException: length needs to be >= 1`.
     #[test]
@@ -3208,7 +3217,7 @@ mod census_gap_tests {
 
     /// G-109: `RoaringDocIdSet.Builder` refuses a range past `maxDoc` with
     /// `"max must be <= maxDoc (" + maxDoc + "), got max=" + max`
-    /// (`RoaringDocIdSet.java:156-160`).
+    /// (`RoaringDocIdSet.java:157-160`).
     #[test]
     fn gap_g109_roaring_builder_max_message() {
         let mut builder = RoaringDocIdSetBuilder::new(10);

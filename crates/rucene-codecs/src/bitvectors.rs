@@ -19,7 +19,7 @@
 //! format that supports hamming distance and storing vectors in an HNSW
 //! graph.
 //!
-//! | Rucene | Apache Lucene 10.5.0 |
+//! | Rucene | Apache Lucene 10.6.1 |
 //! | --- | --- |
 //! | [`HnswBitVectorsFormat`] | `HnswBitVectorsFormat` |
 //! | [`FlatBitVectorsScorer`] | `FlatBitVectorsScorer` |

@@ -54,9 +54,9 @@ use crate::util::automaton::ByteRunnable;
 use crate::util::bit_set::BitSet;
 use crate::util::{
     Automata, Automaton, Bits, ByteArrayPrintStream, ByteRunAutomaton, BytesRef, CommandLineUtil,
-    CompiledAutomaton, FixedBitSet, InfoStream, InterruptHandle, LongBitSet, NamedThreadFactory,
-    Operations, PrintStream, PrintStreamInfoStream, StringHelper, Version, WriterPrintStream,
-    DEFAULT_DETERMINIZE_WORK_LIMIT,
+    CompiledAutomaton, FixedBitSet, IOUtils, InfoStream, InterruptHandle, LongBitSet,
+    NamedThreadFactory, Operations, PrintStream, PrintStreamInfoStream, StringHelper, Version,
+    WriterPrintStream, DEFAULT_DETERMINIZE_WORK_LIMIT,
 };
 
 // ---------------------------------------------------------------------------
@@ -68,7 +68,7 @@ use crate::util::{
 /// `catch (Throwable t)`; with `fail_fast` the throwable propagates instead.
 ///
 /// Equivalent to the `try { ... } catch (Throwable e)` blocks of
-/// `CheckIndex.testSegment` and the `test*` methods (`CheckIndex.java:1050-1180`
+/// `CheckIndex.testSegment` and the `test*` methods (`CheckIndex.java:1069-1198`
 /// and the per-test bodies).
 ///
 /// A panic is this crate's carrier of Java's unchecked throwables (a
@@ -209,7 +209,7 @@ pub struct TermIndexStatus {
     /// Per-field details of the block allocations in the terms dictionary, when
     /// the segment's postings format publishes them.
     ///
-    /// Equivalent to `TermIndexStatus.blockTreeStats` (`CheckIndex.java:317`), a
+    /// Equivalent to `TermIndexStatus.blockTreeStats` (`CheckIndex.java:324`), a
     /// `HashMap<String, Object>` of each field's `Terms.getStats()` object —
     /// the blocktree `Stats` for the default codec, which
     /// [`StatsObject::as_any`](crate::index::terms::StatsObject::as_any)
@@ -441,7 +441,7 @@ impl fmt::Debug for Status {
 
 /// Writes one line to the info stream.
 ///
-/// Equivalent to `CheckIndex.msg(PrintStream, String)` (`CheckIndex.java:520-524`):
+/// Equivalent to `CheckIndex.msg(PrintStream, String)` (`CheckIndex.java:527-531`):
 /// `if (out != null) out.println(msg)`.
 fn msg(info_stream: Option<&dyn PrintStream>, text: &str) {
     if let Some(stream) = info_stream {
@@ -528,7 +528,7 @@ fn java_root_number_format(value: f64) -> String {
 
 /// Formats an elapsed duration the way Java's `nsToSec` plus `%.3f` does:
 /// every "took %.3f sec" message converts `System.nanoTime() - startNS`
-/// through `nsToSec` (`CheckIndex.java:909, 1006, 1016, 1230, ...`).
+/// through `nsToSec` (`CheckIndex.java:927, 1024, 1034, 1248, ...`).
 fn took(start: Instant) -> String {
     let elapsed_ns = i64::try_from(start.elapsed().as_nanos()).unwrap_or(i64::MAX);
     // `%.3f`, which rounds `HALF_UP` where Rust's `{:.3}` rounds to even.
@@ -540,7 +540,7 @@ fn took(start: Instant) -> String {
 
 /// Returns the number of set bits in `bits`.
 ///
-/// Equivalent to `CheckIndex.bitsCardinality(Bits)` (`CheckIndex.java:1312-1326`),
+/// Equivalent to `CheckIndex.bitsCardinality(Bits)` (`CheckIndex.java:1330-1344`),
 /// which batches 1024 bits at a time through [`Bits::apply_mask`] into a
 /// scratch [`FixedBitSet`] and adds up its cardinality.
 ///
@@ -615,9 +615,7 @@ impl CheckIndex {
             level: 0,
             fail_fast: false,
             // Java defaults to `Runtime.availableProcessors()`.
-            thread_count: std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1),
+            thread_count: crate::util::jvm::available_processors(),
             closed: false,
             #[cfg(test)]
             segment_check_threads: Arc::default(),
@@ -638,7 +636,7 @@ impl CheckIndex {
 
     /// Releases the write lock.
     ///
-    /// Equivalent to `CheckIndex.close()` (`CheckIndex.java:450-454`),
+    /// Equivalent to `CheckIndex.close()` (`CheckIndex.java:457-461`),
     /// `closed = true; IOUtils.close(writeLock)`.
     ///
     /// # Errors
@@ -745,7 +743,7 @@ impl Drop for CheckIndex {
 /// Replays one segment's buffered output to `info_stream`.
 ///
 /// Equivalent to `CheckIndex.msg(PrintStream, ByteArrayOutputStream)`
-/// (`CheckIndex.java:514-518`), `out.println(output.toString(UTF_8))`: the
+/// (`CheckIndex.java:521-525`), `out.println(output.toString(UTF_8))`: the
 /// whole buffer of one segment, whose every line ends with its own line
 /// separator, and then the separator of `println`, which is the blank line
 /// after each replay. The buffer is never reset, so a second replay prints it
@@ -785,7 +783,7 @@ struct PoolState {
 ///
 /// Equivalent to the `ExecutorService` `CheckIndex.checkIndex(List)` creates
 /// with `Executors.newFixedThreadPool(threadCount, new
-/// NamedThreadFactory("async-check-index"))` (`CheckIndex.java:550-553`): a
+/// NamedThreadFactory("async-check-index"))` (`CheckIndex.java:557-560`): a
 /// `ThreadPoolExecutor` whose core and maximum size are `threadCount`, over an
 /// unbounded queue. As `ThreadPoolExecutor.execute` does, a submitted task
 /// starts a new worker — named by the factory, `async-check-index-N-thread-M` —
@@ -1128,7 +1126,7 @@ impl SegmentCheck {
         let mut to_lose_doc_count = max_doc;
 
         // Java closes the `SegmentReader` in the `finally` block
-        // (`CheckIndex.java:1155-1157`); the reader the `try` block opens is
+        // (`CheckIndex.java:1173-1175`); the reader the `try` block opens is
         // kept here to be closed after it, on both the success and the
         // failure path.
         let mut opened: Option<Arc<SegmentReader>> = None;
@@ -1158,16 +1156,16 @@ impl SegmentCheck {
             let num_files = info.files()?.len();
             msg(info_stream, &format!("    numFiles={num_files}"));
             // Java runs `testSort` only for a non-null sort
-            // (`CheckIndex.java:974-977`, `:1089-1092`).
+            // (`CheckIndex.java:992-995`, `:1107-1110`).
             let index_sort = info.info.index_sort();
             if let Some(index_sort) = index_sort {
                 msg(info_stream, &format!("    sort={index_sort}"));
             }
             seg_info_stat.num_files = num_files;
-            // `info.sizeInBytes()`, the cached size (`CheckIndex.java:978`).
+            // `info.sizeInBytes()`, the cached size (`CheckIndex.java:997`).
             seg_info_stat.size_mb = info.size_in_bytes()? as f64 / (1024.0 * 1024.0);
             // `nf.format(segInfoStat.sizeMB)` with
-            // `NumberFormat.getInstance(Locale.ROOT)` (`CheckIndex.java:110`, `:983`).
+            // `NumberFormat.getInstance(Locale.ROOT)` (`CheckIndex.java:110`, `:1001`).
             msg(
                 info_stream,
                 &format!(
@@ -1566,7 +1564,7 @@ impl CheckIndex {
         let Some(last_segments_file) = SegmentInfos::get_last_commit_segments_file_name(&files)?
         else {
             // `"no segments* file found in " + dir + ": files: " +
-            // Arrays.toString(files)` (`CheckIndex.java:592-593`).
+            // Arrays.toString(files)` (`CheckIndex.java:599-600`).
             return Err(LuceneError::from(LuceneErrorKind::IndexNotFound(format!(
                 "no segments* file found in {}: files: [{}]",
                 self.dir.directory_to_string(),
@@ -1732,7 +1730,7 @@ impl CheckIndex {
             result.partial = true;
             // `infoStream.print("\nChecking only these segments:")`, one
             // `print(" " + s)` per segment, then `msg(infoStream, ":")`
-            // (`CheckIndex.java:753-761`).
+            // (`CheckIndex.java:771-781`).
             print(self.info(), "\nChecking only these segments:");
             for segment in only_segments {
                 print(self.info(), &format!(" {segment}"));
@@ -1825,7 +1823,7 @@ impl CheckIndex {
     /// first, and records their results in segment order.
     ///
     /// Equivalent to the concurrent branch of `CheckIndex.checkIndex(List,
-    /// ExecutorService)` (`CheckIndex.java:791-876`). The pool belongs to the
+    /// ExecutorService)` (`CheckIndex.java:809-894`). The pool belongs to the
     /// caller, which shuts it down, as Java's executor belongs to
     /// `checkIndex(List)`.
     ///
@@ -1892,7 +1890,7 @@ impl CheckIndex {
             }
 
             // `new PrintStream(output, true, UTF_8)` over a fresh
-            // `ByteArrayOutputStream` (`CheckIndex.java:827-828`).
+            // `ByteArrayOutputStream` (`CheckIndex.java:845-846`).
             let buffer = Arc::new(ByteArrayPrintStream::new());
             msg(
                 Some(buffer.as_ref() as &dyn PrintStream),
@@ -1944,7 +1942,7 @@ impl CheckIndex {
                     // The check only fails instead of recording the failure
                     // when `fail_fast` is set, which is Java's `assert
                     // failFast` on this path; Java prints
-                    // `output.toString(UTF_8)` here (`CheckIndex.java:867`),
+                    // `output.toString(UTF_8)` here (`CheckIndex.java:884`),
                     // which is the same `println` as `msg(infoStream, output)`.
                     debug_assert!(self.fail_fast);
                     msg(self.info(), &buffer.to_string_utf8());
@@ -1988,7 +1986,7 @@ impl CheckIndex {
             msg_buffer(self.info(), &buffer);
 
             // `processSegmentInfoStatusResult(result, info, segmentInfoStatus)`
-            // reads `segmentInfoStatus.error` (`CheckIndex.java:924`), which a
+            // reads `segmentInfoStatus.error` (`CheckIndex.java:942`), which a
             // `null` status turns into `NullPointerException`.
             let Some(segment_info_status) = segment_info_status else {
                 panic!("Cannot read field \"error\" because \"segmentInfoStatus\" is null");
@@ -2010,7 +2008,7 @@ impl CheckIndex {
     /// `NumberFormatException`.
     fn update_max_segment_name(&self, result: &mut Status, info: &SegmentCommitInfo) -> Result<()> {
         // `Long.parseLong(info.info.name.substring(1), Character.MAX_RADIX)`
-        // (`CheckIndex.java:915`).
+        // (`CheckIndex.java:933`).
         let name = &info.info.name;
         let mut chars = name.chars();
         if chars.next().is_none() {
@@ -2092,7 +2090,7 @@ impl CheckIndex {
                     .to_string(),
             ));
         }
-        // `result.newSegments.changed()` (`CheckIndex.java:4279`): a status
+        // `result.newSegments.changed()` (`CheckIndex.java:4342`): a status
         // whose check returned before the commit was read has none, and the
         // dereference throws `NullPointerException`.
         let Some(new_segments) = result.new_segments.as_mut() else {
@@ -2452,7 +2450,7 @@ pub fn check_impacts(impacts: &mut dyn Impacts, last_target: i32) -> Result<()> 
             // Impacts at level N must trigger better scores than at level N-1.
             // Both levels may be served from one buffer, so each is copied
             // before the other is read (`ArrayUtil.copyOfSubArray`,
-            // `CheckIndex.java:2579-2586`).
+            // `CheckIndex.java:2597-2604`).
             let size = per_level_impacts.size;
             let freqs = per_level_impacts.freqs[..size].to_vec();
             let norms = per_level_impacts.norms[..size].to_vec();
@@ -3156,8 +3154,8 @@ fn check_doc_values(
 ) -> Result<()> {
     if fi.doc_values_skip_index_type() != DocValuesSkipIndexType::NONE {
         status.total_skipping_index += 1;
-        // Java dereferences the result unchecked (`CheckIndex.java:3910-3912`,
-        // `:3397-3400`), so a missing skipper is Java's `NullPointerException`.
+        // Java dereferences the result unchecked (`CheckIndex.java:3971-3973`,
+        // `:3415-3418`), so a missing skipper is Java's `NullPointerException`.
         let mut skipper = dv_reader.get_skipper(fi)?.ok_or_else(|| {
             LuceneError::null_pointer_with_message(
                 "Cannot invoke \"org.apache.lucene.index.DocValuesSkipper.maxDocID(int)\" \
@@ -3219,7 +3217,7 @@ fn check_doc_values(
             check_bulk_fetch_numeric_doc_values(a.as_mut(), b.as_mut(), max_doc)?;
         }
         // `case NONE: default: throw new AssertionError();`
-        // (`CheckIndex.java:3941-3943`).
+        // (`CheckIndex.java:4004-4006`).
         DocValuesType::NONE => {
             return Err(LuceneError::from(LuceneErrorKind::AssertionError(
                 String::new(),
@@ -3381,7 +3379,7 @@ fn check_terms_intersect(
 ) -> Result<()> {
     let mut all_terms = terms.iterator()?;
     // `Operations.determinize` throws `TooComplexToDeterminizeException`,
-    // which propagates (`CheckIndex.java:2446`).
+    // which propagates (`CheckIndex.java:2464`).
     let automaton = Operations::determinize(automaton, DEFAULT_DETERMINIZE_WORK_LIMIT)?;
     let compiled_automaton = CompiledAutomaton::new(automaton.clone(), false, true, true)?;
     let run_automaton = ByteRunAutomaton::new(automaton, true)?;
@@ -3657,7 +3655,7 @@ fn check_fields(
                 .postings(postings.take(), POSTINGS_ENUM_ALL)?
                 .ok_or_else(LuceneError::null_pointer)?;
             // `bulkPostings = termsEnum.postings(bulkPostings, PostingsEnum.ALL)`
-            // (`CheckIndex.java:1633`): the previous term's enum is offered for
+            // (`CheckIndex.java:1651`): the previous term's enum is offered for
             // reuse.
             let mut bulk = terms_enum
                 .postings(bulk_postings.take(), POSTINGS_ENUM_ALL)?
@@ -4088,7 +4086,7 @@ fn check_fields(
                     let mut doc = impacts_enum.doc_id();
                     let advance;
                     let target;
-                    // Java's `int` arithmetic wraps here (`CheckIndex.java:2094-2115`):
+                    // Java's `int` arithmetic wraps here (`CheckIndex.java:2112-2133`):
                     // before the first document `doc` is -1, so
                     // `NO_MORE_DOCS - doc` overflows to `Integer.MIN_VALUE` and the
                     // target wraps round to `NO_MORE_DOCS`. The same wrapping is
@@ -4191,7 +4189,7 @@ fn check_fields(
             let field_term_count = (status.del_term_count + status.term_count) - term_count_start;
 
             // `final Object stats = fieldTerms.getStats(); ...
-            // status.blockTreeStats.put(field, stats)` (`CheckIndex.java:2198-2204`).
+            // status.blockTreeStats.put(field, stats)` (`CheckIndex.java:2217-2222`).
             let stats = field_terms.stats()?;
             status
                 .block_tree_stats
@@ -4856,16 +4854,25 @@ pub fn do_main<S: AsRef<str>>(args: &[S]) -> Result<i32> {
         },
     };
 
-    // Java closes the directory and the checker with try-with-resources; the
-    // checker releases the write lock when it is dropped, and the directory when
-    // its last handle goes.
-    let mut checker = CheckIndex::new(directory)?;
-    // `opts.out = System.out`.
-    let mut opts = opts;
-    opts.out = Some(Arc::clone(&out));
-    let exit_code = checker.do_check(&opts)?;
-    checker.close()?;
-    Ok(exit_code)
+    // `try (Directory dir = directory; CheckIndex checker = new CheckIndex(dir))`
+    // (`CheckIndex.java:4460-4464`).
+    IOUtils::try_with_resource(
+        &mut (),
+        |()| {
+            let mut checker = CheckIndex::new(Arc::clone(&directory))?;
+            IOUtils::try_with_resource(
+                &mut checker,
+                |checker| {
+                    // `opts.out = System.out`.
+                    let mut opts = opts;
+                    opts.out = Some(Arc::clone(&out));
+                    checker.do_check(&opts)
+                },
+                |checker| checker.close(),
+            )
+        },
+        |()| directory.close(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -5095,46 +5102,48 @@ impl IndexUpgrader {
         let info_stream = self.iwc.info_stream();
         let writer = IndexWriter::new(Arc::clone(&self.dir), self.iwc)?;
 
-        let result = (|| -> Result<()> {
-            if info_stream.is_enabled(UPGRADER_LOG_PREFIX) {
-                info_stream.message(
-                    UPGRADER_LOG_PREFIX,
-                    &format!(
-                        "Upgrading all pre-{} segments of index directory to version {}...",
-                        crate::util::Version::LATEST,
-                        crate::util::Version::LATEST
-                    ),
-                );
-            }
-            writer.force_merge(1)?;
-            if info_stream.is_enabled(UPGRADER_LOG_PREFIX) {
-                info_stream.message(
-                    UPGRADER_LOG_PREFIX,
-                    &format!(
-                        "All segments upgraded to version {}",
-                        crate::util::Version::LATEST
-                    ),
-                );
-                info_stream.message(
-                    UPGRADER_LOG_PREFIX,
-                    "Enforcing commit to rewrite all index metadata...",
-                );
-            }
-            // `w.setLiveCommitData(w.getLiveCommitData())`: fake change to
-            // enforce a commit (e.g. if index has no segments), then
-            // `assert w.hasUncommittedChanges()` (`IndexUpgrader.java:201-203`).
-            writer.set_live_commit_data(writer.get_live_commit_data()?)?;
-            debug_assert!(writer.has_uncommitted_changes()?);
-            writer.commit()?;
-            if info_stream.is_enabled(UPGRADER_LOG_PREFIX) {
-                info_stream.message(UPGRADER_LOG_PREFIX, "Committed upgraded metadata to index.");
-            }
-            Ok(())
-        })();
-
-        // Java relies on try-with-resources to close the writer on both paths.
-        let close_result = writer.close();
-        result.and(close_result)
+        // `try (IndexWriter w = new IndexWriter(dir, iwc))`.
+        crate::util::IOUtils::try_with_resource(
+            &mut (),
+            |()| {
+                if info_stream.is_enabled(UPGRADER_LOG_PREFIX) {
+                    info_stream.message(
+                        UPGRADER_LOG_PREFIX,
+                        &format!(
+                            "Upgrading all pre-{} segments of index directory to version {}...",
+                            crate::util::Version::LATEST,
+                            crate::util::Version::LATEST
+                        ),
+                    );
+                }
+                writer.force_merge(1)?;
+                if info_stream.is_enabled(UPGRADER_LOG_PREFIX) {
+                    info_stream.message(
+                        UPGRADER_LOG_PREFIX,
+                        &format!(
+                            "All segments upgraded to version {}",
+                            crate::util::Version::LATEST
+                        ),
+                    );
+                    info_stream.message(
+                        UPGRADER_LOG_PREFIX,
+                        "Enforcing commit to rewrite all index metadata...",
+                    );
+                }
+                // `w.setLiveCommitData(w.getLiveCommitData())`: fake change to
+                // enforce a commit (e.g. if index has no segments), then
+                // `assert w.hasUncommittedChanges()` (`IndexUpgrader.java:201-203`).
+                writer.set_live_commit_data(writer.get_live_commit_data()?)?;
+                debug_assert!(writer.has_uncommitted_changes()?);
+                writer.commit()?;
+                if info_stream.is_enabled(UPGRADER_LOG_PREFIX) {
+                    info_stream
+                        .message(UPGRADER_LOG_PREFIX, "Committed upgraded metadata to index.");
+                }
+                Ok(())
+            },
+            |()| writer.close(),
+        )
     }
 }
 
@@ -5196,7 +5205,7 @@ pub fn test_stored_fields(
         print(info_stream, "    test: stored fields.......");
         let live_docs = reader.get_live_docs();
         // `reader.getFieldsReader().getMergeInstance()`
-        // (`CheckIndex.java:3301`): a `null` fields reader is the
+        // (`CheckIndex.java:3319`): a `null` fields reader is the
         // `NullPointerException` the dereference throws.
         let Some(stored_fields) = reader.get_fields_reader()? else {
             return Err(LuceneError::null_pointer());
@@ -5218,7 +5227,7 @@ pub fn test_stored_fields(
         }
 
         if status.doc_count != reader.num_docs() {
-            // `CheckIndex.java:3318-3321` prints `status.docCount` twice.
+            // `CheckIndex.java:3336-3339` prints `status.docCount` twice.
             return Err(check_index_error(format!(
                 "docCount={} but saw {} undeleted docs",
                 status.doc_count, status.doc_count
@@ -5524,7 +5533,7 @@ impl crate::index::point_values::IntersectVisitor for VerifyPointsVisitor {
     }
 
     /// Equivalent to `VerifyPointsVisitor.compare(byte[], byte[])`
-    /// (`CheckIndex.java:3167-3246`): records the cell's bounds for `visit`,
+    /// (`CheckIndex.java:3185-3264`): records the cell's bounds for `visit`,
     /// checks that the cell is well formed and inside the global bounds, and
     /// claims the query crosses every cell, so that the codec hands every
     /// point to [`visit_with_value`](crate::index::point_values::IntersectVisitor::visit_with_value).
@@ -5866,7 +5875,7 @@ fn vectors_reader_supports_search(
 /// searches the field's graph for nearest neighbours.
 ///
 /// Equivalent to `CheckIndex.checkFloatVectorValues(FloatVectorValues,
-/// FieldInfo, Status.VectorValuesStatus, CodecReader)` (`CheckIndex.java:2871-2921`).
+/// FieldInfo, Status.VectorValuesStatus, CodecReader)` (`CheckIndex.java:2889-2939`).
 fn check_float_vector_values(
     values: &dyn crate::index::vector_values::FloatVectorValues,
     field_info: &FieldInfo,
@@ -5927,7 +5936,7 @@ fn check_float_vector_values(
 /// searches the field's graph for nearest neighbours.
 ///
 /// Equivalent to `CheckIndex.checkByteVectorValues(ByteVectorValues, FieldInfo,
-/// Status.VectorValuesStatus, CodecReader)` (`CheckIndex.java:2923-2972`).
+/// Status.VectorValuesStatus, CodecReader)` (`CheckIndex.java:2941-2990`).
 fn check_byte_vector_values(
     values: &dyn crate::index::vector_values::ByteVectorValues,
     field_info: &FieldInfo,
@@ -5987,7 +5996,7 @@ fn check_byte_vector_values(
 /// claims.
 ///
 /// Equivalent to `CheckIndex.testSort(CodecReader, Sort, PrintStream, boolean)`
-/// (`CheckIndex.java:1162-1244`): every pair of consecutive documents — of
+/// (`CheckIndex.java:1180-1262`): every pair of consecutive documents — of
 /// consecutive parent documents in an index with blocks — is compared through
 /// one `LeafFieldComparator` per sort field, bound to the reader as a
 /// top-level leaf.
@@ -6060,7 +6069,7 @@ pub fn test_sort(
                 match reader.get_numeric_doc_values(parent_field)? {
                     Some(parents) => parents,
                     // Java hands `iter` the null this returns, and the first
-                    // `nextDoc()` dereferences it (`CheckIndex.java:1199-1203`).
+                    // `nextDoc()` dereferences it (`CheckIndex.java:1217-1221`).
                     None => return Err(LuceneError::null_pointer_with_message(
                         "Cannot invoke \"org.apache.lucene.search.DocIdSetIterator.nextDoc()\" \
                              because \"iter\" is null",
@@ -6136,7 +6145,7 @@ pub fn check_soft_deletes(
     let mut status = SoftDeletesStatus::default();
     print(info_stream, "    test: check soft deletes.....");
 
-    // Java catches `Exception`, not `Throwable` (`CheckIndex.java:4629`): a
+    // Java catches `Exception`, not `Throwable` (`CheckIndex.java:4692`): a
     // panic standing for a `java.lang.Error` propagates.
     let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
         let live_docs = reader.get_live_docs();
@@ -6177,7 +6186,7 @@ pub fn check_soft_deletes(
     };
 
     // Java prints the header and nothing after it on success
-    // (`CheckIndex.java:4619`).
+    // (`CheckIndex.java:4682`).
     if let Err(error) = outcome {
         if fail_fast {
             return Err(error);
@@ -6213,7 +6222,7 @@ pub fn test_term_vectors(
 
         // The postings are only opened at the level that includes the slow
         // cross-check against the inverted index, through their merge instance
-        // (`postingsFields.getMergeInstance()`, `CheckIndex.java:3976-3979`).
+        // (`postingsFields.getMergeInstance()`, `CheckIndex.java:4039-4042`).
         let postings_fields = if level >= Level::MIN_LEVEL_FOR_SLOW_CHECKS {
             match reader.get_postings_reader()? {
                 Some(producer) => Some(producer.get_merge_instance()?),
@@ -6238,9 +6247,9 @@ pub fn test_term_vectors(
         let mut vectors_reader = vectors_reader.get_merge_instance()?;
 
         // `PostingsEnum postings = null;` and `PostingsEnum postingsDocs = null;`
-        // (`CheckIndex.java:3966, 3969`): one of each for the whole check,
+        // (`CheckIndex.java:4029, 4032`): one of each for the whole check,
         // handed back to every `postings(reuse, flags)` call of the slow
-        // cross-check (`:4052, 4073`).
+        // cross-check (`:4115, 4136`).
         let mut reuse = CrossCheckReuse::default();
 
         for j in 0..reader.max_doc() {
@@ -6341,7 +6350,7 @@ pub fn test_term_vectors(
 
 /// The state `CheckIndex.testTermVectors` keeps across documents and fields
 /// for its slow cross-check: the two postings enums it reuses
-/// (`CheckIndex.java:3966, 3969`), and the copy of the current term this port
+/// (`CheckIndex.java:4029, 4032`), and the copy of the current term this port
 /// needs (see [`cross_check_vector_field_against_postings`]).
 #[derive(Default)]
 struct CrossCheckReuse {
@@ -6369,7 +6378,7 @@ fn cross_check_vector_field_against_postings(
     reuse: &mut CrossCheckReuse,
 ) -> Result<()> {
     // `Terms terms = tfv.terms(field); TermsEnum termsEnum = terms.iterator();`
-    // (`CheckIndex.java:4028-4029`): a vector field the vectors list but whose
+    // (`CheckIndex.java:4091-4092`): a vector field the vectors list but whose
     // `Terms` is `null` is the `NullPointerException` Java records as the
     // check's error.
     let Some(terms) = tfv.terms(field)? else {
@@ -6420,7 +6429,7 @@ fn cross_check_vector_field_against_postings(
         // `prepareSeekExact(BytesRef)`, so that a codec's deferred-seek path is
         // exercised as well as its direct one; a `null` supplier means the enum
         // could tell without I/O that the term may not exist
-        // (`CheckIndex.java:4056-4061`).
+        // (`CheckIndex.java:4119-4124`).
         let term_exists = {
             let counter = seek_exact_counter;
             seek_exact_counter += 1;
@@ -6549,9 +6558,9 @@ mod tests {
     };
 
     /// `testTermVectors` declares `postings` and `postingsDocs` once
-    /// (`CheckIndex.java:3966, 3969`) and hands them back to every
+    /// (`CheckIndex.java:4029, 4032`) and hands them back to every
     /// `postings(reuse, PostingsEnum.ALL)` of its slow cross-check
-    /// (`:4052, 4073`): the cross-check of the next document reuses the two
+    /// (`:4115, 4136`): the cross-check of the next document reuses the two
     /// enums the previous one left, rather than building new ones.
     #[test]
     fn term_vector_cross_check_reuses_its_two_postings_enums() {
@@ -6629,7 +6638,7 @@ mod tests {
     }
 
     /// `CheckIndex.bitsCardinality` counts the set bits of a `Bits`, 1024 at a
-    /// time and none past `length()` (`CheckIndex.java:1312-1326`) — for bits
+    /// time and none past `length()` (`CheckIndex.java:1330-1344`) — for bits
     /// that only answer `get` (the default `applyMask`) and for a
     /// `FixedBitSet` (its own) alike. Every third of 2500 bits set: 834.
     #[test]
@@ -6653,7 +6662,7 @@ mod tests {
     }
 
     /// Every "took %.3f sec" message converts the elapsed nanoseconds through
-    /// `nsToSec` (`CheckIndex.java:909, 1006, 4643-4645`), so five seconds
+    /// `nsToSec` (`CheckIndex.java:927, 1024, 4706-4708`), so five seconds
     /// render as `5.000 sec`.
     #[test]
     fn elapsed_time_is_converted_through_ns_to_sec() {
@@ -6677,7 +6686,7 @@ mod tests {
     }
 
     /// `VerifyPointsVisitor.compare` checks a cell against the field's global
-    /// bounds and its own order (`CheckIndex.java:3167-3246`), and records it
+    /// bounds and its own order (`CheckIndex.java:3185-3264`), and records it
     /// for the points that follow.
     #[test]
     fn verify_points_visitor_checks_each_cell() {
@@ -6691,11 +6700,11 @@ mod tests {
             (5u8, 30u8, "is out-of-bounds of the global minimum"),
             (10, 35, "is out-of-bounds of the global maximum"),
             (20, 10, "is out-of-bounds of the cell's maxPackedValue"),
-            // `maxPackedValue` below the global minimum (`CheckIndex.java:3204-3215`)
+            // `maxPackedValue` below the global minimum (`CheckIndex.java:3222-3233`)
             // cannot fire on its own: a cell that passes the `min > max` check
             // and has its maximum below the global minimum has its minimum below
             // it too, which the check before it reports.
-            // `minPackedValue` above the global maximum (`CheckIndex.java:3217-3228`)
+            // `minPackedValue` above the global maximum (`CheckIndex.java:3235-3246`)
             (
                 32,
                 35,
@@ -6708,7 +6717,7 @@ mod tests {
     }
 
     /// `visit` reports the bytes as Java's `Arrays.toString(byte[])` does:
-    /// signed (`CheckIndex.java:3096-3130`).
+    /// signed (`CheckIndex.java:3114-3148`).
     #[test]
     fn verify_points_visitor_reports_signed_bytes() {
         let values =
@@ -6734,7 +6743,7 @@ mod tests {
     }
 
     /// `testSort` compares consecutive documents through the sort's leaf
-    /// comparators (`CheckIndex.java:1162-1244`): a segment out of the
+    /// comparators (`CheckIndex.java:1180-1262`): a segment out of the
     /// declared order is reported, one in order is not.
     #[test]
     fn test_sort_compares_consecutive_documents() {
@@ -6787,7 +6796,7 @@ mod tests {
         let status = test_sort(&reader, Some(&descending), Some(&stream), false).unwrap();
         assert!(status.error.is_none(), "{:?}", status.error);
         // `infoStream.print("    test: index sort..........")`, then the result on
-        // the same line (`CheckIndex.java:1172-1174`).
+        // the same line (`CheckIndex.java:1190-1192`).
         let output = stream.to_string_utf8();
         let messages: Vec<&str> = output.lines().collect();
         assert_eq!(messages.len(), 1, "{messages:?}");
@@ -6800,7 +6809,7 @@ mod tests {
 
 #[cfg(test)]
 mod segment_check_pool_tests {
-    //! `CheckIndex.checkIndex(List)` (`CheckIndex.java:545-573`) checks the
+    //! `CheckIndex.checkIndex(List)` (`CheckIndex.java:552-580`) checks the
     //! segments on `Executors.newFixedThreadPool(threadCount, new
     //! NamedThreadFactory("async-check-index"))` when the thread count is
     //! greater than one.
@@ -6908,8 +6917,8 @@ mod segment_check_pool_tests {
     /// #223 measurement: `CheckIndex` reads a segment's sort as
     /// `info.info.getIndexSort()` and prints `    sort=` and runs `testSort`
     /// only when it is non-null and the level is at least
-    /// `MIN_LEVEL_FOR_INTEGRITY_CHECKS` (`CheckIndex.java:974-977, 1060,
-    /// 1089-1092`). An
+    /// `MIN_LEVEL_FOR_INTEGRITY_CHECKS` (`CheckIndex.java:992-995, 1078,
+    /// 1107-1110`). An
     /// unsorted segment's sort is `None` in this port, so neither happens; a
     /// segment flushed under an index sort prints it and is tested.
     #[test]
@@ -6947,7 +6956,7 @@ mod segment_check_pool_tests {
             let mut checker = CheckIndex::new(dir).unwrap();
             checker.set_info_stream(Arc::clone(&stream) as Arc<dyn PrintStream>);
             // `testSort` runs at the integrity level and above
-            // (`CheckIndex.java:1060`); the default level is 0, as in Java.
+            // (`CheckIndex.java:1078`); the default level is 0, as in Java.
             checker
                 .set_level(Level::MIN_LEVEL_FOR_INTEGRITY_CHECKS)
                 .unwrap();
@@ -7028,7 +7037,7 @@ mod segment_check_pool_tests {
     }
 
     /// `CheckIndex.checkIndex(List)` shuts the pool down in its `finally`
-    /// (`CheckIndex.java:557-571`), after `checkIndex(List, ExecutorService)`
+    /// (`CheckIndex.java:564-578`), after `checkIndex(List, ExecutorService)`
     /// has reported "Took … total.". A thread interrupted once every result
     /// is in — on "No problems were detected" — reports the interrupted
     /// `awaitTermination` after "Took", and leaves with its status cleared.
@@ -7070,7 +7079,7 @@ mod segment_check_pool_tests {
     }
 
     /// A thread interrupted while it waits for a segment's result
-    /// (`futures[i].get()`, `CheckIndex.java:855-875`) reports the segment's
+    /// (`futures[i].get()`, `CheckIndex.java:873-893`) reports the segment's
     /// buffered output, the `ERROR` line and the exception, the output a
     /// second time, and then throws Java's `NullPointerException` out of
     /// `processSegmentInfoStatusResult`, its interrupt status cleared. Java
@@ -7342,7 +7351,7 @@ mod segment_check_pool_tests {
     }
 
     /// `executorService.awaitTermination(5, TimeUnit.SECONDS)` and
-    /// `shutdownNow()` (`CheckIndex.java:557-571`): an interrupted check
+    /// `shutdownNow()` (`CheckIndex.java:564-578`): an interrupted check
     /// leaves a segment check that does not end behind, instead of waiting
     /// for it.
     #[test]
@@ -7432,7 +7441,7 @@ mod census_gap_tests {
 
     /// G-208 (c): a vector field the term vectors list but whose `Terms` is
     /// `null` is the `NullPointerException` of `terms.iterator()`
-    /// (`CheckIndex.java:4028-4029`), which `testTermVectors` records.
+    /// (`CheckIndex.java:4091-4092`), which `testTermVectors` records.
     #[test]
     fn gap_g208_null_vector_terms_is_a_null_pointer() {
         #[derive(Debug)]

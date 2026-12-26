@@ -305,7 +305,7 @@ fn tokenizer(class: AnalysisFactoryClass<dyn TokenizerFactory>) -> ServiceProvid
 /// The lines of the module's three service files, each file's lines in its
 /// order (`lucene/analysis/common/src/resources/META-INF/services/`): every
 /// factory of the module.
-// `SpanishMinimalStemFilterFactory` is deprecated in Lucene 10.5.0, and still listed.
+// `SpanishMinimalStemFilterFactory` is deprecated in Lucene 10.6.1, and still listed.
 #[allow(deprecated)]
 fn services() -> Vec<ServiceProvider> {
     vec![
@@ -486,7 +486,7 @@ pub type SynonymParserConstructor = fn(bool, bool, Arc<dyn Analyzer>) -> Box<dyn
 /// The `SynonymMap.Parser` classes the synonym factories' `format` names:
 /// what `ResourceLoader.findClass(cname, SynonymMap.Parser.class)` finds.
 ///
-/// **Divergence from Lucene 10.5.0.** Java loads any class of the class
+/// **Divergence from Lucene 10.6.1.** Java loads any class of the class
 /// path by name; Rust has no runtime class loading, so the classes are the
 /// entries of this table (the `rucene` stand-in for `findClass`, see
 /// `rucene::util::resource_loader`): this module's
@@ -525,7 +525,7 @@ pub fn synonym_parser_classes() -> &'static RwLock<ClassRegistry<SynonymParserCo
 /// `ResourceLoader.findClass(cname, Analyzer.class)` and
 /// `getConstructor().newInstance()` find.
 ///
-/// **Divergence from Lucene 10.5.0.** As for [`synonym_parser_classes`]:
+/// **Divergence from Lucene 10.6.1.** As for [`synonym_parser_classes`]:
 /// the table holds the analyzers with a public no-argument constructor of
 /// `lucene-core` (`StandardAnalyzer`) and of this module (`KeywordAnalyzer`,
 /// `SimpleAnalyzer`, `UnicodeWhitespaceAnalyzer`, `WhitespaceAnalyzer`,
@@ -735,7 +735,7 @@ pub fn analyzer_classes() -> &'static RwLock<ClassRegistry<Arc<dyn Analyzer>>> {
 /// `tokenizerFactory` names: what `ResourceLoader.findClass(cname,
 /// TokenizerFactory.class)` finds.
 ///
-/// **Divergence from Lucene 10.5.0.** As for [`synonym_parser_classes`]:
+/// **Divergence from Lucene 10.6.1.** As for [`synonym_parser_classes`]:
 /// the classes are those the module's class loader ([`class_loader`]) lists
 /// in its `org.apache.lucene.analysis.TokenizerFactory` service files, its
 /// parents' included, keyed by binary name.
@@ -767,7 +767,7 @@ fn new_stemmer<S: SnowballStemmer + Default + 'static>() -> Box<dyn SnowballStem
 /// `SnowballPorterFilterFactory.inform` with
 /// `ResourceLoader.newInstance(className, SnowballStemmer.class)`.
 ///
-/// **Divergence from Lucene 10.5.0.** As for [`synonym_parser_classes`]:
+/// **Divergence from Lucene 10.6.1.** As for [`synonym_parser_classes`]:
 /// Java loads any class of the class path by name; the table holds the 30
 /// stemmers of this module and what an application registers.
 pub fn snowball_stemmer_classes() -> &'static RwLock<ClassRegistry<SnowballStemmerConstructor>> {
@@ -904,7 +904,7 @@ pub fn snowball_stemmer_classes() -> &'static RwLock<ClassRegistry<SnowballStemm
 /// constructor: what `ResourceLoader.newInstance(cname, PayloadEncoder.class)`
 /// finds.
 ///
-/// **Divergence from Lucene 10.5.0.** As for [`synonym_parser_classes`]:
+/// **Divergence from Lucene 10.6.1.** As for [`synonym_parser_classes`]:
 /// Java loads any class of the class path by name; the table holds the
 /// encoders of `org.apache.lucene.analysis.payloads` with a public
 /// no-argument constructor (`FloatEncoder`, `IdentityEncoder`,
@@ -945,7 +945,7 @@ pub type ConditionalTokenFilterFactoryConstructor =
 /// `ConditionalTokenFilterFactory.class.isAssignableFrom(clazz)` holds in
 /// `CustomAnalyzer.Builder.when(String, Map)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Rust has no class hierarchy to query
+/// **Divergence from Lucene 10.6.1.** Rust has no class hierarchy to query
 /// at run time: the table holds this module's concrete
 /// `ConditionalTokenFilterFactory`, `ProtectedTermFilterFactory`, and what
 /// an application registers.

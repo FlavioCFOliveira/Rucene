@@ -53,7 +53,7 @@ const IOBUFFER: usize = 4096;
 /// overrides of `incrementToken()`, `reset()` and `end()`. The tokenizer is
 /// [`ICUTokenizer`].
 ///
-/// **Divergence from Lucene 10.5.0 (inherited).** Java's break iterators
+/// **Divergence from Lucene 10.6.1 (inherited).** Java's break iterators
 /// read the tokenizer's `char[]` buffer itself; here they share a snapshot
 /// of it (`Arc<[u16]>`) taken whenever the buffer is set on them (`reset`
 /// and every `refill`), the shape of the iterators in
@@ -294,7 +294,7 @@ pub type ICUTokenizer = Tokenizer<ICUTokenizerLogic>;
 
 /// `addAttribute(ScriptAttribute.class)`.
 ///
-/// **Divergence from Lucene 10.5.0 (inherited).** Java's
+/// **Divergence from Lucene 10.6.1 (inherited).** Java's
 /// `DefaultAttributeFactory` resolves `ScriptAttributeImpl` reflectively
 /// from the interface name; `rucene`'s default factory is an explicit
 /// registry of `lucene-core`'s implementations. The source's factory is

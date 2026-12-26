@@ -68,7 +68,7 @@ impl DisjunctionScoreBlockBoundaryPropagator {
         }
 
         // `Arrays.sort(this.scorers, MAX_SCORE_COMPARATOR)`
-        // (`DisjunctionScoreBlockBoundaryPropagator.java:33-42`, `54`): the
+        // (`DisjunctionScoreBlockBoundaryPropagator.java:34-42`, `54`): the
         // comparator reads `getMaxScore(NO_MORE_DOCS)` of both scorers on
         // every comparison and `iterator().cost()` only on a tie. Java wraps
         // an `IOException` thrown inside the comparator; the first error is
@@ -77,7 +77,7 @@ impl DisjunctionScoreBlockBoundaryPropagator {
         let mut error: Option<crate::error::LuceneError> = None;
         // `Arrays.sort` on objects is stable, and so is `sort_by`.
         // `Float.compareTo` orders `-0.0` below `0.0` and `NaN` above
-        // everything, which is exactly `f32::total_cmp`.
+        // everything, whatever the sign bit of the `NaN`.
         order.sort_by(|&a, &b| {
             if error.is_some() {
                 return std::cmp::Ordering::Equal;
@@ -91,7 +91,7 @@ impl DisjunctionScoreBlockBoundaryPropagator {
                     return std::cmp::Ordering::Equal;
                 }
             };
-            max_a.total_cmp(&max_b).then_with(|| {
+            crate::util::java_float_compare(max_a, max_b).then_with(|| {
                 let cost_a = scorers.sub_scorer(a).iterator().cost();
                 let cost_b = scorers.sub_scorer(b).iterator().cost();
                 cost_a.cmp(&cost_b)

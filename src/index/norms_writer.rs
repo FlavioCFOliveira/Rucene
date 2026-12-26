@@ -18,12 +18,12 @@
 //!
 //! 1. **Creation.** `PerField.setInvertState()` creates the writer the first
 //!    time an indexed field is seen in the segment, and *only* when
-//!    `fieldInfo.omitsNorms() == false` (`IndexingChain.java:1837-1841`). The
+//!    `fieldInfo.omitsNorms() == false` (`IndexingChain.java:1846-1850`). The
 //!    comment there is load-bearing: *"Even if no documents actually succeed in
 //!    setting a norm, we still write norms for this segment"*.
 //! 2. **One value per document.** `PerField.finish(docID)` runs once per
 //!    document in which the field appeared, after every value of a multi-valued
-//!    field has been inverted (`IndexingChain.java:1853-1869`). It adds a norm
+//!    field has been inverted (`IndexingChain.java:1862-1878`). It adds a norm
 //!    of `0` when the field appeared but produced no tokens, and otherwise the
 //!    similarity's value — refusing a similarity that returns `0` for a
 //!    non-empty field. Documents that never mention the field get no value at
@@ -40,7 +40,7 @@
 //! * `pending.len() == docs_with_field.cardinality()` at all times: the two
 //!   buffers are appended together and read back in lockstep.
 //! * `finish(max_doc)` is a no-op, exactly as in Java
-//!   (`NormValuesWriter.java:69`). Unlike doc values, norms are **not** filled
+//!   (`NormValuesWriter.java:68`). Unlike doc values, norms are **not** filled
 //!   in for the documents that are missing: the file format records which
 //!   documents have a value, and the reader reports the rest as absent.
 //!
@@ -485,7 +485,7 @@ mod tests {
     #[test]
     fn a_writer_that_saw_no_document_still_flushes_a_field() {
         // "Even if no documents actually succeed in setting a norm, we still
-        // write norms for this segment" (`IndexingChain.java:1839-1840`): the
+        // write norms for this segment" (`IndexingChain.java:1848-1849`): the
         // field must reach the consumer so that the metadata records it as
         // empty, which is what tells a reader the field exists with no values.
         let mut writer = NormValuesWriter::new(field("body", 0), counter());

@@ -39,7 +39,7 @@ static BUNDLE_CACHE: LazyLock<SoftCache<String, Arc<ResourceBundleWrapper>, Load
 /// wrapper calls: `getObject` and `getKeys`. Java's `lookup` is
 /// `new HashMap(properties)`, filled in the iteration order of the
 /// `Properties` it loaded (a `ConcurrentHashMap`, reproduced by
-/// [`ChmOrder`]); [`JavaHashMap`] reproduces the `HashMap`'s key order.
+/// `ChmOrder`); [`JavaHashMap`] reproduces the `HashMap`'s key order.
 #[derive(Debug)]
 pub struct PropertyResourceBundle {
     lookup: JavaHashMap<String>,

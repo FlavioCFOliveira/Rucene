@@ -48,6 +48,11 @@ impl Similarity for SimpleSimilarity {
         "org.apache.lucene.search.TestSimilarity$SimpleSimilarity"
     }
 
+    /// `SimpleSimilarity extends ClassicSimilarity`.
+    fn as_tfidf_similarity(&self) -> Option<&dyn TFIDFSimilarity> {
+        Some(self)
+    }
+
     /// `ClassicSimilarity()` discounts overlaps.
     fn discount_overlaps(&self) -> bool {
         true
@@ -146,7 +151,7 @@ impl SimpleCollectorImpl for DocPlusBaseCollector {
         ScoreMode::COMPLETE
     }
 
-    fn do_set_next_reader(&mut self, context: &LeafReaderContext) -> Result<()> {
+    fn do_set_next_reader(&mut self, context: &LeafReaderContext) -> CollectionResult<()> {
         self.base = context.doc_base();
         Ok(())
     }
@@ -249,7 +254,7 @@ impl SimpleCollectorImpl for ScoresCollector {
         ScoreMode::COMPLETE
     }
 
-    fn do_set_next_reader(&mut self, context: &LeafReaderContext) -> Result<()> {
+    fn do_set_next_reader(&mut self, context: &LeafReaderContext) -> CollectionResult<()> {
         self.base = context.doc_base();
         Ok(())
     }
@@ -486,4 +491,14 @@ impl CollectorManager for ScoreManager {
 /// `private static void assertScore(IndexSearcher searcher, Query query, float score)`.
 fn assert_score(searcher: &IndexSearcher, query: Arc<dyn Query>, score: f32) -> Result<()> {
     searcher.search_with_manager(query, &ScoreManager { score })
+}
+
+/// `sim instanceof TFIDFSimilarity` (`IDFValueSource.java:63-72`)
+/// holds for `SimpleSimilarity`: the cast answers the similarity itself.
+#[test]
+fn simple_similarity_is_a_tfidf_similarity() {
+    let sim = SimpleSimilarity;
+    let seen =
+        Similarity::as_tfidf_similarity(&sim).expect("SimpleSimilarity extends TFIDFSimilarity");
+    assert!(std::ptr::addr_eq(seen, &sim));
 }

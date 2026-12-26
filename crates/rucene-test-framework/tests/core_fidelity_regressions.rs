@@ -17,9 +17,9 @@
 
 //! Regression tests of the core fidelity fixes of sprint 13 (rmp #495,
 //! #496, #498, #499, #500, #501 and #502): each test reproduces a divergence
-//! from Lucene 10.5.0 (or JDK 25, where Lucene calls it) that the port had,
+//! from Lucene 10.6.1 (or JDK 25, where Lucene calls it) that the port had,
 //! and fails without its fix. Where the expected value is the JVM's, the test
-//! computes it with the local JDK 25 (and the Lucene 10.5.0 jars of the query
+//! computes it with the local JDK 25 (and the Lucene 10.6.1 jars of the query
 //! oracle harness), each JVM in a work directory of its own under `TMPDIR`,
 //! so the tests run in parallel safely.
 
@@ -84,7 +84,7 @@ fn java_message(error: &LuceneError) -> Option<String> {
 }
 
 /// Runs the single-file Java program `source` (class `class`) with `args`
-/// on the Lucene 10.5.0 class path, in a work directory of its own, and
+/// on the Lucene 10.6.1 class path, in a work directory of its own, and
 /// returns its standard output.
 fn run_jvm(class: &str, source: &str, args: &[String]) -> String {
     let work = WorkDir::new(&format!("core-fidelity-{}", class.to_lowercase()));

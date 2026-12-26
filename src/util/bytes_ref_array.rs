@@ -185,7 +185,7 @@ impl BytesRefArray {
     /// Returns the value at `index`, which the caller has bounds-checked.
     ///
     /// Equivalent to the private `BytesRefArray.setBytesRef(BytesRefBuilder,
-    /// BytesRef, int)` (`BytesRefArray.java:101-111`), which the sort and the
+    /// BytesRef, int)` (`BytesRefArray.java:108-117`), which the sort and the
     /// iterator use: `pool.setBytesRef` references the block directly when the
     /// value lies in one block, and copies it through the builder otherwise.
     /// The owning [`BytesRef`] then takes a copy of the slice it returns.

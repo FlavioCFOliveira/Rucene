@@ -105,7 +105,7 @@ enum Layout {
 ///   advice is a hint, so this costs a system call and changes no result.
 pub struct MemorySegmentIndexInput {
     /// Shared by every clone, as Java's clones are built from the same
-    /// `String` (`MemorySegmentIndexInput.java:570-584`).
+    /// `String` (`MemorySegmentIndexInput.java:573-588`).
     resource_description: Arc<str>,
     length: i64,
     chunk_size_mask: i64,
@@ -248,13 +248,13 @@ impl MemorySegmentIndexInput {
     /// position already expressed in this input's own coordinates.
     ///
     /// Equivalent to `MemorySegmentIndexInput#handlePositionalIOOBE`
-    /// (`MemorySegmentIndexInput.java:136-143`): `IllegalArgumentException`
+    /// (`MemorySegmentIndexInput.java:143-150`): `IllegalArgumentException`
     /// for a negative position, `EOFException` otherwise. Renamed because
     /// there is no `IndexOutOfBoundsException` to handle here — the port checks
     /// bounds before it reads, where Java catches the exception the segment
     /// access throws — and Java's `unused` parameter is dropped. The
     /// multi-segment override, which subtracts the slice offset first
-    /// (`MemorySegmentIndexInput.java:880-883`), is the callers passing the
+    /// (`MemorySegmentIndexInput.java:899-902`), is the callers passing the
     /// already-adjusted position.
     fn positional_error(&self, action: &str, pos: i64) -> LuceneError {
         if pos < 0 {
@@ -329,7 +329,7 @@ impl MemorySegmentIndexInput {
     /// invalid.
     ///
     /// Equivalent to `MemorySegmentIndexInput.readBytesBoundary(byte[], int, int)`
-    /// (`MemorySegmentIndexInput.java:208-229`). Every `MemorySegment.copy`
+    /// (`MemorySegmentIndexInput.java:215-236`). Every `MemorySegment.copy`
     /// checks the destination range (`Objects.checkFromIndexSize`), and the
     /// `IndexOutOfBoundsException` it throws is not caught here, so an invalid
     /// destination surfaces after the copies that fit were made, with the
@@ -402,7 +402,7 @@ impl MemorySegmentIndexInput {
     /// spanning segments as needed.
     ///
     /// Equivalent to the base `MemorySegmentIndexInput.readBytes(long, byte[], int, int)`
-    /// (`MemorySegmentIndexInput.java:476-499`) as `MultiSegmentImpl` calls it
+    /// (`MemorySegmentIndexInput.java:479-502`) as `MultiSegmentImpl` calls it
     /// with `pos + offset` (`slice_offset` is that `offset`). An invalid
     /// destination range makes `MemorySegment.copy` throw
     /// `IndexOutOfBoundsException`, which Java reports through
@@ -411,7 +411,7 @@ impl MemorySegmentIndexInput {
     /// position it reports is the method's `pos` variable at that moment —
     /// already masked to the current segment, and `0` once a segment boundary
     /// was crossed — minus `slice_offset`, which the multi-segment override
-    /// subtracts (`MemorySegmentIndexInput.java:880-883`).
+    /// subtracts (`MemorySegmentIndexInput.java:899-902`).
     fn read_bytes_absolute(
         &self,
         absolute: i64,
@@ -503,7 +503,7 @@ impl MemorySegmentIndexInput {
         let advised = segment
             .as_slice(offset, length)
             // `asSlice` throws IndexOutOfBoundsException, reported as
-            // `EOFException("Read past EOF: " + this)` (MemorySegmentIndexInput.java:437-440).
+            // `EOFException("Read past EOF: " + this)` (MemorySegmentIndexInput.java:440-443).
             .ok_or_else(|| {
                 LuceneError::from(LuceneErrorKind::Io(std::io::Error::new(
                     std::io::ErrorKind::UnexpectedEof,
@@ -690,7 +690,7 @@ impl MemorySegmentIndexInput {
         self.ensure_accessible()?;
         let mut clone = Self::build(
             // PERF: the same description, shared (`toString()` in Java's
-            // `clone()`, `MemorySegmentIndexInput.java:570-584`).
+            // `clone()`, `MemorySegmentIndexInput.java:573-588`).
             Arc::clone(&self.resource_description),
             // Clones don't have an arena, as they can't close.
             None,
@@ -730,20 +730,6 @@ fn check_from_index_size(offset: i64, length: i64, size: i64) -> Result<()> {
     Ok(())
 }
 
-/// Validates that `offset` and `length` describe a sub-slice of `len`
-/// elements.
-fn check_dst(offset: usize, length: usize, len: usize) -> Result<()> {
-    let end = offset
-        .checked_add(length)
-        .ok_or_else(|| LuceneError::illegal_argument("offset + length overflowed".to_string()))?;
-    if end > len {
-        return Err(LuceneError::illegal_argument(format!(
-            "offset {offset} + length {length} exceeds array length {len}"
-        )));
-    }
-    Ok(())
-}
-
 impl MemorySegmentIndexInput {
     /// `read_bytes` when the fast path does not apply: a closed input, a
     /// `null` array, a destination range out of bounds, a segment boundary or
@@ -757,7 +743,7 @@ impl MemorySegmentIndexInput {
         let b = crate::store::require_array(b)?;
         // `MemorySegment.copy` throws IndexOutOfBoundsException for a source
         // or destination out of range; both fall into `readBytesBoundary`
-        // (MemorySegmentIndexInput.java:194-206).
+        // (MemorySegmentIndexInput.java:201-213).
         let pos = self.cur_position;
         let dst_in_range = offset.checked_add(len).is_some_and(|end| end <= b.len());
         if dst_in_range
@@ -848,7 +834,7 @@ impl DataInput for MemorySegmentIndexInput {
     }
 
     /// `readBytes(b, offset, len)` with a negative `offset` or `len`
-    /// (`MemorySegmentIndexInput.java:194-228`): `MemorySegment.copy` throws
+    /// (`MemorySegmentIndexInput.java:201-235`): `MemorySegment.copy` throws
     /// `IndexOutOfBoundsException` — for a negative length the segment access
     /// check (`"Out of bound access on segment …; new offset = pos; new length
     /// = len"`), for a negative destination index the destination range check
@@ -969,7 +955,7 @@ impl DataInput for MemorySegmentIndexInput {
         // A `null` array: `MemorySegment.copy` throws NPE, which
         // `alreadyClosed(e)` rethrows unmodified on an open input.
         let dst = crate::store::require_array(dst)?;
-        check_dst(offset, length, dst.len())?;
+        crate::store::check_from_index_size(offset, length, dst.len())?;
         let pos = self.cur_position;
         let byte_len = length as i64 * 4;
         if pos >= 0 && self.cur_segment().byte_size() - pos >= byte_len {
@@ -992,12 +978,24 @@ impl DataInput for MemorySegmentIndexInput {
         Ok(())
     }
 
+    /// `MemorySegment.copy` on the segment of a closed input throws first;
+    /// otherwise `readInts` falls back to `DataInput.readInts`, which checks
+    /// the range (`MemorySegmentIndexInput.java:238-249`).
+    fn read_ints_out_of_range(&mut self, dst: &mut [i32], offset: i32, length: i32) -> Result<()> {
+        self.ensure_open()?;
+        Err(crate::store::check_from_index_size_ioobe(
+            offset,
+            length,
+            dst.len(),
+        ))
+    }
+
     fn read_longs(&mut self, dst: Option<&mut [i64]>, offset: usize, length: usize) -> Result<()> {
         self.ensure_open()?;
         // A `null` array: `MemorySegment.copy` throws NPE, which
         // `alreadyClosed(e)` rethrows unmodified on an open input.
         let dst = crate::store::require_array(dst)?;
-        check_dst(offset, length, dst.len())?;
+        crate::store::check_from_index_size(offset, length, dst.len())?;
         let pos = self.cur_position;
         let byte_len = length as i64 * 8;
         if pos >= 0 && self.cur_segment().byte_size() - pos >= byte_len {
@@ -1030,7 +1028,7 @@ impl DataInput for MemorySegmentIndexInput {
         // A `null` array: `MemorySegment.copy` throws NPE, which
         // `alreadyClosed(e)` rethrows unmodified on an open input.
         let floats = crate::store::require_array(floats)?;
-        check_dst(offset, length, floats.len())?;
+        crate::store::check_from_index_size(offset, length, floats.len())?;
         let pos = self.cur_position;
         let byte_len = length as i64 * 4;
         if pos >= 0 && self.cur_segment().byte_size() - pos >= byte_len {
@@ -1115,7 +1113,7 @@ impl IndexInput for MemorySegmentIndexInput {
         Ok(())
     }
 
-    /// Equivalent to `getFilePointer()` (`MemorySegmentIndexInput.java:329-333`,
+    /// Equivalent to `getFilePointer()` (`MemorySegmentIndexInput.java:336-340`,
     /// `769-773`, `891-894`): `ensureOpen()` first, which raises
     /// `AlreadyClosedException` once `curSegment` is `null` (only that check,
     /// not the scope liveness the reads detect through their exceptions).
@@ -1227,7 +1225,7 @@ impl IndexInput for MemorySegmentIndexInput {
         })
     }
 
-    /// `MemorySegmentIndexInput.isLoaded()` (`MemorySegmentIndexInput.java:447-461`):
+    /// `MemorySegmentIndexInput.isLoaded()` (`MemorySegmentIndexInput.java:450-464`):
     /// loaded when every segment is. Java answers `Optional.empty()` on
     /// Windows when a segment is not loaded; this port answers `None` on
     /// every target without `mincore`.
@@ -1273,7 +1271,7 @@ impl RandomAccessInput for MemorySegmentIndexInput {
         self.ensure_open()?;
         // An out-of-range destination makes `MemorySegment.copy` throw
         // IndexOutOfBoundsException, reported through `handlePositionalIOOBE`
-        // (MemorySegmentIndexInput.java:786-795, 476-499).
+        // (MemorySegmentIndexInput.java:803-812, 479-502).
         match self.layout {
             Layout::Single => {
                 let dst_in_range = offset
@@ -1388,7 +1386,7 @@ impl MemorySegmentAccessInput for MemorySegmentIndexInput {
                 )?))
             }
             Layout::Multi { offset } => {
-                // `MemorySegmentIndexInput.java:922-925`: the position is
+                // `MemorySegmentIndexInput.java:941-944`: the position is
                 // handed over before `offset` is added, and the multi-segment
                 // `handlePositionalIOOBE` subtracts `offset` from it.
                 if pos + len > self.length {

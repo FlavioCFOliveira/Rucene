@@ -26,20 +26,20 @@ pub trait TFIDFSimilarity: Similarity {
     /// document.
     ///
     /// Equivalent to the abstract `TFIDFSimilarity.tf(float)`
-    /// (`TFIDFSimilarity.java:333`). `freq` is the sloppy frequency, which is
+    /// (`TFIDFSimilarity.java:349`). `freq` is the sloppy frequency, which is
     /// why it is a `float` rather than an `int`.
     fn tf(&self, freq: f32) -> f32;
 
     /// Computes a score factor based on a term's document frequency.
     ///
     /// Equivalent to the abstract `TFIDFSimilarity.idf(long, long)`
-    /// (`TFIDFSimilarity.java:399`).
+    /// (`TFIDFSimilarity.java:415`).
     fn idf(&self, doc_freq: i64, doc_count: i64) -> f32;
 
     /// Computes the norm value encoded at index time.
     ///
     /// Equivalent to the abstract `TFIDFSimilarity.lengthNorm(int)`
-    /// (`TFIDFSimilarity.java:408`). The argument is the decoded number of
+    /// (`TFIDFSimilarity.java:424`). The argument is the decoded number of
     /// terms, not the encoded byte.
     fn length_norm(&self, length: i32) -> f32;
 
@@ -47,7 +47,7 @@ pub trait TFIDFSimilarity: Similarity {
     ///
     /// Equivalent to
     /// `TFIDFSimilarity.idfExplain(CollectionStatistics, TermStatistics)`
-    /// (`TFIDFSimilarity.java:355-364`).
+    /// (`TFIDFSimilarity.java:371-380`).
     ///
     /// `CollectionStatistics::doc_count` is used rather than the reader's
     /// `numDocs()`, for the reason given on
@@ -78,7 +78,7 @@ pub trait TFIDFSimilarity: Similarity {
     ///
     /// Equivalent to
     /// `TFIDFSimilarity.idfExplain(CollectionStatistics, TermStatistics[])`
-    /// (`TFIDFSimilarity.java:376-385`), which sums the per-term factors into a
+    /// (`TFIDFSimilarity.java:392-401`), which sums the per-term factors into a
     /// `double` before narrowing once.
     fn idf_explain_phrase(
         &self,
@@ -99,7 +99,7 @@ pub trait TFIDFSimilarity: Similarity {
 /// Builds the scorer for a [`TFIDFSimilarity`] descendant.
 ///
 /// This is the body of `TFIDFSimilarity.scorer`
-/// (`TFIDFSimilarity.java:419-433`), which Java declares `final`. The 256 field
+/// (`TFIDFSimilarity.java:436-449`), which Java declares `final`. The 256 field
 /// norms are precomputed here; entry `0` is never a legal norm, so Lucene fills
 /// it with `1 / normTable[255]`, the largest value the table can take.
 pub fn tfidf_scorer<'a, S>(
@@ -187,7 +187,7 @@ where
 /// The scorer `TFIDFSimilarity.scorer` returns.
 ///
 /// Equivalent to the inner class `TFIDFSimilarity.TFIDFScorer`
-/// (`TFIDFSimilarity.java:439-490`), which is non-static so that it can call
+/// (`TFIDFSimilarity.java:455-506`), which is non-static so that it can call
 /// `tf(float)` on its enclosing similarity; the borrow here plays that role.
 pub struct TFIDFScorer<'a, S: TFIDFSimilarity + ?Sized> {
     similarity: SimilarityRef<'a, S>,
@@ -279,7 +279,7 @@ impl ClassicSimilarity {
     /// Creates the similarity with an explicit `discount_overlaps`.
     ///
     /// Equivalent to `new ClassicSimilarity(boolean)`
-    /// (`ClassicSimilarity.java:33-35`).
+    /// (`ClassicSimilarity.java:34-35`).
     pub fn with_discount_overlaps(discount_overlaps: bool) -> Self {
         Self { discount_overlaps }
     }
@@ -355,7 +355,7 @@ impl TFIDFSimilarity for ClassicSimilarity {
 
     /// Overrides the base explanation with the concrete formula, as
     /// `ClassicSimilarity.idfExplain` does
-    /// (`ClassicSimilarity.java:53-65`).
+    /// (`ClassicSimilarity.java:55-65`).
     fn idf_explain(
         &self,
         collection_stats: &CollectionStatistics,

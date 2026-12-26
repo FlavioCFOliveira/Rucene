@@ -331,7 +331,7 @@ impl TermOrdValLeafState {
     ///
     /// Equivalent to the package-private, test-only
     /// `TermOrdValLeafComparator.isSkippingDisabled()`
-    /// (`TermOrdValComparator.java:489-494`): index-based competitive
+    /// (`TermOrdValComparator.java:505-510`): index-based competitive
     /// iterators are never disabled.
     pub fn is_skipping_disabled(&self) -> bool {
         matches!(
@@ -743,7 +743,7 @@ fn init_postings(
             .term()?
             .ok_or_else(LuceneError::null_pointer)?;
         // `context.reader().terms(field).iterator()`
-        // (`TermOrdValComparator.java:617`): a null `Terms` is dereferenced.
+        // (`TermOrdValComparator.java:633`): a null `Terms` is dereferenced.
         let Some(terms) = reader.terms(field)? else {
             return Err(LuceneError::null_pointer_with_message(
                 "Cannot invoke \"org.apache.lucene.index.Terms.iterator()\" because the return \
@@ -1142,7 +1142,7 @@ mod shared_values_tests {
     /// Regression for rmp #668: the postings-based competitive state reads
     /// the terms through `values.termsEnum()` over the leaf's own values
     /// object (`TermOrdValComparator.java:273`), which on Lucene90 values is
-    /// the codec's own `TermsDict` (`Lucene90DocValuesProducer.java:1525-1528`).
+    /// the codec's own `TermsDict` (`Lucene90DocValuesProducer.java:1707-1710`).
     #[test]
     fn the_postings_competitive_state_uses_the_values_terms_enum() {
         let reader = index(&["c", "a", "b", "a"]);

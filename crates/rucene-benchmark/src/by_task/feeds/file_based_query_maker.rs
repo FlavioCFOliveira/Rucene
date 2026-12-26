@@ -40,9 +40,9 @@ use crate::jdk;
 /// QueryParser. Lines beginning with # are treated as comments
 ///
 /// File can be specified as a absolute, relative or resource. Two
-/// properties can be set: file.query.maker.file=<Full path to file
-/// containing queries> and file.query.maker.default.field=<Name of default
-/// field - Default value is "body">
+/// properties can be set: `file.query.maker.file=<Full path to file
+/// containing queries>` and `file.query.maker.default.field=<Name of default
+/// field - Default value is "body">`
 ///
 /// Example:
 ///

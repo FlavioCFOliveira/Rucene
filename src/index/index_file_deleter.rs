@@ -87,6 +87,7 @@ use crate::store::Directory;
 use crate::util::file_deleter::{FileDeleter, Messenger, MsgType};
 use crate::util::java_collections::JavaHashSet;
 use crate::util::InfoStream;
+use crate::util::{IOUtils, Thrown};
 
 /// The info-stream component name Lucene logs index-file deletion under.
 const IFD: &str = "IFD";
@@ -128,7 +129,14 @@ pub struct CommitPoint {
     segments_file_name: String,
     deleted: AtomicBool,
     directory_orig: Arc<dyn Directory>,
-    commits_to_delete: Arc<Mutex<Vec<Arc<CommitPoint>>>>,
+    /// The deleter's queue, shared so that [`CommitPoint::delete`] can enqueue
+    /// this commit point.
+    ///
+    /// It is held weakly: a queued commit point would otherwise own the queue
+    /// that owns it, a cycle the garbage collector takes in Java and reference
+    /// counting does not. The deleter owns the queue; once the deleter is gone,
+    /// nothing reads the queue and there is nothing to enqueue for.
+    commits_to_delete: Weak<Mutex<Vec<Arc<CommitPoint>>>>,
     generation: i64,
     user_data: HashMap<String, String>,
     segment_count: i32,
@@ -160,7 +168,7 @@ impl CommitPoint {
     /// Equivalent to the `CommitPoint(Collection<CommitPoint>, Directory,
     /// SegmentInfos)` constructor.
     fn new(
-        commits_to_delete: Arc<Mutex<Vec<Arc<CommitPoint>>>>,
+        commits_to_delete: &Arc<Mutex<Vec<Arc<CommitPoint>>>>,
         directory_orig: Arc<dyn Directory>,
         segment_infos: &SegmentInfos,
     ) -> Result<Arc<Self>> {
@@ -179,7 +187,7 @@ impl CommitPoint {
             segments_file_name,
             deleted: AtomicBool::new(false),
             directory_orig,
-            commits_to_delete,
+            commits_to_delete: Arc::downgrade(commits_to_delete),
             generation,
             user_data: user_data.to_std(),
             segment_count,
@@ -231,8 +239,10 @@ impl IndexCommit for CommitPoint {
         // `swap` gives Java's `if (!deleted) { deleted = true; ... }` in one
         // step, so a commit point is enqueued at most once even under races.
         if !self.deleted.swap(true, Ordering::AcqRel) {
-            if let Some(this) = self.self_ref.upgrade() {
-                self.commits_to_delete
+            if let (Some(this), Some(commits_to_delete)) =
+                (self.self_ref.upgrade(), self.commits_to_delete.upgrade())
+            {
+                commits_to_delete
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push(this);
@@ -426,11 +436,8 @@ impl IndexFileDeleter {
                     }
                     let sis = SegmentInfos::read_commit(Arc::clone(&directory_orig), file_name)?;
 
-                    let commit_point = CommitPoint::new(
-                        Arc::clone(&commits_to_delete),
-                        Arc::clone(&directory_orig),
-                        &sis,
-                    )?;
+                    let commit_point =
+                        CommitPoint::new(&commits_to_delete, Arc::clone(&directory_orig), &sis)?;
                     if sis.generation() == segment_infos.generation() {
                         current_commit_point = Some(Arc::clone(&commit_point));
                     }
@@ -476,11 +483,8 @@ impl IndexFileDeleter {
             if info_stream.is_enabled(IFD) {
                 info_stream.message(IFD, &format!("forced open of current segments file {name}"));
             }
-            let commit_point = CommitPoint::new(
-                Arc::clone(&commits_to_delete),
-                Arc::clone(&directory_orig),
-                &sis,
-            )?;
+            let commit_point =
+                CommitPoint::new(&commits_to_delete, Arc::clone(&directory_orig), &sis)?;
             current_commit_point = Some(Arc::clone(&commit_point));
             commits.push(commit_point);
             for file in sis.files_ordered(true)?.iter() {
@@ -588,18 +592,19 @@ impl IndexFileDeleter {
     /// # Errors
     ///
     /// The first commit's error, with the later commits' errors added to it
-    /// as suppressed; the commit list is compacted first either way.
+    /// as suppressed; the commit list is compacted first either way, also when
+    /// a commit's files panicked.
     ///
     /// Equivalent to `IndexFileDeleter.deleteCommits`
     /// (`IndexFileDeleter.java:409-455`).
     fn delete_commits(&mut self) -> Result<()> {
-        let queued: Vec<Arc<CommitPoint>> = {
-            let mut guard = self
-                .commits_to_delete
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            std::mem::take(&mut *guard)
-        };
+        // The queue is cleared only after the loop, so a throwing info stream
+        // leaves it as it is.
+        let queued: Vec<Arc<CommitPoint>> = self
+            .commits_to_delete
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
 
         if queued.is_empty() {
             return Ok(());
@@ -609,7 +614,7 @@ impl IndexFileDeleter {
         // processed even if one fails; the first error is the one reported,
         // with every later one added to it as suppressed: `firstThrowable =
         // IOUtils.useOrSuppress(firstThrowable, t)` (`IndexFileDeleter.java:417-429`).
-        let mut first_error: Option<LuceneError> = None;
+        let mut first_thrown: Option<Thrown> = None;
         for commit in &queued {
             if self.info_stream.is_enabled(IFD) {
                 self.info_stream.message(
@@ -620,19 +625,23 @@ impl IndexFileDeleter {
                     ),
                 );
             }
-            if let Err(e) = self.file_deleter.dec_ref_files(commit.files()) {
-                match &mut first_error {
-                    Some(first) => first.add_suppressed(e),
-                    None => first_error = Some(e),
+            if let Err(thrown) = IOUtils::try_block(|| self.dec_ref_files(commit.files())) {
+                match &mut first_thrown {
+                    Some(first) => first.add_suppressed(thrown),
+                    None => first_thrown = Some(thrown),
                 }
             }
         }
+        self.commits_to_delete
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
 
         // Compact the commit list, preserving order.
         self.commits.retain(|c| !c.is_deleted());
 
-        match first_error {
-            Some(e) => Err(e),
+        match first_thrown {
+            Some(thrown) => Err(thrown.rethrow()),
             None => Ok(()),
         }
     }
@@ -689,7 +698,7 @@ impl IndexFileDeleter {
             return Ok(());
         }
         let files = std::mem::take(&mut self.last_files);
-        self.file_deleter.dec_ref_files(files)
+        self.dec_ref_files(files)
     }
 
     /// Re-runs [`IndexDeletionPolicy::on_commit`] over the known commits.
@@ -763,7 +772,7 @@ impl IndexFileDeleter {
 
         if is_commit {
             let commit_point = CommitPoint::new(
-                Arc::clone(&self.commits_to_delete),
+                &self.commits_to_delete,
                 Arc::clone(&self.directory_orig),
                 segment_infos,
             )?;
@@ -781,7 +790,7 @@ impl IndexFileDeleter {
             // `last_files` cleared and propagates before this checkpoint's
             // files are saved (`IndexFileDeleter.java:591-592`).
             let previous = std::mem::take(&mut self.last_files);
-            self.file_deleter.dec_ref_files(previous)?;
+            self.dec_ref_files(previous)?;
 
             // Save files so we can decr on next checkpoint/commit.
             self.last_files.extend(files);
@@ -855,7 +864,7 @@ impl IndexFileDeleter {
     pub fn dec_ref_segment_infos(&mut self, segment_infos: &SegmentInfos) -> Result<()> {
         debug_assert!(self.locked());
         let files = segment_infos.files_ordered(false)?;
-        self.file_deleter.dec_ref_files(files.iter())
+        self.dec_ref_files(files.iter())
     }
 
     /// Fails once the owning writer has been closed or has hit a tragic error.
@@ -990,7 +999,7 @@ pub fn inflate_gens(
             // unambiguous regardless of future constant changes.
             // `catch (NumberFormatException ignore)`: a trash file, since
             // anything starting with `pending_segments` is allowed here; any
-            // other exception propagates (`IndexFileDeleter.java:281-292`).
+            // other exception propagates (`IndexFileDeleter.java:282-292`).
             match SegmentInfos::generation_from_segments_file_name(&format!("{SEGMENTS}{rest}")) {
                 Ok(gen) => max_segment_gen = max_segment_gen.max(gen),
                 Err(error) if error.is_number_format_exception() => {}
@@ -1036,7 +1045,7 @@ pub fn inflate_gens(
                 .entry(segment_name.to_string())
                 .or_insert(0);
             // `catch (NumberFormatException ignore)`: the codec regex is only
-            // so good (`IndexFileDeleter.java:310-316`).
+            // so good (`IndexFileDeleter.java:311-316`).
             match parse_generation(file_name) {
                 Ok(gen) => *entry = (*entry).max(gen),
                 Err(error) if error.is_number_format_exception() => {}
@@ -1402,6 +1411,8 @@ mod tests {
         inner: Arc<dyn Directory>,
         deleted: Mutex<Vec<String>>,
         failing: Mutex<Vec<String>>,
+        /// Whether a failing deletion panics instead of returning an error.
+        panics: std::sync::atomic::AtomicBool,
     }
 
     impl RecordingDirectory {
@@ -1410,6 +1421,7 @@ mod tests {
                 inner: Arc::new(ByteBuffersDirectory::new()),
                 deleted: Mutex::new(Vec::new()),
                 failing: Mutex::new(Vec::new()),
+                panics: std::sync::atomic::AtomicBool::new(false),
             })
         }
 
@@ -1426,7 +1438,12 @@ mod tests {
         }
         fn delete_file(&self, name: &str) -> Result<()> {
             self.deleted.lock().unwrap().push(name.to_string());
-            if self.failing.lock().unwrap().iter().any(|f| f == name) {
+            let fails = self.failing.lock().unwrap().iter().any(|f| f == name);
+            if fails {
+                assert!(
+                    !self.panics.load(std::sync::atomic::Ordering::SeqCst),
+                    "fake delete failure: {name}"
+                );
                 return Err(LuceneError::from(std::io::Error::other(format!(
                     "fake delete failure: {name}"
                 ))));
@@ -1523,8 +1540,8 @@ mod tests {
     }
 
     /// Regression (rmp #351): a new `SegmentInfos` has generation 0, so its
-    /// segments file is `segments` and not `null` (`SegmentInfos.java:132-133,
-    /// 169-179`); the deleter of a writer that opens a directory with no
+    /// segments file is `segments` and not `null` (`SegmentInfos.java:143-144,
+    /// 180-190`); the deleter of a writer that opens a directory with no
     /// commit yet therefore scans it, pushes the segment counter past the
     /// files it finds and deletes those no commit references
     /// (`IndexFileDeleter.java:139-225`), such as the files a tragically
@@ -1763,6 +1780,41 @@ mod tests {
         assert_eq!(dir.list_all().unwrap(), before);
     }
 
+    /// `deleteCommits` catches every throwable of a commit's files
+    /// (`IndexFileDeleter.java:417-429`): after a panic on the first commit the
+    /// second is still decremented, the queue is cleared and the commit list is
+    /// compacted, so the next commit does not decrement them again.
+    #[test]
+    fn delete_commits_goes_on_after_a_panic() {
+        let recording = RecordingDirectory::new();
+        let dir: Arc<dyn Directory> = Arc::clone(&recording) as Arc<dyn Directory>;
+        let sis1 = commit_with(dir.as_ref(), &["_0"], 1);
+        let sis2 = next_commit(dir.as_ref(), &sis1, &["_1"], 2);
+        let mut sis3 = next_commit(dir.as_ref(), &sis2, &["_2"], 3);
+        let mut deleter = deleter(&dir, NoDeletionPolicy::instance(), &mut sis3);
+        assert_eq!(deleter.commits.len(), 3);
+        for commit in &deleter.commits[..2] {
+            commit.delete().unwrap();
+        }
+        *recording.failing.lock().unwrap() = vec!["segments_1".to_string()];
+        recording
+            .panics
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let thrown = IOUtils::try_block(|| deleter.delete_commits());
+        assert!(matches!(thrown, Err(Thrown::Panic(_))), "{thrown:?}");
+        assert!(deleter.commits_to_delete.lock().unwrap().is_empty());
+        assert_eq!(deleter.commits.len(), 1);
+        let left = dir.list_all().unwrap();
+        assert!(
+            !left
+                .iter()
+                .any(|f| f == "segments_2" || f.starts_with("_1.")),
+            "the second commit is deleted: {left:?}"
+        );
+        deleter.delete_commits().unwrap();
+    }
+
     #[test]
     fn init_leaves_unknown_non_codec_files_alone() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
@@ -1940,8 +1992,8 @@ mod tests {
     #[test]
     fn files_pinned_by_a_reader_survive_the_commit_that_orphans_them() {
         // This is how IndexWriter pins an NRT reader's segment: it increments
-        // the reader's file names directly (IndexWriter.java:4070,5274) and
-        // decrements them when the reader is dropped (IndexWriter.java:5202).
+        // the reader's file names directly (IndexWriter.java:4133,5616) and
+        // decrements them when the reader is dropped (IndexWriter.java:5544).
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
         let mut sis = commit_with(dir.as_ref(), &["_0"], 1);
         let mut d = deleter(&dir, Arc::new(KeepOnlyLastCommitDeletionPolicy), &mut sis);
