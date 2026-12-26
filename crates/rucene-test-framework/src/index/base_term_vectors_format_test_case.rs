@@ -39,7 +39,7 @@
 //!   reader (`docID`, `assertEquals(RandomDocument, Fields)`): the emulated
 //!   `Thread` needs a `'static` body, which cannot borrow the test instance,
 //!   so an override of those two `protected` methods is not seen there (no
-//!   Lucene 10.5.0 subclass overrides them; `getReadPastLastPositionExceptionClass()`
+//!   Lucene 10.6.1 subclass overrides them; `getReadPastLastPositionExceptionClass()`
 //!   is read on the test thread and passed in).
 
 use rucene::util::atomic_ref_cell::AtomicRefCell;

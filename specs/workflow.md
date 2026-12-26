@@ -20,9 +20,9 @@
 
 ### 2.1 Lucene version of a source citation
 
-- The reference version is 10.6.1. A text that names 10.6.1 was written or checked against its source.
-- A citation `File.java:line` in a documentation comment belongs to the release its item was last compared with. For an item that has not changed since commit `cb0bea7d` that release is Lucene 10.5.0 (tag `releases/lucene/10.5.0`): the line numbers are those of 10.5.0.
-- A citation moves to 10.6.1 when its item is changed or compared again with the 10.6.1 source, never by replacing the version alone.
+- The reference version is 10.6.1. A text that names 10.5.0 records what was measured or compared with 10.5.0; its citations still give 10.6.1 lines.
+- A citation `File.java:line` in a documentation comment gives the line numbers of Lucene 10.6.1 (tag `releases/lucene/10.6.1`).
+- When an item changes, check its citations against the 10.6.1 source.
 
 ## 3. Task granularity
 

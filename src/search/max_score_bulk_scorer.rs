@@ -15,6 +15,7 @@ use crate::search::scorable::SimpleScorable;
 use crate::search::scorer::Scorer;
 use crate::search::scorer_util::{DocAndScoreAccBuffer, ScorerUtil};
 use crate::search::term_scorer::TermScorer;
+use crate::util::java_math;
 use crate::util::{Bits, FixedBitSet, MathUtil};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -918,11 +919,11 @@ impl MaxScoreBulkScorer {
                 // each in turn.
                 if i >= self.first_required_scorer {
                     // `ScorerUtil.applyRequiredClause(docAndScoreAccBuffer,
-                    // w.iterator, w.scorable)` (`MaxScoreBulkScorer.java:422`).
+                    // w.iterator, w.scorable)` (`MaxScoreBulkScorer.java:461`).
                     wrapper.apply_required_clause(doc_and_score_acc_buffer)?;
                 } else {
                     // `ScorerUtil.applyOptionalClause(...)`
-                    // (`MaxScoreBulkScorer.java:424`).
+                    // (`MaxScoreBulkScorer.java:463`).
                     wrapper.apply_optional_clause(doc_and_score_acc_buffer)?;
                 }
             }
@@ -972,7 +973,8 @@ impl MaxScoreBulkScorer {
                 .map(|w| f64::from(w.max_window_score) / w.cost.max(1) as f64),
         );
         let sort_keys = &self.sort_keys;
-        self.scratch[..len].sort_by(|&a, &b| sort_keys[a].total_cmp(&sort_keys[b]));
+        self.scratch[..len]
+            .sort_by(|&a, &b| crate::util::java_double_compare(sort_keys[a], sort_keys[b]));
 
         let mut max_score_sum = 0.0f64;
         self.first_essential_scorer = 0;
@@ -992,7 +994,7 @@ impl MaxScoreBulkScorer {
             } else {
                 self.all_scorers[len - 1 - (i - self.first_essential_scorer)] = w;
                 self.next_min_competitive_score =
-                    max_score_sum_float.min(self.next_min_competitive_score);
+                    java_math::min_f32(max_score_sum_float, self.next_min_competitive_score);
             }
         }
 

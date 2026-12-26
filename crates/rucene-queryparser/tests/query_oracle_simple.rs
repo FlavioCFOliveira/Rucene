@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! The parser parity of `SimpleQueryParser` (rmp #475, #485): Lucene 10.5.0
+//! The parser parity of `SimpleQueryParser` (rmp #475, #485): Lucene 10.6.1
 //! and Rucene parse a seeded corpus of query strings (the edge cases of
 //! Lucene's `TestSimpleQueryParser`, the classic corpus, and strings drawn
 //! from the simple syntax's operator characters) under **every one of the
@@ -258,7 +258,7 @@ fn shard(index: i32) {
     );
     assert!(records >= 256 * 12, "every flag combination parses");
     if let Err(diff) = compare(&java, &rust) {
-        panic!("SimpleQueryParser parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("SimpleQueryParser parity with Lucene 10.6.1 fails:\n{diff}");
     }
 }
 

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! The `META-INF/services` files of `lucene-analysis-icu` 10.5.0: the
+//! The `META-INF/services` files of `lucene-analysis-icu` 10.6.1: the
 //! module's factory registry.
 //!
 //! Java finds the module's five analysis factories because

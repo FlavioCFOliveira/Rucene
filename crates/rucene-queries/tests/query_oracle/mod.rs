@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! The Java-oracle harness of the query modules (rmp #475): Lucene 10.5.0 and
+//! The Java-oracle harness of the query modules (rmp #475): Lucene 10.6.1 and
 //! Rucene build the same queries and parse the same query strings, and their
 //! dumps are compared line for line.
 //!
@@ -28,7 +28,7 @@
 //! (`tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/rucene/codec/`),
 //! run once per comparison as a single source file on the class path
 //! `lucene-core`, `lucene-queries`, `lucene-queryparser` and `lucene-sandbox`
-//! 10.5.0 from `~/.m2`, each jar SHA-1 checked against Maven Central's
+//! 10.6.1 from `~/.m2`, each jar SHA-1 checked against Maven Central's
 //! `.sha1` ([`lucene_jars`]). Every JVM runs in its own working directory
 //! under `TMPDIR` ([`WorkDir`]), so comparisons run in parallel safely. Both
 //! sides run under one `tests.seed` ([`pin_hash_seed`]), which fixes the
@@ -1806,7 +1806,7 @@ impl SearchOracle {
         let java = self.java_dump();
         let rust = self.rust_dump();
         if let Err(diff) = compare(&java, &rust) {
-            panic!("search parity with Lucene 10.5.0 fails:\n{diff}");
+            panic!("search parity with Lucene 10.6.1 fails:\n{diff}");
         }
     }
 }
@@ -1952,7 +1952,7 @@ impl ParseOracle {
         let java = self.java_dump();
         let rust = self.rust_dump();
         if let Err(diff) = compare(&java, &rust) {
-            panic!("parser parity with Lucene 10.5.0 fails:\n{diff}");
+            panic!("parser parity with Lucene 10.6.1 fails:\n{diff}");
         }
     }
 }

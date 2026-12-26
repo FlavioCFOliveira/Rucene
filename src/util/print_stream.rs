@@ -6,7 +6,7 @@
 //! | [`WriterPrintStream`] | `new PrintStream(OutputStream, autoFlush, UTF_8)`, `System.out`, `System.err` |
 //! | [`ByteArrayPrintStream`] | `new PrintStream(new ByteArrayOutputStream(), true, UTF_8)` |
 //!
-//! `CheckIndex` reports to a `PrintStream` (`CheckIndex.java:111`, `:504-524`)
+//! `CheckIndex` reports to a `PrintStream` (`CheckIndex.java:111`, `:511-531`)
 //! and mixes `print` — a check's label, written before the check runs — with
 //! `println` — its `OK [...]` or `FAILED` outcome — so that both land on one
 //! line. An [`InfoStream`](crate::util::InfoStream) cannot express that: it is
@@ -165,7 +165,7 @@ impl PrintStream for WriterPrintStream {
 ///
 /// Equivalent to `new PrintStream(new ByteArrayOutputStream(), true, UTF_8)`,
 /// the buffer `CheckIndex.checkIndex(List, ExecutorService)` gives each
-/// concurrently checked segment (`CheckIndex.java:827-828`) and that tests hand
+/// concurrently checked segment (`CheckIndex.java:845-846`) and that tests hand
 /// to `CheckIndex.setInfoStream`. The buffer is shared, so a clone of
 /// [`buffer`](Self::buffer) reads what was written, as Java reads the
 /// `ByteArrayOutputStream` the stream wraps.

@@ -55,7 +55,7 @@ pub struct Term {
 /// The name a [`Term`] holds: Java's `Term.field`, the `String` reference its
 /// constructor was given.
 ///
-/// **This has no counterpart in Lucene 10.5.0**, where the term keeps the
+/// **This has no counterpart in Lucene 10.6.1**, where the term keeps the
 /// caller's `String` reference (`Term.java:52-55`). It is [`FieldName`]
 /// without the variant that shares a `FieldInfo`, which only the stored-fields
 /// visitor builds, for the fields it reads back; a `FieldInfo`'s interior
@@ -275,7 +275,7 @@ impl Term {
 impl Term {
     /// Java's `hashCode()`, reproduced exactly.
     ///
-    /// Equivalent to `Term.hashCode()` (`Term.java:160-166`):
+    /// Equivalent to `Term.hashCode()` (`Term.java:146-153`):
     /// `31 * (31 * 1 + (field == null ? 0 : field.hashCode())) + bytes.hashCode()`.
     /// `BytesRef.hashCode` mixes in `StringHelper.GOOD_FAST_HASH_SEED`, so the
     /// value is only reproducible across runs under a fixed `tests.seed`,
@@ -302,7 +302,7 @@ impl crate::util::java_collections::JavaHashCode for Term {
 }
 
 impl PartialEq for Term {
-    /// Equivalent to `Term.equals(Object)` (`Term.java:141-157`): two `null`
+    /// Equivalent to `Term.equals(Object)` (`Term.java:131-144`): two `null`
     /// fields are equal, a `null` field differs from any other.
     fn eq(&self, other: &Self) -> bool {
         self.field.as_deref() == other.field.as_deref() && self.bytes == other.bytes
@@ -378,7 +378,7 @@ impl PartialOrd for Term {
 }
 
 impl Ord for Term {
-    /// Equivalent to `Term.compareTo(Term)` (`Term.java:176-182`): the fields
+    /// Equivalent to `Term.compareTo(Term)` (`Term.java:162-169`): the fields
     /// by `String.compareTo`, which compares UTF-16 code units
     /// ([`compare_utf16`](crate::util::compare_utf16): a supplementary
     /// character sorts before U+E000..U+FFFF, unlike UTF-8 order), then the
@@ -524,7 +524,7 @@ pub trait TermsEnum: std::fmt::Display {
     /// code makes on a `TermsEnum` (`TestAutomatonQuery` checks
     /// `instanceof SingleTermsEnum` and `TermsEnum.EMPTY`).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object exposes its concrete type only
     /// through [`Any`], which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, answers `false` to every such test.
@@ -610,7 +610,7 @@ pub trait TermsEnum: std::fmt::Display {
     /// Returns this enum's current-term buffer as it is now, without the
     /// preconditions [`term`](Self::term) asserts.
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java's `term()` hands
+    /// **This has no counterpart in Lucene 10.6.1.** Java's `term()` hands
     /// out the enum's own `BytesRef`, and a caller that keeps it — as
     /// `MultiTermsEnum.current` does (`MultiTermsEnum.java:208, 249`) — later
     /// reads whatever the enum has since written there, without calling
@@ -795,7 +795,7 @@ impl<'a> FilteredTermsEnum<'a> {
 }
 
 impl std::fmt::Display for FilteredTermsEnum<'_> {
-    /// `org.apache.lucene.index.FilteredTermsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `org.apache.lucene.index.FilteredTermsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)
@@ -1175,7 +1175,7 @@ pub trait Terms: Send + Sync {
     /// makes on a `Terms` (`STUniformSplitTermsWriter.merge` falls back to the
     /// default merge unless `terms instanceof STUniformSplitTerms`).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object exposes its concrete type only
     /// through [`Any`], which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, answers `false` to every such test.
@@ -1193,7 +1193,7 @@ pub trait Terms: Send + Sync {
 ///
 /// # Errors
 ///
-/// Returns [`LuceneErrorKind::IllegalArgument`] when `compiled` is not a normal
+/// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) when `compiled` is not a normal
 /// automaton, and propagates whatever `terms.iterator()` raises.
 pub fn default_intersect<T: Terms + ?Sized>(
     terms: &T,
@@ -1297,7 +1297,7 @@ pub struct PrefixCodedTerms {
     /// `output.toBufferList()` (`:103`). The block structure is not an
     /// implementation detail that could be flattened into one buffer: Lucene's
     /// `ramBytesUsed()` sums the *capacity* of each block (`:49-51`) and its
-    /// `hashCode()` folds one `ByteBuffer.hashCode()` per block (`:190-197`),
+    /// `hashCode()` folds one `ByteBuffer.hashCode()` per block (`:180-190`),
     /// so both answers change if the same bytes are held in a different number
     /// of blocks.
     ///
@@ -1349,7 +1349,7 @@ impl PrefixCodedTerms {
     /// of `ByteBuffersDataOutput.toBufferList()`, positioned at 0 and limited
     /// at its length.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java caches the value in `lazyHash`
+    /// **Divergence from Lucene 10.6.1.** Java caches the value in `lazyHash`
     /// on first use, so a `setDelGen` after the first `hashCode()` leaves the
     /// cached value unchanged; the port recomputes it on every call. No Lucene
     /// caller changes the generation of a packet it has already hashed.
@@ -1542,7 +1542,7 @@ impl PrefixCodedTermsIterator {
     /// Returns the current field, or `None` once the iteration is done.
     ///
     /// Equivalent to `PrefixCodedTerms.TermIterator.field()`
-    /// (`PrefixCodedTerms.java:150-158`), which is `null` only after `next()`
+    /// (`PrefixCodedTerms.java:151-158`), which is `null` only after `next()`
     /// returned `null`. Use `==` to detect field changes.
     pub fn field(&self) -> Option<&str> {
         self.field.as_deref()
@@ -1575,7 +1575,7 @@ impl PrefixCodedTermsIterator {
     ///
     /// Equivalent to `TermIterator.next()` followed by `field()`, the pair
     /// `FrozenBufferedUpdates.applyTermDeletes` reads per term
-    /// (`FrozenBufferedUpdates.java:464-467`): the term is the iterator's one
+    /// (`FrozenBufferedUpdates.java:470-473`): the term is the iterator's one
     /// reused `bytes`, not a copy. The two come back together because the
     /// lent term holds the iterator borrowed.
     pub(crate) fn next_field_term(&mut self) -> Result<Option<(&str, &BytesRef)>> {
@@ -1763,7 +1763,7 @@ impl TermStates {
     /// As in Java (`TermStates.java:96-123`), every leaf is visited up front
     /// only when `needs_stats` is `true`; otherwise each leaf is looked up when
     /// a weight asks for it ([`get`](Self::get), and `get_supplier` for a term
-    /// weight). **Divergence from Lucene 10.5.0:** with statistics, Java first
+    /// weight). **Divergence from Lucene 10.6.1:** with statistics, Java first
     /// calls `prepareSeekExact` on every leaf and then resolves the suppliers,
     /// so that the term-dictionary I/O of the leaves overlaps; this port seeks
     /// each leaf in turn. The states and statistics are the same.
@@ -1880,7 +1880,7 @@ impl TermStates {
     ///
     /// Equivalent to `TermStates.get(LeafReaderContext)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java returns an
+    /// **Divergence from Lucene 10.6.1.** Java returns an
     /// `IOSupplier<TermState>` so that the term-dictionary I/O of several terms
     /// can be scheduled together and resolved later. Every state is resolved by
     /// the time [`build`](Self::build) returns here, so there is nothing left to
@@ -2061,7 +2061,7 @@ impl EmptyTermsEnum {
 }
 
 impl std::fmt::Display for EmptyTermsEnum {
-    /// `1` declares no `toString()` in Lucene 10.5.0, so
+    /// `1` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)
@@ -2570,7 +2570,7 @@ mod tests {
 
     /// `next_field_term` is `TermIterator.next()` then `field()`, as
     /// `FrozenBufferedUpdates.applyTermDeletes` reads them
-    /// (`FrozenBufferedUpdates.java:464-467`): each term comes back with its
+    /// (`FrozenBufferedUpdates.java:470-473`): each term comes back with its
     /// field, in the iterator's one reused buffer, and the same sequence as
     /// the owned [`next`](PrefixCodedTermsIterator::next).
     #[test]
@@ -2811,8 +2811,8 @@ impl Eq for PrefixCodedTerms {}
 impl std::hash::Hash for PrefixCodedTerms {
     /// Hashes exactly what [`PartialEq`] compares, so the two agree.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `hashCode()`
-    /// (`PrefixCodedTerms.java:52`) folds `bb.hashCode()` of every `ByteBuffer`
+    /// **Divergence from Lucene 10.6.1.** Java's `hashCode()`
+    /// (`PrefixCodedTerms.java:189-199`) folds `bb.hashCode()` of every `ByteBuffer`
     /// in the content list into a 31-chain, then mixes `delGen`. Its value
     /// depends on where the `ByteBuffersDataOutput` happened to split the
     /// content into blocks, which this port does not model — it keeps one flat
@@ -2831,7 +2831,7 @@ mod pass_d_term_ram_tests {
     use crate::util::Accountable;
 
     /// rmp #309 / #322: `Term(String, String)` builds `new BytesRef(text)` and
-    /// keeps a `deepCopyOf` of it (`Term.java:74-76, 66-70`), and
+    /// keeps a `deepCopyOf` of it (`Term.java:74-76, 52-55`), and
     /// `ramBytesUsed` adds `sizeOfObject(field)` (`Term.java:189-196`).
     /// Measured against `lucene-core-10.5.0.jar` (`oracle/passD/Oracle.java`,
     /// `TERM`): `abc`, `héllo` and `😀x` cost 128 and `""` 120 under field

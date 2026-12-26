@@ -142,7 +142,7 @@ impl<const N: usize> FloatVector<N> {
 }
 
 /// `PanamaVectorUtilSupport.fma(FloatVector, FloatVector, FloatVector)`
-/// (`PanamaVectorUtilSupport.java:91-97`): `a.fma(b, c)` when
+/// (`PanamaVectorUtilSupport.java:96-102`): `a.fma(b, c)` when
 /// `Constants.HAS_FAST_VECTOR_FMA`, else `a.mul(b).add(c)`.
 #[inline]
 pub(crate) fn fma_vec<const N: usize>(
@@ -158,7 +158,7 @@ pub(crate) fn fma_vec<const N: usize>(
 }
 
 /// `PanamaVectorUtilSupport.fma(float, float, float)`
-/// (`PanamaVectorUtilSupport.java:99-106`): `Math.fma` when
+/// (`PanamaVectorUtilSupport.java:104-111`): `Math.fma` when
 /// `Constants.HAS_FAST_SCALAR_FMA`, else `a * b + c`.
 #[inline]
 pub(crate) fn fma(a: f32, b: f32, c: f32) -> f32 {
@@ -335,7 +335,7 @@ fn int4_lanes(limit: usize, lane: impl Fn(usize) -> (i16, i16)) -> i32 {
 /// (`FloatVector::reduce_add`), so float results are Java's bit for bit
 /// under the same gate values.
 ///
-/// # Divergence from Lucene 10.5.0: the overloads unify
+/// # Divergence from Lucene 10.6.1: the overloads unify
 ///
 /// Java declares each memory-segment kernel twice more, once taking
 /// `(byte[], MemorySegment)` and once `(MemorySegment, MemorySegment)`, because

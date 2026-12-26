@@ -57,7 +57,7 @@ import org.apache.lucene.util.FixedBitSet;
  *
  * <p>Besides the interval-by-interval walk, each field is walked with targets several intervals
  * and level groups ahead ({@code jump=} lines), which takes the per-level jump of {@code
- * Lucene90DocValuesProducer.getSkipper} ({@code Lucene90DocValuesProducer.java:2408-2411}), and
+ * Lucene90DocValuesProducer.getSkipper} ({@code Lucene90DocValuesProducer.java:2650-2653}), and
  * with {@code DocValuesSkipper.advance(long, long)} over value ranges ({@code vrange=} lines).
  *
  * <p>Usage: {@code DocValuesSkipperFixture <dir>}.

@@ -145,7 +145,7 @@ fn distance_from_encoded(origin_lat: f64, origin_lon: f64, encoded: i64) -> f64 
 /// Equivalent to the anonymous `NumericDocValues` that both queries'
 /// `selectValues(SortedNumericDocValues)` returns.
 ///
-/// **Divergence from Lucene 10.5.0.** Java first tries
+/// **Divergence from Lucene 10.6.1.** Java first tries
 /// `DocValues.unwrapSingleton(multiDocValues)` and uses the underlying
 /// single-valued iterator when there is one. That accessor hands out a borrow
 /// in this port, which cannot be owned by the scorer, so the wrapper is always

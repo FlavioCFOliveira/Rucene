@@ -28,12 +28,12 @@ use rucene::search::boost_query::BoostQuery;
 use rucene::search::query::Query;
 use rucene_queries::mlt::more_like_this_query::MoreLikeThisQuery;
 
-use super::close_after;
 use crate::jdk::dom::Element;
 use crate::jdk::string::{split_char, trim_str};
 use crate::xml::dom_utils::DOMUtils;
 use crate::xml::parser_exception::ParserException;
 use crate::xml::query_builder::QueryBuilder;
+use rucene::util::IOUtils;
 
 /// `DEFAULT_MAX_QUERY_TERMS`.
 const DEFAULT_MAX_QUERY_TERMS: i32 = 20;
@@ -81,25 +81,27 @@ impl LikeThisQueryBuilder {
             .ok_or_else(rucene::error::LuceneError::null_pointer)?
             .token_stream_from_str(field, stop_words)?;
         let mut ts = ts.borrow_mut();
-        let body = (|| -> Result<()> {
-            ts.attribute_source_mut()
-                .add_attribute_interface::<dyn CharTermAttribute>()?;
-            ts.reset()?;
-            while ts.increment_token()? {
-                let term: String = {
-                    let term_att = ts
-                        .attribute_source()
-                        .get_attribute_interface::<dyn CharTermAttribute>()
-                        .expect("INVARIANT: CharTermAttribute was added above");
-                    term_att.term_string()
-                };
-                set.insert(term);
-            }
-            ts.end()?;
-            Ok(())
-        })();
-        let closed = ts.close();
-        close_after(body, closed)
+        IOUtils::try_with_resource(
+            &mut *ts,
+            |ts| {
+                ts.attribute_source_mut()
+                    .add_attribute_interface::<dyn CharTermAttribute>()?;
+                ts.reset()?;
+                while ts.increment_token()? {
+                    let term: String = {
+                        let term_att = ts
+                            .attribute_source()
+                            .get_attribute_interface::<dyn CharTermAttribute>()
+                            .expect("INVARIANT: CharTermAttribute was added above");
+                        term_att.term_string()
+                    };
+                    set.insert(term);
+                }
+                ts.end()?;
+                Ok(())
+            },
+            |ts| ts.close(),
+        )
     }
 }
 

@@ -2,7 +2,7 @@
 //!
 //! Ported from `org.apache.lucene.util.packed.Packed64` and
 //! `org.apache.lucene.util.packed.Packed64SingleBlock` of Apache Lucene Core
-//! 10.5.0.
+//! 10.6.1.
 
 #![warn(missing_docs)]
 
@@ -725,6 +725,6 @@ fn new_long_array(length: i32) -> Result<Vec<i64>> {
     // the JVM's zeroed heap arrays are, rather than a fill of every element.
     Vec::<i64>::new()
         .try_reserve_exact(length as usize)
-        .map_err(|_| LuceneError::unchecked("java.lang.OutOfMemoryError", "Java heap space"))?;
+        .map_err(|_| LuceneError::jvm_out_of_memory("Java heap space"))?;
     Ok(vec![0; length as usize])
 }

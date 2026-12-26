@@ -48,7 +48,7 @@ import org.apache.lucene.util.BytesRef;
 import org.apache.lucene.util.InfoStream;
 
 /**
- * Reference tool for the RAM Apache Lucene Core 10.5.0 charges while indexing, which {@code
+ * Reference tool for the RAM Apache Lucene Core 10.6.1 charges while indexing, which {@code
  * FlushByRamOrCountsPolicy} compares against the RAM buffer to decide where segments end, and for
  * where those decisions cut segments. Each case prints what {@code tests/indexing_ram.rs} compares
  * Rucene against:
@@ -300,7 +300,7 @@ public final class IndexingRamFixture {
     // PERTURB=<n> draws n identity hash codes first, which shifts every later one. The writer's
     // ReaderPool keys its readerMap by SegmentCommitInfo, whose hashCode is the identity hash, and
     // getReadersByRam breaks ties between equal-RAM segments in that map's order (ReaderPool.java
-    // :47, 395-422), so a case whose output changes with PERTURB depends on JVM identity hashes.
+    // :47, 399-426), so a case whose output changes with PERTURB depends on JVM identity hashes.
     String perturb = System.getenv("PERTURB");
     if (perturb != null) {
       for (int i = 0, n = Integer.parseInt(perturb); i < n; i++) {

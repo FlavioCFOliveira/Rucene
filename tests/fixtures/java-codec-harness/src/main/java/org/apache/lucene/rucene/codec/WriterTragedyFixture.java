@@ -56,7 +56,7 @@ import org.apache.lucene.store.Lock;
 import org.apache.lucene.util.InfoStream;
 
 /**
- * Reference tool for how a real Apache Lucene Core 10.5.0 {@link IndexWriter}
+ * Reference tool for how a real Apache Lucene Core 10.6.1 {@link IndexWriter}
  * reacts to a tragedy. Each case prints what {@code
  * tests/index_writer_tragedy.rs} compares Rucene against:
  *
@@ -68,10 +68,14 @@ import org.apache.lucene.util.InfoStream;
  *       ({@code DocumentsWriterPerThread.java:594-604}), which {@code
  *       IndexWriter.this.onTragicEvent} records ({@code IndexWriter.java:446-447})
  *       and {@code doFlush}'s {@code maybeCloseOnTragicEvent} turns into a
- *       close ({@code IndexWriter.java:4415-4421}). The case prints the
+ *       close ({@code IndexWriter.java:4478-4484}). The case prints the
  *       outcome of the flush, whether the writer has a tragedy and is open,
  *       the outcome of the following commit, and the documents of the last
  *       commit on disk.
+ *   <li>{@code tragic-class <SimpleName>}: the flush of {@code flush-failure}, refused with an
+ *       exception of that class. The case prints the class {@code flush()} throws and the {@code
+ *       "hit tragic " + tragedy.getClass().getSimpleName()} lines of {@code onTragicEvent}
+ *       ({@code IndexWriter.java:6205}).
  *   <li>{@code auto-flush-failure}: with {@code maxBufferedDocs=2}, the second
  *       buffered document triggers a flush inside {@code addDocument} that the
  *       directory refuses; the tragedy closes the writer, so the next {@code
@@ -87,29 +91,29 @@ import org.apache.lucene.util.InfoStream;
  *       refuses to create the one file ending in {@code <extension>} ({@code .fdx} or {@code
  *       .tvx}), the fields index that {@code FieldsIndexWriter.finish} writes. {@code
  *       SegmentMerger} closes the stored-fields and term-vectors writers in try-with-resources
- *       ({@code SegmentMerger.java:246-267}), so {@code FieldsIndexWriter.close()} deletes its
+ *       ({@code SegmentMerger.java:248-269}), so {@code FieldsIndexWriter.close()} deletes its
  *       temporary files ({@code FieldsIndexWriter.java:183-201}). The case prints whether the
  *       merge failed, whether the writer has a tragedy and is open, and the files left in the
  *       directory.
  *   <li>{@code oversize-delete <op> <docs>}: {@code <docs>} buffered documents, then a delete term
  *       of 32767 bytes,
- *       which {@code BytesRefHash.add} rejects ({@code BytesRefHash.java:279-284}) after the delete
+ *       which {@code BytesRefHash.add} rejects ({@code BytesRefHash.java:330}) after the delete
  *       queue recorded it, so the full flush of the following {@code <op>} ({@code commit}, {@code
  *       flush}, {@code reader}, an NRT {@code DirectoryReader.open(IndexWriter)}, or {@code
  *       add-indexes}, {@code addIndexes(Directory...)} of a one-document index, which flushes
- *       first ({@code IndexWriter.java:3099})) cannot close
+ *       first ({@code IndexWriter.java:3151})) cannot close
  *       the queue ({@code DocumentsWriterDeleteQueue.java:316-325}). Without {@code -ea} it throws
  *       that {@code IllegalStateException} and the writer stays usable. With {@code -ea}, {@code
  *       finishFullFlush}'s {@code assert setFlushingDeleteQueue(null)} throws {@code
  *       AssertionError} ({@code DocumentsWriter.java:645-651, 732}), which the caller records as
- *       the tragedy and closes the writer on ({@code IndexWriter.java:713-715, 3858-3863,
+ *       the tragedy and closes the writer on ({@code IndexWriter.java:713-715, 3921-3926,
  *       4412-4414}); the close's own {@code assert} on {@code pendingNumDocs} ({@code
- *       IndexWriter.java:2545-2556}) may then replace the thrown error. The case prints the outcome
+ *       IndexWriter.java:2598-2608}) may then replace the thrown error. The case prints the outcome
  *       of the delete, of {@code <op>} twice and of an {@code addDocument}, each with its cause,
  *       then the tragedy, whether the writer is open, and the files in the directory.
  *   <li>{@code add-indexes-release-failure}: {@code addIndexes(Directory...)} of a one-document
  *       index whose write lock cannot be released. On success {@code IOUtils.close(locks)}
- *       throws that failure ({@code IndexWriter.java:3205-3211}); the copied segment stays in
+ *       throws that failure ({@code IndexWriter.java:3257-3263}); the copied segment stays in
  *       the writer. The case prints the outcome, whether the writer is open and has a tragedy,
  *       and the documents of the following commit.
  *   <li>{@code pit-rollback}: commit merges on (the default {@code maxFullFlushMergeWaitMillis}),
@@ -117,13 +121,13 @@ import org.apache.lucene.util.InfoStream;
  *       merges' {@code mergeFinished} fails for the merge of {@code _0}. Four committed documents
  *       and a {@code forceMerge(1, false)} leave the commit merges pending, each wrapped by
  *       {@code preparePointInTimeMerge}, whose {@code mergeFinished} calls the wrapped one's
- *       ({@code IndexWriter.java:4006}); {@code rollback()} aborts them. The case prints the
+ *       ({@code IndexWriter.java:4069}); {@code rollback()} aborts them. The case prints the
  *       outcome of the rollback, the merges finished, whether merges are pending, the merging
  *       segments and whether the writer is open.
  *   <li>{@code merge-close-failure <hook>}: a {@code SerialMergeScheduler} whose {@code
  *       wrapForMerge} fails, under a policy whose merges' {@code mergeFinished} fails too when
  *       {@code <hook>} is {@code throw}. {@code merge}'s {@code finally} closes the merge readers
- *       ({@code IndexWriter.java:4866-4872}); a failure there replaces the merge's own and skips
+ *       ({@code IndexWriter.java:5208-5214}); a failure there replaces the merge's own and skips
  *       {@code mergeFinish}, and the tragedy's rollback then waits for ever on the merge thread.
  *       The case prints the outcome of {@code forceMerge(1)} — {@code HUNG} when it does not
  *       return within eight seconds — the merges finished, the tragedy and whether the writer is
@@ -131,7 +135,7 @@ import org.apache.lucene.util.InfoStream;
  *   <li>{@code merge-middle-failure <hook>}: a merge whose {@code OneMerge.wrapForMerge} fails
  *       inside {@code mergeMiddle}, and whose {@code mergeFinished} fails too when {@code <hook>}
  *       is {@code throw}; {@code mergeMiddle}'s {@code finally} closes the readers ({@code
- *       IndexWriter.java:5588-5594}). The case prints the same lines as {@code
+ *       IndexWriter.java:5934-5940}). The case prints the same lines as {@code
  *       merge-close-failure}.
  *   <li>{@code register-failure}: two committed segments without compound files, then {@code
  *       _0.fdt} is deleted and {@code maybeMerge} asks a {@code LogDocMergePolicy} of merge factor
@@ -139,29 +143,29 @@ import org.apache.lucene.util.InfoStream;
  *       5022}), and {@code updatePendingMerges} propagates it ({@code IndexWriter.java:
  *       2471-2477}). The case prints the outcome of the private {@code maybeMerge(MergePolicy,
  *       MergeTrigger, int)}, reached by reflection, the {@code IW} messages of {@code
- *       registerMerge} ({@code IndexWriter.java:4984-5017}), whether merges are pending, the
+ *       registerMerge} ({@code IndexWriter.java:5326-5359}), whether merges are pending, the
  *       merging segments, and the outcome of {@code rollback()}: the merge is pending but not
  *       registered, so its segments stay merging and, under {@code -ea}, the rollback trips
- *       {@code assert mergingSegments.isEmpty()} ({@code IndexWriter.java:2582-2583}).
+ *       {@code assert mergingSegments.isEmpty()} ({@code IndexWriter.java:2634-2635}).
  *   <li>{@code merging-after-rollback}: one committed and two flushed segments, the flushes
  *       registering the merge of {@code _0} and {@code _1} under a scheduler that runs nothing
  *       and a policy whose merges' {@code mergeFinished} fails. The case prints the merging
  *       segments before the rollback, its outcome, whether the writer is open, and the merging
  *       segments after it — which {@code getMergingSegments()} returns without checking the
- *       writer or the live infos ({@code IndexWriter.java:2488-2490}).
+ *       writer or the live infos ({@code IndexWriter.java:2540-2542}).
  *   <li>{@code cfs-rollback}: a {@code forceMerge(1)} of three segments into a compound file
  *       whose {@code .cfs} cannot be created until another thread's {@code rollback()} aborted
  *       the merge. The aborted merge returns 0 and the {@code finally} deletes the merged
- *       segment's non-compound files on the merge thread ({@code IndexWriter.java:5480-5503}).
+ *       segment's non-compound files on the merge thread ({@code IndexWriter.java:5826-5849}).
  *       The case prints the outcome of the {@code forceMerge} and of the rollback, the
  *       compound-file {@code IW} messages, and the files the merge thread deletes after the failure.
  *   <li>{@code warmer-rollback <keep|drop-fails>}: reader pooling and a merged-segment warmer
- *       ({@code IndexWriter.java:5567-5578}) that waits until another thread's {@code
+ *       ({@code IndexWriter.java:5913-5924}) that waits until another thread's {@code
  *       rollback()} aborted the merge; {@code commitMerge} then skips it and returns false
- *       ({@code IndexWriter.java:4692-4708}), and {@code mergeMiddle}'s {@code finally} closes
+ *       ({@code IndexWriter.java:5034-5050}), and {@code mergeMiddle}'s {@code finally} closes
  *       the readers, finishing the merge with {@code success=false}. With {@code drop-fails}
  *       the merged segment's {@code _3.fdt}, which the pooled reader holds, fails to close, so {@code readerPool.drop(merge.info)}
- *       ({@code IndexWriter.java:4705}) throws out of {@code commitMerge}. The case prints the
+ *       ({@code IndexWriter.java:5047}) throws out of {@code commitMerge}. The case prints the
  *       outcome of the {@code forceMerge} and of the rollback, the merges finished, the tragedy
  *       and whether the writer is open.
  * </ul>
@@ -169,7 +173,7 @@ import org.apache.lucene.util.InfoStream;
 public final class WriterTragedyFixture {
 
   /** Refuses to create any file but a commit point while {@code armed}. */
-  static final class FailingDirectory extends FilterDirectory {
+  static class FailingDirectory extends FilterDirectory {
     final AtomicBoolean armed = new AtomicBoolean();
 
     FailingDirectory(Directory in) {
@@ -179,16 +183,21 @@ public final class WriterTragedyFixture {
     @Override
     public IndexOutput createOutput(String name, IOContext context) throws IOException {
       if (armed.get() && !name.startsWith("segments") && !name.startsWith("pending")) {
-        throw new IOException("disk full creating " + name);
+        throw failure("disk full creating " + name);
       }
       return super.createOutput(name, context);
+    }
+
+    /** The exception a refused file raises. */
+    IOException failure(String message) {
+      return new IOException(message);
     }
 
     @Override
     public IndexOutput createTempOutput(String prefix, String suffix, IOContext context)
         throws IOException {
       if (armed.get()) {
-        throw new IOException("disk full (temp)");
+        throw failure("disk full (temp)");
       }
       return super.createTempOutput(prefix, suffix, context);
     }
@@ -235,6 +244,30 @@ public final class WriterTragedyFixture {
   }
 
   /** The files of {@code dir} but {@code write.lock}, sorted, comma-separated. */
+  static void tragicClass(String simpleName) throws Exception {
+    FailingDirectory dir =
+        new FailingDirectory(new ByteBuffersDirectory()) {
+          @Override
+          IOException failure(String message) {
+            return switch (simpleName) {
+              case "EOFException" -> new java.io.EOFException(message);
+              case "NoSuchFileException" -> new java.nio.file.NoSuchFileException(message);
+              case "IOException" -> new IOException(message);
+              default -> throw new IllegalArgumentException(simpleName);
+            };
+          }
+        };
+    List<String> tragicMessages = Collections.synchronizedList(new ArrayList<>());
+    IndexWriterConfig config = new IndexWriterConfig();
+    config.setMergeScheduler(new SerialMergeScheduler());
+    config.setInfoStream(recordingInfoStream(tragicMessages, "hit tragic "));
+    IndexWriter writer = new IndexWriter(dir, config);
+    writer.addDocument(idDoc(0));
+    dir.armed.set(true);
+    System.out.println("flush=" + outcome(writer::flush));
+    System.out.println("tragic-messages=" + String.join(" | ", tragicMessages));
+  }
+
   static String files(Directory dir) throws IOException {
     List<String> names = new ArrayList<>();
     for (String name : dir.listAll()) {
@@ -422,7 +455,7 @@ public final class WriterTragedyFixture {
     IndexWriterConfig config = new IndexWriterConfig();
     config.setMergeScheduler(new SerialMergeScheduler());
     // The "hit tragic <SimpleName> inside <location>" lines onTragicEvent logs
-    // (IndexWriter.java:5857-5860).
+    // (IndexWriter.java:6203-6206).
     List<String> tragicMessages = new ArrayList<>();
     config.setInfoStream(
         new org.apache.lucene.util.InfoStream() {
@@ -802,9 +835,9 @@ public final class WriterTragedyFixture {
    * writer's lock, {@code mergeMiddle}'s {@code catch} hands the failure to {@code
    * handleMergeException}, which logs it, sets it on the merge and rethrows it; the {@code finally}
    * then reports it and deletes the merged segment's non-compound files ({@code
-   * IndexWriter.java:5481-5503}). {@code merge} hands it to {@code handleMergeException} again,
+   * IndexWriter.java:5827-5849}). {@code merge} hands it to {@code handleMergeException} again,
    * logs {@code hit exception during merge} and records the tragedy ({@code
-   * IndexWriter.java:4850-4892}). The merge thread's deletions are recorded from the failure to
+   * IndexWriter.java:5192-5234}). The merge thread's deletions are recorded from the failure to
    * that log line, before the tragedy's rollback.
    */
   static void cfsFailure() throws Exception {
@@ -938,6 +971,7 @@ public final class WriterTragedyFixture {
     switch (args[0]) {
       case "merge-index-failure" -> mergeIndexFailure(args[1]);
       case "flush-failure" -> flushFailure();
+      case "tragic-class" -> tragicClass(args[1]);
       case "auto-flush-failure" -> autoFlushFailure();
       case "flush-next-buffer-failure" -> flushNextBufferFailure();
       case "add-indexes-release-failure" -> addIndexesReleaseFailure();

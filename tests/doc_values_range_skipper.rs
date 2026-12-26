@@ -4,8 +4,8 @@
 //! field first, the skip index covers every document, and the field is
 //! single-valued, `SortedNumericDocValuesRangeQuery` and
 //! `SortedSetDocValuesRangeQuery` hand out a `SortedSkipperScorerSupplier`
-//! (`SortedNumericDocValuesRangeQuery.java:138-142, 193-233`,
-//! `SortedSetDocValuesRangeQuery.java:122-130, 198-234`), whose scorer
+//! (`SortedNumericDocValuesRangeQuery.java:141-148, 197-253`,
+//! `SortedSetDocValuesRangeQuery.java:122-131, 199-235`), whose scorer
 //! iterates one contiguous `[min, max)` document range with no two-phase
 //! check. Without an index sort, the same queries keep the two-phase
 //! doc-values iterator; that unsorted leaf is the positive control.

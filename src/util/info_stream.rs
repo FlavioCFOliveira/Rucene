@@ -1,6 +1,6 @@
 //! `InfoStream` implementations ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`PrintStreamInfoStream`] | `PrintStreamInfoStream` |
 //! | [`JavaLoggingInfoStream`] | `JavaLoggingInfoStream` |
@@ -33,7 +33,7 @@ static MESSAGE_ID: AtomicUsize = AtomicUsize::new(0);
 /// Port of `org.apache.lucene.util.PrintStreamInfoStream`, including its line
 /// format: `component id [timestamp; thread]: message`.
 ///
-/// **Divergences from Lucene 10.5.0.**
+/// **Divergences from Lucene 10.6.1.**
 ///
 /// * Java writes to a `PrintStream`; this writes to any
 ///   [`std::io::Write`], held behind a [`Mutex`] because [`InfoStream`] is
@@ -170,7 +170,7 @@ impl InfoStream for PrintStreamInfoStream {
 ///
 /// Port of `org.apache.lucene.util.JavaLoggingInfoStream`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java writes to `java.util.logging` at a
+/// **Divergence from Lucene 10.6.1.** Java writes to `java.util.logging` at a
 /// configurable `Level`, caching one `Logger` per component. The Rust
 /// equivalent of that facade is the `log` crate, which this crate already
 /// depends on: the component is mapped to a *target* by the same

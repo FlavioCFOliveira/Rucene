@@ -1,6 +1,6 @@
 //! Circular buffers ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`RollingBuffer`] / [`Resettable`] | `RollingBuffer<T>` and its nested `Resettable` |
 //! | [`FrequencyTrackingRingBuffer`] | `FrequencyTrackingRingBuffer` |
@@ -29,7 +29,7 @@ pub trait Resettable {
 ///
 /// Port of `org.apache.lucene.util.RollingBuffer`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java declares the class abstract with an
+/// **Divergence from Lucene 10.6.1.** Java declares the class abstract with an
 /// abstract `newInstance()`; the subclass supplies the factory. Rust has no
 /// inheritance, so the factory is a closure held by the buffer — the same
 /// injected behaviour, made explicit.

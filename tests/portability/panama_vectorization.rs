@@ -1,8 +1,8 @@
-//! Panama vectorization and FMA gates against Apache Lucene Core 10.5.0 (rmp
+//! Panama vectorization and FMA gates against Apache Lucene Core 10.6.1 (rmp
 //! task #319).
 //!
 //! The oracle is `PanamaVectorizationFixture.java`, launched from source
-//! against `lucene-core-10.5.0.jar`. This test writes a seeded, generated
+//! against `lucene-core-10.6.1.jar`. This test writes a seeded, generated
 //! corpus — float, byte, int4, packed and bit vectors over many dimensions
 //! (every length up to 72, then lengths around the lane, unroll and int4 chunk
 //! boundaries), NaN, infinities, signed zeros, subnormals and extreme values
@@ -1119,7 +1119,7 @@ fn postings_dump(path: &Path) -> String {
 }
 
 /// The memory-segment decoder the Panama provider builds over a mapped input
-/// (`PanamaVectorizationProvider.java:100-109`) decodes the postings exactly
+/// (`PanamaVectorizationProvider.java:105-114`) decodes the postings exactly
 /// as the scalar decoder does: a Rucene index read with the vector-module
 /// setting and without it gives the same postings, and the setting really
 /// selects `MemorySegmentPostingDecodingUtil`.

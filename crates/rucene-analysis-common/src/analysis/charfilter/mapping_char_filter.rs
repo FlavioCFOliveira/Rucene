@@ -39,7 +39,7 @@ use crate::analysis::util::rolling_char_buffer::RollingCharBuffer;
 /// a `BaseCharFilter`: the [`BaseCharFilter`] it holds carries the input and
 /// the offset corrections.
 ///
-/// **Divergence from Lucene 10.5.0.** Java takes one `FST.BytesReader` from
+/// **Divergence from Lucene 10.6.1.** Java takes one `FST.BytesReader` from
 /// the map when it is built and keeps it in the `fstReader` field. `rucene`'s
 /// `BytesReader` is neither `Send` nor `Sync`, which a
 /// [`CharReader`] must be, so the filter takes a reader from the map at each

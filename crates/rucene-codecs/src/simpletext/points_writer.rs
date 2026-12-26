@@ -26,6 +26,7 @@ use rucene::index::{FieldInfo, IntersectVisitor, Relation};
 use rucene::store::{Directory, IOContext, IndexOutput};
 use rucene::util::bkd::BKDConfig;
 use rucene::util::java_collections::JavaHashMap;
+use rucene::util::IOUtils;
 
 use super::bkd_writer::{SimpleTextBKDWriter, DEFAULT_MAX_MB_SORT_IN_HEAP};
 use super::points_format::{POINT_EXTENSION, POINT_INDEX_EXTENSION};
@@ -140,31 +141,33 @@ impl PointsWriter for SimpleTextPointsWriter {
             values.size()?,
         )?;
 
-        let result = (|| -> Result<()> {
-            let mut visitor = AddVisitor {
-                writer: &mut writer,
-            };
-            values.visit_doc_values(&mut visitor)?;
+        // `try (SimpleTextBKDWriter writer = ...)` (`SimpleTextPointsWriter.java:86`).
+        IOUtils::try_with_resource(
+            &mut writer,
+            |writer| {
+                let mut visitor = AddVisitor {
+                    writer: &mut *writer,
+                };
+                values.visit_doc_values(&mut visitor)?;
 
-            // We could have 0 points on merge since all docs with points may
-            // be deleted:
-            if writer.get_point_count() > 0 {
-                // `writer.finish(dataOut)` with a `null` `dataOut` fails at
-                // the first leaf's `out.getFilePointer()`.
-                let data_out = self.data_out.as_deref_mut().ok_or_else(|| {
-                    util::null_pointer(
+                // We could have 0 points on merge since all docs with points may
+                // be deleted:
+                if writer.get_point_count() > 0 {
+                    // `writer.finish(dataOut)` with a `null` `dataOut` fails at
+                    // the first leaf's `out.getFilePointer()`.
+                    let data_out = self.data_out.as_deref_mut().ok_or_else(|| {
+                        util::null_pointer(
                         "Cannot invoke \"org.apache.lucene.store.IndexOutput.getFilePointer()\" \
                          because \"out\" is null",
                     )
-                })?;
-                let fp = writer.finish(data_out)?;
-                self.index_fps.insert(field_info.name.clone(), fp);
-            }
-            Ok(())
-        })();
-        let closed = writer.close();
-        result?;
-        closed
+                    })?;
+                    let fp = writer.finish(data_out)?;
+                    self.index_fps.insert(field_info.name.clone(), fp);
+                }
+                Ok(())
+            },
+            |writer| writer.close(),
+        )
     }
 
     /// Port of `SimpleTextPointsWriter.finish`.
@@ -194,31 +197,25 @@ impl PointsWriter for SimpleTextPointsWriter {
             let mut index_out = self
                 .directory
                 .create_output(&file_name, self.context.as_ref())?;
-            let written = (|| -> Result<()> {
-                let out = index_out.as_mut();
-                let count = self.index_fps.len();
-                util::write_bytes(out, FIELD_COUNT)?;
-                util::write_str(out, &count.to_string())?;
-                util::write_newline(out)?;
-                for (key, value) in self.index_fps.iter() {
-                    util::write_bytes(out, FIELD_FP_NAME)?;
-                    util::write_str(out, key)?;
+            IOUtils::try_with_resource(
+                index_out.as_mut(),
+                |out| {
+                    let count = self.index_fps.len();
+                    util::write_bytes(out, FIELD_COUNT)?;
+                    util::write_str(out, &count.to_string())?;
                     util::write_newline(out)?;
-                    util::write_bytes(out, FIELD_FP)?;
-                    util::write_str(out, &value.to_string())?;
-                    util::write_newline(out)?;
-                }
-                util::write_checksum(out)
-            })();
-            match written {
-                Ok(()) => index_out.close()?,
-                Err(error) => {
-                    // Java: `error.addSuppressed(closeFailure)`; dropped, as
-                    // `LuceneError` has no suppressed list.
-                    let _ = index_out.close();
-                    return Err(error);
-                }
-            }
+                    for (key, value) in self.index_fps.iter() {
+                        util::write_bytes(out, FIELD_FP_NAME)?;
+                        util::write_str(out, key)?;
+                        util::write_newline(out)?;
+                        util::write_bytes(out, FIELD_FP)?;
+                        util::write_str(out, &value.to_string())?;
+                        util::write_newline(out)?;
+                    }
+                    util::write_checksum(out)
+                },
+                |out| out.close(),
+            )?;
         }
         Ok(())
     }

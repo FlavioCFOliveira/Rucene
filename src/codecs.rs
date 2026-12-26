@@ -1,9 +1,9 @@
-//! Codec framework and Lucene 10.5.0 bundled codecs ported from
+//! Codec framework and Lucene 10.6.1 bundled codecs ported from
 //! `org.apache.lucene.codecs`.
 //!
 //! This module contains the abstract `Codec` API plus the concrete
 //! implementations required to read and write index files that are
-//! byte-compatible with Apache Lucene Core 10.5.0.
+//! byte-compatible with Apache Lucene Core 10.6.1.
 
 pub mod codec_util;
 pub mod compound;
@@ -134,7 +134,7 @@ use crate::error::{LuceneError, Result};
 
 /// Name of the default codec used by newly created index writers.
 ///
-/// Matches the default for Apache Lucene Core 10.5.0.
+/// Matches the default for Apache Lucene Core 10.6.1.
 pub const DEFAULT_CODEC_NAME: &str = "Lucene104";
 
 /// Encodes and decodes an inverted index segment.
@@ -152,7 +152,7 @@ pub trait Codec: Send + Sync + fmt::Debug {
     /// codecs a caller narrows (test codecs such as `CompressingCodec`),
     /// `None` (the default) for every other codec.
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the runtime
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the runtime
     /// class of any object; a Rust trait object cannot be narrowed without
     /// this opt-in. Needed by `Test2BPostingsBytes` (`getCodec() instanceof
     /// CompressingCodec`).
@@ -196,7 +196,7 @@ pub trait Codec: Send + Sync + fmt::Debug {
     /// Returns the text of Java's `toString()` for this codec.
     ///
     /// Port of `Codec.toString()` (`Codec.java:157-161`), which returns the
-    /// name and which subclasses may override (in Lucene 10.5.0 only the test
+    /// name and which subclasses may override (in Lucene 10.6.1 only the test
     /// framework's `AssertingCodec`, `CrankyCodec` and `CompressingCodec` do).
     /// Rust has no `toString()` on a trait object, so the trait carries it,
     /// with Java's body as its default.

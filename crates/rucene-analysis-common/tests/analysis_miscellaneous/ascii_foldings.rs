@@ -16,7 +16,7 @@
  */
 
 //! The `foldings` array of `TestASCIIFoldingFilter.testAllFoldings()`
-//! (Lucene 10.5.0), translated mechanically from the Java source: each
+//! (Lucene 10.6.1), translated mechanically from the Java source: each
 //! `"x" // desc + "y" // desc` concatenation is a `concat!`, and every
 //! input is followed by its folded result.
 

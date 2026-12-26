@@ -110,13 +110,28 @@ impl AttributeImpl for MaxNonCompetitiveBoostAttributeImpl {
         self.competitive_term = None;
     }
 
+    /// Equivalent to `MaxNonCompetitiveBoostAttributeImpl.copyTo(AttributeImpl)`
+    /// (`MaxNonCompetitiveBoostAttributeImpl.java:60-64`), which casts to the
+    /// class, not to the interface.
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ClassCastException` when `target` is not a
+    /// `MaxNonCompetitiveBoostAttributeImpl`.
     fn copy_to(&self, target: &mut dyn AttributeImpl) {
-        if let Some(t) = target
+        let from = target.impl_type_name();
+        match target
             .as_any_mut()
             .downcast_mut::<MaxNonCompetitiveBoostAttributeImpl>()
         {
-            t.set_max_non_competitive_boost(self.max_non_competitive_boost);
-            t.set_competitive_term(self.competitive_term.clone());
+            Some(t) => {
+                t.set_max_non_competitive_boost(self.max_non_competitive_boost);
+                t.set_competitive_term(self.competitive_term.clone());
+            }
+            None => crate::util::attribute::throw_class_cast(
+                from,
+                "org.apache.lucene.search.MaxNonCompetitiveBoostAttributeImpl",
+            ),
         }
     }
 

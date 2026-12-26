@@ -118,7 +118,7 @@ pub trait PostingsEnum: DocIdSetIterator + std::fmt::Display {
     /// already identified its concrete type (through
     /// [`DocIdSetIterator::disi_as_any`]) can own it as that type.
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** It is a devirtualisation
+    /// **This has no counterpart in Lucene 10.6.1.** It is a devirtualisation
     /// hook (rmp #679–#682): Java's JIT inlines the monomorphic postings calls
     /// of the phrase matchers, which this port can only do by calling the
     /// concrete enum statically. The default answers `None` and drops the
@@ -387,7 +387,7 @@ impl DocIdSetIterator for EmptyPostingsEnum {
 
 #[cfg(test)]
 impl std::fmt::Display for EmptyPostingsEnum {
-    /// Port-only: Lucene 10.5.0 has no `PostingsEnum.EMPTY` counterpart —
+    /// Port-only: Lucene 10.6.1 has no `PostingsEnum.EMPTY` counterpart —
     /// `TermsEnum.EMPTY` exists, but its postings method throws. Rendered under
     /// its own name.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

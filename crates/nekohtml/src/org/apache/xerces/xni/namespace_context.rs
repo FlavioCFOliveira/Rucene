@@ -41,14 +41,14 @@ pub trait NamespaceContext {
     fn reset(&self);
 }
 
-/// The XML Namespace ("http://www.w3.org/XML/1998/namespace").
+/// The XML Namespace (`http://www.w3.org/XML/1998/namespace`).
 ///
 /// Equivalent to `NamespaceContext.XML_URI`.
 pub const XML_URI: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// XML Information Set REC: all namespace attributes (including those named
-/// xmlns, whose [prefix] property has no value) have a namespace URI of
-/// http://www.w3.org/2000/xmlns/.
+/// xmlns, whose \[prefix\] property has no value) have a namespace URI of
+/// `http://www.w3.org/2000/xmlns/`.
 ///
 /// Equivalent to `NamespaceContext.XMLNS_URI`.
 pub const XMLNS_URI: &str = "http://www.w3.org/2000/xmlns/";

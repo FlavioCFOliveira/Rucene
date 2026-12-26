@@ -3,6 +3,7 @@
 
 use crate::geo::component2d::{Component2D, WithinRelation};
 use crate::index::point_values::Relation;
+use crate::util::java_math;
 use crate::util::ArrayUtil;
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -97,8 +98,8 @@ impl ComponentTree {
             .expect("INVARIANT: a non-empty range always yields a node");
         // pull up min values for the root node so it contains a consistent bounding box
         for component in &components {
-            root.min_y = root.min_y.min(component.get_min_y());
-            root.min_x = root.min_x.min(component.get_min_x());
+            root.min_y = java_math::min_f64(root.min_y, component.get_min_y());
+            root.min_x = java_math::min_f64(root.min_x, component.get_min_x());
         }
         Arc::new(root)
     }
@@ -137,12 +138,12 @@ impl ComponentTree {
 
         // pull up max values to this node
         if let Some(left) = &new_node.left {
-            new_node.max_x = new_node.max_x.max(left.max_x);
-            new_node.max_y = new_node.max_y.max(left.max_y);
+            new_node.max_x = java_math::max_f64(new_node.max_x, left.max_x);
+            new_node.max_y = java_math::max_f64(new_node.max_y, left.max_y);
         }
         if let Some(right) = &new_node.right {
-            new_node.max_x = new_node.max_x.max(right.max_x);
-            new_node.max_y = new_node.max_y.max(right.max_y);
+            new_node.max_x = java_math::max_f64(new_node.max_x, right.max_x);
+            new_node.max_y = java_math::max_f64(new_node.max_y, right.max_y);
         }
         Some(Box::new(new_node))
     }
@@ -573,7 +574,7 @@ mod tests {
 
     /// The tree answers `contains` as the union of its components does. The
     /// right subtree is visited only past the node's minimum on the split axis
-    /// (`ComponentTree.java:91-106`), which is sound only because
+    /// (`ComponentTree.java:92-106`), which is sound only because
     /// `ArrayUtil.select` partitions every level (`ComponentTree.java:382-384`).
     #[test]
     fn contains_agrees_with_the_union_of_the_components() {

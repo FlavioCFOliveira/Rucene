@@ -1,6 +1,6 @@
 //! Mutable value holders, ported from `org.apache.lucene.util.mutable`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`MutableValue`] | `MutableValue` |
 //! | [`MutableValueBool`] | `MutableValueBool` |
@@ -125,7 +125,7 @@ pub trait MutableValue: Any {
 
     /// Orders this value against any other mutable value.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// Java first compares `getClass().hashCode()`, which is the JVM's identity hash
     /// of the `Class` object and therefore varies from run to run, and only falls
@@ -378,7 +378,13 @@ impl MutableValue for MutableValueDouble {
     }
 
     fn hash_code(&self) -> i32 {
-        let x = self.value.to_bits() as i64;
+        // `Double.doubleToLongBits` (`MutableValueDouble.java:68`) collapses
+        // every NaN to the canonical one.
+        let x = if self.value.is_nan() {
+            0x7ff8_0000_0000_0000
+        } else {
+            self.value.to_bits() as i64
+        };
         (x as i32).wrapping_add((x >> 32) as i32)
     }
 }
@@ -389,21 +395,10 @@ fn java_compare_f64(a: f64, b: f64) -> i32 {
     crate::util::double_compare(a, b) as i32
 }
 
-/// Total ordering of floats, matching `java.lang.Float.compare`.
+/// Total ordering of floats, matching `java.lang.Float.compare`; see
+/// [`java_compare_f64`].
 fn java_compare_f32(a: f32, b: f32) -> i32 {
-    if a < b {
-        return -1;
-    }
-    if a > b {
-        return 1;
-    }
-    let a_bits = a.to_bits() as i32;
-    let b_bits = b.to_bits() as i32;
-    match a_bits.cmp(&b_bits) {
-        Ordering::Less => -1,
-        Ordering::Equal => 0,
-        Ordering::Greater => 1,
-    }
+    crate::util::java_float_compare(a, b) as i32
 }
 
 // -----------------------------------------------------------------------------
@@ -501,7 +496,7 @@ impl MutableValue for MutableValueFloat {
 
     fn hash_code(&self) -> i32 {
         debug_assert!(self.exists || 0.0f32 == self.value);
-        self.value.to_bits() as i32
+        crate::util::java_collections::java_float_hash_code(self.value)
     }
 }
 
@@ -919,7 +914,7 @@ impl MutableValue for MutableValueStr {
 
     /// Returns the hash code of the held bytes.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// Lucene returns `BytesRef.hashCode()`, which hashes with
     /// `StringHelper.GOOD_FAST_HASH_SEED` — a per-JVM random seed — so the value is

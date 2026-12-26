@@ -51,9 +51,11 @@ impl DoubleValuesSourceRescorerImpl for LateInteractionFallback {
 
     fn combiner_name(&self) -> String {
         match self {
-            LateInteractionFallback::Zero => "LateInteractionRescorer".to_string(),
+            LateInteractionFallback::Zero => {
+                "class org.apache.lucene.search.LateInteractionRescorer".to_string()
+            }
             LateInteractionFallback::FirstPassScore => {
-                "LateInteractionRescorer$FirstPassFallback".to_string()
+                "class org.apache.lucene.search.LateInteractionRescorer$1".to_string()
             }
         }
     }

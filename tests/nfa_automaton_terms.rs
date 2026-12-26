@@ -1,5 +1,5 @@
 //! An automaton compiled as an NFA runs through `Terms::intersect` and
-//! `AutomatonTermsEnum`, as Lucene 10.5.0 runs it (rmp task #298).
+//! `AutomatonTermsEnum`, as Lucene 10.6.1 runs it (rmp task #298).
 //!
 //! `CompiledAutomaton` keeps a non-deterministic automaton as an
 //! `NFARunAutomaton`, which Java's `FieldReader.intersect`

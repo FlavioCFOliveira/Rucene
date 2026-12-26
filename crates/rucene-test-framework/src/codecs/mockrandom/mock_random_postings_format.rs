@@ -32,7 +32,7 @@ use rucene::error::{LuceneError, LuceneErrorKind, Result};
 use rucene::index::index_file_names::segment_file_name;
 use rucene::index::FieldInfo;
 use rucene::store::{DataInput, IndexInput};
-use rucene::util::BytesRef;
+use rucene::util::{BytesRef, IOUtils};
 use rucene_codecs::blockterms::{
     BlockTermsReader, BlockTermsWriter, EveryNOrDocFreqTermSelector, EveryNTermSelector,
     FixedGapTermsIndexReader, FixedGapTermsIndexWriter, IndexTermSelector, TermsIndexReaderBase,
@@ -225,7 +225,7 @@ impl PostingsFormat for MockRandomPostingsFormat {
             }
 
             let mut postings_writer = postings_writer;
-            let index_writer = (|| -> Result<Box<dyn TermsIndexWriterBase>> {
+            let index_writer = IOUtils::try_block(|| -> Result<Box<dyn TermsIndexWriterBase>> {
                 if random.next_boolean() {
                     let term_index_interval = TestUtil::next_int(&random, 1, 100);
                     if *VERBOSE {
@@ -268,12 +268,12 @@ impl PostingsFormat for MockRandomPostingsFormat {
                     };
                     Ok(Box::new(VariableGapTermsIndexWriter::new(state, selector)?))
                 }
-            })();
+            });
             let index_writer = match index_writer {
                 Ok(w) => w,
                 Err(e) => {
                     postings_writer.close()?;
-                    return Err(e);
+                    return Err(e.rethrow());
                 }
             };
 
@@ -365,7 +365,7 @@ impl PostingsFormat for MockRandomPostingsFormat {
                 );
             }
             let postings_reader = postings_reader;
-            let index_reader = (|| -> Result<Box<dyn TermsIndexReaderBase>> {
+            let index_reader = IOUtils::try_block(|| -> Result<Box<dyn TermsIndexReaderBase>> {
                 let do_fixed_gap = random.next_boolean();
 
                 // randomness diverges from writer, here:
@@ -391,12 +391,12 @@ impl PostingsFormat for MockRandomPostingsFormat {
                     }
                     Ok(Box::new(VariableGapTermsIndexReader::new(state)?))
                 }
-            })();
+            });
             let index_reader = match index_reader {
                 Ok(r) => r,
                 Err(e) => {
                     postings_reader.close()?;
-                    return Err(e);
+                    return Err(e.rethrow());
                 }
             };
 

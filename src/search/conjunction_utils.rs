@@ -13,7 +13,7 @@ use crate::search::two_phase_iterator::{ScorerIterator, TwoPhaseIterator};
 ///
 /// Equivalent to the `final class org.apache.lucene.search.ConjunctionUtils`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java threads two parallel lists — the
+/// **Divergence from Lucene 10.6.1.** Java threads two parallel lists — the
 /// iterators and the two-phase iterators — through the builders, because the
 /// approximation of a two-phase iterator can be referenced from both. Rust
 /// cannot own an approximation apart from its iterator, so the two lists become

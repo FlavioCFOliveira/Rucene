@@ -29,9 +29,6 @@ use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
 
 use crate::analysis::{Analyzer, CharReader, TokenStream};
-use crate::document::doc_values_queries::{
-    SortedNumericDocValuesRangeQuery, SortedNumericDocValuesSetQuery, SortedSetDocValuesRangeQuery,
-};
 use crate::error::{LuceneError, LuceneErrorKind, Result};
 use crate::index::Term;
 use crate::index::{
@@ -66,6 +63,14 @@ pub use distance_sort::{
     LatLonPointDistanceComparator, LatLonPointSortField, XYPointDistanceComparator,
     XYPointSortField,
 };
+pub use doc_values_queries::{
+    DocValuesLongHashSet, SortedNumericDocValuesRangeQuery, SortedNumericDocValuesSetQuery,
+    SortedSetDocValuesRangeQuery,
+};
+pub use feature_field::{FeatureDoubleValuesSource, FeatureField, FeatureQuery, FeatureSortField};
+pub use geo_fields::{
+    InetAddressRange, LatLonDocValuesField, LatLonPoint, XYDocValuesField, XYPointField,
+};
 pub use inet_address_point::InetAddressPoint;
 pub use nearest_neighbor::{nearest, NearestHit, NearestNeighbor};
 pub use point_queries::{
@@ -78,6 +83,10 @@ pub use range_doc_values_fields::{
     FloatRangeSlowRangeQuery, IntRangeDocValuesField, IntRangeSlowRangeQuery,
     LongRangeDocValuesField, LongRangeSlowRangeQuery,
 };
+pub use range_fields::{
+    BinaryRangeDocValues, BinaryRangeDocValuesField, BinaryRangeFieldRangeQuery, DoubleRange,
+    FloatRange, IntRange, LongRange, RangeFieldQuery,
+};
 pub use shape::{
     LatLonShape, LatLonShapeDocValuesBoxPlan, LatLonShapeQueryPlan, XYShape, XYShapeQueryPlan,
 };
@@ -85,6 +94,7 @@ pub use shape_doc_values::{
     LatLonShapeDocValues, LatLonShapeDocValuesField, ShapeDocValues, ShapeDocValuesField,
     XYShapeDocValues, XYShapeDocValuesField,
 };
+pub use shape_field::{LateInteractionField, ShapeField};
 pub use spatial_query::{
     BaseShapeDocValuesQuery, EncodedRectangle, LatLonGeometryValue, LatLonShapeBoundingBoxQuery,
     LatLonShapeDocValuesQuery, LatLonShapeQuery, SpatialQuery, SpatialVisitor, XYGeometryValue,
@@ -606,7 +616,7 @@ const FT_ORDER: std::sync::atomic::Ordering = std::sync::atomic::Ordering::Relax
 /// Equivalent to `org.apache.lucene.document.FieldType`.
 ///
 /// A [`Field`] holds its type through an [`Arc`], as a Java field holds a
-/// reference to its `FieldType` object (`Field.java:63`): a change made to a
+/// reference to its `FieldType` object (`Field.java:65`): a change made to a
 /// shared, unfrozen type is seen by every field that holds it
 /// (`TestIndexWriter.testIndexStoreCombos` changes the type after creating
 /// the field). The setters therefore take `&self`, on atomic properties and a
@@ -636,9 +646,9 @@ pub struct FieldType {
     /// The identity of this type once it is frozen, shared by every clone of
     /// it; `0` while it is mutable.
     ///
-    /// **Divergence from Lucene 10.5.0.** `IndexingChain` tells two types
+    /// **Divergence from Lucene 10.6.1.** `IndexingChain` tells two types
     /// apart by reference (`fieldType == validatedFrozenFieldType`,
-    /// `IndexingChain.java:1806,1816`), and every Java `StoredField` shares
+    /// `IndexingChain.java:1815,1825`), and every Java `StoredField` shares
     /// the one frozen `StoredField.TYPE`. The predefined Rucene fields
     /// (`StringField`, `StoredField`, …) own a clone of their frozen static
     /// type, so no reference can identify it. The identity is drawn when the
@@ -1192,7 +1202,7 @@ pub type SharedReader = Arc<AtomicRefCell<Box<dyn CharReader>>>;
 
 /// The [`CharReader`] [`IndexableField::token_stream`] hands to the analyzer
 /// for a field's [`SharedReader`]: the same reader, as Java passes the
-/// `Reader` object itself (`Field.java:519`).
+/// `Reader` object itself (`Field.java:496`).
 #[derive(Debug)]
 struct SharedCharReader(SharedReader);
 
@@ -1216,6 +1226,20 @@ impl CharReader for SharedCharReader {
     fn ready(&mut self) -> Result<bool> {
         self.0.borrow_mut().ready()
     }
+}
+
+/// Whether `field` holds a `StoredFieldDataInput`, which
+/// [`IndexableField::stored_value`] reads where Java's `storedValue()` returns
+/// the unread cursor.
+pub(crate) fn holds_stored_input(field: &dyn IndexableField) -> bool {
+    let Some(any) = field.as_any() else {
+        return false;
+    };
+    let field = any
+        .downcast_ref::<StoredField>()
+        .map(|field| &field.0)
+        .or_else(|| any.downcast_ref::<Field>());
+    field.is_some_and(|field| matches!(&*field.fields_data.borrow(), FieldData::StoredInput { .. }))
 }
 
 /// The analyzer a tokenized field dereferences: Java's `analyzer.tokenStream(...)`
@@ -1258,7 +1282,7 @@ fn string_token_stream(
 /// The name a field holds: Java's `Field.name`, the `String` reference its
 /// constructor was given.
 ///
-/// **This has no counterpart in Lucene 10.5.0**, where every field constructor
+/// **This has no counterpart in Lucene 10.6.1**, where every field constructor
 /// takes a `String` and keeps that reference, never a copy (`Field.java:81-90`).
 /// A Rust field cannot keep a borrow, so the constructors take
 /// `impl Into<FieldName>`:
@@ -1392,7 +1416,7 @@ impl std::fmt::Display for FieldName {
 pub struct Field {
     name: FieldName,
     /// The type, shared as Java shares the `FieldType` object a field holds
-    /// a reference to (`Field.java:63`).
+    /// a reference to (`Field.java:65`).
     field_type: Arc<FieldType>,
     fields_data: AtomicRefCell<FieldData>,
 }
@@ -1755,7 +1779,7 @@ impl Field {
 
     /// Changes the numeric value of this field.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, which has one setter per
+    /// **This has no counterpart in Lucene 10.6.1**, which has one setter per
     /// numeric class ([`set_int_value`](Self::set_int_value) and its
     /// siblings). The field must already hold a number.
     pub fn set_number_value(&self, value: NumericValue) -> Result<()> {
@@ -1776,7 +1800,7 @@ impl Field {
     ///
     /// # A value no field can hold
     ///
-    /// [`NumericValue`] has no byte variant, and needs none: in Lucene 10.5.0
+    /// [`NumericValue`] has no byte variant, and needs none: in Lucene 10.6.1
     /// `Field.setByteValue` is the only place in the whole of Lucene Core that
     /// ever assigns a `Byte` to `fieldsData` (`Field.java:354`), and it demands
     /// a `Byte` be there already. No constructor and no subclass puts one
@@ -1798,7 +1822,7 @@ impl Field {
     ///
     /// Equivalent to `Field.setShortValue(short)`, which refuses unless the
     /// field already holds a `Short`. As with
-    /// [`set_byte_value`](Self::set_byte_value), no Lucene 10.5.0 field ever
+    /// [`set_byte_value`](Self::set_byte_value), no Lucene 10.6.1 field ever
     /// holds one (`Field.java:363` is the only assignment), so the rejection is
     /// what Java produces too.
     ///
@@ -2226,7 +2250,7 @@ impl Document {
     }
 
     /// `fields.add(field)` on Java's `new ArrayList<>()`
-    /// (`Document.java:38, 61-63`).
+    /// (`Document.java:42, 61-63`).
     ///
     /// PERF: the first add sizes the list for `ArrayList.DEFAULT_CAPACITY`
     /// (10) elements, as `ArrayList.grow` does for a list built with the
@@ -2290,7 +2314,7 @@ impl Document {
     /// place; a document may hold several fields of one name and different
     /// classes, so the type selects the one Java holds.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**: Java keeps the typed
+    /// **This has no counterpart in Lucene 10.6.1**: Java keeps the typed
     /// reference itself, Rust reaches the concrete type through
     /// [`IndexableField::as_any`].
     pub fn get_field_mut_as<T: IndexableField + 'static>(&mut self, name: &str) -> Option<&T> {
@@ -2307,7 +2331,7 @@ impl Document {
     /// keeps references to several fields of one name (two
     /// `FeatureField("features", ...)`s) and changes them in place.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, for the reason given on
+    /// **This has no counterpart in Lucene 10.6.1**, for the reason given on
     /// [`Document::get_field_mut_as`].
     pub fn get_fields_by_name_mut(&mut self, name: &str) -> Vec<&dyn IndexableField> {
         self.get_fields_by_name(name)
@@ -3635,7 +3659,7 @@ impl IndexableField for KeywordField {
 /// which build a new `FieldType` for every field. Each call therefore draws a
 /// new frozen identity, so two point fields never share a type, as two Java
 /// instances never do; `IndexingChain` compares types by that identity
-/// (`IndexingChain.java:1803-1825`).
+/// (`IndexingChain.java:1812-1834`).
 ///
 /// # Errors
 ///
@@ -5508,7 +5532,7 @@ impl FloatDocValuesField {
 /// Equivalent to Java's `Float.floatToRawIntBits(value)` where the resulting
 /// `int` is then widened to the `long` that `Field.setLongValue` takes. That
 /// widening is a JLS 5.1.2 widening primitive conversion, which **sign-extends**
-/// (`FloatDocValuesField.java:44-45` of Lucene 10.5.0). The `as i32` step here
+/// (`FloatDocValuesField.java:44-45` of Lucene 10.6.1). The `as i32` step here
 /// is what reproduces it: [`f32::to_bits`] yields a `u32`, and casting that
 /// straight to `i64` would zero-extend instead, storing a value 2^32 too large
 /// for every negative float and breaking index compatibility.
@@ -7290,7 +7314,7 @@ impl DateTools {
     /// Equivalent to `DateTools.round(Date, Resolution)`:
     /// `new Date(round(date.getTime(), resolution))`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `Date` holds any `long`
+    /// **Divergence from Lucene 10.6.1.** Java's `Date` holds any `long`
     /// millisecond; [`Date`] is `chrono`'s, whose range ends at year
     /// ±262,143, so a rounded instant past it panics. The arithmetic itself
     /// ([`round`](Self::round)) has no such bound.
@@ -7369,7 +7393,7 @@ impl DateTools {
     ///
     /// Equivalent to `DateTools.stringToDate(String)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** As in
+    /// **Divergence from Lucene 10.6.1.** As in
     /// [`round_date`](Self::round_date), [`Date`] ends at year ±262,143: a
     /// string whose instant lies past it gives the `ParseException` of an
     /// invalid string, where Java returns the `Date`.
@@ -7437,58 +7461,187 @@ impl DateTools {
     ///
     /// Equivalent to `DateTools.stringToTime(String)` (`DateTools.java:103-123`),
     /// which parses with the `SimpleDateFormat` of the resolution whose
-    /// `formatLen` is the string's length — `"yyyyMMddHHmmssSSS"` cut to that
-    /// length (`DateTools.java:194-200`). The formats are lenient (Java's
-    /// default), so the fields a pattern omits take their first value
-    /// (January, day one, midnight), a field past its range rolls into the
-    /// next one, and the year is read as a year of the common era (year 0 is
-    /// 1 BCE). The calendar is `java.util.GregorianCalendar`'s hybrid one
-    /// (the private `GregorianFields::to_millis`). Any failure — a length no resolution
-    /// has, a non-digit — is
+    /// `formatLen` is the string's length in UTF-16 units —
+    /// `"yyyyMMddHHmmssSSS"` cut to that length (`DateTools.java:194-200`). The
+    /// format is lenient (Java's default), and so is this method:
+    ///
+    /// * spaces and tabs before a field are skipped, and a field ends at the
+    ///   first character that is not part of its number, so a field may hold
+    ///   fewer digits than pattern letters. Every field but the last one stops
+    ///   at the letters of its pattern; what follows the last field is ignored;
+    /// * a field is what the integer `DecimalFormat` of `Locale.ROOT` parses:
+    ///   decimal digits of any script, with an optional `-` before them and an
+    ///   exponent (`1E3`) after them, `NaN` (zero) or `∞` (the largest `int`);
+    /// * a field past its range rolls into the next one, the fields a pattern
+    ///   omits take their first value (January, day one, midnight), and the
+    ///   year is read as a year of the common era (year 0 is 1 BCE).
+    ///
+    /// The calendar is `java.util.GregorianCalendar`'s hybrid one (the private
+    /// `GregorianFields::to_millis`). Any failure — a length no resolution has,
+    /// a field without a number — is
     /// `ParseException("Input is not a valid date string: " + dateString)`.
     ///
     /// # Errors
     ///
     /// Java's `java.text.ParseException` with its message.
     pub fn string_to_time(date_string: &str) -> Result<i64> {
-        let invalid = || invalid_date_string(date_string);
-        const WIDTHS: [usize; 7] = [4, 2, 2, 2, 2, 2, 3];
-        let field_count = match date_string.len() {
-            4 => 1,
-            6 => 2,
-            8 => 3,
-            10 => 4,
-            12 => 5,
-            14 => 6,
-            17 => 7,
-            _ => return Err(invalid()),
-        };
-        if !date_string.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(invalid());
-        }
-        // year, month, day, hour, minute, second, millisecond, with the
-        // defaults of a cleared calendar's unset fields.
-        let mut fields = [0i64, 1, 1, 0, 0, 0, 0];
-        let mut pos = 0;
-        for (i, width) in WIDTHS.iter().take(field_count).enumerate() {
-            fields[i] = date_string[pos..pos + width]
-                .parse::<i64>()
-                .map_err(|_| invalid())?;
-            pos += width;
-        }
-        let [year, month, day, hour, minute, second, millis] = fields;
-        // At most four digits per field: every value fits an `int`.
-        Ok(GregorianFields {
-            year,
-            month: (month - 1) as i32,
-            day_of_month: day as i32,
-            hour_of_day: hour as i32,
-            minute: minute as i32,
-            second: second as i32,
-            millisecond: millis as i32,
-        }
-        .to_millis())
+        parse_date_fields(date_string)
+            .map(GregorianFields::to_millis)
+            .ok_or_else(|| invalid_date_string(date_string))
     }
+}
+
+/// The fields `SimpleDateFormat.parse` reads from `date_string` with the
+/// pattern `"yyyyMMddHHmmssSSS"` cut to the string's length, or `None` where it
+/// fails or `DateTools` has no format of that length.
+///
+/// `SimpleDateFormat.parse` and `subParse` of JDK 25 for these seven numeric
+/// fields, read as specification.
+fn parse_date_fields(date_string: &str) -> Option<GregorianFields> {
+    /// The number of pattern letters of each field.
+    const COUNTS: [usize; 7] = [4, 2, 2, 2, 2, 2, 3];
+    const MAX_LENGTH: usize = 17;
+
+    let mut units = [0u16; MAX_LENGTH];
+    let mut length = 0;
+    for unit in date_string.encode_utf16() {
+        *units.get_mut(length)? = unit;
+        length += 1;
+    }
+    let text = &units[..length];
+    let field_count = match length {
+        4 => 1,
+        6 => 2,
+        8 => 3,
+        10 => 4,
+        12 => 5,
+        14 => 6,
+        MAX_LENGTH => 7,
+        _ => return None,
+    };
+
+    // year, month, day, hour, minute, second, millisecond, with the
+    // defaults of a cleared calendar's unset fields.
+    let mut fields = [0i32, 1, 1, 0, 0, 0, 0];
+    let mut start = 0;
+    for (i, &count) in COUNTS.iter().take(field_count).enumerate() {
+        let mut pos = start;
+        while matches!(text.get(pos)?, 0x20 | 0x09) {
+            pos += 1;
+        }
+        // The letters of a pattern bound a field that another number follows.
+        let field_text = if i + 1 < field_count {
+            text.get(..start + count)?
+        } else {
+            text
+        };
+        (fields[i], start) = parse_date_number(field_text, pos)?;
+    }
+    let [year, month, day_of_month, hour_of_day, minute, second, millisecond] = fields;
+    Some(GregorianFields {
+        year: i64::from(year),
+        month: month.wrapping_sub(1),
+        day_of_month,
+        hour_of_day,
+        minute,
+        second,
+        millisecond,
+    })
+}
+
+/// The number at `start` of `text` and the index after it:
+/// `NumberFormat.parse(text, pos).intValue()` for the integer format of
+/// `Locale.ROOT` without grouping that `SimpleDateFormat` holds, or `None`
+/// where Java returns `null`.
+///
+/// `DecimalFormat.parse`, `subparse` and `subparseNumber` of JDK 25, read as
+/// specification, for at most 17 characters: no digit count overflows.
+fn parse_date_number(text: &[u16], start: usize) -> Option<(i32, usize)> {
+    const NAN: [u16; 3] = [b'N' as u16, b'a' as u16, b'N' as u16];
+    const INFINITY: u16 = 0x221E;
+
+    let rest = text.get(start..)?;
+    if rest.starts_with(&NAN) {
+        return Some((0, start + NAN.len()));
+    }
+    let (negative, mut pos) = skip_minus(text, start);
+    if text.get(pos) == Some(&INFINITY) {
+        return Some((if negative { i32::MIN } else { i32::MAX }, pos + 1));
+    }
+    let (digits, digit_count, end) = parse_digits(text, pos)?;
+    pos = end;
+
+    // The exponent, unless no digit follows it. A decimal separator ends the
+    // number, as the format parses integers only.
+    let mut exponent = 0;
+    if text.get(pos) == Some(&u16::from(b'E')) {
+        let (negative, exponent_start) = skip_minus(text, pos + 1);
+        if let Some((value, _, end)) = parse_digits(text, exponent_start) {
+            exponent = if negative { -value } else { value };
+            pos = end;
+        }
+    }
+    Some((
+        date_number_int_value(digits, digit_count, exponent, negative),
+        pos,
+    ))
+}
+
+/// Whether a minus sign is at `pos`, and the index after it.
+fn skip_minus(text: &[u16], pos: usize) -> (bool, usize) {
+    if text.get(pos) == Some(&u16::from(b'-')) {
+        (true, pos + 1)
+    } else {
+        (false, pos)
+    }
+}
+
+/// The run of `Character.digit` digits at `start`: its value, its number of
+/// digits after the leading zeros and the index after it; `None` when there is
+/// no digit.
+fn parse_digits(text: &[u16], start: usize) -> Option<(i64, i64, usize)> {
+    let (mut value, mut digit_count, mut end) = (0i64, 0i64, start);
+    while let Some(digit) = text
+        .get(end)
+        .and_then(|&unit| char::from_u32(u32::from(unit)))
+        .and_then(|c| crate::util::java_character_digit(c, 10))
+    {
+        value = value * 10 + i64::from(digit);
+        digit_count += i64::from(value != 0);
+        end += 1;
+    }
+    (end > start).then_some((value, digit_count, end))
+}
+
+/// `Number.intValue()` of `digits * 10^exponent`: `DecimalFormat.parse` answers
+/// a `Long`, whose low 32 bits are taken, when the value is an integer that
+/// fits a `long`, and otherwise a `Double`, which saturates.
+fn date_number_int_value(digits: i64, digit_count: i64, exponent: i64, negative: bool) -> i32 {
+    /// `DigitList.MAX_COUNT`.
+    const MAX_COUNT: i64 = 19;
+
+    if digits == 0 {
+        return 0;
+    }
+    let (mut digits, mut significant) = (digits, digit_count);
+    while digits % 10 == 0 {
+        digits /= 10;
+        significant -= 1;
+    }
+    // The position of the decimal point, counted from the first digit.
+    let decimal_at = (digit_count + exponent).clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+    if (significant..=MAX_COUNT).contains(&decimal_at) {
+        // At most 19 digits: the product fits an `i128`.
+        let magnitude = i128::from(digits) * 10i128.pow((decimal_at - significant) as u32);
+        let value = if negative { -magnitude } else { magnitude };
+        if let Ok(value) = i64::try_from(value) {
+            return value as i32;
+        }
+    }
+    let value: f64 = format!("0.{digits}E{decimal_at}")
+        .parse()
+        .expect("INVARIANT: decimal digits with an exponent are a number");
+    (if negative { -value } else { value }) as i32
 }
 
 /// `new ParseException("Input is not a valid date string: " + dateString, 0)`
@@ -7605,7 +7758,8 @@ impl GregorianFields {
     /// year, the first of that month, plus the day offset.
     fn fixed_date(&self, calendar: fn(i64, i64, i64) -> i64) -> i64 {
         let month = i64::from(self.month);
-        let year = self.year + month.div_euclid(12);
+        // `year` is an `int` in Java, and wraps as one.
+        let year = i64::from((self.year + month.div_euclid(12)) as i32);
         let month = month.rem_euclid(12);
         calendar(year, month + 1, 1) + i64::from(self.day_of_month) - 1
     }
@@ -8361,7 +8515,7 @@ pub(crate) fn bytes_ref_to_string(bytes: &[u8]) -> String {
 /// Renders a [`FieldData`] the way Java's `StringBuilder.append(Object)` renders
 /// the `fieldsData` of a `Field`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java can also hold a `Reader` or a
+/// **Divergence from Lucene 10.6.1.** Java can also hold a `Reader` or a
 /// `TokenStream` in `fieldsData`, and appending either of those calls
 /// `Object.toString()`, which prints the class name and the identity hash code
 /// of that particular JVM object. Neither is reproducible — Rust has no
@@ -8528,7 +8682,7 @@ impl std::fmt::Display for DoubleField {
 // `Field.toString()`, inherited by every field class below
 // ---------------------------------------------------------------------------
 //
-// None of the classes in this block overrides `toString()` in Lucene 10.5.0;
+// None of the classes in this block overrides `toString()` in Lucene 10.6.1;
 // they all extend `Field` and so render through `Field.toString()`. Each impl
 // therefore differs only in how its own `fieldsData` is rendered, and every one
 // of the strings below was measured from `lucene-core-10.5.0.jar`.
@@ -8814,7 +8968,7 @@ impl std::hash::Hash for FieldType {
     /// properties `FieldType.equals` compares, in the order
     /// `FieldType.hashCode()` folds them.
     ///
-    /// **Divergence from Lucene 10.5.0.** The numeric value cannot be
+    /// **Divergence from Lucene 10.6.1.** The numeric value cannot be
     /// reproduced, and neither can Java reproduce it across runs: two of the
     /// terms Java folds in are `docValuesType.hashCode()` and
     /// `indexOptions.hashCode()`, and a Java enum inherits `Object.hashCode()`,
@@ -8931,7 +9085,7 @@ fn set_bytes_fields_data(fields_data: &AtomicRefCell<FieldData>, value: BytesRef
 /// `setBytesValue`, `setByteValue`, `setShortValue`, `setIntValue`,
 /// `setLongValue`, `setFloatValue`, `setDoubleValue`, `setTokenStream`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java's field classes extend `Field`
+/// **Divergence from Lucene 10.6.1.** Java's field classes extend `Field`
 /// and inherit these methods, each checking the class of `fieldsData`.
 /// Rust has no implementation inheritance and the port's field types are
 /// separate structs, so the inherited methods are this trait: each default

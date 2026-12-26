@@ -1,5 +1,5 @@
 //! Task #338 oracle parity: `LuceneTestCase`'s static environment, random
-//! helpers and deterministic statics against Lucene 10.5.0 on JDK 25
+//! helpers and deterministic statics against Lucene 10.6.1 on JDK 25
 //! (`tests/fixtures/ltc_env.tsv`, `ltc_draws.tsv`, `ltc_statics.tsv`,
 //! `ltc_locales.tsv`, written by `LuceneTestCaseOracle.java`).
 

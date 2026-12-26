@@ -36,8 +36,8 @@ use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::{Display, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, Once};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Once, Weak};
 
 use randomizedtesting::jdk::random::{JdkRandom, Random};
 use rucene::analysis::standard::StandardAnalyzer;
@@ -734,8 +734,12 @@ impl PrimaryNode for OraclePrimary {
 /// [`copy`](Self::copy) is called.
 struct OracleReplica {
     core: ReplicaNodeCore,
+    /// `this`, for the jobs.
+    this: Weak<OracleReplica>,
     primary: Arc<OraclePrimary>,
     launched: Mutex<Option<Arc<dyn CopyJob>>>,
+    /// Whether the next job that starts is replaced in `curNRTCopy`.
+    replace_starting: AtomicBool,
 }
 
 impl OracleReplica {
@@ -745,10 +749,12 @@ impl OracleReplica {
         primary: &Arc<OraclePrimary>,
         stream: Option<Arc<dyn PrintStream>>,
     ) -> Result<Arc<Self>> {
-        let node = Arc::new(Self {
+        let node = Arc::new_cyclic(|this| Self {
             core: ReplicaNodeCore::new(id, dir, None, stream),
+            this: Weak::clone(this),
             primary: Arc::clone(primary),
             launched: Mutex::new(None),
+            replace_starting: AtomicBool::new(false),
         });
         let this: Arc<dyn ReplicaNode> = Arc::clone(&node) as _;
         replica_node::init(&this)?;
@@ -766,6 +772,24 @@ impl OracleReplica {
         job.run_blocking()?;
         let once_done = job.copy_job_core().once_done.as_ref();
         once_done.ok_or_else(LuceneError::null_pointer)?.run(&job)
+    }
+
+    /// Puts another started job, with the same `onceDone`, in `curNRTCopy`.
+    fn replace(&self, starting: &LocalCopyJob) -> Result<()> {
+        let other = self.new_copy_job(
+            "replacement",
+            None,
+            self.node_core().last_file_meta_data.get(),
+            true,
+            starting.core.once_done.clone(),
+        )?;
+        other.start()?;
+        self.core.cur_nrt_copy.set(Some(other));
+        // The replaced job never runs, and the primary waits for its copy
+        // state when it closes.
+        let copy_state = starting.copy_state.as_ref();
+        self.primary
+            .release_copy_state(copy_state.ok_or_else(LuceneError::null_pointer)?)
     }
 }
 
@@ -818,6 +842,7 @@ impl ReplicaNode for OracleReplica {
             copy_state,
             primary: Arc::clone(&self.primary),
             buffer: Arc::new(Mutex::new(vec![0; 1024])),
+            replica: Weak::clone(&self.this),
         });
         copy_job::init(&*job)?;
         Ok(job)
@@ -842,6 +867,8 @@ struct LocalCopyJob {
     copy_state: Option<Arc<CopyState>>,
     primary: Arc<OraclePrimary>,
     buffer: Arc<Mutex<Vec<u8>>>,
+    /// `dest` as the class it is.
+    replica: Weak<OracleReplica>,
 }
 
 impl LocalCopyJob {
@@ -892,6 +919,11 @@ impl CopyJob for LocalCopyJob {
             self.to_java_string(),
             collection_to_string(self.get_file_names_to_copy())
         ));
+        let replica = self.replica.upgrade();
+        let replica = replica.ok_or_else(LuceneError::null_pointer)?;
+        if replica.replace_starting.swap(false, Ordering::SeqCst) {
+            replica.replace(self)?;
+        }
         Ok(())
     }
 
@@ -1444,6 +1476,33 @@ fn errors(r: &dyn Random, out: &Out) -> Result<()> {
     Ok(())
 }
 
+/// `newNRTPoint` launches and returns what `curNRTCopy` holds once its job has
+/// started (`ReplicaNode.java:624-661`), not the job it built: here the job
+/// puts another one in the field while it starts.
+fn launched_job(r: &dyn Random, out: &Out) -> Result<()> {
+    let log = Log::new();
+    let primary_dir = scratch();
+    log.root(&primary_dir.path);
+    let primary = OraclePrimary::new(
+        IndexWriter::new(open_dir(&primary_dir.path)?, config(true, false)?)?,
+        0,
+        0,
+        -1,
+        None,
+    )?;
+    let replica_dir = scratch();
+    log.root(&replica_dir.path);
+    let node = OracleReplica::new(1, open_dir(&replica_dir.path)?, &primary, log.stream())?;
+    node.begin(0)?;
+    probe(out, &log, &*node, "started");
+    let docs = 1 + r.next_int_bound(5);
+    add(primary.writer(), r, 0, docs)?;
+    node.replace_starting.store(true, Ordering::SeqCst);
+    sync(out, &log, &primary, &node, "replaced")?;
+    node.close()?;
+    primary.close()
+}
+
 // ---------------------------------------------------------------------------
 // The scenarios on a shared directory
 // ---------------------------------------------------------------------------
@@ -1577,6 +1636,11 @@ fn replica_equals_lucene() {
 #[test]
 fn errors_equal_lucene() {
     compare("errors", SEED, errors);
+}
+
+#[test]
+fn the_launched_job_equals_lucene() {
+    compare("launched-job", SEED, launched_job);
 }
 
 /// Rucene reads the `infosBytes` Lucene wrote as Lucene reads them.

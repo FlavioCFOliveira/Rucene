@@ -18,7 +18,7 @@ use crate::util::IOUtils;
 /// The reference a [`SearcherManager`] manages: an [`IndexSearcher`] together
 /// with the [`DirectoryReader`] it searches.
 ///
-/// **Divergence from Lucene 10.5.0.** Java manages the `IndexSearcher` itself
+/// **Divergence from Lucene 10.6.1.** Java manages the `IndexSearcher` itself
 /// and recovers the reader with `(DirectoryReader) searcher.getIndexReader()`,
 /// a downcast Rust cannot perform on a trait object. The typed handle is
 /// therefore kept beside the searcher; it is the very same reader the searcher

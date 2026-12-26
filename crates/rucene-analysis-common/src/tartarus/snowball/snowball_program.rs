@@ -129,7 +129,7 @@ pub(crate) use utf16;
 /// example, `cursor - 3` before comparing it with `limit_backward`) is
 /// Java's.
 ///
-/// **Divergences from Lucene 10.5.0.**
+/// **Divergences from Lucene 10.6.1.**
 ///
 /// * Java's `setCurrent(char[], int)` keeps a reference to the caller's
 ///   array, so the program edits the caller's buffer in place until a
@@ -211,7 +211,7 @@ impl SnowballProgram {
     ///
     /// Equivalent to `getCurrent()`, `new String(current, 0, length)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** A Java `String` may hold a lone
+    /// **Divergence from Lucene 10.6.1.** A Java `String` may hold a lone
     /// surrogate, which a stemmer leaves when it deletes one unit of a
     /// surrogate pair; a Rust `String` cannot, so a lone surrogate becomes
     /// U+FFFD. [`get_current_buffer`](Self::get_current_buffer) returns the

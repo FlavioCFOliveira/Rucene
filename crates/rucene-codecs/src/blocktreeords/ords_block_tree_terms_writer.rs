@@ -127,12 +127,15 @@ impl OrdsBlockTreeTermsWriter {
         min_items_in_block: i32,
         max_items_in_block: i32,
     ) -> Result<Self> {
-        match Self::open(
-            state,
-            postings_writer.as_mut(),
-            min_items_in_block,
-            max_items_in_block,
-        ) {
+        let opened = IOUtils::try_block(|| {
+            Self::open(
+                state,
+                postings_writer.as_mut(),
+                min_items_in_block,
+                max_items_in_block,
+            )
+        });
+        match opened {
             Ok((out, index_out, max_doc)) => Ok(Self {
                 out,
                 index_out,
@@ -150,7 +153,7 @@ impl OrdsBlockTreeTermsWriter {
                 IOUtils::close_while_handling_exception([IOUtils::closeable(|| {
                     postings_writer.close()
                 })])?;
-                Err(e)
+                Err(e.rethrow())
             }
         }
     }
@@ -175,7 +178,7 @@ impl OrdsBlockTreeTermsWriter {
             .directory
             .create_output(&terms_file_name, state.context)?;
         let mut index_out: Option<Box<dyn IndexOutput>> = None;
-        let init = (|| -> Result<()> {
+        let init = IOUtils::try_block(|| {
             write_index_header(
                 out.as_mut(),
                 TERMS_CODEC_NAME,
@@ -204,7 +207,7 @@ impl OrdsBlockTreeTermsWriter {
 
             // have consumer write its format/header
             postings_writer.init(out.as_mut(), state)
-        })();
+        });
         match init {
             Ok(()) => {
                 let index_out = index_out.expect("INVARIANT: created before init succeeds");
@@ -215,7 +218,7 @@ impl OrdsBlockTreeTermsWriter {
                     IOUtils::closeable(|| out.close()),
                     IOUtils::closeable(|| index_out.as_mut().map_or(Ok(()), |o| o.close())),
                 ])?;
-                Err(e)
+                Err(e.rethrow())
             }
         }
     }
@@ -272,7 +275,7 @@ impl FieldsConsumer for OrdsBlockTreeTermsWriter {
         }
         self.closed = true;
 
-        let written = (|| -> Result<()> {
+        let written = IOUtils::try_block(|| {
             let dir_start = self.out.file_pointer();
             let index_dir_start = self.index_out.file_pointer();
 
@@ -298,7 +301,7 @@ impl FieldsConsumer for OrdsBlockTreeTermsWriter {
             write_footer(self.out.as_mut())?;
             self.index_out.write_long(index_dir_start)?;
             write_footer(self.index_out.as_mut())
-        })();
+        });
         let out = &mut self.out;
         let index_out = &mut self.index_out;
         let postings_writer = &mut self.postings_writer;
@@ -313,7 +316,7 @@ impl FieldsConsumer for OrdsBlockTreeTermsWriter {
             // else IOUtils.closeWhileHandlingException(out, indexOut, postingsWriter)
             Err(e) => {
                 IOUtils::close_while_handling_exception(objects)?;
-                Err(e)
+                Err(e.rethrow())
             }
         }
     }

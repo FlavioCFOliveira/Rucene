@@ -330,7 +330,7 @@ mod tests {
         }
     }
 
-    /// `numWritten++` of `startDocument` (`AssertingStoredFieldsFormat.java:122`)
+    /// `numWritten++` of `startDocument` (`AssertingStoredFieldsFormat.java:127`)
     /// is Java `int` arithmetic: from `Integer.MAX_VALUE` it wraps to
     /// `Integer.MIN_VALUE` instead of overflowing.
     #[test]

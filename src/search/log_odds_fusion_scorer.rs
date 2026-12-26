@@ -11,6 +11,7 @@ use crate::search::scorable::{ChildScorable, Scorable};
 use crate::search::score_mode::ScoreMode;
 use crate::search::scorer::Scorer;
 use crate::search::two_phase_iterator::TwoPhaseIterator;
+use crate::util::java_math;
 
 /// The lowest probability a sub-score is clamped to.
 ///
@@ -63,7 +64,7 @@ pub fn softplus(x: f32) -> f32 {
     if x > 20.0 {
         return x;
     }
-    (x as f64).exp().ln_1p() as f32
+    java_math::log1p((x as f64).exp()) as f32
 }
 
 /// The scorer of a [`LogOddsFusionQuery`](crate::search::LogOddsFusionQuery).
@@ -102,7 +103,7 @@ pub struct LogOddsFusionScorer {
     /// [`DisjunctionScorer::sub_matches`] — an index into the cost-sorted
     /// clause array — back to the clause's index in the supplied list.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java keeps an
+    /// **Divergence from Lucene 10.6.1.** Java keeps an
     /// `IdentityHashMap<Scorer, Integer>` because it can compare scorer object
     /// identities. Rust has positions instead of identities, so the mapping is
     /// an array; it answers exactly the same index.

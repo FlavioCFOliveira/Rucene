@@ -1,4 +1,4 @@
-//! The `META-INF/services` files of `lucene-codecs` 10.5.0.
+//! The `META-INF/services` files of `lucene-codecs` 10.6.1.
 //!
 //! Java finds `SimpleTextCodec` because `lucene-codecs.jar` carries
 //! `META-INF/services/org.apache.lucene.codecs.Codec`, which

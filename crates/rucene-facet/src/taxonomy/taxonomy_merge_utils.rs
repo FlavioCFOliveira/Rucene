@@ -53,26 +53,28 @@ impl TaxonomyMergeUtils {
         dest_taxo_writer.add_taxonomy(src_taxo_dir, map)?;
         let ordinal_map = map.get_map()?;
         let reader = directory_reader::open(src_index_dir)?;
-        let result = (|| -> Result<()> {
-            let leaves = (Arc::clone(&reader) as Arc<dyn IndexReader>).leaves()?;
-            let mut wrapped_leaves: Vec<Arc<dyn CodecReader>> = Vec::with_capacity(leaves.len());
-            for leaf in &leaves {
-                let mapping: Arc<dyn LeafReader> = Arc::new(OrdinalMappingLeafReader::new(
-                    leaf.leaf_reader(),
-                    ordinal_map.clone(),
-                    src_config,
-                )?);
-                wrapped_leaves.push(SlowCodecReaderWrapper::wrap(mapping)?);
-            }
-            dest_index_writer.add_indexes_codec_readers(&wrapped_leaves)?;
+        rucene::util::IOUtils::try_finally(
+            &mut (),
+            |()| {
+                let leaves = (Arc::clone(&reader) as Arc<dyn IndexReader>).leaves()?;
+                let mut wrapped_leaves: Vec<Arc<dyn CodecReader>> =
+                    Vec::with_capacity(leaves.len());
+                for leaf in &leaves {
+                    let mapping: Arc<dyn LeafReader> = Arc::new(OrdinalMappingLeafReader::new(
+                        leaf.leaf_reader(),
+                        ordinal_map.clone(),
+                        src_config,
+                    )?);
+                    wrapped_leaves.push(SlowCodecReaderWrapper::wrap(mapping)?);
+                }
+                dest_index_writer.add_indexes_codec_readers(&wrapped_leaves)?;
 
-            // commit changes to taxonomy and index respectively.
-            dest_taxo_writer.commit()?;
-            dest_index_writer.commit()?;
-            Ok(())
-        })();
-        let closed = reader.close();
-        result?;
-        closed
+                // commit changes to taxonomy and index respectively.
+                dest_taxo_writer.commit()?;
+                dest_index_writer.commit()?;
+                Ok(())
+            },
+            |()| reader.close(),
+        )
     }
 }

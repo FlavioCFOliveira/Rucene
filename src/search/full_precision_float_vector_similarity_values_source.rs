@@ -85,6 +85,10 @@ impl SegmentCacheable for FullPrecisionFloatVectorSimilarityValuesSource {
 }
 
 impl DoubleValuesSource for FullPrecisionFloatVectorSimilarityValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.search.FullPrecisionFloatVectorSimilarityValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,
@@ -183,7 +187,7 @@ impl DoubleValuesSource for FullPrecisionFloatVectorSimilarityValuesSource {
     }
 
     fn to_source_string(&self) -> String {
-        // **Divergence from Lucene 10.5.0.** Java writes
+        // **Divergence from Lucene 10.6.1.** Java writes
         // `vectorSimilarityFunction.name()` unconditionally, which throws a
         // `NullPointerException` for the field-similarity form; this port
         // renders `null` there instead of failing, which is what Java's own

@@ -824,7 +824,7 @@ mod tests {
     }
 
     /// `LeafReader.getContext()` answers the one `LeafReaderContext` the reader
-    /// built for itself (`LeafReader.java:51, 59-62`).
+    /// built for itself (`LeafReader.java:52, 60-63`).
     #[test]
     fn leaf_reader_answers_the_same_context() {
         let reader = leaf(5, 5);

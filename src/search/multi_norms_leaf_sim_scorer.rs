@@ -59,7 +59,7 @@ impl MultiNormsLeafSimScorer {
     /// Equivalent to
     /// `MultiNormsLeafSimScorer(SimScorer, LeafReader, Collection<FieldAndWeight>, boolean)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java holds the `BulkSimScorer` the
+    /// **Divergence from Lucene 10.6.1.** Java holds the `BulkSimScorer` the
     /// similarity scorer produces in a field; this port's
     /// `SimScorer::as_bulk_sim_scorer` borrows the scorer, which a field cannot
     /// hold beside it, so the bulk scorer is built on each

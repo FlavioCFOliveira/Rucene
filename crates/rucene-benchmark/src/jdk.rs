@@ -429,7 +429,7 @@ pub fn lock<T: ?Sized>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_,
 ///
 /// **Divergence.** Java reports the JVM heap (`Runtime.totalMemory()`, the
 /// committed heap, and `freeMemory()`, its unused part), which the
-/// benchmark's `TaskStats` records (`TaskStats.java:73-74`, `:79-87`). A
+/// benchmark's `TaskStats` records (`TaskStats.java:70-71`, `:79-87`). A
 /// Rust process has no managed heap: `total_memory` is the number of heap
 /// bytes currently allocated through [`CountingAllocator`], and
 /// `free_memory` is 0, so "used" equals "total". Like Java's, the figure is a

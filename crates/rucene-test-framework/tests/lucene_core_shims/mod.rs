@@ -1,4 +1,4 @@
-//! Shared helpers of the core-test targets that port Lucene 10.5.0's
+//! Shared helpers of the core-test targets that port Lucene 10.6.1's
 //! `lucene/core/src/test` classes (`core_store_tests`, `core_root_tests`,
 //! `core_internal_*_tests`, `core_analysis_*_tests`): the test-method
 //! builders, the suite runner, and the few JDK classes those tests use that

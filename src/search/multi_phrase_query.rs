@@ -413,7 +413,7 @@ struct MultiPhraseWeightImpl {
     score_mode: ScoreMode,
     boost: f32,
     similarity: Arc<dyn Similarity>,
-    /// **Divergence from Lucene 10.5.0.** Java's `createWeight` allocates a
+    /// **Divergence from Lucene 10.6.1.** Java's `createWeight` allocates a
     /// `HashMap<Term, TermStates>` outside the anonymous weight and both
     /// `getStats` and `getPhraseMatcher` read it. A `Weight` is `Sync` here and
     /// `get_phrase_matcher` takes `&self`, so the map is a write-once cell,
@@ -578,7 +578,7 @@ impl PhraseWeightImpl for MultiPhraseWeightImpl {
 /// Equivalent to the static nested
 /// `MultiPhraseQuery.UnionPostingsEnum.DocsQueue`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's queue holds the `PostingsEnum`
+/// **Divergence from Lucene 10.6.1.** Java's queue holds the `PostingsEnum`
 /// objects, which are also reachable through the `subs` array; Rust forbids
 /// that aliasing, so the queue holds the *indices* into `subs` and every method
 /// takes that slice, which is what `lessThan` reads. `up_heap` and `down_heap`
@@ -767,7 +767,7 @@ impl UnionPostingsEnum {
     /// Equivalent to the body of `UnionPostingsEnum.freq()` that runs when the
     /// document has changed.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java merges lazily, on the first
+    /// **Divergence from Lucene 10.6.1.** Java merges lazily, on the first
     /// `freq()` call for a document, because `freq()` may mutate the enum
     /// there. [`PostingsEnum::freq`] takes `&self` in this port, so the merge
     /// runs when the union *reaches* the document instead. The merged
@@ -872,7 +872,7 @@ impl DocIdSetIterator for UnionPostingsEnum {
 }
 
 impl std::fmt::Display for UnionPostingsEnum {
-    /// `UnionPostingsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `UnionPostingsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)
@@ -1077,7 +1077,7 @@ impl UnionFullPostingsEnum {
     ///
     /// Equivalent to the body of `UnionFullPostingsEnum.freq()`.
     ///
-    /// **Divergence from Lucene 10.5.0.** As with
+    /// **Divergence from Lucene 10.6.1.** As with
     /// [`UnionPostingsEnum::merge_positions`], the work moves from the first
     /// `freq()` call for a document to the moment the union reaches it, because
     /// [`PostingsEnum::freq`] takes `&self` here. Java's own cache check —
@@ -1128,7 +1128,7 @@ impl DocIdSetIterator for UnionFullPostingsEnum {
 }
 
 impl std::fmt::Display for UnionFullPostingsEnum {
-    /// `UnionFullPostingsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `UnionFullPostingsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)

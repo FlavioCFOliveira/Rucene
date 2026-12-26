@@ -61,15 +61,15 @@ use crate::org::cyberneko::html::xercesbridge::xerces_bridge;
 
 /// HTML 4.01 strict public identifier ("-//W3C//DTD HTML 4.01//EN").
 pub const HTML_4_01_STRICT_PUBID: &str = "-//W3C//DTD HTML 4.01//EN";
-/// HTML 4.01 strict system identifier ("http://www.w3.org/TR/html4/strict.dtd").
+/// HTML 4.01 strict system identifier (`http://www.w3.org/TR/html4/strict.dtd`).
 pub const HTML_4_01_STRICT_SYSID: &str = "http://www.w3.org/TR/html4/strict.dtd";
 /// HTML 4.01 transitional public identifier ("-//W3C//DTD HTML 4.01 Transitional//EN").
 pub const HTML_4_01_TRANSITIONAL_PUBID: &str = "-//W3C//DTD HTML 4.01 Transitional//EN";
-/// HTML 4.01 transitional system identifier ("http://www.w3.org/TR/html4/loose.dtd").
+/// HTML 4.01 transitional system identifier (`http://www.w3.org/TR/html4/loose.dtd`).
 pub const HTML_4_01_TRANSITIONAL_SYSID: &str = "http://www.w3.org/TR/html4/loose.dtd";
 /// HTML 4.01 frameset public identifier ("-//W3C//DTD HTML 4.01 Frameset//EN").
 pub const HTML_4_01_FRAMESET_PUBID: &str = "-//W3C//DTD HTML 4.01 Frameset//EN";
-/// HTML 4.01 frameset system identifier ("http://www.w3.org/TR/html4/frameset.dtd").
+/// HTML 4.01 frameset system identifier (`http://www.w3.org/TR/html4/frameset.dtd`).
 pub const HTML_4_01_FRAMESET_SYSID: &str = "http://www.w3.org/TR/html4/frameset.dtd";
 
 // features
@@ -261,8 +261,7 @@ fn eof() -> Exception {
     io_exception("java.io.EOFException", None)
 }
 
-/// `e instanceof EOFException`: the Java class the I/O error carries
-/// (`LuceneError::java_simple_name` of every I/O error is `IOException`).
+/// `e instanceof EOFException`: the Java class the I/O error carries.
 fn is_eof(e: &Exception) -> bool {
     matches!(
         e,

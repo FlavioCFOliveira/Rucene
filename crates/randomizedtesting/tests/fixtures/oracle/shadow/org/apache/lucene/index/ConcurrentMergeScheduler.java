@@ -16,8 +16,8 @@
  */
 // Rucene oracle shadow: a copy of Lucene 10.6.1's
 // lucene/core/src/java/org/apache/lucene/index/ConcurrentMergeScheduler.java (tag
-// releases/lucene/10.6.1, e9bf7d4ff571ccd9271c8c7d24943418f5c2ad52), changed only in doMerge.
-// regenerate.sh compiles it apart and puts it before lucene-core on the class path of
+// releases/lucene/10.6.1, e9bf7d4ff571ccd9271c8c7d24943418f5c2ad52), changed only in merge and
+// wrapForMerge. regenerate.sh compiles it apart and puts it before lucene-core on the class path of
 // BaseFormatSuitesOracle alone.
 package org.apache.lucene.index;
 
@@ -291,6 +291,10 @@ public class ConcurrentMergeScheduler extends MergeScheduler {
 
   @Override
   public Directory wrapForMerge(OneMerge merge, Directory in) {
+    // Rucene oracle shadow: a merge that runs on the calling thread is not throttled.
+    if (Boolean.getBoolean("rucene.oracle.serialMerges")) {
+      return in;
+    }
     Thread mergeThread = Thread.currentThread();
     if (!MergeThread.class.isInstance(mergeThread)) {
       throw new AssertionError(
@@ -549,6 +553,16 @@ public class ConcurrentMergeScheduler extends MergeScheduler {
 
   @Override
   public synchronized void merge(MergeSource mergeSource, MergeTrigger trigger) throws IOException {
+    // Rucene oracle shadow: with the system property rucene.oracle.serialMerges, the merges run one
+    // after the other on the calling thread, as SerialMergeScheduler.merge runs them, so that no
+    // draw depends on the time a background merge takes. Without it, this is Lucene's own class.
+    if (Boolean.getBoolean("rucene.oracle.serialMerges")) {
+      OneMerge next;
+      while ((next = mergeSource.getNextMerge()) != null) {
+        mergeSource.merge(next);
+      }
+      return;
+    }
 
     if (trigger == MergeTrigger.CLOSING) {
       // Disable throttling on close:
@@ -671,18 +685,6 @@ public class ConcurrentMergeScheduler extends MergeScheduler {
    * org.apache.lucene.index.MergeScheduler.MergeSource#merge}
    */
   protected void doMerge(MergeSource mergeSource, OneMerge merge) throws IOException {
-    // Rucene oracle shadow (the only change to Lucene 10.6.1's class): when the system property
-    // rucene.oracle.mergeDelayMs is set to a positive number of milliseconds, each merge waits
-    // that long before it runs, shifting the background merges against the test thread (see
-    // BaseFormatSuitesOracle.MERGE_DELAYS_MS). Unset or 0, this is Lucene's own doMerge.
-    long delayMs = Long.getLong("rucene.oracle.mergeDelayMs", 0L);
-    if (delayMs > 0) {
-      try {
-        Thread.sleep(delayMs);
-      } catch (InterruptedException ie) {
-        throw new ThreadInterruptedException(ie);
-      }
-    }
     mergeSource.merge(merge);
   }
 

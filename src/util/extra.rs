@@ -1270,7 +1270,7 @@ impl Version {
     }
 
     /// Equivalent to the private constructor `Version(int, int, int, int)`
-    /// (`Version.java:451-484`), with its range checks in Java's order.
+    /// (`Version.java:477-509`), with its range checks in Java's order.
     ///
     /// # Errors
     ///
@@ -1348,7 +1348,7 @@ impl Version {
 
     /// Parses a dot-separated version of the form `major.minor.bugfix.prerelease`.
     ///
-    /// Equivalent to `Version.parse(String)` (`Version.java:288-384`): the
+    /// Equivalent to `Version.parse(String)` (`Version.java:313-409`): the
     /// parts are split with a [`StrictStringTokenizer`] on `'.'` and read as
     /// `int`s, then the constructor checks their ranges. The bugfix and
     /// prerelease components are optional, and the parsed version does not need
@@ -1410,7 +1410,7 @@ impl Version {
     /// Parses a version number leniently, accepting constant names such as
     /// `LATEST`, `LUCENE_CURRENT`, `LUCENE_X_Y`, `LUCENE_X_Y_Z`, or `LUCENE_XY`.
     ///
-    /// Equivalent to `Version.parseLeniently(String)` (`Version.java:393-420`):
+    /// Equivalent to `Version.parseLeniently(String)` (`Version.java:418-445`):
     /// the input is upper-cased, the three `LUCENE_` spellings are rewritten to
     /// `major.minor.bugfix` in Java's order, and whatever results — a plain
     /// `8.11.0` included — goes to [`parse`](Self::parse).
@@ -1441,7 +1441,7 @@ impl Version {
         }
     }
 
-    /// The three `replaceFirst` calls of `parseLeniently` (`Version.java:401-405`):
+    /// The three `replaceFirst` calls of `parseLeniently` (`Version.java:426-430`):
     /// `^LUCENE_(\d+)_(\d+)_(\d+)$` to `$1.$2.$3`, then `^LUCENE_(\d+)_(\d+)$`
     /// to `$1.$2.0`, then `^LUCENE_(\d)(\d)$` to `$1.$2.0`. A later pattern
     /// can only match an input the earlier ones left alone, so the first match
@@ -1466,7 +1466,7 @@ impl Version {
 
     /// Creates a version from raw numeric components.
     ///
-    /// Equivalent to `Version.fromBits(int, int, int)` (`Version.java:427-429`):
+    /// Equivalent to `Version.fromBits(int, int, int)` (`Version.java:452-454`):
     /// the components are Java `int`s, checked by the constructor.
     ///
     /// # Errors

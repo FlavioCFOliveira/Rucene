@@ -1,7 +1,7 @@
 //! Every reader the port has closes every input it opens (rmp #343).
 //!
 //! Lucene opens each metadata file inside a try-with-resources (for example
-//! `Lucene94FieldInfosFormat.java:134-246`, `SegmentInfos.java:296-304`), so
+//! `Lucene94FieldInfosFormat.java:134-246`, `SegmentInfos.java:307-315`), so
 //! once a `DirectoryReader` is closed no input of the index is left open, and
 //! `MockDirectoryWrapper.close()` — which refuses to close over open files
 //! (`MockDirectoryWrapper.java:907-920`) — succeeds.

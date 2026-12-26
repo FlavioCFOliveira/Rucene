@@ -163,7 +163,7 @@ pub(crate) fn to_int_exact(value: usize) -> Result<i32> {
 impl<'o, L: WriterLine> BlockWriter<'o, L> {
     /// Port of `BlockWriter(IndexOutput, int, int, BlockEncoder)`.
     ///
-    /// **Divergence from Lucene 10.5.0: the serializer factories are
+    /// **Divergence from Lucene 10.6.1: the serializer factories are
     /// inlined.** Java's constructor calls the protected factories
     /// `createBlockHeaderSerializer()`, `createBlockLineSerializer()` and
     /// `createDeltaBaseTermStateSerializer()` (`BlockWriter.java:90-92`,

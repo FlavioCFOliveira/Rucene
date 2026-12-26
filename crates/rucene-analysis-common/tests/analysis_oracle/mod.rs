@@ -16,7 +16,7 @@
  */
 
 //! The Java-oracle harness of `lucene-analysis-common` (rmp #446): Lucene
-//! 10.5.0 and Rucene analyse the same corpus with the same analyzers, and
+//! 10.6.1 and Rucene analyse the same corpus with the same analyzers, and
 //! their token dumps are compared.
 //!
 //! A test declares [`Spec`]s, each one analysis chain, in one of three forms:
@@ -42,7 +42,7 @@
 //! spec file, runs `AnalysisOracle.java`
 //! (`tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/rucene/codec/`)
 //! once as a single source file on the class path `lucene-core` +
-//! `lucene-analysis-common` 10.5.0 (no Maven: one JVM launch for every spec),
+//! `lucene-analysis-common` 10.6.1 (no Maven: one JVM launch for every spec),
 //! builds the same dump with Rucene ([`Oracle::rust_dump`]) and compares the
 //! two ([`compare`]), reporting the first differing token with its spec,
 //! input and preceding line.

@@ -55,7 +55,7 @@ pub struct CacheAndCount {
     count: i32,
     /// Whether this value is the `CacheAndCount.EMPTY` singleton.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java compares against the singleton
+    /// **Divergence from Lucene 10.6.1.** Java compares against the singleton
     /// with `==`, reference identity, to recognise the "this query matches
     /// nothing on this leaf" marker. Rust values have no identity, so the
     /// marker is a flag that only [`CacheAndCount::empty`] sets; it recognises
@@ -295,7 +295,7 @@ pub fn min_segment_size_predicate(min_size: i32) -> LeavesToCache {
             return false;
         }
         let (top_level_max_doc, num_leaves) = top_level_stats(context);
-        let average_total_docs = top_level_max_doc / num_leaves.max(1) as i32;
+        let average_total_docs = top_level_max_doc / num_leaves as i32;
         max_doc * 2 > average_total_docs
     })
 }
@@ -332,7 +332,7 @@ fn top_level_max_doc(context: &LeafReaderContext) -> i32 {
 
 /// The state a [`LRUQueryCache`] shares with the weights it wraps.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `CachingWrapperWeight` is an inner
+/// **Divergence from Lucene 10.6.1.** Java's `CachingWrapperWeight` is an inner
 /// class and reaches the cache through the implicit outer reference. A Rust
 /// weight has to own a handle, and [`QueryCache::do_cache`] only has `&self`,
 /// so the cache's whole state lives behind an [`Arc`] that both halves share.
@@ -805,7 +805,7 @@ pub trait LRUQueryCacheOverrides: Send + Sync + Debug {
     /// cacheKey, Weight weight, ScorerSupplier scorerSupplier,
     /// LeafReaderContext context)`; `None` is Java's `null`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java passes the leaf context, of
+    /// **Divergence from Lucene 10.6.1.** Java passes the leaf context, of
     /// which the inherited implementation reads `context.reader().maxDoc()`.
     /// The port calls this hook from the scorer supplier, which outlives the
     /// borrowed context it was built from, so the hook receives that
@@ -1470,7 +1470,11 @@ impl ConstantScoreWeightImpl for CachingWrapperWeightImpl {
         // If the lock is already busy, prefer the uncached version over
         // waiting.
         let cached = match self.state.cache.try_read() {
-            Err(_) => return self.inner.scorer_supplier(context),
+            Err(std::sync::TryLockError::WouldBlock) => return self.inner.scorer_supplier(context),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                self.state
+                    .get(&poisoned.into_inner(), &self.query, &reader_key)
+            }
             Ok(guard) => self.state.get(&guard, &self.query, &reader_key),
         };
 
@@ -1551,7 +1555,11 @@ impl ConstantScoreWeightImpl for CachingWrapperWeightImpl {
         // If the lock is already busy, prefer the uncached version over
         // waiting.
         let cached = match self.state.cache.try_read() {
-            Err(_) => return self.inner.count(context),
+            Err(std::sync::TryLockError::WouldBlock) => return self.inner.count(context),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                self.state
+                    .get(&poisoned.into_inner(), &self.query, &reader_key)
+            }
             Ok(guard) => self.state.get(&guard, &self.query, &reader_key),
         };
         match cached {
@@ -1780,7 +1788,7 @@ struct RoaringCollector {
     builder: RoaringDocIdSetBuilder,
     /// The first error the builder raised.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `RoaringDocIdSet.Builder.add`
+    /// **Divergence from Lucene 10.6.1.** Java's `RoaringDocIdSet.Builder.add`
     /// returns the builder and throws nothing; this port's returns a
     /// [`Result`], and the collector contract has no channel for it, so the
     /// first failure is recorded and reported once collection ends.

@@ -160,7 +160,7 @@ impl TermInSetQuery {
     /// Equivalent to the private static
     /// `TermInSetQuery.packTerms(String, Collection<BytesRef>)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java skips sorting when the
+    /// **Divergence from Lucene 10.6.1.** Java skips sorting when the
     /// collection is a `SortedSet` with the natural comparator, which Rust
     /// cannot detect on a `Vec`; the terms are therefore always sorted. Sorting
     /// an already-sorted input changes nothing but the time spent.

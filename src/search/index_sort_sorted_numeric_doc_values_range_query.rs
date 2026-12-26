@@ -567,7 +567,7 @@ impl IndexSortSortedNumericDocValuesRangeQuery {
         }
 
         // `ArrayUtil.getUnsignedComparator(points.getBytesPerDimension())`
-        // (`IndexSortSortedNumericDocValuesRangeQuery.java:472-473`).
+        // (`IndexSortSortedNumericDocValuesRangeQuery.java:480-481`).
         let comparator = ArrayUtil::get_unsigned_comparator(bytes_per_dim as usize);
         let comparator = &comparator;
         let min_doc_id;

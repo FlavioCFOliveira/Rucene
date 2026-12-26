@@ -251,7 +251,7 @@ impl TermVectorsWriter for SimpleTextTermVectorsWriter {
         self.write_bytes(END)?;
         self.new_line()?;
         // `SimpleTextUtil.writeChecksum(out, scratch)` copies the 20-digit
-        // checksum through `scratch` (`SimpleTextUtil.java:83-88`).
+        // checksum through `scratch` (`SimpleTextUtil.java:72-80`).
         self.grow_scratch(20);
         util::write_checksum(self.out()?)
     }
@@ -272,7 +272,7 @@ mod tests {
 
     /// Regression (rmp #526): `writeChecksum` grows the shared `scratch` to
     /// hold the 20-char checksum, which `ramBytesUsed()` reports
-    /// (`SimpleTextTermVectorsWriter.java:203-206`): `oversize(60, 1)` = 72.
+    /// (`SimpleTextTermVectorsWriter.java:204-206`): `oversize(60, 1)` = 72.
     #[test]
     fn finish_grows_the_scratch_for_the_checksum() {
         let dir = directory();

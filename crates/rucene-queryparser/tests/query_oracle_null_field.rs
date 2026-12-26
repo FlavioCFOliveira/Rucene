@@ -18,7 +18,7 @@
 //! Parser parity without a default field (rmp #496): Lucene's parsers build
 //! terms of a `null` field (`new Term(null, text)`) when no default field is
 //! configured, and Rucene's core `Term` now accepts one. Through the query
-//! modules' Java-oracle harness (rmp #475), Lucene 10.5.0 and Rucene parse
+//! modules' Java-oracle harness (rmp #475), Lucene 10.6.1 and Rucene parse
 //! the same strings and give the same `toString()`, `toString("body")` and
 //! class tree — or the same exception, of the parse or of each of those
 //! stages (a `TermQuery` of a `null` field throws a `NullPointerException`
@@ -484,7 +484,7 @@ fn parsers_without_a_default_field_match_lucene() {
         java.lines().take(60).collect::<Vec<_>>().join("\n")
     );
     if let Err(diff) = compare(&java, &rust) {
-        panic!("parser parity with Lucene 10.5.0 without a default field fails:\n{diff}");
+        panic!("parser parity with Lucene 10.6.1 without a default field fails:\n{diff}");
     }
 
     // Positive control: a changed line fails at its query string.

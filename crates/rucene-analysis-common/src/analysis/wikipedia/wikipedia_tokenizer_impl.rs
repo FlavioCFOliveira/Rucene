@@ -18,7 +18,7 @@
 //! The JFlex scanner behind [`WikipediaTokenizer`](super::wikipedia_tokenizer::WikipediaTokenizer),
 //! ported from `org.apache.lucene.analysis.wikipedia.WikipediaTokenizerImpl`.
 //!
-//! Lucene 10.5.0 generates the Java class with JFlex 1.8.2 from
+//! Lucene 10.6.1 generates the Java class with JFlex 1.8.2 from
 //! `WikipediaTokenizerImpl.jflex`. `tools/translate/jflex_java_to_rust.py`
 //! translates the generated parts: the DFA tables (into
 //! `wikipedia_tokenizer_impl_tables.rs`) and the JFlex skeleton with its

@@ -142,7 +142,7 @@ fn greater_max_score(w1: &DisiWrapper, w2: &DisiWrapper) -> bool {
 /// `TwoPhaseIterator` built around it — which in Java read and write those very
 /// fields.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps its sub-scorers in three
+/// **Divergence from Lucene 10.6.1.** Java keeps its sub-scorers in three
 /// places at once: the `lead` linked list, the `head` heap and the `tail` heap,
 /// all holding references to the same `DisiWrapper` objects that `allScorers`
 /// also names. Rust forbids that aliasing, so the wrappers live in one array in

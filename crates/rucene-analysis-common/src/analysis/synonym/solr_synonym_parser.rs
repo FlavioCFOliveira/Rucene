@@ -24,6 +24,7 @@ use rucene::analysis::{Analyzer, CharReader};
 use rucene::error::Result;
 use rucene::util::chars_ref::CharsRef;
 use rucene::util::refs::CharsRefBuilder;
+use rucene::util::IOUtils;
 
 use super::synonym_map::{Builder, Parser};
 use crate::jdk::io::LineNumberReader;
@@ -44,20 +45,23 @@ pub(crate) fn invalid_synonym_rule(
 
 /// Runs `body` over `br`, then closes `br`, as Java's `try { body } catch
 /// (IllegalArgumentException e) { throw new ParseException(...) } finally {
-/// br.close(); }` does: an exception from `close()` replaces the body's.
+/// br.close(); }` does: an exception from `close()` replaces the body's, and a
+/// panic of the body closes `br` too.
 pub(crate) fn parse_lines<'r>(
     input: &'r mut dyn CharReader,
     body: impl FnOnce(&mut LineNumberReader<&'r mut dyn CharReader>) -> Result<()>,
 ) -> Result<()> {
     let mut br = LineNumberReader::new(input);
-    let result = match body(&mut br) {
-        Err(e) if e.is_illegal_argument_exception() => {
-            Err(invalid_synonym_rule(br.get_line_number(), e))
-        }
-        other => other,
-    };
-    br.close()?;
-    result
+    IOUtils::try_finally(
+        &mut br,
+        |br| match body(br) {
+            Err(e) if e.is_illegal_argument_exception() => {
+                Err(invalid_synonym_rule(br.get_line_number(), e))
+            }
+            other => other,
+        },
+        |br| br.close(),
+    )
 }
 
 /// `String.trim()`: removes the leading and trailing units up to U+0020.
@@ -260,5 +264,49 @@ impl Parser for SolrSynonymParser {
     /// synonym rule at line <n>")` with that cause.
     fn parse(&mut self, input: &mut dyn CharReader) -> Result<()> {
         parse_lines(input, |br| self.add_internal(br))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    use super::*;
+
+    /// A reader that fails, with an error or with a panic, and counts its
+    /// closes.
+    #[derive(Debug)]
+    struct FailingReader {
+        panics: bool,
+        closed: usize,
+    }
+
+    impl CharReader for FailingReader {
+        fn read(&mut self, _buf: &mut [u16]) -> Result<usize> {
+            assert!(!self.panics, "failing reader");
+            Err(std::io::Error::other("failing reader").into())
+        }
+
+        fn close(&mut self) -> Result<()> {
+            self.closed += 1;
+            Ok(())
+        }
+    }
+
+    /// `SolrSynonymParser.java:76-78` and `WordnetSynonymParser.java`: the
+    /// `finally` closes the reader whatever ends the parse.
+    #[test]
+    fn the_reader_is_closed_when_reading_it_fails() {
+        for panics in [false, true] {
+            let mut reader = FailingReader { panics, closed: 0 };
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                parse_lines(&mut reader, |br| br.read_line().map(drop))
+            }));
+            match outcome {
+                Ok(result) => assert!(!panics && result.is_err()),
+                Err(_) => assert!(panics),
+            }
+            assert_eq!(reader.closed, 1, "panics: {panics}");
+        }
     }
 }

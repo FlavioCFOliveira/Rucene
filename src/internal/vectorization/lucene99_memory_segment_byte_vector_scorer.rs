@@ -96,7 +96,7 @@ pub(crate) fn check_invariants(
 /// heap: it is read in place from the memory-mapped file, and only the rare
 /// vector that straddles a segment boundary goes through a scratch buffer.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * **One type instead of a sealed hierarchy.** Java declares an
 ///   `abstract sealed class` with a `CosineScorer`, `DotProductScorer`,

@@ -8,6 +8,8 @@ import java.util.concurrent.ExecutorService;
 import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.IndexReader;
 import org.apache.lucene.search.IndexSearcher;
+import org.apache.lucene.search.Query;
+import org.apache.lucene.search.QueryCachingPolicy;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.tests.store.MockDirectoryWrapper;
 import org.apache.lucene.tests.util.LuceneTestCase.SuppressCodecs;
@@ -19,11 +21,28 @@ public class TestThreadedSuiteDraws extends ThreadedIndexingAndSearchingTestCase
 
   private boolean useNonNrtReaders = true;
 
+  /** The caching policy of the class environment. */
+  private QueryCachingPolicy classPolicy;
+
   @Before
   @Override
   public void setUp() throws Exception {
     super.setUp();
     useNonNrtReaders = random().nextBoolean();
+    // LuceneTestCase.MAYBE_CACHE_POLICY draws from random() once per segment a query runs on, and
+    // doSearching searches on the test thread the segments the indexing threads have flushed by
+    // then. A policy without draws keeps the number of draws independent of the timing.
+    classPolicy = IndexSearcher.getDefaultQueryCachingPolicy();
+    IndexSearcher.setDefaultQueryCachingPolicy(
+        new QueryCachingPolicy() {
+          @Override
+          public void onUse(Query query) {}
+
+          @Override
+          public boolean shouldCache(Query query) {
+            return false;
+          }
+        });
   }
 
   @Override
@@ -137,6 +156,7 @@ public class TestThreadedSuiteDraws extends ThreadedIndexingAndSearchingTestCase
 
   @Override
   public void tearDown() throws Exception {
+    IndexSearcher.setDefaultQueryCachingPolicy(classPolicy);
     BaseFormatSuitesOracle.DRAWS.add(getTestName() + "\tnext\t" + random().nextLong());
     super.tearDown();
   }

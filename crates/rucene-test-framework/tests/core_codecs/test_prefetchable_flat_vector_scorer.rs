@@ -9,7 +9,7 @@
 //! the Java interface or superclass (`FlatVectorsScorer.java:42-77`,
 //! `RandomVectorScorerSupplier.java:30-36`,
 //! `RandomVectorScorer.java:90-113`,
-//! `UpdateableRandomVectorScorer.java:49-72`), and the methods the Rust
+//! `UpdateableRandomVectorScorer.java:29-72`), and the methods the Rust
 //! `impl` blocks of the `Prefetchable*` types define
 //! (`src/codecs/hnsw/graph_provider.rs`), under their Java names and
 //! signatures. The Java `float[]`/`byte[]` overloads of

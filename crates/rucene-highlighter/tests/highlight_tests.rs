@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test classes of Lucene 10.5.0
+//! Port of the test classes of Lucene 10.6.1
 //! `lucene/highlighter/src/test/org/apache/lucene/search/highlight`
 //! (rmp #629), each run as a suite by the ported runner.
 

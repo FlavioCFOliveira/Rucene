@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! The `java.lang.Character` data of the JDK that runs Lucene 10.5.0, as
+//! The `java.lang.Character` data of the JDK that runs Lucene 10.6.1, as
 //! [`character`](super::character) reads it.
 //!
 //! Generated from OpenJDK 25.0.5 (Unicode 16.0) by an oracle that calls the

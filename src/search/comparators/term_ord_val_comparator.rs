@@ -53,7 +53,7 @@ impl PriorityQueueComparator<Rc<RefCell<PostingsEnumAndOrd>>> for PostingsDocIdC
 /// The postings of the competitive ordinal range, in ordinal order and as a
 /// priority queue ordered by doc ID.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps the same
+/// **Divergence from Lucene 10.6.1.** Java keeps the same
 /// `PostingsEnumAndOrd` objects in an `ArrayDeque` (ordered by ordinal, so that
 /// ordinals falling out of the competitive range can be trimmed from either
 /// end) and in a `PriorityQueue` (ordered by doc ID, which is what iteration
@@ -155,7 +155,7 @@ const MAX_TERMS: i32 = 1024;
 /// iterator. If any boundary crossing produces an effective skip, the wrapper
 /// stops monitoring and uses the skip iterator permanently.
 ///
-/// **Divergence from Lucene 10.5.0.** Java reads the current block boundary
+/// **Divergence from Lucene 10.6.1.** Java reads the current block boundary
 /// back from the shared `DocValuesSkipper` with `skipper.maxDocID(0)`. This
 /// port reads it from the wrapped iterator's own
 /// [`SkipBlockRangeIterator::block_end`], which is `skipper.maxDocID(0) + 1` on
@@ -293,7 +293,7 @@ impl CompetitiveState {
 /// `SortedSetSortField` overrides to install a
 /// [`SortedSetSelector`](crate::search::SortedSetSelector) view.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's hook receives the whole
+/// **Divergence from Lucene 10.6.1.** Java's hook receives the whole
 /// [`LeafReaderContext`]; this port passes the leaf reader it would have read
 /// from it, because a context cannot be stored beyond the call that produced
 /// it, and the postings-based competitive iterator re-derives the doc values
@@ -331,7 +331,7 @@ impl TermOrdValLeafState {
     ///
     /// Equivalent to the package-private, test-only
     /// `TermOrdValLeafComparator.isSkippingDisabled()`
-    /// (`TermOrdValComparator.java:489-494`): index-based competitive
+    /// (`TermOrdValComparator.java:505-510`): index-based competitive
     /// iterators are never disabled.
     pub fn is_skipping_disabled(&self) -> bool {
         matches!(
@@ -743,7 +743,7 @@ fn init_postings(
             .term()?
             .ok_or_else(LuceneError::null_pointer)?;
         // `context.reader().terms(field).iterator()`
-        // (`TermOrdValComparator.java:617`): a null `Terms` is dereferenced.
+        // (`TermOrdValComparator.java:633`): a null `Terms` is dereferenced.
         let Some(terms) = reader.terms(field)? else {
             return Err(LuceneError::null_pointer_with_message(
                 "Cannot invoke \"org.apache.lucene.index.Terms.iterator()\" because the return \
@@ -1142,7 +1142,7 @@ mod shared_values_tests {
     /// Regression for rmp #668: the postings-based competitive state reads
     /// the terms through `values.termsEnum()` over the leaf's own values
     /// object (`TermOrdValComparator.java:273`), which on Lucene90 values is
-    /// the codec's own `TermsDict` (`Lucene90DocValuesProducer.java:1525-1528`).
+    /// the codec's own `TermsDict` (`Lucene90DocValuesProducer.java:1707-1710`).
     #[test]
     fn the_postings_competitive_state_uses_the_values_terms_enum() {
         let reader = index(&["c", "a", "b", "a"]);

@@ -86,7 +86,7 @@ pub struct HnswConcurrentMergeBuilder {
     num_worker: i32,
     /// `HnswGraphBuilder.randSeed` as the constructor read it, the seed
     /// Java hands each worker it constructs
-    /// (`HnswConcurrentMergeBuilder.java:66-75`).
+    /// (`HnswConcurrentMergeBuilder.java:91-100`).
     rand_seed: u64,
     /// The deferred repair state, or `None` when the reused graph had no
     /// deletes or no graph was reused.
@@ -184,7 +184,7 @@ impl HnswConcurrentMergeBuilder {
             m,
             beam_width,
             hnsw,
-            // `hnswLock = new HnswLock()` (`HnswConcurrentMergeBuilder.java:63`).
+            // `hnswLock = new HnswLock()` (`HnswConcurrentMergeBuilder.java:88`).
             hnsw_lock: Arc::new(HnswLock::new()),
             work_progress: Arc::new(AtomicI32::new(0)),
             initialized_nodes: initialized_nodes.map(Arc::new),
@@ -212,8 +212,8 @@ impl HnswConcurrentMergeBuilder {
     /// Freezes the workers' builders.
     ///
     /// Equivalent to the private `HnswConcurrentMergeBuilder.finish()`
-    /// (`HnswConcurrentMergeBuilder.java:149-151`), which calls
-    /// `workers[0].finish()`. That only marks worker 0 frozen — Lucene 10.5.0
+    /// (`HnswConcurrentMergeBuilder.java:243-245`), which calls
+    /// `workers[0].finish()`. That only marks worker 0 frozen — Lucene 10.6.1
     /// has the component repair commented out of `HnswGraphBuilder.finish()` —
     /// and the workers here live only for the `build` that runs them, so there
     /// is no worker left to mark; `frozen` on this builder is the state that

@@ -815,7 +815,7 @@ def rust_file(model: ClassModel, java_path: Path) -> str:
     o: list[str] = []
     o.append(GENERATOR_LINE)
     o.append("//")
-    o.append(f"// Translated from Lucene 10.5.0 `{JAVA_REL}/{fname}` by")
+    o.append(f"// Translated from Lucene 10.6.1 `{JAVA_REL}/{fname}` by")
     o.append("// `tools/translate/snowball_java_to_rust.py`: do not edit, rerun the translator.")
     o.append("")
     o.append(f"//! This class implements the stemming algorithm defined by a snowball script, ported from")

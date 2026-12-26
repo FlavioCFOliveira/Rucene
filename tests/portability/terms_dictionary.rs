@@ -1,5 +1,5 @@
 //! Terms statistics, the multi-block terms index, `addIndexes` and the
-//! `CheckIndex` report against Apache Lucene Core 10.5.0 (rmp task #406).
+//! `CheckIndex` report against Apache Lucene Core 10.6.1 (rmp task #406).
 //!
 //! The corpus is defined by the same formulas here and in
 //! `TermsDictFixture.java`: 3000 documents whose `id`, `kw`, `body` and `tag`

@@ -53,11 +53,11 @@ import org.apache.lucene.util.BytesRef;
 /**
  * Reference tool for a merge whose {@code OneMerge.reorder} renumbers the documents: two
  * segments carrying postings, norms, stored fields, every kind of doc values, points and float
- * vectors are written by a real Apache Lucene Core 10.5.0 {@link IndexWriter} with the default
+ * vectors are written by a real Apache Lucene Core 10.6.1 {@link IndexWriter} with the default
  * codec, then force-merged by a {@link TieredMergePolicy} whose merges reverse the document
  * order. {@code IndexWriter.mergeMiddle} reads the segments through {@code
  * SlowCompositeCodecReaderWrapper}, hands that view to {@code reorder}, and merges a {@code
- * SortingCodecReader} over it (IndexWriter.java:5340-5362).
+ * SortingCodecReader} over it (IndexWriter.java:5682-5704).
  *
  * <p>The index is left in the output directory; the tool prints the merged segment's name, id
  * and document count, and the name and length of every file it is made of. This is the output

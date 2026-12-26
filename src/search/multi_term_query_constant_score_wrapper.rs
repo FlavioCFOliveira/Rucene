@@ -36,7 +36,7 @@ use crate::util::{Accountable, DocIdSetBuilder};
 /// a constant score, and otherwise fills a bit set with the matches and builds
 /// a scorer on top of that bit set.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's class is generic in the wrapped
+/// **Divergence from Lucene 10.6.1.** Java's class is generic in the wrapped
 /// query's type, `MultiTermQueryConstantScoreWrapper<Q extends
 /// MultiTermQuery>`, which is erased at run time and never observed; this port
 /// holds the erased `Arc<dyn MultiTermQuery>` directly.

@@ -44,7 +44,7 @@ public final class RuceneIOContextFixture {
     MergeInfo mergeInfo = new MergeInfo(100, 1024, false, 1);
     FlushInfo flushInfo = new FlushInfo(10, 512);
 
-    // ---- the two static factories, IOContext.java:64 and :95 ----------------
+    // ---- the two static factories, IOContext.java:68 and :112 ----------------
     IOContext merge = IOContext.merge(mergeInfo);
     dump("merge", merge);
     System.out.println("merge.total_max_doc=" + merge.mergeInfo().totalMaxDoc());
@@ -98,7 +98,7 @@ public final class RuceneIOContextFixture {
       System.out.println("merge_union.absent=true");
     }
 
-    // ---- the two constants, IOContext.java:52 and :60 -----------------------
+    // ---- the two constants, IOContext.java:54 and :65 -----------------------
     dump("default", IOContext.DEFAULT);
     dump("readonce", IOContext.READONCE);
 
@@ -114,7 +114,7 @@ public final class RuceneIOContextFixture {
     dump("readonce_hinted", readonceHinted);
     dump("readonce_after", IOContext.READONCE);
 
-    // ---- the default hints(Class) filter, IOContext.java:136 ----------------
+    // ---- the default hints(Class) filter, IOContext.java:163-165 ----------------
     System.out.println(
         "default_hinted.filter_data_access="
             + defaultHinted.hints(DataAccessHint.class).map(Object::toString).sorted()
@@ -125,7 +125,7 @@ public final class RuceneIOContextFixture {
     System.out.println(
         "merge.filter_data_access_count=" + merge.hints(DataAccessHint.class).count());
 
-    // ---- DefaultIOContext rejects two hints of one type, DefaultIOContext.java:30 ----
+    // ---- DefaultIOContext rejects two hints of one type, DefaultIOContext.java:37-39 ----
     try {
       new DefaultIOContext(DataAccessHint.RANDOM, DataAccessHint.SEQUENTIAL);
       System.out.println("two_of_one_type.threw=false");

@@ -14,7 +14,7 @@ use crate::index::VectorSimilarityFunction;
 /// Equivalent to the interface
 /// `org.apache.lucene.search.MultiVectorSimilarity`.
 ///
-/// **Divergence from Lucene 10.5.0.** `compare` returns a [`Result`] because
+/// **Divergence from Lucene 10.6.1.** `compare` returns a [`Result`] because
 /// the only implementation Lucene ships,
 /// [`ScoreFunction::SUM_MAX_SIM`](crate::search::LateInteractionScoreFunction),
 /// throws `IllegalArgumentException` on incompatible token dimensions; this

@@ -21,6 +21,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 
 use rucene::util::java_fmt::double_to_string;
+use rucene::util::java_math;
 
 use crate::s2::double_to_long_bits;
 
@@ -151,12 +152,18 @@ impl R1Interval {
         if y.is_empty() {
             return *self;
         }
-        R1Interval::new(self.lo().min(y.lo()), self.hi().max(y.hi()))
+        R1Interval::new(
+            java_math::min_f64(self.lo(), y.lo()),
+            java_math::max_f64(self.hi(), y.hi()),
+        )
     }
 
     /// `intersection(R1Interval)`.
     pub fn intersection(&self, y: &R1Interval) -> R1Interval {
-        R1Interval::new(self.lo().max(y.lo()), self.hi().min(y.hi()))
+        R1Interval::new(
+            java_math::max_f64(self.lo(), y.lo()),
+            java_math::min_f64(self.hi(), y.hi()),
+        )
     }
 
     /// `hashCode()`.

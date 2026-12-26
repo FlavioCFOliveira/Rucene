@@ -485,7 +485,7 @@ impl FacetsConfig {
                     .expect("INVARIANT: collated as a FacetField");
                 let dim_config = self.get_dim_config(&facet_field.dim);
                 // PERF (rmp #689, F9-2): the four plain fields Java reads
-                // (`FacetsConfig.java:371,386,396`), read under one lock.
+                // (`FacetsConfig.java:371,386,394`), read under one lock.
                 let (hierarchical, multi_valued, require_dim_count, drill_down_terms_indexing) = {
                     let f = dim_config.fields();
                     (

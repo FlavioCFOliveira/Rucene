@@ -27,7 +27,7 @@ use crate::util::Bits;
 /// mapped file, so a whole HNSW neighbour block can be scored without copying a
 /// single vector to the heap.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * **One type instead of a sealed hierarchy**, as in
 ///   [`Lucene99MemorySegmentByteVectorScorer`](super::Lucene99MemorySegmentByteVectorScorer):

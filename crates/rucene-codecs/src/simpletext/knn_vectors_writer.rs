@@ -19,12 +19,13 @@
 
 use rucene::codecs::state::OwnedSegmentWriteState;
 use rucene::codecs::BufferingKnnVectorsWriterImpl;
-use rucene::error::{LuceneError, Result};
+use rucene::error::Result;
 use rucene::index::index_file_names::segment_file_name;
 use rucene::index::{ByteVectorValues, FieldInfo, FloatVectorValues};
 use rucene::search::NO_MORE_DOCS;
 use rucene::store::IndexOutput;
 use rucene::util::java_fmt::float_to_string;
+use rucene::util::IOUtils;
 
 use super::knn_vectors_format::{META_EXTENSION, VECTOR_EXTENSION};
 use super::util;
@@ -42,8 +43,8 @@ pub(crate) const SIZE: &[u8] = b"size ";
 /// a `BufferingKnnVectorsWriter` subclass: the base class is
 /// [`rucene::codecs::BufferingKnnVectorsWriter`], which wraps this.
 pub struct SimpleTextKnnVectorsWriter {
-    meta: Option<Box<dyn IndexOutput>>,
-    vector_data: Option<Box<dyn IndexOutput>>,
+    meta: Box<dyn IndexOutput>,
+    vector_data: Box<dyn IndexOutput>,
 }
 
 impl std::fmt::Debug for SimpleTextKnnVectorsWriter {
@@ -62,10 +63,6 @@ fn floats_to_string(value: &[f32]) -> String {
 fn bytes_to_string(value: &[u8]) -> String {
     let parts: Vec<String> = value.iter().map(|v| (*v as i8).to_string()).collect();
     format!("[{}]", parts.join(", "))
-}
-
-fn closed() -> LuceneError {
-    LuceneError::already_closed("this writer is closed")
 }
 
 impl SimpleTextKnnVectorsWriter {
@@ -90,34 +87,16 @@ impl SimpleTextKnnVectorsWriter {
             &state.segment_suffix,
             VECTOR_EXTENSION,
         );
-        let vector_data = match state
-            .directory
-            .create_output(&vector_data_file_name, state.context.as_ref())
-        {
-            Ok(vector_data) => vector_data,
-            Err(e) => {
-                let _ = meta.close();
-                return Err(e);
-            }
-        };
-        Ok(Self {
-            meta: Some(meta),
-            vector_data: Some(vector_data),
-        })
-    }
-
-    fn vector_data(&mut self) -> Result<&mut dyn IndexOutput> {
-        match self.vector_data.as_deref_mut() {
-            Some(out) => Ok(out),
-            None => Err(closed()),
-        }
-    }
-
-    fn meta(&mut self) -> Result<&mut dyn IndexOutput> {
-        match self.meta.as_deref_mut() {
-            Some(out) => Ok(out),
-            None => Err(closed()),
-        }
+        let vector_data = IOUtils::try_or_close(
+            meta.as_mut(),
+            |_| {
+                state
+                    .directory
+                    .create_output(&vector_data_file_name, state.context.as_ref())
+            },
+            |meta| meta.close(),
+        )?;
+        Ok(Self { meta, vector_data })
     }
 
     /// Port of the private `writeMeta`.
@@ -128,7 +107,7 @@ impl SimpleTextKnnVectorsWriter {
         vector_data_length: i64,
         doc_ids: &[i32],
     ) -> Result<()> {
-        let meta = self.meta()?;
+        let meta = self.meta.as_mut();
         write_field(meta, FIELD_NUMBER, &field.number.to_string())?;
         write_field(meta, FIELD_NAME, &field.name)?;
         write_field(meta, VECTOR_DATA_OFFSET, &vector_data_offset.to_string())?;
@@ -163,7 +142,7 @@ impl BufferingKnnVectorsWriterImpl for SimpleTextKnnVectorsWriter {
         float_vector_values: &dyn FloatVectorValues,
         _max_doc: i32,
     ) -> Result<()> {
-        let vector_data_offset = self.vector_data()?.file_pointer();
+        let vector_data_offset = self.vector_data.file_pointer();
         let mut doc_ids = Vec::new();
         let mut iter = float_vector_values.iterator()?;
         let mut doc_id = iter.next_doc()?;
@@ -171,13 +150,13 @@ impl BufferingKnnVectorsWriterImpl for SimpleTextKnnVectorsWriter {
             // writeFloatVectorValue: write vector value
             let value = float_vector_values.vector_value(iter.index())?;
             debug_assert_eq!(value.len() as i32, float_vector_values.dimension());
-            let vector_data = self.vector_data()?;
+            let vector_data = self.vector_data.as_mut();
             util::write_str(vector_data, &floats_to_string(&value))?;
             util::write_newline(vector_data)?;
             doc_ids.push(doc_id);
             doc_id = iter.next_doc()?;
         }
-        let vector_data_length = self.vector_data()?.file_pointer() - vector_data_offset;
+        let vector_data_length = self.vector_data.file_pointer() - vector_data_offset;
         self.write_meta(field_info, vector_data_offset, vector_data_length, &doc_ids)
     }
 
@@ -188,7 +167,7 @@ impl BufferingKnnVectorsWriterImpl for SimpleTextKnnVectorsWriter {
         byte_vector_values: &dyn ByteVectorValues,
         _max_doc: i32,
     ) -> Result<()> {
-        let vector_data_offset = self.vector_data()?.file_pointer();
+        let vector_data_offset = self.vector_data.file_pointer();
         let mut doc_ids = Vec::new();
         let mut it = byte_vector_values.iterator()?;
         let mut doc_v = it.next_doc()?;
@@ -196,35 +175,27 @@ impl BufferingKnnVectorsWriterImpl for SimpleTextKnnVectorsWriter {
             // writeByteVectorValue: write vector value
             let value = byte_vector_values.vector_value(it.index())?;
             debug_assert_eq!(value.len() as i32, byte_vector_values.dimension());
-            let vector_data = self.vector_data()?;
+            let vector_data = self.vector_data.as_mut();
             util::write_str(vector_data, &bytes_to_string(&value))?;
             util::write_newline(vector_data)?;
             doc_ids.push(doc_v);
             doc_v = it.next_doc()?;
         }
-        let vector_data_length = self.vector_data()?.file_pointer() - vector_data_offset;
+        let vector_data_length = self.vector_data.file_pointer() - vector_data_offset;
         self.write_meta(field_info, vector_data_offset, vector_data_length, &doc_ids)
     }
 
     /// Port of `SimpleTextKnnVectorsWriter.finish`.
     fn finish(&mut self) -> Result<()> {
-        let meta = self.meta()?;
+        let meta = self.meta.as_mut();
         write_field(meta, FIELD_NUMBER, "-1")?;
         util::write_checksum(meta)?;
-        util::write_checksum(self.vector_data()?)
+        util::write_checksum(self.vector_data.as_mut())
     }
 
     /// Port of `SimpleTextKnnVectorsWriter.close`: `IOUtils.close(vectorData,
     /// meta)`.
     fn close(&mut self) -> Result<()> {
-        let first = match self.vector_data.take() {
-            Some(mut out) => out.close(),
-            None => Ok(()),
-        };
-        let second = match self.meta.take() {
-            Some(mut out) => out.close(),
-            None => Ok(()),
-        };
-        first.and(second)
+        IOUtils::close([&mut self.vector_data, &mut self.meta].map(|out| Some(move || out.close())))
     }
 }

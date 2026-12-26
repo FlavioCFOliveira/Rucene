@@ -336,25 +336,17 @@ impl<'r> LineReader<'r> {
 /// Java's `try (BufferedReader br = getBufferedReader(reader)) { ... }` does:
 /// a close failure after a body failure is suppressed into the body failure.
 fn with_lines(reader: &mut dyn CharReader, mut body: impl FnMut(&str)) -> Result<()> {
-    let read = {
-        let mut lines = LineReader::new(&mut *reader);
-        loop {
-            match lines.read_line() {
-                Ok(Some(line)) => body(&line),
-                Ok(None) => break Ok(()),
-                Err(e) => break Err(e),
+    crate::util::IOUtils::try_with_resource(
+        reader,
+        |reader| {
+            let mut lines = LineReader::new(reader);
+            while let Some(line) = lines.read_line()? {
+                body(&line);
             }
-        }
-    };
-    let closed = reader.close();
-    match (read, closed) {
-        (Ok(()), closed) => closed,
-        (Err(e), Ok(())) => Err(e),
-        (Err(mut e), Err(close_error)) => {
-            e.add_suppressed(close_error);
-            Err(e)
-        }
-    }
+            Ok(())
+        },
+        |reader| reader.close(),
+    )
 }
 
 /// Reads lines from `reader` into a new, unmodifiable [`CharArraySet`],

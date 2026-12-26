@@ -1,6 +1,6 @@
 //! Owned similarity scorers.
 //!
-//! **This module has no counterpart in Lucene 10.5.0.** It exists because the
+//! **This module has no counterpart in Lucene 10.6.1.** It exists because the
 //! two halves of the port meet with incompatible lifetimes:
 //!
 //! * [`Similarity::scorer`] is declared
@@ -142,7 +142,7 @@ impl SimScorer for OneSimScorer {
 
 /// Returns the short type name of a [`Similarity`], for an explanation.
 ///
-/// **Divergence from Lucene 10.5.0.** Java writes
+/// **Divergence from Lucene 10.6.1.** Java writes
 /// `similarity.getClass().getSimpleName()`. Rust has no runtime class name for
 /// a trait object, so this reads the leading identifier of the similarity's
 /// [`Debug`](std::fmt::Debug) representation, which is exactly the type name

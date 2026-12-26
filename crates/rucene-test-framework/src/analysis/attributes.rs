@@ -29,7 +29,7 @@
 //! interface by trying each implementation the framework's factories can
 //! produce.
 //!
-//! **Divergence from Lucene 10.5.0.** An implementation outside that closed
+//! **Divergence from Lucene 10.6.1.** An implementation outside that closed
 //! set cannot be cast; the accessors panic naming it.
 
 use rucene::util::atomic_ref_cell::{AtomicRef, AtomicRefMut};

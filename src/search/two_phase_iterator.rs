@@ -199,7 +199,7 @@ pub trait TwoPhaseIterator {
     /// caller can test its concrete type, or `None` when the type does not
     /// take part in such a test.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java tests a two-phase iterator's
+    /// **Divergence from Lucene 10.6.1.** Java tests a two-phase iterator's
     /// class with `instanceof` (`TestDocValuesQueries` checks
     /// `twoPhase instanceof DocValuesRangeIterator`). Rust cannot downcast a
     /// `dyn TwoPhaseIterator`, so the escape hatch is declared, in the shape
@@ -334,7 +334,7 @@ impl<T: TwoPhaseIterator + ?Sized> TwoPhaseIterator for Box<T> {
 /// advances the approximation and confirms every candidate, so only true
 /// matches are returned.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's static
+/// **Divergence from Lucene 10.6.1.** Java's static
 /// `TwoPhaseIterator.unwrap(DocIdSetIterator)` recovers the wrapped
 /// two-phase iterator by an `instanceof` test on an erased iterator. Rust has
 /// no such downcast on `dyn DocIdSetIterator`, so this port keeps the wrapped
@@ -422,7 +422,7 @@ impl<T: TwoPhaseIterator + ?Sized> DocIdSetIterator for TwoPhaseIteratorAsDocIdS
 /// produce for iteration: a plain iterator, or a two-phase iterator whose
 /// candidates still need confirming.
 ///
-/// **Divergence from Lucene 10.5.0.** Java models this as a single
+/// **Divergence from Lucene 10.6.1.** Java models this as a single
 /// `DocIdSetIterator` that callers probe with
 /// `TwoPhaseIterator.unwrap(DocIdSetIterator)`, an `instanceof` test on the
 /// erased iterator. Rust cannot downcast a `dyn DocIdSetIterator`, so the two

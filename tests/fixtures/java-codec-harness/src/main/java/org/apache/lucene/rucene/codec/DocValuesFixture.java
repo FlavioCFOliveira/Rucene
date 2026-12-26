@@ -44,7 +44,7 @@ import org.apache.lucene.store.FSDirectory;
 import org.apache.lucene.util.BytesRef;
 
 /**
- * Writes a single-segment Apache Lucene Core 10.5.0 index whose only interesting
+ * Writes a single-segment Apache Lucene Core 10.6.1 index whose only interesting
  * content is doc values, so that the resulting {@code .dvd} and {@code .dvm}
  * files depend only on the doc-values writers and on the doc-values codec.
  *
@@ -96,13 +96,13 @@ import org.apache.lucene.util.BytesRef;
  *   <li>{@code blocks} — 34000 documents whose numeric values change range
  *       from one 16384-value block to the next, so {@code writeValues} takes
  *       its per-block layout ({@code doBlocks},
- *       {@code Lucene90DocValuesConsumer.java:485-497}): a dense numeric field,
+ *       {@code Lucene90DocValuesConsumer.java:508-520}): a dense numeric field,
  *       a sparse one, and a two-values-per-document sorted-numeric field, with
  *       a constant block and a partial last block;
  *   <li>{@code sortedoneterm} — a sorted field and a single-valued sorted-set
  *       field whose only term is the same in every document, so every ordinal
  *       is 0 and the ordinals' GCD stays 0
- *       ({@code Lucene90DocValuesConsumer.java:390-401});
+ *       ({@code Lucene90DocValuesConsumer.java:419-430});
  *   <li>{@code ordblocks} — sorted and sorted-set ordinals whose ranges change
  *       from block to block, so the ordinals themselves take the per-block
  *       layout;

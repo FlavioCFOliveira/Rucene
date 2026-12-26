@@ -18,7 +18,7 @@ use crate::util::packed::{
 use crate::util::selector::PivotOps;
 use crate::util::sorter::{ordering_to_int, Sorter as UtilSorter, TimSorter, TimSorterState};
 use crate::util::spi::{NamedSPI, NamedSPILoader};
-use crate::util::{BytesRef, FixedBitSet};
+use crate::util::{BytesRef, FixedBitSet, NumericUtils};
 
 /// Maps a document to a `long` that orders it against the other documents of a
 /// merge.
@@ -107,7 +107,7 @@ pub trait IndexSorter: Send + Sync {
     ///
     /// The default returns [`LuceneErrorKind::UnsupportedOperation`](crate::error::LuceneErrorKind::UnsupportedOperation) with Java's
     /// message, `"<class> does not implement getComparableProviders"`.
-    /// **Divergence from Lucene 10.5.0.** Java names the class with
+    /// **Divergence from Lucene 10.6.1.** Java names the class with
     /// `getClass().getName()`; Rust has no runtime class name, so the default
     /// names the implementing type with [`std::any::type_name`]. The one
     /// Lucene class that inherits the default, `BinarySorter`, renders the
@@ -218,6 +218,7 @@ fn dense_numeric_values(
 fn numeric_comparable_providers(
     readers: &[Arc<dyn LeafReader>],
     provider: &NumericDocValuesProvider,
+    kind: NumericSortKind,
     missing_value: i64,
 ) -> Result<Vec<ComparableProvider>> {
     let mut providers: Vec<ComparableProvider> = Vec::with_capacity(readers.len());
@@ -226,13 +227,14 @@ fn numeric_comparable_providers(
         providers.push(Box::new(move |doc_id: i32| -> Result<i64> {
             let mut guard = values.borrow_mut();
             let Some(dvs) = guard.as_mut() else {
-                return Ok(missing_value);
+                return Ok(kind.comparable(missing_value));
             };
-            if dvs.advance_exact(doc_id)? {
-                dvs.long_value()
+            let value = if dvs.advance_exact(doc_id)? {
+                dvs.long_value()?
             } else {
-                Ok(missing_value)
-            }
+                missing_value
+            };
+            Ok(kind.comparable(value))
         }));
     }
     Ok(providers)
@@ -246,11 +248,11 @@ pub enum NumericSortKind {
     Int,
     /// The value is a signed 64-bit integer, as `IndexSorter.LongSorter`.
     Long,
-    /// The value is a `float` in its sortable-int encoding, as
-    /// `IndexSorter.FloatSorter`.
+    /// The value holds the bits of a `float` (`Float.floatToRawIntBits`), as
+    /// `IndexSorter.FloatSorter` reads it.
     Float,
-    /// The value is a `double` in its sortable-long encoding, as
-    /// `IndexSorter.DoubleSorter`.
+    /// The value holds the bits of a `double` (`Double.doubleToRawLongBits`), as
+    /// `IndexSorter.DoubleSorter` reads it.
     Double,
 }
 
@@ -263,13 +265,28 @@ impl NumericSortKind {
             NumericSortKind::Float => {
                 let a = f32::from_bits(a as i32 as u32);
                 let b = f32::from_bits(b as i32 as u32);
-                a.total_cmp(&b)
+                crate::util::java_float_compare(a, b)
             }
             NumericSortKind::Double => {
                 let a = f64::from_bits(a as u64);
                 let b = f64::from_bits(b as u64);
-                a.total_cmp(&b)
+                crate::util::java_double_compare(a, b)
             }
+        }
+    }
+
+    /// Converts a raw doc-values `long` into the `long` whose signed order is
+    /// the order of the kind, which merging compares.
+    ///
+    /// Equivalent to the tail of the providers of `getComparableProviders`:
+    /// `FloatSorter` and `DoubleSorter` return `NumericUtils.sortableFloatBits`
+    /// and `sortableDoubleBits` of the bits (`IndexSorter.java:363, 427`), the
+    /// other two the value itself.
+    fn comparable(self, value: i64) -> i64 {
+        match self {
+            NumericSortKind::Int | NumericSortKind::Long => value,
+            NumericSortKind::Float => i64::from(NumericUtils::sortable_float_bits(value as i32)),
+            NumericSortKind::Double => NumericUtils::sortable_double_bits(value),
         }
     }
 }
@@ -279,7 +296,7 @@ impl NumericSortKind {
 /// Equivalent to `IndexSorter.IntSorter`, `LongSorter`, `FloatSorter` and
 /// `DoubleSorter`, which differ only in the numeric type they compare.
 ///
-/// **Divergence from Lucene 10.5.0.** Java writes four near-identical final
+/// **Divergence from Lucene 10.6.1.** Java writes four near-identical final
 /// classes because each holds a typed `int[]`/`long[]`/`float[]`/`double[]`
 /// array and a typed boxed `missingValue`. This port keeps the values in the
 /// raw `long` form doc values store them in and selects the comparison with
@@ -320,6 +337,7 @@ impl IndexSorter for NumericSorter {
         numeric_comparable_providers(
             readers,
             &self.values_provider,
+            self.kind,
             self.missing_value.unwrap_or(0),
         )
     }
@@ -1026,7 +1044,7 @@ impl Sorter {
     /// already in order. The map is returned unpacked.
     ///
     /// Equivalent to the private `Sorter.sort(int, DocComparator)`
-    /// (`Sorter.java:128-169`): the document ids are sorted with
+    /// (`Sorter.java:131-169`): the document ids are sorted with
     /// `DocValueSorter`, a `TimSorter` with `maxDoc / 64` temporary slots;
     /// `newToOld` is stored in a monotonic `PackedLongValues` and inverted into
     /// the `int[]` `oldToNew`.
@@ -1201,7 +1219,7 @@ impl MultiSorter {
     /// The remapped document numbers of each reader are kept in a monotonic
     /// `PackedLongValues`, filled in the merged order (`MultiSorter.java:107-152`).
     ///
-    /// **Divergence from Lucene 10.5.0.** Java queues every reader, including
+    /// **Divergence from Lucene 10.6.1.** Java queues every reader, including
     /// one with `maxDoc == 0`, positioned on document 0
     /// (`MultiSorter.java:107-115`). When that reader reaches the top of the
     /// queue it adds one entry to its builder and, having no live docs,
@@ -1209,7 +1227,7 @@ impl MultiSorter {
     /// that surfaces after it is mapped one past its slot and the last one to
     /// the merged segment's `maxDoc`. The case is reachable: `addIndexes(
     /// CodecReader...)` does not filter empty readers
-    /// (`IndexWriter.java:3264-3296`), and `MergeState.buildDocMaps` hands
+    /// (`IndexWriter.java:3316-3348`), and `MergeState.buildDocMaps` hands
     /// them to `MultiSorter.sort` (`MergeState.java:214-224`). Observed against
     /// `lucene-core-10.5.0.jar` with readers `[{1, 3}, empty, {2}]` sorted by a
     /// long field: Java maps the three documents to `1, 3` and `2`, leaving
@@ -1381,7 +1399,7 @@ impl MultiSorter {
 /// Serialises and deserialises a `SortField` so an index sort survives a commit.
 ///
 /// Equivalent to `org.apache.lucene.index.SortFieldProvider`
-/// (`index/SortFieldProvider.java:28-116`), an abstract class implementing
+/// (`index/SortFieldProvider.java:28-109`), an abstract class implementing
 /// `NamedSPILoader.NamedSPI`: [`NamedSPI::get_name`] is the name the provider
 /// is registered and serialised under.
 ///
@@ -1497,7 +1515,7 @@ pub fn reload_sort_field_providers(
 /// Writes `sort_field` with the provider its index sorter names.
 ///
 /// Equivalent to the static `SortFieldProvider.write(SortField, DataOutput)`
-/// (`SortFieldProvider.java:79-86`), which does not write the provider name:
+/// (`SortFieldProvider.java:70-77`), which does not write the provider name:
 /// `Lucene99SegmentInfoFormat.write` writes it first.
 ///
 /// # Errors

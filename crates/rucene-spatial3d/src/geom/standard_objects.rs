@@ -318,7 +318,7 @@ pub(crate) fn new_instance(clazz: &str, input: &mut dyn Read) -> Instantiation {
 }
 /// `RamUsageEstimator.shallowSizeOfInstance` of the package's classes: the
 /// object header plus every instance field of the class and its
-/// superclasses, aligned (counted from the Lucene 10.5.0 sources).
+/// superclasses, aligned (counted from the Lucene 10.6.1 sources).
 pub(crate) fn java_shallow_size_of_instance(class_name: &str) -> i64 {
     use rucene::util::RamUsageEstimator as R;
     let (refs, d8, d4, d2, d1): (i64, i64, i64, i64, i64) =

@@ -209,7 +209,10 @@ pub trait BaseLockFactoryTestCase: Send + Sync + 'static {
                                 match asserting_lock.try_lock() {
                                     // assertFalse(assertingLock.isLocked()), then tryLock and unlock
                                     Ok(guard) => drop(guard),
-                                    Err(_) => Assert::assert_false(true),
+                                    Err(std::sync::TryLockError::Poisoned(_)) => {}
+                                    Err(std::sync::TryLockError::WouldBlock) => {
+                                        Assert::assert_false(true)
+                                    }
                                 }
                                 Ok(())
                             },

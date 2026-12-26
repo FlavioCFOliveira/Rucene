@@ -1,5 +1,5 @@
 /*
- * Measures, from lucene-core-10.5.0, the observable behaviour of
+ * Measures, from lucene-core-10.6.1, the observable behaviour of
  * FSTCompiler.FixedLengthArcsBuffer, which the Rucene portability test
  * `tests/portability/fst_arcs_buffer.rs` asserts.
  *

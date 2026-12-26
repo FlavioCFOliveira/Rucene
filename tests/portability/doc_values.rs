@@ -33,12 +33,12 @@
 //! * `mixed` — all five types in one segment, with gaps in several;
 //! * `blocks` — numeric values whose range changes from one 16384-value block
 //!   to the next, so `writeValues` takes its per-block layout (`doBlocks`,
-//!   `Lucene90DocValuesConsumer.java:485-497`) and the reader its
+//!   `Lucene90DocValuesConsumer.java:508-520`) and the reader its
 //!   `VaryingBPVReader`, for a dense, a sparse and a sorted-numeric field
 //!   (rmp #239);
 //! * `sortedoneterm` — one term in every document, so every ordinal is 0 and
 //!   the GCD `writeValues` computes for the ordinals stays 0
-//!   (`Lucene90DocValuesConsumer.java:390-401`, rmp #239).
+//!   (`Lucene90DocValuesConsumer.java:419-430`, rmp #239).
 
 #[path = "../jvm_fixture/mod.rs"]
 mod jvm_fixture;
@@ -1310,7 +1310,7 @@ fn open_producer(dir: &Path) -> Result<(Box<dyn DocValuesProducer>, FieldInfos),
 fn a_corrupt_jump_table_entry_is_an_error_not_a_panic() {
     // Round 3 (audit): `VaryingBPVReader` subtracts `valuesOffset` from the
     // jump-table entry in Java's wrapping `long` arithmetic, and the read that
-    // follows rejects the position (`Lucene90DocValuesProducer.java:2337-2352`).
+    // follows rejects the position (`Lucene90DocValuesProducer.java:2579-2594`).
     // Entry 2 of `vbpv`'s jump table lies at byte 84079 of Lucene's `.dvd`.
     let tmp = lucene_blocks_segment();
     let dvd = find_doc_values_file(tmp.path(), "_0", "dvd", "blocks");

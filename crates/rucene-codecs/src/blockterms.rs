@@ -18,13 +18,13 @@
 //! Port of `org.apache.lucene.codecs.blockterms`: pluggable term index /
 //! block terms dictionary implementations.
 //!
-//! The package registers no service of its own in Lucene 10.5.0; its users
+//! The package registers no service of its own in Lucene 10.6.1; its users
 //! are `lucene-test-framework`'s `LuceneFixedGap`,
 //! `LuceneVarGapFixedInterval` and `LuceneVarGapDocFreqInterval`, which
 //! assemble a [`BlockTermsWriter`] (or [`BlockTermsReader`]), a terms index
 //! writer (or reader) and `Lucene104PostingsWriter` (or reader).
 //!
-//! | Rucene | Apache Lucene 10.5.0 |
+//! | Rucene | Apache Lucene 10.6.1 |
 //! | --- | --- |
 //! | [`BlockTermsReader`] | `BlockTermsReader` |
 //! | [`BlockTermsWriter`] | `BlockTermsWriter` |

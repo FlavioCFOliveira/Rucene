@@ -1,6 +1,6 @@
 //! Append-only `BytesRef` collections ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`BytesRefIterator`] | `BytesRefIterator` |
 //! | [`EmptyBytesRefIterator`] | `BytesRefIterator.EMPTY` |
@@ -31,7 +31,7 @@ use crate::util::{Accountable, ArrayUtil, BytesRef, BytesRefBuilder, RamUsageEst
 ///
 /// Port of `org.apache.lucene.util.BytesRefIterator`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java returns `null` at the end and may
+/// **Divergence from Lucene 10.6.1.** Java returns `null` at the end and may
 /// reuse the returned `BytesRef` across calls; Rucene's [`BytesRef`] owns its
 /// buffer, so each call yields an independent value and the end of iteration is
 /// `Ok(None)`.
@@ -185,7 +185,7 @@ impl BytesRefArray {
     /// Returns the value at `index`, which the caller has bounds-checked.
     ///
     /// Equivalent to the private `BytesRefArray.setBytesRef(BytesRefBuilder,
-    /// BytesRef, int)` (`BytesRefArray.java:101-111`), which the sort and the
+    /// BytesRef, int)` (`BytesRefArray.java:108-117`), which the sort and the
     /// iterator use: `pool.setBytesRef` references the block directly when the
     /// value lies in one block, and copies it through the builder otherwise.
     /// The owning [`BytesRef`] then takes a copy of the slice it returns.

@@ -40,7 +40,7 @@ pub trait TermVectorsFormat: Send + Sync + fmt::Debug {
     /// `Directory` reference, the writer may create, read back and delete
     /// files after this call returns — the fields index streams to temporary
     /// files it only turns into the `.fdx`/`.tvx` at `finish`
-    /// (`FieldsIndexWriter.java:83-87, 105-181`).
+    /// (`FieldsIndexWriter.java:83-87, 106-181`).
     fn vectors_writer(
         &self,
         directory: &std::sync::Arc<dyn Directory>,
@@ -87,7 +87,7 @@ pub trait TermVectorsReader: TermVectors {
     ///
     /// Divergence: Lucene writes `mergeState.termVectorsReaders[readerIndex]
     /// instanceof Lucene90CompressingTermVectorsReader`
-    /// (`Lucene90CompressingTermVectorsWriter.java:956-971`). Rust has no
+    /// (`Lucene90CompressingTermVectorsWriter.java:958-973`). Rust has no
     /// `instanceof` over a trait object, so the concrete type is reached
     /// through `Any`. The default answers `None`, which reads as "not a type
     /// anybody can bulk-merge from" and lands the caller on the same
@@ -203,7 +203,7 @@ pub trait TermVectorsWriter: Send + Sync + fmt::Debug + Accountable {
                             length >= 0,
                             "size must be positive (got {length}): likely integer overflow?"
                         );
-                        // **Divergence from Lucene 10.5.0.** Without assertions
+                        // **Divergence from Lucene 10.6.1.** Without assertions
                         // Java passes the negative length on to `readBytes`,
                         // whose failure depends on the input; this port sizes
                         // a buffer from it, so it is reported here.

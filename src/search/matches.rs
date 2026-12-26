@@ -58,7 +58,7 @@ pub trait Matches: Send + Sync {
     /// Returns this instance as [`Any`], so that a caller can recover the
     /// concrete type.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java reaches the concrete type with
+    /// **Divergence from Lucene 10.6.1.** Java reaches the concrete type with
     /// `instanceof` and a cast, which
     /// [`NamedMatches::find_named_matches`](crate::search::NamedMatches::find_named_matches)
     /// needs in order to pick the named nodes out of a `Matches` tree. Rust
@@ -234,7 +234,7 @@ impl MatchesUtils {
     /// [`Matches::get_matches`] calls return new iterators; the supplier is
     /// still called eagerly, to work out whether there is a hit at all.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java hands the eagerly built iterator
+    /// **Divergence from Lucene 10.6.1.** Java hands the eagerly built iterator
     /// to the *first* `getMatches` call and only calls the supplier again
     /// afterwards. Caching it here would mean storing a `dyn MatchesIterator`
     /// inside a `Send + Sync` [`Matches`], which the [`MatchesIterator`] trait
@@ -297,7 +297,7 @@ impl MatchesUtils {
 
 /// Rebuilds an owning handle on a leaf context.
 ///
-/// **This has no counterpart in Lucene 10.5.0.** Java's
+/// **This has no counterpart in Lucene 10.6.1.** Java's
 /// [`Weight::matches`](crate::search::Weight::matches) captures the
 /// `LeafReaderContext` it is handed, and the `Matches` it returns keeps it
 /// alive. This port receives only a borrow and the returned [`Matches`] is

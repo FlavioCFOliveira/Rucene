@@ -16,7 +16,7 @@
  */
 
 //! Port of the `org.apache.lucene.analysis.miscellaneous` test classes of
-//! Lucene 10.5.0 `lucene/analysis/common/src/test` that rmp task #451
+//! Lucene 10.6.1 `lucene/analysis/common/src/test` that rmp task #451
 //! lists, each run as a suite by the ported runner:
 //! `TestConcatenateGraphFilterFactory`, `TestConcatenatingTokenStream`,
 //! `TestDateRecognizerFilter`, `TestDateRecognizerFilterFactory`,

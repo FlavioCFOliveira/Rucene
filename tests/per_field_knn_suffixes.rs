@@ -1,11 +1,11 @@
 //! rmp #228: `PerFieldKnnVectorsFormat.FieldsWriter` keys its writers by the
 //! format **instance** (`Map<KnnVectorsFormat, WriterAndSuffix> formats`,
-//! `PerFieldKnnVectorsFormat.java:103, 144-177`), whose `equals` is
+//! `PerFieldKnnVectorsFormat.java:104, 145-178`), whose `equals` is
 //! identity: a codec answering a new `Lucene99HnswVectorsFormat` for each of
 //! four fields writes four suffixes, `_0` to `_3`; one instance shared by
 //! every field writes one. `PerFieldKnnSuffixFixture`
 //! (`tests/fixtures/java-codec-harness`) writes the same segment with Lucene
-//! 10.5.0 and prints its vector files; Rucene's must be the same names.
+//! 10.6.1 and prints its vector files; Rucene's must be the same names.
 
 #[path = "jvm_fixture/mod.rs"]
 mod jvm_fixture;

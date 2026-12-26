@@ -144,12 +144,12 @@ impl TokenizerLogic for PatternTokenizerLogic {
         Ok(())
     }
 
-    /// Equivalent to `PatternTokenizer.close()`: after `super.close()`, the
-    /// buffered input is released (`str.setLength(0); str.trimToSize()`).
-    fn close(&mut self, _reader: &mut dyn CharReader) -> Result<()> {
+    /// The `finally` block of `PatternTokenizer.close()`: the buffered input
+    /// is released (`str.setLength(0); str.trimToSize()`), whether
+    /// `super.close()` succeeded or not.
+    fn close_finally(&mut self) {
         self.str.clear();
         self.str.shrink_to_fit();
-        Ok(())
     }
 
     /// Equivalent to `PatternTokenizer.reset()`; `Tokenizer::reset` has run
@@ -260,4 +260,53 @@ pub(crate) fn pattern_tokenizer_parts(
             buffer: vec![0; 8192],
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use rucene::analysis::{StringCharReader, TokenStream};
+
+    use super::*;
+
+    /// A reader whose first close fails.
+    #[derive(Debug)]
+    struct FailingClose {
+        text: StringCharReader,
+        failed: bool,
+    }
+
+    impl CharReader for FailingClose {
+        fn read(&mut self, buf: &mut [u16]) -> Result<usize> {
+            self.text.read(buf)
+        }
+
+        fn close(&mut self) -> Result<()> {
+            if !self.failed {
+                self.failed = true;
+                return Err(LuceneError::illegal_state("close failed"));
+            }
+            self.text.close()
+        }
+    }
+
+    /// `PatternTokenizer.close()` releases the buffered input in a `finally`
+    /// (`PatternTokenizer.java:143-150`), so a reader that fails to close does
+    /// not keep it.
+    #[test]
+    fn a_failed_close_releases_the_buffered_input() {
+        let mut tokenizer =
+            new_pattern_tokenizer(&JavaPattern::compile(",", 0).unwrap(), -1).unwrap();
+        tokenizer
+            .set_reader(Box::new(FailingClose {
+                text: StringCharReader::new("a,b"),
+                failed: false,
+            }))
+            .unwrap();
+        tokenizer.reset().unwrap();
+        assert!(tokenizer.increment_token().unwrap());
+        assert_eq!(tokenizer.logic().str.len(), 3);
+        assert!(tokenizer.close().is_err());
+        assert_eq!(tokenizer.logic().str.capacity(), 0);
+        tokenizer.close().unwrap();
+    }
 }

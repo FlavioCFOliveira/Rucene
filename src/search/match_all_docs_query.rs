@@ -21,7 +21,7 @@ use crate::search::weight::Weight;
 ///
 /// Equivalent to the `final org.apache.lucene.search.MatchAllDocsQuery`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java exposes a singleton `INSTANCE` and a
+/// **Divergence from Lucene 10.6.1.** Java exposes a singleton `INSTANCE` and a
 /// deprecated public constructor. Rust needs no singleton for a unit struct —
 /// every value is the same value — so `MatchAllDocsQuery` itself plays that
 /// role and [`instance`](Self::instance) is provided for call sites that read
@@ -43,7 +43,7 @@ impl MatchAllDocsQuery {
 /// Equivalent to the anonymous `ConstantScoreWeight` subclass in
 /// `MatchAllDocsQuery.createWeight`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's anonymous class reads the enclosing
+/// **Divergence from Lucene 10.6.1.** Java's anonymous class reads the enclosing
 /// weight's `score()` and the captured `scoreMode`. This port's
 /// [`ConstantScoreWeightImpl`] is a separate object, so it carries both itself;
 /// the score is the same value the surrounding [`ConstantScoreWeight`] holds.

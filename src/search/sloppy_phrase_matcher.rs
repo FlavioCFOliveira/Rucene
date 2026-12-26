@@ -658,7 +658,7 @@ fn resolve_collision(
     // For re-queuing after the collisions are resolved: an empty set of
     // `rg.length` bits, as Java's fresh `new FixedBitSet(rg.length)`. Every `k`
     // is an index of the group, so that `FixedBitSet.ensureCapacity(bits, k)`
-    // never grows the set (`SloppyPhraseMatcher.java:236`).
+    // never grows the set (`SloppyPhraseMatcher.java:315`).
     let bits = &mut rpts.bits[group];
     bits.clear_all();
     // `bits.cardinality()`.

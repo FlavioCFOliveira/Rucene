@@ -1,5 +1,5 @@
 //! Portability test for the two numbers a `ByteBlockPool` reports about its
-//! memory, both measured from `lucene-core-10.5.0.jar` in the same run.
+//! memory, both measured from `lucene-core-10.6.1.jar` in the same run.
 //!
 //! Nothing here writes an index file, so nothing here is a byte comparison.
 //! What it pins is the other half of a port's fidelity: the numbers a Lucene

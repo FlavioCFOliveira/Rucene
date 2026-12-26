@@ -18,7 +18,7 @@
 //! The JFlex scanner behind [`ClassicTokenizer`](super::classic_tokenizer::ClassicTokenizer),
 //! ported from `org.apache.lucene.analysis.classic.ClassicTokenizerImpl`.
 //!
-//! Lucene 10.5.0 generates the Java class with JFlex 1.8.2 from
+//! Lucene 10.6.1 generates the Java class with JFlex 1.8.2 from
 //! `ClassicTokenizerImpl.jflex`. `tools/translate/jflex_java_to_rust.py`
 //! translates the generated parts: the DFA tables (into
 //! `classic_tokenizer_impl_tables.rs`) and the JFlex skeleton with its actions
@@ -203,7 +203,7 @@ impl ClassicTokenizerImpl {
     /// # Errors
     ///
     /// Always, Java's `java.lang.UnsupportedOperationException`.
-    #[allow(dead_code)] // A member of the Java class that Lucene 10.5.0's main code does not use.
+    #[allow(dead_code)] // A member of the Java class that Lucene 10.6.1's main code does not use.
     pub fn set_buffer_size(&mut self, _num_chars: i32) -> Result<()> {
         Err(LuceneError::from(
             rucene::error::LuceneErrorKind::Unchecked {

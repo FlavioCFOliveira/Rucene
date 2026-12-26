@@ -47,7 +47,7 @@ pub enum NumericKind {
 ///
 /// Equivalent to `org.apache.lucene.document.column.Column`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java makes `Column` an abstract class the
+/// **Divergence from Lucene 10.6.1.** Java makes `Column` an abstract class the
 /// typed columns extend, inheriting `name`, `fieldType` and `density`. Rust has
 /// no implementation inheritance, so the port is a struct each typed column
 /// holds, and the typed columns are traits.
@@ -362,7 +362,7 @@ pub trait VectorColumn<T>: ColumnValues {
 ///
 /// Equivalent to `org.apache.lucene.document.column.TokenStreamColumn`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's cursor yields a bare `TokenStream`
+/// **Divergence from Lucene 10.6.1.** Java's cursor yields a bare `TokenStream`
 /// reference, which `BinaryColumnAdapter.tokenStream` hands straight to the
 /// inverter. `IndexableField::token_stream` returns an owned
 /// `Box<dyn TokenStream>` in this port, so the cursor yields the shared handle
@@ -847,7 +847,7 @@ pub const FEATURE_VECTOR: i32 = 1 << 4;
 /// Equivalent to the `switch (column)` over the sealed `Column` hierarchy in
 /// `ColumnFieldAdapter.create(Column)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java pattern-matches on the runtime class
+/// **Divergence from Lucene 10.6.1.** Java pattern-matches on the runtime class
 /// and throws `IllegalArgumentException("Unknown column type: ...")` from the
 /// `default` arm. Rust has no such downcast, so the four column kinds the
 /// switch handles are named here as an enum; the `default` arm becomes
@@ -899,7 +899,7 @@ impl TypedColumn<'_> {
 /// [`LongColumnAdapter`] and [`BinaryColumnAdapter`]. One instance is created
 /// per column per batch, and it holds a fresh tuple cursor over that column.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's adapter *extends* `Field`, so it
+/// **Divergence from Lucene 10.6.1.** Java's adapter *extends* `Field`, so it
 /// inherits the name and field type. Rust has no implementation inheritance, so
 /// the adapter is a trait whose implementations carry those two members
 /// themselves and implement `IndexableField` directly, exactly as the other
@@ -1141,7 +1141,7 @@ impl std::fmt::Display for LongColumnAdapter<'_> {
     ///
     /// Verified from the class hierarchy in
     /// `lucene/core/src/java/org/apache/lucene/document/column/ColumnFieldAdapter.java`
-    /// at `releases/lucene/10.5.0`, not measured: `LongColumn` and
+    /// at `releases/lucene/10.6.1`, not measured: `LongColumn` and
     /// `BinaryColumn` are abstract with protected constructors, so no adapter
     /// can be built from outside the `column` package to render.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1383,7 +1383,7 @@ impl std::fmt::Display for BinaryColumnAdapter<'_> {
     ///
     /// Verified from the class hierarchy in
     /// `lucene/core/src/java/org/apache/lucene/document/column/ColumnFieldAdapter.java`
-    /// at `releases/lucene/10.5.0`, not measured: `LongColumn` and
+    /// at `releases/lucene/10.6.1`, not measured: `LongColumn` and
     /// `BinaryColumn` are abstract with protected constructors, so no adapter
     /// can be built from outside the `column` package to render.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

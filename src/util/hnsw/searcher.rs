@@ -181,7 +181,7 @@ impl HnswGraphSearcher {
     ///
     /// Returns Java's `IllegalArgumentException("length needs to be >= 1")`
     /// for a graph without nodes, which the `SparseFixedBitSet` constructor
-    /// throws (`SparseFixedBitSet.java:63-66`), and whatever the search raises.
+    /// throws (`SparseFixedBitSet.java:64-67`), and whatever the search raises.
     pub fn search_on_heap(
         scorer: &mut dyn RandomVectorScorer,
         top_k: i32,
@@ -709,7 +709,7 @@ pub fn expected_visited_nodes(k: i32, graph_size: i32) -> i32 {
 /// `expectedVisitedNodes` is `(int) (log(0) * k)`, `Integer.MIN_VALUE`, so
 /// Java builds `new SparseFixedBitSet(0)`, which throws
 /// `IllegalArgumentException` (`HnswGraphSearcher.java:68-72`,
-/// `SparseFixedBitSet.java:63-66`); this port does the same.
+/// `SparseFixedBitSet.java:64-67`); this port does the same.
 ///
 /// # Errors
 ///

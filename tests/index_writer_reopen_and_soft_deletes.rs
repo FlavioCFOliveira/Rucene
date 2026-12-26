@@ -1,10 +1,10 @@
 //! `IndexWriter` over an existing index, and soft updates through the writer.
 //!
-//! Pins two writer defects against Apache Lucene Core 10.5.0:
+//! Pins two writer defects against Apache Lucene Core 10.6.1:
 //!
 //! * **rmp #236.** The constructor started from an empty `FieldNumbers`
 //!   instead of loading the field numbers of the index it opened
-//!   (`IndexWriter.java:1129`, `getFieldNumberMap`, `:1275-1286`), so a doc-values
+//!   (`IndexWriter.java:1129`, `getFieldNumberMap`, `:1276-1287`), so a doc-values
 //!   update on a reopened index failed with "field doesn't exist".
 //! * **rmp #237.** `soft_update_document` failed at commit with "cannot
 //!   configure [soft] as soft-deletes; this index uses [soft] as
@@ -143,7 +143,7 @@ fn soft_update_document_commits_and_leaves_one_live_document() {
 ///
 /// `IndexWriter.publishFlushedSegment` checks such a segment — the soft-deletes
 /// field is present with no doc-values generation — for being fully deleted
-/// and drops it (`IndexWriter.java:2971-2999`).
+/// and drops it (`IndexWriter.java:3023-3051`).
 #[test]
 fn a_flushed_segment_of_self_soft_deleted_documents_is_dropped() {
     ensure_codec();
@@ -292,7 +292,7 @@ fn lucene_num_deletes_to_merge() -> Vec<(String, i32)> {
 
 /// The writer answers how many deletes a merge would reclaim by asking the
 /// merge policy with a reader (`IndexWriter.numDeletesToMerge`,
-/// `IndexWriter.java:6246-6262`), so the soft-deleted documents a
+/// `IndexWriter.java:6592-6608`), so the soft-deleted documents a
 /// `SoftDeletesRetentionMergePolicy` retains are not counted, as in Lucene.
 #[test]
 fn num_deletes_to_merge_excludes_the_soft_deletes_the_retention_query_keeps() {

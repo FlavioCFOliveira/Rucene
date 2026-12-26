@@ -68,7 +68,7 @@ fn test_random() -> Result<()> {
                 ctrl.update_stalled(random().next_int_bound(stall_probability) == 0);
                 if random().next_int_bound(5) == 0 {
                     // thread 0 only updates
-                    ctrl.wait_if_stalled();
+                    ctrl.wait_if_stalled().unwrap();
                 }
             }
         }));
@@ -262,7 +262,7 @@ fn waiter(
     Thread::new("waiter", move || {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             while !stop.load(Ordering::SeqCst) {
-                ctrl.wait_if_stalled();
+                ctrl.wait_if_stalled().unwrap();
                 if check_point.load(Ordering::SeqCst) {
                     Assert::assert_true(sync.await_());
                 }
@@ -346,7 +346,7 @@ fn wait_threads(num: i32, ctrl: &Arc<DocumentsWriterStallControl>) -> Vec<Thread
     (0..num)
         .map(|_| {
             let ctrl = Arc::clone(ctrl);
-            Thread::unnamed(move || ctrl.wait_if_stalled())
+            Thread::unnamed(move || ctrl.wait_if_stalled().unwrap())
         })
         .collect()
 }

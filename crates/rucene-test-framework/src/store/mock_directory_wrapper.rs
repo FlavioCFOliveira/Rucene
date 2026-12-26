@@ -285,7 +285,7 @@ struct State {
     created_files: JavaHashSet,
     open_files_for_write: JavaHashSet,
     /// `openLocks` (a `ConcurrentHashMap<String, RuntimeException>`). Lucene
-    /// 10.5.0 never adds to it; `close()` checks it and `clearCrash()`
+    /// 10.6.1 never adds to it; `close()` checks it and `clearCrash()`
     /// clears it.
     open_locks: JavaHashMap<Arc<LuceneError>>,
     /// `openFileHandles`, by opening order (see the module docs).
@@ -941,11 +941,15 @@ impl MockDirectoryWrapper {
         let context = LuceneTestCase::new_io_context(random);
         let mut temp_out = delegate.create_temp_output("name", "mdw_corrupt", &*context)?;
         let context = LuceneTestCase::new_io_context(random);
-        let mut ii = match delegate.open_input(name, &*context) {
-            Ok(ii) => ii,
-            Err(e) => {
+        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            delegate.open_input(name, &*context)
+        }));
+        let mut ii = match opened {
+            Ok(Ok(ii)) => ii,
+            failed => {
                 let closed = temp_out.close();
-                return try_with_resources::<String, 1>(Err(e), [closed]);
+                let failed = failed.map(|e| e.map(|_| String::new()));
+                return try_with_resources_outcome(failed, [closed]);
             }
         };
         let temp_file_name = temp_out.name().to_string();
@@ -966,11 +970,14 @@ impl MockDirectoryWrapper {
         let context = LuceneTestCase::new_io_context(random);
         let mut out = delegate.create_output(name, &*context)?;
         let context = LuceneTestCase::new_io_context(random);
-        let mut ii = match delegate.open_input(temp_file_name, &*context) {
-            Ok(ii) => ii,
-            Err(e) => {
+        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            delegate.open_input(temp_file_name, &*context)
+        }));
+        let mut ii = match opened {
+            Ok(Ok(ii)) => ii,
+            failed => {
                 let closed = out.close();
-                return try_with_resources(Err(e), [closed]);
+                return try_with_resources_outcome(failed.map(|e| e.map(drop)), [closed]);
             }
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

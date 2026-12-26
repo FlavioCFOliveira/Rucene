@@ -1,0 +1,31 @@
+# provider	label	toString
+scalar	scorer	DefaultFlatVectorScorer()
+scalar	postings	PerFieldPostings(segment=_0 formats=2)
+scalar	postings_merge	PerFieldPostings(segment=_0 formats=2)
+scalar	empty	org.apache.lucene.codecs.KnnVectorsFormat$1@HASH
+scalar	flat	Lucene99FlatVectorsFormat(vectorsScorer=DefaultFlatVectorScorer())
+scalar	hnsw	Lucene99HnswVectorsFormat(name=Lucene99HnswVectorsFormat, maxConn=16, beamWidth=100, tinySegmentsThreshold=100, flatVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=DefaultFlatVectorScorer()))
+scalar	hnsw_params	Lucene99HnswVectorsFormat(name=Lucene99HnswVectorsFormat, maxConn=20, beamWidth=50, tinySegmentsThreshold=7, flatVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=DefaultFlatVectorScorer()))
+scalar	quantized	Lucene104ScalarQuantizedVectorsFormat(name=Lucene104ScalarQuantizedVectorsFormat, encoding=UNSIGNED_BYTE, flatVectorScorer=Lucene104ScalarQuantizedVectorScorer(nonQuantizedDelegate=DefaultFlatVectorScorer()), rawVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=DefaultFlatVectorScorer()))
+scalar	quantized_nibble	Lucene104ScalarQuantizedVectorsFormat(name=Lucene104ScalarQuantizedVectorsFormat, encoding=PACKED_NIBBLE, flatVectorScorer=Lucene104ScalarQuantizedVectorScorer(nonQuantizedDelegate=DefaultFlatVectorScorer()), rawVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=DefaultFlatVectorScorer()))
+scalar	quantized_hnsw	Lucene104HnswScalarQuantizedVectorsFormat(name=Lucene104HnswScalarQuantizedVectorsFormat, maxConn=16, beamWidth=100, tinySegmentsThreshold=100, flatVectorFormat=Lucene104ScalarQuantizedVectorsFormat(name=Lucene104ScalarQuantizedVectorsFormat, encoding=UNSIGNED_BYTE, flatVectorScorer=Lucene104ScalarQuantizedVectorScorer(nonQuantizedDelegate=DefaultFlatVectorScorer()), rawVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=DefaultFlatVectorScorer())))
+scalar	quantized_hnsw_params	Lucene104HnswScalarQuantizedVectorsFormat(name=Lucene104HnswScalarQuantizedVectorsFormat, maxConn=20, beamWidth=50, tinySegmentsThreshold=7, flatVectorFormat=Lucene104ScalarQuantizedVectorsFormat(name=Lucene104ScalarQuantizedVectorsFormat, encoding=SINGLE_BIT_QUERY_NIBBLE, flatVectorScorer=Lucene104ScalarQuantizedVectorScorer(nonQuantizedDelegate=DefaultFlatVectorScorer()), rawVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=DefaultFlatVectorScorer())))
+scalar	bits	HnswBitVectorsFormat(name=HnswBitVectorsFormat, maxConn=16, beamWidth=100, flatVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=FlatBitVectorsScorer()))
+scalar	bits_params	HnswBitVectorsFormat(name=HnswBitVectorsFormat, maxConn=20, beamWidth=50, flatVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=FlatBitVectorsScorer()))
+scalar	simpletext	org.apache.lucene.codecs.simpletext.SimpleTextKnnVectorsFormat@HASH
+scalar	asserting	org.apache.lucene.tests.codecs.asserting.AssertingKnnVectorsFormat@HASH
+panama	scorer	Lucene99MemorySegmentFlatVectorsScorer()
+panama	postings	PerFieldPostings(segment=_0 formats=2)
+panama	postings_merge	PerFieldPostings(segment=_0 formats=2)
+panama	empty	org.apache.lucene.codecs.KnnVectorsFormat$1@HASH
+panama	flat	Lucene99FlatVectorsFormat(vectorsScorer=Lucene99MemorySegmentFlatVectorsScorer())
+panama	hnsw	Lucene99HnswVectorsFormat(name=Lucene99HnswVectorsFormat, maxConn=16, beamWidth=100, tinySegmentsThreshold=100, flatVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=Lucene99MemorySegmentFlatVectorsScorer()))
+panama	hnsw_params	Lucene99HnswVectorsFormat(name=Lucene99HnswVectorsFormat, maxConn=20, beamWidth=50, tinySegmentsThreshold=7, flatVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=Lucene99MemorySegmentFlatVectorsScorer()))
+panama	quantized	Lucene104ScalarQuantizedVectorsFormat(name=Lucene104ScalarQuantizedVectorsFormat, encoding=UNSIGNED_BYTE, flatVectorScorer=Lucene104ScalarQuantizedVectorScorer(nonQuantizedDelegate=Lucene99MemorySegmentFlatVectorsScorer()), rawVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=Lucene99MemorySegmentFlatVectorsScorer()))
+panama	quantized_nibble	Lucene104ScalarQuantizedVectorsFormat(name=Lucene104ScalarQuantizedVectorsFormat, encoding=PACKED_NIBBLE, flatVectorScorer=Lucene104ScalarQuantizedVectorScorer(nonQuantizedDelegate=Lucene99MemorySegmentFlatVectorsScorer()), rawVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=Lucene99MemorySegmentFlatVectorsScorer()))
+panama	quantized_hnsw	Lucene104HnswScalarQuantizedVectorsFormat(name=Lucene104HnswScalarQuantizedVectorsFormat, maxConn=16, beamWidth=100, tinySegmentsThreshold=100, flatVectorFormat=Lucene104ScalarQuantizedVectorsFormat(name=Lucene104ScalarQuantizedVectorsFormat, encoding=UNSIGNED_BYTE, flatVectorScorer=Lucene104ScalarQuantizedVectorScorer(nonQuantizedDelegate=Lucene99MemorySegmentFlatVectorsScorer()), rawVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=Lucene99MemorySegmentFlatVectorsScorer())))
+panama	quantized_hnsw_params	Lucene104HnswScalarQuantizedVectorsFormat(name=Lucene104HnswScalarQuantizedVectorsFormat, maxConn=20, beamWidth=50, tinySegmentsThreshold=7, flatVectorFormat=Lucene104ScalarQuantizedVectorsFormat(name=Lucene104ScalarQuantizedVectorsFormat, encoding=SINGLE_BIT_QUERY_NIBBLE, flatVectorScorer=Lucene104ScalarQuantizedVectorScorer(nonQuantizedDelegate=Lucene99MemorySegmentFlatVectorsScorer()), rawVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=Lucene99MemorySegmentFlatVectorsScorer())))
+panama	bits	HnswBitVectorsFormat(name=HnswBitVectorsFormat, maxConn=16, beamWidth=100, flatVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=FlatBitVectorsScorer()))
+panama	bits_params	HnswBitVectorsFormat(name=HnswBitVectorsFormat, maxConn=20, beamWidth=50, flatVectorFormat=Lucene99FlatVectorsFormat(vectorsScorer=FlatBitVectorsScorer()))
+panama	simpletext	org.apache.lucene.codecs.simpletext.SimpleTextKnnVectorsFormat@HASH
+panama	asserting	org.apache.lucene.tests.codecs.asserting.AssertingKnnVectorsFormat@HASH

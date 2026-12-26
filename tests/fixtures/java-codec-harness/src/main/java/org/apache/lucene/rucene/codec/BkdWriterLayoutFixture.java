@@ -1,7 +1,7 @@
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements. This fixture is part of Rucene's portability
- * harness and drives Apache Lucene Core 10.5.0 directly.
+ * harness and drives Apache Lucene Core 10.6.1 directly.
  */
 package org.apache.lucene.rucene.codec;
 

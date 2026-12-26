@@ -1929,6 +1929,26 @@ fn hex_or_null(b: Option<&BytesRef>) -> String {
     b.map_or_else(|| "null".to_string(), |b| hex(b.slice()))
 }
 
+/// The lines of one case of the enum trace of `PostingsFormatOracle`: with
+/// `debug_assertions` those of `<prefix>_enum.tsv`, which Lucene gave under
+/// `-ea`; without them those of `<prefix>_enum_da.tsv`, which it gave under
+/// `-da`, where the two differ.
+pub fn enum_rows(prefix: &str, case: &str) -> Vec<String> {
+    let mut trace = rows(&format!("{prefix}_enum.tsv"));
+    if !cfg!(debug_assertions) && trace.iter().any(|r| r[1].ends_with("!AssertionError")) {
+        trace = rows(&format!("{prefix}_enum_da.tsv"));
+    }
+    trace
+        .into_iter()
+        .filter(|r| r[0] == case)
+        .map(|r| r[1].clone())
+        .collect()
+}
+
+/// The Java exception an automaton raises as a panic for a state that does not
+/// exist (`RunAutomaton::step`, `Automaton::get_num_transitions`).
+const ARRAY_INDEX_OUT_OF_BOUNDS: &str = "java.lang.ArrayIndexOutOfBoundsException";
+
 /// `PostingsFormatOracle.error`: `!` and the exception's simple name.
 fn error_name(e: &rucene::error::LuceneError) -> String {
     let (class, _) = java_error_of(e);
@@ -1952,7 +1972,8 @@ pub fn enum_trace(path: &Path) -> Vec<String> {
 /// [`enum_trace`], with an intersection that panics with `known_panic` (a
 /// core `debug_assert!` that Java runs as an `assert`, raising
 /// `AssertionError` under `-ea`) listed as Java lists that error,
-/// `!AssertionError`; `panics` counts them.
+/// `!AssertionError`; `panics` counts them. A panic that carries Java's
+/// `ArrayIndexOutOfBoundsException` is listed as that exception.
 pub fn enum_trace_with(path: &Path, known_panic: Option<&str>, panics: &mut usize) -> Vec<String> {
     use rucene::error::Result;
     install_codecs();
@@ -2066,7 +2087,7 @@ pub fn enum_trace_with(path: &Path, known_panic: Option<&str>, panics: &mut usiz
                 for start in [None, second.as_ref()] {
                     let mut sb = format!("  intersect {r} from={}", hex_or_null(start));
                     let mut listed_terms = String::new();
-                    let mut list = || -> Result<()> {
+                    let list = || -> Result<()> {
                         let mut ie = terms.intersect(&compiled, start)?;
                         while let Some(t) = ie.next()? {
                             // Appended piece by piece, as Java's
@@ -2083,25 +2104,27 @@ pub fn enum_trace_with(path: &Path, known_panic: Option<&str>, panics: &mut usiz
                         }
                         Ok(())
                     };
-                    let listed = match known_panic {
-                        None => list(),
-                        Some(known) => {
-                            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(list)) {
-                                Ok(listed) => listed,
-                                Err(payload) => {
-                                    let message = payload
-                                        .downcast_ref::<&str>()
-                                        .map(|m| m.to_string())
-                                        .or_else(|| payload.downcast_ref::<String>().cloned())
-                                        .unwrap_or_default();
-                                    if !message.contains(known) {
-                                        std::panic::resume_unwind(payload);
-                                    }
-                                    *panics += 1;
-                                    Err(rucene::error::LuceneError::from(
-                                        rucene::error::LuceneErrorKind::AssertionError(message),
-                                    ))
-                                }
+                    let listed = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(list))
+                    {
+                        Ok(listed) => listed,
+                        Err(payload) => {
+                            let message = payload
+                                .downcast_ref::<&str>()
+                                .map(|m| m.to_string())
+                                .or_else(|| payload.downcast_ref::<String>().cloned())
+                                .unwrap_or_default();
+                            if message.starts_with(ARRAY_INDEX_OUT_OF_BOUNDS) {
+                                Err(rucene::error::LuceneError::unchecked(
+                                    ARRAY_INDEX_OUT_OF_BOUNDS,
+                                    message,
+                                ))
+                            } else if known_panic.is_some_and(|known| message.contains(known)) {
+                                *panics += 1;
+                                Err(rucene::error::LuceneError::from(
+                                    rucene::error::LuceneErrorKind::AssertionError(message),
+                                ))
+                            } else {
+                                std::panic::resume_unwind(payload);
                             }
                         }
                     };
@@ -2295,11 +2318,7 @@ impl FormatOracle {
     /// [`assert_enum_trace_matches`](Self::assert_enum_trace_matches), whose
     /// Rucene index `write` writes.
     pub fn assert_case_enum_trace_matches(&self, case: &str, write: impl Fn(&Path)) {
-        let expected: Vec<String> = rows(&format!("{}_enum.tsv", self.prefix))
-            .into_iter()
-            .filter(|r| r[0] == case)
-            .map(|r| r[1].clone())
-            .collect();
+        let expected = enum_rows(self.prefix, case);
         assert!(
             !expected.is_empty(),
             "{}: {case}: no enum trace",

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test classes of Lucene 10.5.0 `lucene/spatial-extras/src/test`
+//! Port of the test classes of Lucene 10.6.1 `lucene/spatial-extras/src/test`
 //! (rmp #632), each run as a suite by the ported runner. The Java packages
 //! below `org.apache.lucene.spatial` are the modules of the same names; the
 //! test resources (`src/test-files`) are shipped in `tests/test-files`.

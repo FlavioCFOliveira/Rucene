@@ -1,6 +1,6 @@
 //! The RAM the five doc-values writers charge while documents are buffered.
 //!
-//! Pins rmp #192 rows 64 and 66-69 against Apache Lucene Core 10.5.0: the
+//! Pins rmp #192 rows 64 and 66-69 against Apache Lucene Core 10.6.1: the
 //! writers buffer their values in `PackedLongValues` builders and a
 //! `PagedBytes` (`NumericDocValuesWriter.java`, `BinaryDocValuesWriter.java`,
 //! `SortedDocValuesWriter.java`, `SortedNumericDocValuesWriter.java`,
@@ -13,7 +13,7 @@
 //! # Where the expected values come from
 //!
 //! `DocValuesRamFixture` from `tests/fixtures/java-codec-harness`
-//! (`java -cp lucene-core-10.5.0.jar DocValuesRamFixture.java`) builds one
+//! (`java -cp lucene-core-10.6.1.jar DocValuesRamFixture.java`) builds one
 //! writer of each kind as `IndexingChain.initializeFieldInfo` does — one shared
 //! `Counter`, and one `ByteBlockPool` over a `DirectTrackingAllocator` of it for
 //! the two sorted kinds — feeds them the same values, and prints the counter

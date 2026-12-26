@@ -1997,37 +1997,42 @@ fn wrap_expected_exceptions(s: Statement, c: &TestCandidate) -> Statement {
 }
 
 /// `withCloseContextResources(s, scope)`: closes the context's resources
-/// of `scope` after `s`, any throwable of `close()` (`catch (Throwable t)`,
-/// `RandomizedRunner.java:804-814`: the `IOException` it returns, or a
-/// panic such as an `AssertionError`) becoming a `ResourceDisposalError`.
+/// of `scope` after `s`.
 fn with_close_context_resources(s: Statement, scope: LifecycleScope) -> Statement {
     StatementAdapter::new(s)
-        .after_always(move |errors| {
-            RandomizedContext::current().close_resources(
-                |info: crate::closeable_resource_info::CloseableResourceInfo| {
-                    let failure = match try_run(|| info.get_resource().close()) {
-                        Ok(Ok(())) => None,
-                        Ok(Err(e)) => Some(Throwable::new(exception::IO_EXCEPTION, e.to_string())),
-                        Err(t) => Some(t),
-                    };
-                    if let Some(e) = failure {
-                        let mut err = crate::resource_disposal_error::ResourceDisposalError::new(
-                            format!(
-                                "Resource in scope {} failed to close. Resource was registered \
-                                 from thread {}, registration stack trace below.",
-                                info.get_scope().name(),
-                                info.get_thread_name()
-                            ),
-                            e,
-                        );
-                        err.set_stack_trace(std::sync::Arc::clone(info.get_allocation_stack()));
-                        errors.push(err.to_throwable());
-                    }
-                },
-                scope,
-            );
-        })
+        .after_always(move |errors| close_context_resources(scope, errors))
         .build()
+}
+
+/// The `afterAlways(errors)` of `withCloseContextResources`: closes the
+/// current context's resources of `scope`, any throwable of `close()`
+/// (`catch (Throwable t)`, `RandomizedRunner.java:804-814`: the
+/// `IOException` it returns, or a panic such as an `AssertionError`)
+/// becoming a `ResourceDisposalError` in `errors`.
+pub(crate) fn close_context_resources(scope: LifecycleScope, errors: &mut Vec<Throwable>) {
+    RandomizedContext::current().close_resources(
+        |info: crate::closeable_resource_info::CloseableResourceInfo| {
+            let failure = match try_run(|| info.get_resource().close()) {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(Throwable::new(exception::IO_EXCEPTION, e.to_string())),
+                Err(t) => Some(t),
+            };
+            if let Some(e) = failure {
+                let mut err = crate::resource_disposal_error::ResourceDisposalError::new(
+                    format!(
+                        "Resource in scope {} failed to close. Resource was registered \
+                         from thread {}, registration stack trace below.",
+                        info.get_scope().name(),
+                        info.get_thread_name()
+                    ),
+                    e,
+                );
+                err.set_stack_trace(std::sync::Arc::clone(info.get_allocation_stack()));
+                errors.push(err.to_throwable());
+            }
+        },
+        scope,
+    );
 }
 
 impl crate::junit::Runner for RandomizedRunner {

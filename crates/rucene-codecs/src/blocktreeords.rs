@@ -19,7 +19,7 @@
 //! Lucene50, except the terms dictionary also supports ords, i.e. returning
 //! which ord the enum is seeked to, and seeking by ord.
 //!
-//! | Rucene | Apache Lucene 10.5.0 |
+//! | Rucene | Apache Lucene 10.6.1 |
 //! | --- | --- |
 //! | [`BlockTreeOrdsPostingsFormat`] | `BlockTreeOrdsPostingsFormat` |
 //! | [`FSTOrdsOutputs`], [`Output`] | `FSTOrdsOutputs`, `FSTOrdsOutputs.Output` |

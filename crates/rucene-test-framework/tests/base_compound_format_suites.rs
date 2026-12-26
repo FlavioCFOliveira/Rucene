@@ -37,6 +37,7 @@ use rucene::store::{
     DataAccessHint, DataInput, Directory, IOContext, IndexInput, NativeFSLockFactory,
     DEFAULT_IO_CONTEXT,
 };
+use rucene::util::IOUtils;
 use rucene_test_framework::index::base_compound_format_test_case::{
     self, BaseCompoundFormatTestCase,
 };
@@ -157,7 +158,7 @@ fn test_file_length_ordering() -> Result<()> {
     let entries_file_name = segment_file_name(&si.name, "", COMPOUND_FILE_ENTRIES_EXTENSION);
     {
         let mut entries_stream = dir.open_checksum_input(&entries_file_name)?;
-        let result = (|| -> Result<()> {
+        let result = IOUtils::try_block(|| -> Result<()> {
             codec_util::check_index_header(
                 &mut *entries_stream,
                 compound::ENTRY_CODEC,
@@ -185,7 +186,7 @@ fn test_file_length_ordering() -> Result<()> {
                 last_length = length;
             }
             Ok(())
-        })();
+        });
         // `catch (Throwable) { priorE = exception; } finally { checkFooter(entriesStream, priorE); }`
         codec_util::check_footer_after(&mut *entries_stream, result)?;
         entries_stream.close()?;

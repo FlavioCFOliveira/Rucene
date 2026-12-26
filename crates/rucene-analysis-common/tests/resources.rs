@@ -16,7 +16,7 @@
  */
 
 //! The module's embedded resource files (`rucene_analysis_common::resources`,
-//! rmp #446) against Lucene 10.5.0.
+//! rmp #446) against Lucene 10.6.1.
 //!
 //! * Every one of the 43 data files of `lucene/analysis/common/src/resources`
 //!   (outside `META-INF/services`) is embedded with the SHA-1 of the 10.6.1

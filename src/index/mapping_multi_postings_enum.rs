@@ -647,7 +647,7 @@ impl DocIdSetIterator for MappingMultiPostingsEnum {
 }
 
 impl std::fmt::Display for MappingMultiPostingsEnum {
-    /// `org.apache.lucene.index.MappingMultiPostingsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `org.apache.lucene.index.MappingMultiPostingsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)

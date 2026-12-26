@@ -33,7 +33,7 @@ use crate::intervals::interval_matches_iterator::IntervalMatchesIterator;
 
 /// The views of an [`IntervalsSource`] that Java's `this` provides for free.
 ///
-/// **This has no counterpart in Lucene 10.5.0.** Java passes `this` where a
+/// **This has no counterpart in Lucene 10.6.1.** Java passes `this` where a
 /// source is expected (`Collections.singleton(this)`,
 /// `new IntervalQuery(field, this)`) and compares classes with `getClass()`;
 /// every source gets these views from the blanket implementation below.

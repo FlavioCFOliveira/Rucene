@@ -216,8 +216,12 @@ impl S2LatLngRect {
             return Err(null_message_error("java.lang.IllegalArgumentException"));
         }
         if a.lng().contains_point(p.lng().radians()) {
-            return Ok(S1Angle::from_radians(0.0f64.max(
-                (p.lat().radians() - a.lat().hi()).max(a.lat().lo() - p.lat().radians()),
+            return Ok(S1Angle::from_radians(java_math::max_f64(
+                0.0,
+                java_math::max_f64(
+                    p.lat().radians() - a.lat().hi(),
+                    a.lat().lo() - p.lat().radians(),
+                ),
             )));
         }
         let interval = S1Interval::new(a.lng().hi(), a.lng().complement().get_center());

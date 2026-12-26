@@ -57,7 +57,7 @@ struct SeqState {
 /// sequence of parallel or sequential tasks.
 ///
 /// **Divergence.** Java raises the priority of a background task's thread
-/// by its `&N` delta (`TaskSequence.java:166-167`); Rust's threads have no
+/// by its `&N` delta (`TaskSequence.java:193-194`); Rust's threads have no
 /// priority, so the delta is kept (and printed) but not applied.
 pub struct TaskSequence {
     base: PerfTaskBase,

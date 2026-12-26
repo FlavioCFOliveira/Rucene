@@ -145,7 +145,7 @@ impl TokenStreamToAutomaton {
     /// across a position nothing occupies.
     ///
     /// Equivalent to `TokenStreamToAutomaton.addHoles(Automaton.Builder,
-    /// RollingBuffer, int)` (`TokenStreamToAutomaton.java:270-298`).
+    /// RollingBuffer, int)` (`TokenStreamToAutomaton.java:271-298`).
     fn add_holes<F: FnMut() -> Position>(
         builder: &mut AutomatonBuilder,
         positions: &mut RollingBuffer<Position, F>,
@@ -245,7 +245,7 @@ impl TokenStreamToAutomaton {
             debug_assert!(pos > -1 || pos_inc > 0);
             if pos == -1 && pos_inc <= 0 {
                 // `int state = posData.leaving` with `posData` still `null`
-                // (`TokenStreamToAutomaton.java:125,193`).
+                // (`TokenStreamToAutomaton.java:125,195`).
                 return Err(LuceneError::null_pointer_with_message(
                     "Cannot read field \"leaving\" because \"posData\" is null",
                 ));

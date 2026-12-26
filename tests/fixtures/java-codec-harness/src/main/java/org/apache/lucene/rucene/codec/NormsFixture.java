@@ -52,7 +52,7 @@ import org.apache.lucene.rucene.codec.IndexingChainFixture.ScriptedTokenStream;
 import org.apache.lucene.rucene.codec.IndexingChainFixture.Tok;
 
 /**
- * Writes a single-segment Apache Lucene Core 10.5.0 index whose only interesting
+ * Writes a single-segment Apache Lucene Core 10.6.1 index whose only interesting
  * content is norms, so that the resulting {@code .nvd} and {@code .nvm} files
  * depend only on {@code NormValuesWriter}, on {@code Similarity.computeNorm}
  * and on {@code Lucene90NormsFormat}.

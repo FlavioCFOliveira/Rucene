@@ -30,7 +30,7 @@ const TWO_PHASE_INVARIANT: &str =
 /// [`ConstantScoreScorerSupplier`](crate::search::ConstantScoreScorerSupplier),
 /// which builds it, lives in a sibling module.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps three aliases of the same
+/// **Divergence from Lucene 10.6.1.** Java keeps three aliases of the same
 /// iteration — the `ConstantScoreScorer` it hands to the collector, the raw
 /// approximation it drives, and the optional `TwoPhaseIterator` that confirms
 /// matches. Rust cannot alias an owned iterator, so only the scorer is stored

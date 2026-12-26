@@ -145,7 +145,7 @@ impl ResourceLoaderAware for DelimitedPayloadTokenFilterFactory {
             "identity" => Arc::new(IdentityEncoder::new()),
             encoder_class => payload_encoder_classes()
                 .read()
-                .expect("INVARIANT: no thread panics while holding the encoder class table")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .new_instance(encoder_class)?,
         });
         Ok(())

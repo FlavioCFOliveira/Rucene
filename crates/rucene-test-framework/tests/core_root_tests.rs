@@ -1,4 +1,4 @@
-//! Port of the test classes of Lucene 10.5.0's root test package
+//! Port of the test classes of Lucene 10.6.1's root test package
 //! (`lucene/core/src/test/org/apache/lucene/`), each run as a suite by the
 //! ported runner: `TestAssertions`, `TestDemo`, `TestExternalCodecs`,
 //! `TestMergeSchedulerExternal`, `TestSearchForDuplicates` and `TestSearch`.
@@ -148,7 +148,7 @@ fn assertions_class() -> Arc<Class> {
 /// `TestDemo.testDemo()`: a very simple demo used in the API documentation
 /// (`src/java/overview.html`).
 ///
-/// **Divergence from Lucene 10.5.0.** `Files.createTempDirectory("tempIndex")`
+/// **Divergence from Lucene 10.6.1.** `Files.createTempDirectory("tempIndex")`
 /// and `IOUtils.rm(indexPath)` have no port: the directory is created under
 /// the JVM's `java.io.tmpdir` equivalent (`std::env::temp_dir()`) with the
 /// same prefix, and removed recursively at the end.
@@ -432,7 +432,7 @@ fn info_stream() -> Option<Arc<dyn rucene::util::InfoStream>> {
 /// with its `MyMergeThread` (`private class … extends
 /// ConcurrentMergeScheduler.MergeThread`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java subclasses the scheduler and
+/// **Divergence from Lucene 10.6.1.** Java subclasses the scheduler and
 /// overrides its protected `getMergeThread`, `handleMergeException` and
 /// `doMerge`; Rucene's `ConcurrentMergeScheduler` takes these overrides as
 /// hooks.

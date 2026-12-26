@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test classes of Lucene 10.5.0 `lucene/benchmark/src/test`
+//! Port of the test classes of Lucene 10.6.1 `lucene/benchmark/src/test`
 //! (rmp #633), each run as a suite by the ported runner.
 
 // The ports keep Java's indexed loops and counters line by line.

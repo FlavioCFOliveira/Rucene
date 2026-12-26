@@ -1,6 +1,6 @@
 //! Collection helpers ported from `org.apache.lucene.util.CollectionUtil`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`intro_sort_by`] | `CollectionUtil.introSort(List, Comparator)` |
 //! | [`intro_sort`] | `CollectionUtil.introSort(List)` |
@@ -9,7 +9,7 @@
 //! | [`new_hash_map`] | `CollectionUtil.newHashMap(int)` |
 //! | [`new_hash_set`] | `CollectionUtil.newHashSet(int)` |
 //!
-//! **Divergence from Lucene 10.5.0.** Java's methods take a
+//! **Divergence from Lucene 10.6.1.** Java's methods take a
 //! `java.util.List` and throw `IllegalArgumentException` when it is not
 //! `RandomAccess`, because a linked list cannot be sorted in place efficiently.
 //! Rust's equivalent of a random-access list is a slice, so these functions take
@@ -26,7 +26,7 @@ use crate::util::sorter::{ArrayIntroSorter, ArrayTimSorter, Sorter};
 
 /// Returns a new [`HashMap`] sized to hold `size` items without resizing.
 ///
-/// Port of `CollectionUtil.newHashMap(int)`, which Lucene 10.5.0 marks
+/// Port of `CollectionUtil.newHashMap(int)`, which Lucene 10.6.1 marks
 /// deprecated in favour of `HashMap.newHashMap`. Java over-allocates by the
 /// 0.75 load factor; `HashMap::with_capacity` already guarantees room for
 /// `size` items, so the capacity is passed through unchanged.
@@ -36,7 +36,7 @@ pub fn new_hash_map<K: Eq + Hash, V>(size: usize) -> HashMap<K, V> {
 
 /// Returns a new [`HashSet`] sized to hold `size` items without resizing.
 ///
-/// Port of `CollectionUtil.newHashSet(int)`, which Lucene 10.5.0 marks
+/// Port of `CollectionUtil.newHashSet(int)`, which Lucene 10.6.1 marks
 /// deprecated.
 pub fn new_hash_set<E: Eq + Hash>(size: usize) -> HashSet<E> {
     HashSet::with_capacity(size)

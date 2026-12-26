@@ -99,10 +99,12 @@ impl Word2VecSynonymProviderFactory {
         let synonym_provider = {
             let stream = loader.open_resource(model_file_name)?;
             let mut reader = Self::get_model_reader(format, stream);
-            let read = reader.read();
-            // `try (Dl4jModelReader reader = ...)`: closing cannot fail.
-            reader.close()?;
-            Arc::new(Word2VecSynonymProvider::new(read?)?)
+            // `try (Dl4jModelReader reader = ...)`
+            Arc::new(rucene::util::IOUtils::try_with_resource(
+                &mut reader,
+                |reader| Word2VecSynonymProvider::new(reader.read()?),
+                |reader| reader.close(),
+            )?)
         };
         WORD2VEC_SYNONYM_PROVIDERS
             .lock()

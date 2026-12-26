@@ -19,9 +19,8 @@
 //! #448), `analysis.core` (#449) and `analysis.miscellaneous` (#450,
 //! #451): every analyzer, tokenizer, filter and factory of each task, with
 //! representative parameterisations of each factory's documented
-//! parameters, analyses the same corpus on Lucene 10.5.0 (10.6.1 for the
-//! case folding of rmp #745, which 10.5.0 has not) and Rucene through the
-//! harness of #446 ([`analysis_oracle`]), and every token attribute is
+//! parameters, analyses the same corpus on Lucene 10.6.1 and Rucene through
+//! the harness of #446 ([`analysis_oracle`]), and every token attribute is
 //! compared. The corpus is the harness's standard one (its fixed edge cases
 //! and seeded random inputs) plus inputs that reach each task's filters
 //! (dates, `|` frequencies, hyphenated line ends, Scandinavian spellings,

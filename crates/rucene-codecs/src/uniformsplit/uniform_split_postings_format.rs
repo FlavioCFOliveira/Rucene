@@ -204,7 +204,7 @@ impl UniformSplitPostingsFormat {
     /// (`UniformSplitPostingsFormat.java:147-156`): a new
     /// `UniformSplitTermsWriter`.
     ///
-    /// **Divergence from Lucene 10.5.0, in dispatch only.** Java's subclass
+    /// **Divergence from Lucene 10.6.1, in dispatch only.** Java's subclass
     /// `STUniformSplitPostingsFormat` overrides this factory and inherits
     /// `fieldsConsumer`; Rust has no subclassing, so
     /// [`STUniformSplitPostingsFormat`](super::sharedterms::STUniformSplitPostingsFormat)
@@ -237,7 +237,7 @@ impl UniformSplitPostingsFormat {
     /// (`UniformSplitPostingsFormat.java:158-162`): a new
     /// `UniformSplitTermsReader` with `dictionaryOnHeap`.
     ///
-    /// **Divergence from Lucene 10.5.0, in dispatch only**, as for
+    /// **Divergence from Lucene 10.6.1, in dispatch only**, as for
     /// [`create_uniform_split_terms_writer`](Self::create_uniform_split_terms_writer):
     /// the `sharedterms` format declares its own factory and its
     /// `fields_producer` calls it.

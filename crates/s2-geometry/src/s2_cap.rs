@@ -87,7 +87,7 @@ impl S2Cap {
 
     /// `area()`.
     pub fn area(&self) -> f64 {
-        2.0 * S2::M_PI * 0.0f64.max(self.height)
+        2.0 * S2::M_PI * java_math::max_f64(0.0, self.height)
     }
 
     /// `angle()`.
@@ -118,7 +118,7 @@ impl S2Cap {
         let c_height = if self.is_full() {
             -1.0
         } else {
-            2.0 - self.height.max(0.0)
+            2.0 - java_math::max_f64(self.height, 0.0)
         };
         S2Cap::from_axis_height(S2Point::neg(&self.axis), c_height)
     }
@@ -147,7 +147,7 @@ impl S2Cap {
             S2Cap::new(*p, 0.0)
         } else {
             let dist2 = S2Point::sub(&self.axis, p).norm2();
-            let new_height = self.height.max(Self::ROUND_UP * 0.5 * dist2);
+            let new_height = java_math::max_f64(self.height, Self::ROUND_UP * 0.5 * dist2);
             S2Cap::new(self.axis, new_height)
         }
     }
@@ -162,7 +162,7 @@ impl S2Cap {
                 S2Cap::new(self.axis, 2.0) // Full cap
             } else {
                 let d = java_math::sin(0.5 * angle);
-                let new_height = self.height.max(Self::ROUND_UP * 2.0 * d * d);
+                let new_height = java_math::max_f64(self.height, Self::ROUND_UP * 2.0 * d * d);
                 S2Cap::new(self.axis, new_height)
             }
         }

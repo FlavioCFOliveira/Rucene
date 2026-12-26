@@ -42,7 +42,7 @@ pub type AssertionPayload = Box<dyn std::any::Any + Send>;
 ///
 /// The type parameter `S` is erased to `Shape`, as Java's erasure does at run
 /// time: its casts `(S) shape` are unchecked, and every use of the class in
-/// Lucene 10.5.0 binds `S` to `Shape`.
+/// Lucene 10.6.1 binds `S` to `Shape`.
 pub trait RectIntersectionTestHelper {
     /// The `RandomizedShapeTest` this helper extends (its `ctx`).
     fn base(&self) -> &RandomizedShapeTest;

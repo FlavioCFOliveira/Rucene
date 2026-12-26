@@ -10,18 +10,19 @@
 //! 1. every skipper reports Lucene's global bounds and maximum value count, and
 //!    visits Lucene's intervals with the same levels, document ranges, value
 //!    ranges and document counts (`Lucene90DocValuesProducer.getSkipper`,
-//!    `Lucene90DocValuesProducer.java:2368-2470`);
+//!    `Lucene90DocValuesProducer.java:2610-2712`);
 //! 2. `rangeIntoBitSet` sets the same bits **and leaves the iterator where
 //!    Lucene leaves it**: the dense single-block overrides read the values by
 //!    document number without moving the iterator
-//!    (`Lucene90DocValuesProducer.java:911-970, 1898-1925, 1997-2028`), while
-//!    the generic `NumericDocValues.rangeIntoBitSet` advances it. The fields
+//!    (`Lucene90DocValuesProducer.java:1003-1084, 2087-2139`), while the sparse
+//!    override (`Lucene90DocValuesProducer.java:2212-2269`) and
+//!    the generic `NumericDocValues.rangeIntoBitSet` advance it. The fields
 //!    cover the GCD-1, GCD/delta, fixed-cardinality, sparse and constant
 //!    layouts;
 //! 3. walks with targets several intervals and level groups ahead (`jump=`
 //!    lines) visit the same intervals, which exercises the per-level jump
-//!    (`Lucene90DocValuesProducer.java:2408-2411`) and its table
-//!    (`Lucene90DocValuesFormat.java:232-246`) at every level: the `seq`
+//!    (`Lucene90DocValuesProducer.java:2650-2653`) and its table
+//!    (`Lucene90DocValuesFormat.java:242-256`) at every level: the `seq`
 //!    field is written with a 16-document skip interval so that all four
 //!    levels exist; and value-range walks through
 //!    `DocValuesSkipper.advance(long, long)` (`DocValuesSkipper.java:118-136`,

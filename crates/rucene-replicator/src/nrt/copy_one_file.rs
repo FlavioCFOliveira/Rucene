@@ -212,7 +212,7 @@ impl CopyOneFile {
     }
 
     /// `new IOException("file " + name + ": checksum mismatch after file
-    /// copy")` (`CopyOneFile.java:111,129`).
+    /// copy")` (`CopyOneFile.java:110,125`).
     fn checksum_mismatch(&self) -> LuceneError {
         std::io::Error::other(format!(
             "file {}: checksum mismatch after file copy",

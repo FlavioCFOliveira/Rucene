@@ -31,7 +31,7 @@ import org.apache.lucene.analysis.util.CharArrayIterator;
 
 /**
  * The JDK side of the {@code java.text.BreakIterator} oracle of rucene-analysis-common (rmp #447).
- * Run as a single source file on the class path lucene-core + lucene-analysis-common 10.5.0.
+ * Run as a single source file on the class path lucene-core + lucene-analysis-common 10.6.1.
  *
  * <ul>
  *   <li>{@code ops <file>}: each line {@code <kind> <text> <begin> <length> <ops>}; kind {@code w}

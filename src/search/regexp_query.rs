@@ -28,7 +28,7 @@ use crate::util::Accountable;
 /// Equivalent to the `RegexpQuery.DEFAULT_PROVIDER` constant, the lambda
 /// `name -> null`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's provider answers `null` for every
+/// **Divergence from Lucene 10.6.1.** Java's provider answers `null` for every
 /// name, and `RegExp.toAutomaton` then reports the missing identifier; this
 /// port's [`AutomatonProvider`] returns a [`Result`], so the same condition is
 /// reported as an error here.
@@ -213,7 +213,7 @@ impl RegexpQuery {
 
     /// Returns the underlying automaton query.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `RegexpQuery` *is* an
+    /// **Divergence from Lucene 10.6.1.** Java's `RegexpQuery` *is* an
     /// `AutomatonQuery`; Rust has no inheritance, so it holds one and exposes
     /// it here.
     pub fn automaton_query(&self) -> &AutomatonQuery {

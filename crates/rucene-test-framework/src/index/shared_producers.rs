@@ -147,9 +147,10 @@ pub(crate) struct TermVectorsReaderView(pub(crate) Arc<Mutex<Box<dyn TermVectors
 
 impl TermVectorsReaderView {
     fn reader(&self) -> Result<std::sync::MutexGuard<'_, Box<dyn TermVectorsReader>>> {
-        self.0.lock().map_err(|_| {
-            LuceneError::illegal_state("term vectors reader lock poisoned".to_string())
-        })
+        Ok(self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 }
 

@@ -63,7 +63,7 @@ impl HeldScorer {
 ///
 /// Equivalent to `org.apache.lucene.search.DisiWrapper`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java stores five aliases of the same
+/// **Divergence from Lucene 10.6.1.** Java stores five aliases of the same
 /// object side by side — `scorer`, `scorable`, `iterator`, `approximation` and
 /// `twoPhaseView` — because a Java field can hold a second reference to a live
 /// object. Rust forbids that aliasing, so this port owns the [`Scorer`] and
@@ -74,7 +74,7 @@ impl HeldScorer {
 ///
 /// Java's `postingsEnum` field, which holds the iterator when it happens to be
 /// a `PostingsEnum` and `null` otherwise, has no counterpart: it only exists so
-/// that HotSpot sees a monomorphic receiver, and nothing in Lucene 10.5.0 reads
+/// that HotSpot sees a monomorphic receiver, and nothing in Lucene 10.6.1 reads
 /// it.
 pub struct DisiWrapper {
     scorer: HeldScorer,

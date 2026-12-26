@@ -16,7 +16,7 @@
 //! `tests_hooks` keeps the meaning — the hooks the test framework uses — while
 //! leaving both conventions intact. The type names are unchanged.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`TestSecrets`] | `TestSecrets` |
 //! | [`IndexPackageAccess`], [`FieldInfosBuilder`] | `IndexPackageAccess`, `IndexPackageAccess.FieldInfosBuilder` |
@@ -25,7 +25,7 @@
 //! | [`ConcurrentMergeSchedulerAccess`] | `ConcurrentMergeSchedulerAccess` |
 //! | [`FilterIndexInputAccess`] | `FilterIndexInputAccess` |
 //!
-//! # Divergences from Lucene 10.5.0
+//! # Divergences from Lucene 10.6.1
 //!
 //! The accessors are traits rather than interfaces backed by anonymous classes,
 //! and [`TestSecrets`] enforces the set-once contract but not the caller

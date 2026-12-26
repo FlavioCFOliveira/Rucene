@@ -103,7 +103,10 @@ impl SimpleTextStoredFieldsReader {
     /// fields file in entirety up-front and save the offsets so we can seek to
     /// the documents later.
     fn read_index(&mut self, size: i32) -> Result<()> {
-        let state = self.state.get_mut().map_err(poisoned)?;
+        let state = self
+            .state
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = state.as_mut().ok_or_else(closed)?;
         // Java wraps `in` itself; a clone at the same (initial) position reads
         // the same bytes, and `document` seeks `in` before every read anyway.
@@ -173,10 +176,6 @@ fn equals_at(a: &[u8], b: &[u8], b_offset: usize) -> bool {
     b.len() >= b_offset && a == &b[b_offset..]
 }
 
-fn poisoned<T>(_: T) -> LuceneError {
-    LuceneError::illegal_state("stored fields reader lock was poisoned".to_string())
-}
-
 fn closed() -> LuceneError {
     LuceneError::already_closed("this FieldsReader is closed")
 }
@@ -204,7 +203,10 @@ impl StoredFieldsReader for SimpleTextStoredFieldsReader {
         let offset = *offsets
             .get(usize::try_from(n).unwrap_or(usize::MAX))
             .ok_or_else(|| array_index_out_of_bounds(i64::from(n), offsets.len()))?;
-        let mut guard = self.state.lock().map_err(poisoned)?;
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = guard.as_mut().ok_or_else(closed)?;
         state.input.seek(offset)?;
 
@@ -286,7 +288,10 @@ impl StoredFieldsReader for SimpleTextStoredFieldsReader {
     /// `AlreadyClosedException("this FieldsReader is closed")`
     /// (`SimpleTextStoredFieldsReader.java:192-197`).
     fn clone_reader(&self) -> Result<Box<dyn StoredFieldsReader>> {
-        let guard = self.state.lock().map_err(poisoned)?;
+        let guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = guard.as_ref().ok_or_else(closed)?;
         let state = ReaderState {
             input: state.input.clone_input()?,
@@ -300,7 +305,11 @@ impl StoredFieldsReader for SimpleTextStoredFieldsReader {
     }
 
     fn close(&mut self) -> Result<()> {
-        let state = self.state.get_mut().map_err(poisoned)?.take();
+        let state = self
+            .state
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         self.offsets = None;
         match state {
             Some(mut state) => state.input.close(),

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Helpers shared by the ports of the tests of Lucene 10.5.0
+//! Helpers shared by the ports of the tests of Lucene 10.6.1
 //! `lucene/facet/src/test` (sprint 17, rmp #630): the suite plumbing of the
 //! sprint-9 core test ports (`core_support`, `search_support`), reused by
 //! path, and the class `org.apache.lucene.facet.FacetTestCase`.

@@ -16,7 +16,7 @@
  */
 
 //! Port of the `org.apache.lucene.analysis.synonym` test classes of Lucene
-//! 10.5.0 `lucene/analysis/common/src/test` that rmp task #453 lists, each
+//! 10.6.1 `lucene/analysis/common/src/test` that rmp task #453 lists, each
 //! run as a suite by the ported runner: `BaseSynonymParserTestCase` (the
 //! abstract base of `TestSolrSynonymParser`, its helpers here),
 //! `TestMultiWordSynonyms`, `TestSolrSynonymParser`, `TestSynonymGraphFilter`,

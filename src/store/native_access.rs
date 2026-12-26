@@ -56,7 +56,7 @@ pub trait NativeAccess: std::fmt::Debug + Send + Sync {
 /// is the same path Lucene takes when the native bindings cannot be
 /// initialised.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Java's static method lives on the `NativeAccess` class. A trait with a
 /// static method is not object-safe in Rust, and every caller needs
@@ -69,7 +69,7 @@ pub fn get_implementation() -> Option<&'static dyn NativeAccess> {
 ///
 /// Equivalent to the package-private `org.apache.lucene.store.PosixNativeAccess`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Java binds `posix_madvise` and `getpagesize` from libc with the Java 21
 /// foreign function API. This crate denies `unsafe` code, so:
@@ -186,7 +186,7 @@ impl PosixNativeAccess {
     /// Returns [`LuceneErrorKind::UnsupportedOperation`] with Lucene's own message
     /// when the running platform provides no such symbol.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// Java resolves the symbol dynamically:
     /// `SymbolLookup.find(name)` against `Linker.nativeLinker().defaultLookup()`,

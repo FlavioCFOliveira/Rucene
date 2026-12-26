@@ -46,7 +46,7 @@ import org.apache.lucene.util.StringHelper;
 
 /**
  * Reference tool for the flush path: it runs a scripted indexing sequence with a
- * real Apache Lucene Core 10.5.0 {@link IndexWriter} and reports exactly which
+ * real Apache Lucene Core 10.6.1 {@link IndexWriter} and reports exactly which
  * files the directory holds after the commit.
  *
  * <p>This is the measurement the Rust side is judged against. The Rucene test

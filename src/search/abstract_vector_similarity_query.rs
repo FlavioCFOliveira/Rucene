@@ -201,7 +201,7 @@ pub trait AbstractVectorSimilarityQueryImpl: Query {
     /// Returns this query as a shared handle on itself, so that the weight can
     /// outlive the `&self` that created it.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's anonymous `Weight` captures
+    /// **Divergence from Lucene 10.6.1.** Java's anonymous `Weight` captures
     /// the enclosing query; a Rust weight has to own a handle on it. Every
     /// implementation is `Arc::new(self.clone())`.
     fn clone_similarity_query(&self) -> Arc<dyn AbstractVectorSimilarityQueryImpl>;

@@ -122,7 +122,7 @@ fn test_modify_on_unmodifiable() -> Result<()> {
     let mut set = CharArraySet::new(10, true);
     set.add_all(TEST_STOP_WORDS);
     let size = set.size();
-    // **Divergence from Lucene 10.5.0.** Java's unmodifiable set shares the
+    // **Divergence from Lucene 10.6.1.** Java's unmodifiable set shares the
     // arrays of `set`; `unmodifiable_set` takes its set by value, so it gets
     // a copy. Neither set is modified below, so both hold the same keys
     // throughout, as Java's do.
@@ -503,7 +503,7 @@ fn test_copy_jdk_set() -> Result<()> {
 /// Tests a special case of {@link CharArraySet#copy(Set)} where the set to copy is the {@link
 /// CharArraySet#EMPTY_SET}
 ///
-/// **Divergence from Lucene 10.5.0.** `assertSame(EMPTY_SET, copy(EMPTY_SET))`
+/// **Divergence from Lucene 10.6.1.** `assertSame(EMPTY_SET, copy(EMPTY_SET))`
 /// compares identities, which Rust values lack; `EMPTY_SET` is any empty,
 /// unmodifiable set (see `CharArraySet::empty_set`), so the assertion is that
 /// the copy is one.

@@ -62,7 +62,7 @@ struct CollectedTerm {
 ///
 /// Equivalent to the inner `ScoringRewrite.ParallelArraysTermCollector`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java deduplicates the terms with a
+/// **Divergence from Lucene 10.6.1.** Java deduplicates the terms with a
 /// `BytesRefHash` over a `ByteBlockPool` and keeps the boost and the
 /// [`TermStates`] in parallel arrays indexed by the hash ordinal, then sorts
 /// the ordinals. This port keeps the same parallel structure with a

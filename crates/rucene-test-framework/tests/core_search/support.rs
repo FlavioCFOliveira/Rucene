@@ -232,7 +232,7 @@ pub type ReaderAndLeaves = (
 /// single-document index, which the caller keeps alive with the returned
 /// reader.
 ///
-/// **Divergence from Lucene 10.5.0.** Rucene's
+/// **Divergence from Lucene 10.6.1.** Rucene's
 /// `Collector::get_leaf_collector` takes a context by reference, so a real
 /// context stands for `null`; the collectors these tests exercise only
 /// record and replay it.

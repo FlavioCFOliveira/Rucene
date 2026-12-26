@@ -1,7 +1,7 @@
-//! `InetAddressPoint` against Apache Lucene Core 10.5.0 (rmp task #313).
+//! `InetAddressPoint` against Apache Lucene Core 10.6.1 (rmp task #313).
 //!
 //! The oracle is `InetAddressPointFixture.java`, launched from source against
-//! `lucene-core-10.5.0.jar`; the address list, the corpus and the query set
+//! `lucene-core-10.6.1.jar`; the address list, the corpus and the query set
 //! are defined by the same values and formulas here and there.
 //!
 //! * `values`: for every address of [`ADDRESSES`] — IPv4, IPv6, IPv4-mapped,

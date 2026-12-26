@@ -1,5 +1,5 @@
 //! `StandardTokenizer`, `StandardAnalyzer`, `StopFilter` and `QueryBuilder`
-//! against Apache Lucene Core 10.5.0 (rmp task #410).
+//! against Apache Lucene Core 10.6.1 (rmp task #410).
 //!
 //! No index is involved: both sides print a dump and the dumps are compared
 //! line by line.

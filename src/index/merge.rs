@@ -425,13 +425,13 @@ impl MergeState {
 
     /// Builds a `MergeState` from the readers being merged.
     ///
-    /// Equivalent to Lucene 10.5.0's package-private
+    /// Equivalent to Lucene 10.6.1's package-private
     /// `MergeState(List<CodecReader> readers, SegmentInfo segmentInfo, InfoStream
     /// infoStream, Executor intraMergeTaskExecutor, OneMerge oneMerge)`
     /// (`MergeState.java:103-177`): it checks the readers' index sorts, keeps
     /// the *merge instance* of each producer — the stored-fields,
     /// term-vectors, norms, doc-values, postings, points and vectors readers
-    /// alike — exactly as `MergeState.java:134-168` replaces every non-null
+    /// alike — exactly as `MergeState.java:135-168` replaces every non-null
     /// reader with its `getMergeInstance()`, stamps the merged segment's
     /// `maxDoc` as the sum of the readers' live documents
     /// (`MergeState.java:170-173`), and builds the doc maps from the merged
@@ -440,7 +440,7 @@ impl MergeState {
     /// through instances built for one sequential pass, never through the
     /// ones searches share. The merged field infos are left empty — Java's
     /// `mergeFieldInfos` is `null` here — until `SegmentMerger` builds them
-    /// (`SegmentMerger.java:230-237`).
+    /// (`SegmentMerger.java:232-239`).
     ///
     /// # Errors
     ///

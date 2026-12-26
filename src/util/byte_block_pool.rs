@@ -1,6 +1,6 @@
 //! Block-based byte arena ported from `org.apache.lucene.util.ByteBlockPool`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`ByteBlockPool`] | `ByteBlockPool` |
 //! | [`ByteBlockPool::add_bytes_ref`] | `BytesRefBlockPool.addBytesRef` |
@@ -117,7 +117,7 @@ impl TrackingCounter {
 /// An [`Allocator`] that never recycles, but tracks how much RAM is in use.
 ///
 /// Equivalent to `ByteBlockPool.DirectTrackingAllocator`
-/// (`ByteBlockPool.java:84-104`): it charges every block it hands out to its
+/// (`ByteBlockPool.java:85-104`): it charges every block it hands out to its
 /// counter and gives back the bytes of every block it takes back.
 #[derive(Debug)]
 pub struct DirectTrackingAllocator {
@@ -247,7 +247,7 @@ impl ByteBlockPool {
 
     /// Creates an empty pool over `allocator`.
     ///
-    /// Equivalent to `ByteBlockPool(Allocator)` (`ByteBlockPool.java:124-126`).
+    /// Equivalent to `ByteBlockPool(Allocator)` (`ByteBlockPool.java:130-132`).
     pub fn with_allocator(allocator: Box<dyn Allocator>) -> Self {
         Self {
             buffers: Vec::new(),
@@ -615,7 +615,7 @@ impl ByteBlockPool {
     /// blocks — goes through `builder` with `growNoCopy` and `readBytes`,
     /// leaving the builder's own length untouched.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java fills a caller-supplied
+    /// **Divergence from Lucene 10.6.1.** Java fills a caller-supplied
     /// `BytesRef result`, pointing its `bytes`/`offset`/`length` at the block
     /// or at the builder's array. Rucene's [`BytesRef`](crate::util::BytesRef)
     /// owns its buffer and cannot point into the pool, so the same view is

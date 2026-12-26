@@ -6,7 +6,6 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use super::{catch, java_error, mask_after, rows, Rec};
-use crate::closeable_resource_info::CloseableResourceInfo;
 use crate::group_evaluator::GroupEvaluator;
 use crate::jdk::io::Closeable;
 use crate::jdk::lang::string_hash_code;
@@ -14,6 +13,7 @@ use crate::jdk::random::Random;
 use crate::jdk::thread::{Thread, ThreadGroup};
 use crate::murmur_hash3::MurmurHash3;
 use crate::random_supplier::default_supplier;
+use crate::randomized_runner::close_context_resources;
 use crate::{LifecycleScope, RandomizedContext, Randomness, SeedUtils};
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -55,23 +55,22 @@ fn values(kind: &str) -> Vec<String> {
 }
 
 /// The runner's disposer (`RandomizedRunner.withCloseContextResources`,
-/// `RandomizedRunner.java:798-819`): closes each resource and records the
-/// `ResourceDisposalError` it would add for a failure.
-fn close_scope(ctx: &RandomizedContext, scope: LifecycleScope, errors: &Mutex<Vec<String>>) {
-    ctx.close_resources(
-        |info: CloseableResourceInfo| {
-            if let Err(e) = info.get_resource().close() {
-                errors.lock().unwrap().push(format!(
-                    "com.carrotsearch.randomizedtesting.ResourceDisposalError\tResource in scope {} \
-                     failed to close. Resource was registered from thread {}, registration stack \
-                     trace below.\tjava.io.IOException\t{e}",
-                    info.get_scope().name(),
-                    info.get_thread_name()
-                ));
-            }
-        },
-        scope,
-    );
+/// `RandomizedRunner.java:798-819`) over the current context, recording each
+/// `ResourceDisposalError` as the oracle prints it: class, message, class of
+/// the cause and its message.
+fn close_scope(scope: LifecycleScope, errors: &Mutex<Vec<String>>) {
+    let mut failures = Vec::new();
+    close_context_resources(scope, &mut failures);
+    errors.lock().unwrap().extend(failures.iter().map(|error| {
+        let cause = error.cause().expect("a disposal error has a cause");
+        format!(
+            "{}\t{}\t{}\t{}",
+            error.class_name(),
+            error.message().unwrap_or("<null>"),
+            cause.class_name(),
+            cause.message().unwrap_or("<null>")
+        )
+    }));
 }
 
 /// Runs `body` as a suite: a thread in its own group, with a context whose
@@ -153,7 +152,7 @@ fn resources_close_at_end_of_their_scope_as_randomized_runner() {
         push(&format!("returned-same:{}", a.name == "test-a"));
         let saved_test_random = ctx.get_random();
         push("after");
-        close_scope(&ctx, LifecycleScope::Test, &errs);
+        close_scope(LifecycleScope::Test, &errs);
         ctx.set_target_method(None);
         ctx.pop_and_destroy();
 
@@ -162,7 +161,7 @@ fn resources_close_at_end_of_their_scope_as_randomized_runner() {
             Ok(_) => push("saved random usable"),
             Err(p) => push(&format!("saved random: {}", java_error(&p))),
         }
-        close_scope(&ctx, LifecycleScope::Suite, &errs);
+        close_scope(LifecycleScope::Suite, &errs);
     });
     let events: Vec<String> = log.lock().unwrap().clone();
     assert_eq!(events, values("resource-event"));
@@ -209,7 +208,7 @@ fn failing_resource_reports_and_the_rest_still_close() {
         me.set_name(name);
         ctx.close_at_end(named("fails", true, &l), LifecycleScope::Test);
         ctx.close_at_end(named("after-fails", false, &l), LifecycleScope::Test);
-        close_scope(&ctx, LifecycleScope::Test, &errs);
+        close_scope(LifecycleScope::Test, &errs);
         ctx.pop_and_destroy();
     });
     assert_eq!(*log.lock().unwrap(), values("failing-event"));
@@ -221,6 +220,55 @@ fn failing_resource_reports_and_the_rest_still_close() {
     let got: Vec<String> = errors.lock().unwrap().clone();
     let mask = |v: &Vec<String>| v.iter().map(|s| mask_after(s, "id=")).collect::<Vec<_>>();
     assert_eq!(mask(&got), mask(&java));
+}
+
+/// `catch (Throwable t)` (`RandomizedRunner.java:808`): a `close()` that throws
+/// an unchecked throwable — a panic — is reported under its own class, and the
+/// resources after it still close.
+#[test]
+fn panicking_resource_reports_its_own_class_and_the_rest_still_close() {
+    struct Panics(Log);
+    impl Closeable for Panics {
+        fn close(&self) -> io::Result<()> {
+            self.0.lock().unwrap().push("close:panics".to_string());
+            panic!("java.lang.IllegalStateException: boom panics");
+        }
+    }
+
+    let log: Log = Arc::default();
+    let errors: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (l, errs) = (log.clone(), errors.clone());
+    in_suite("FailingResourceSuite", move |ctx| {
+        ctx.push(method_randomness(&ctx, "testFailing"));
+        ctx.close_at_end(Arc::new(Panics(l.clone())), LifecycleScope::Test);
+        ctx.close_at_end(named("fails", true, &l), LifecycleScope::Test);
+        ctx.close_at_end(named("after-fails", false, &l), LifecycleScope::Test);
+        close_scope(LifecycleScope::Test, &errs);
+        ctx.pop_and_destroy();
+    });
+    let mut events = log.lock().unwrap().clone();
+    events.sort();
+    assert_eq!(events, ["close:after-fails", "close:fails", "close:panics"]);
+    let mut causes: Vec<String> = errors
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|error| {
+            assert!(
+                error.starts_with("com.carrotsearch.randomizedtesting.ResourceDisposalError\t"),
+                "{error}"
+            );
+            error.splitn(3, '\t').nth(2).unwrap().to_string()
+        })
+        .collect();
+    causes.sort();
+    assert_eq!(
+        causes,
+        [
+            "java.io.IOException\tboom fails",
+            "java.lang.IllegalStateException\tboom panics",
+        ]
+    );
 }
 
 #[test]

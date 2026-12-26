@@ -40,7 +40,7 @@ const MAX_WINDOW_SIZE: i32 = 65536;
 /// anyway. This generally works well because computing a score is cheaper than
 /// decoding a block of postings.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps three parallel arrays over the
+/// **Divergence from Lucene 10.6.1.** Java keeps three parallel arrays over the
 /// same objects — the scorers, the scorables they are, and the iterators they
 /// expose. Rust cannot alias, so the clauses are owned once and the scorable
 /// and the iterator are re-borrowed from each in turn. The order of the clauses
@@ -260,7 +260,7 @@ impl BlockMaxConjunctionBulkScorer {
                     ..
                 } = self;
                 // `ScorerUtil.applyRequiredClause(docAndScoreAccBuffer,
-                // iterators[i], scorables[i])` (`BlockMaxConjunctionBulkScorer.java:190`).
+                // iterators[i], scorables[i])` (`BlockMaxConjunctionBulkScorer.java:191`).
                 ScorerUtil::apply_required_clause(doc_and_score_acc_buffer, &mut *scorers[i])?;
             }
 
@@ -347,7 +347,7 @@ fn block_terms(scorers: &mut [Box<dyn Scorer>]) -> Option<Vec<BlockTerm<'_>>> {
     Some(terms)
 }
 
-/// `scoreDocFirstUntilDynamicPruning` (`BlockMaxConjunctionBulkScorer.java:115-152`)
+/// `scoreDocFirstUntilDynamicPruning` (`BlockMaxConjunctionBulkScorer.java:116-153`)
 /// over clauses that are all `TermScorer`s over the core's postings: the same
 /// steps, in the same order, with `terms[0]` as `lead`.
 ///

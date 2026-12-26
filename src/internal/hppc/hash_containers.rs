@@ -148,7 +148,7 @@ pub fn check_load_factor(load_factor: f64, min_allowed_inclusive: f64, max_allow
 /// `IntHashSet`, `CharObjectHashMap`, …) that a subclass overrides:
 /// `verifyLoadFactor(double)` and `allocateBuffers(int)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java overrides them in anonymous
+/// **Divergence from Lucene 10.6.1.** Java overrides them in anonymous
 /// subclasses (`TestIntIntHashMap.testEnsureCapacity`,
 /// `testBug_HPPC73_FullCapacityGet`); Rust has no inheritance, so a container
 /// built with `with_overrides` calls these instead. Each method receives the

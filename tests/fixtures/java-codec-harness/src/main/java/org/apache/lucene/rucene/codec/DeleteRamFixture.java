@@ -38,7 +38,7 @@ import org.apache.lucene.store.Directory;
 import org.apache.lucene.util.BytesRef;
 
 /**
- * Reference tool for the RAM Apache Lucene Core 10.5.0 charges for buffered deletes and doc-values
+ * Reference tool for the RAM Apache Lucene Core 10.6.1 charges for buffered deletes and doc-values
  * updates, which {@code FlushByRamOrCountsPolicy.onChange} reads to apply the deletes and to pick a
  * per-thread writer to flush ({@code FlushByRamOrCountsPolicy.java:43-55}). Each case prints what
  * {@code tests/buffered_updates_ram.rs} compares Rucene against:

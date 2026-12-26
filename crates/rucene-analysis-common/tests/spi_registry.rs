@@ -32,12 +32,13 @@
 //!   `lucene-analysis-common` jar, compared line by line.
 //!
 //! The stubs' names (`RuceneStub…`) are left out of the comparison with
-//! Lucene, so the tests hold in any order within one process.
+//! Lucene, so the tests hold in any order within one process; one lock
+//! ([`registry_lock`]) keeps them from running at the same time.
 
 mod analysis_oracle;
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use analysis_oracle::jvm_fixture::LUCENE_10_6_1;
 use analysis_oracle::{ensure_spi, fixture, java_errors, run_java_file_on};
@@ -234,6 +235,16 @@ fn stub_class_loader() -> &'static Arc<ClassLoader> {
     &LOADER
 }
 
+/// Held by every test that reads or changes the registry, which is one per
+/// process: a test that compares it before and after a call must not see
+/// another test's reload.
+fn registry_lock() -> MutexGuard<'static, ()> {
+    static REGISTRY: Mutex<()> = Mutex::new(());
+    // The lock guards no data: a test that failed while it held it leaves
+    // nothing inconsistent.
+    REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Reloads the three registries from the stub loader.
 fn reload_stubs() {
     reload_char_filters(stub_class_loader()).expect("reload the char filters");
@@ -251,6 +262,7 @@ fn version_args() -> JavaHashMap<String> {
 /// The stubs are found through every entry point, by any letter case.
 #[test]
 fn stub_factories_are_found_through_the_core_entry_points() {
+    let _registry = registry_lock();
     ensure_spi();
     reload_stubs();
 
@@ -317,6 +329,7 @@ fn stub_factories_are_found_through_the_core_entry_points() {
 /// replaces `lowercase` nor adds a second name.
 #[test]
 fn a_duplicate_name_keeps_the_first_registration() {
+    let _registry = registry_lock();
     ensure_spi();
     reload_stubs();
     assert_eq!(
@@ -336,6 +349,7 @@ fn a_duplicate_name_keeps_the_first_registration() {
 /// An unknown name fails as `AnalysisSPILoader.lookupClass` does.
 #[test]
 fn an_unknown_name_is_an_illegal_argument() {
+    let _registry = registry_lock();
     ensure_spi();
     for error in [
         tokenizer_lookup_class("noSuchTokenizer")
@@ -357,6 +371,7 @@ fn an_unknown_name_is_an_illegal_argument() {
 /// which leaves the registry as it was.
 #[test]
 fn an_invalid_name_fails_the_reload_and_changes_nothing() {
+    let _registry = registry_lock();
     ensure_spi();
     let bad = ClassLoader::with_services(
         "rucene-analysis-common-bad-name",
@@ -386,6 +401,7 @@ fn an_invalid_name_fails_the_reload_and_changes_nothing() {
 /// order of its service files.
 #[test]
 fn the_registry_matches_lucene() {
+    let _registry = registry_lock();
     ensure_spi();
     let (ok, stdout, stderr) = run_java_file_on(LUCENE_10_6_1, &fixture(), &["--spi"]);
     assert!(ok, "AnalysisOracle --spi failed:\n{}", java_errors(&stderr));

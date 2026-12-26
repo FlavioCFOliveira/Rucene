@@ -19,6 +19,7 @@ use crate::search::multi_term_query::{MultiTermQuery, RewriteMethod};
 use crate::search::query::Query;
 use crate::search::term_collecting_rewrite::{collect_terms, TermCollectingRewrite, TermCollector};
 use crate::util::attribute::AttributeSource;
+use crate::util::java_math;
 use crate::util::BytesRef;
 
 /// The base rewrite method that collects only the top terms through a priority
@@ -63,25 +64,9 @@ pub fn top_terms_rewrite_eq(a: &dyn TopTermsRewrite, b: &dyn TopTermsRewrite) ->
 ///
 /// It differs from `f32::partial_cmp` on `NaN` and on the two zeroes, which
 /// matters here because [`FuzzyQuery`](crate::search::FuzzyQuery) produces
-/// boosts that may be negative. `total_cmp` reproduces `Float.compare` for
-/// every value except a negative `NaN`, which Java canonicalises to the
-/// positive one through `floatToIntBits` and `total_cmp` orders below
-/// `-inf`; a boost is never `NaN`, because a `NaN` boost is rejected by
-/// [`BoostQuery`](crate::search::BoostQuery) in both implementations.
+/// boosts that may be negative.
 fn java_float_compare(a: f32, b: f32) -> Ordering {
-    a.total_cmp(&b)
-}
-
-/// Java's `Math.max(float, float)`.
-///
-/// It differs from [`f32::max`], which returns the other operand when one is
-/// `NaN` while Java propagates the `NaN`.
-fn java_math_max(a: f32, b: f32) -> f32 {
-    if a.is_nan() || b.is_nan() {
-        f32::NAN
-    } else {
-        a.max(b)
-    }
+    crate::util::java_float_compare(a, b)
 }
 
 /// The ordering key of a collected term.
@@ -345,7 +330,7 @@ where
         builder.add_clause(
             term,
             doc_freq,
-            java_math_max(0.0, st.boost),
+            java_math::max_f32(0.0, st.boost),
             Some(Arc::new(st.term_state)),
         )?;
     }

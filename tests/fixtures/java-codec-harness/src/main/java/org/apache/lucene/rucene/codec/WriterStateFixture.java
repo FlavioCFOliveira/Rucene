@@ -30,30 +30,30 @@ import org.apache.lucene.store.ByteBuffersDirectory;
 import java.util.Map;
 
 /**
- * Reference tool for the state queries of an Apache Lucene Core 10.5.0 {@link IndexWriter}. Prints
+ * Reference tool for the state queries of an Apache Lucene Core 10.6.1 {@link IndexWriter}. Prints
  * what {@code tests/index_writer_state.rs} compares Rucene against:
  *
  * <ul>
  *   <li>{@code create=}: {@code hasUncommittedChanges()} of a writer opened with {@code
  *       OpenMode.CREATE} over an existing index — true, because opening it called {@code changed()}
  *       ({@code IndexWriter.java:1022-1024}); the method is {@code changeCount !=
- *       lastCommitChangeCount || hasChangesInRam()} ({@code IndexWriter.java:4207-4214}).
+ *       lastCommitChangeCount || hasChangesInRam()} ({@code IndexWriter.java:4270-4277}).
  *   <li>{@code append}: {@code hasUncommittedChanges()} ({@code h}) and {@code hasDeletions()}
  *       ({@code d}) of a writer opened over a two-document index: before any change, after a
  *       buffered delete, after an NRT reader that does not apply deletes (the frozen packet waits in
  *       {@code BufferedUpdatesStream}), after flushing, after committing, and after a flushed delete
  *       that matches nothing; {@code hasDeletions()} reads the buffered packets, the documents
- *       writer, the reader pool and the segments ({@code IndexWriter.java:1457-1469}).
+ *       writer, the reader pool and the segments ({@code IndexWriter.java:1458-1470}).
  *   <li>{@code pooled=}: {@code hasDeletions()} of a pooling writer once an NRT reader applied a
  *       delete: the deletion is pending in the reader pool only, not yet in any segment.
  *   <li>{@code closed=}: what {@code hasDeletions()} throws once the writer is closed ({@code
- *       ensureOpen()}, {@code IndexWriter.java:1458}).
+ *       ensureOpen()}, {@code IndexWriter.java:1459}).
  *   <li>{@code reopen=}: {@code hasUncommittedChanges()} of a writer opened after another one rolled
  *       back flushed segments.
  *   <li>{@code live}: {@code hasUncommittedChanges()} ({@code huc}) after {@code
  *       setLiveCommitData(data)} alone on a just-committed writer, then the user data ({@code data})
  *       and the version delta ({@code dv}) of the commit that follows; and the same for {@code
- *       setLiveCommitData(data, false)} ({@code IndexWriter.java:4138-4157}): both overloads
+ *       setLiveCommitData(data, false)} ({@code IndexWriter.java:4201-4220}): both overloads
  *       advance {@code changeCount}, only the first calls {@code segmentInfos.changed()}.
  * </ul>
  */

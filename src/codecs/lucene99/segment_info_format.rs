@@ -14,8 +14,8 @@ use crate::index::index_file_names::{
     parse_segment_name, segment_file_name, SEGMENT_INFO_EXTENSION,
 };
 use crate::search::write_sort;
-use crate::store::{DataInput, Directory, IOContext, IndexOutput};
-use crate::util::Version;
+use crate::store::{DataInput, Directory, IOContext, IndexInput, IndexOutput};
+use crate::util::{IOUtils, Version};
 
 const CODEC_NAME: &str = "Lucene90SegmentInfo";
 const VERSION_START: i32 = 0;
@@ -49,21 +49,26 @@ impl SegmentInfoFormat for Lucene99SegmentInfoFormat {
         let file_name = segment_file_name(segment_name, "", SEGMENT_INFO_EXTENSION);
         let mut input = directory.open_checksum_input(&file_name)?;
 
-        let result = (|| {
-            codec_util::check_index_header(
-                input.as_mut(),
-                CODEC_NAME,
-                VERSION_START,
-                VERSION_CURRENT,
-                segment_id,
-                "",
-            )?;
-            parse_segment_info(directory, input.as_mut(), segment_name, segment_id)
-        })();
-        // `finally { CodecUtil.checkFooter(input, priorE); }` inside the
-        // try-with-resources (`Lucene99SegmentInfoFormat.java:107-122`).
-        let result = codec_util::check_footer_after(input.as_mut(), result);
-        crate::store::close_after(input.as_mut(), result)
+        IOUtils::try_with_resource(
+            &mut input,
+            |input| {
+                let result = IOUtils::try_block(|| {
+                    codec_util::check_index_header(
+                        input.as_mut(),
+                        CODEC_NAME,
+                        VERSION_START,
+                        VERSION_CURRENT,
+                        segment_id,
+                        "",
+                    )?;
+                    parse_segment_info(directory, input.as_mut(), segment_name, segment_id)
+                });
+                // `finally { CodecUtil.checkFooter(input, priorE); }` inside the
+                // try-with-resources (`Lucene99SegmentInfoFormat.java:103-104`).
+                codec_util::check_footer_after(input.as_mut(), result)
+            },
+            |input| input.close(),
+        )
     }
 
     fn write(
@@ -78,24 +83,25 @@ impl SegmentInfoFormat for Lucene99SegmentInfoFormat {
         // whether or not the body throws; a failure of the body wins, and the
         // failure of the close it triggers is suppressed.
         let mut output = directory.create_output(&file_name, context)?;
-        let body = (|| -> Result<()> {
-            // Only add the file once we've successfully created it, else IFD
-            // assert can trip (`Lucene99SegmentInfoFormat.java:175-176`).
-            info.add_file(file_name.clone())?;
+        IOUtils::try_with_resource(
+            &mut output,
+            |output| {
+                // Only add the file once we've successfully created it, else IFD
+                // assert can trip (`Lucene99SegmentInfoFormat.java:175-176`).
+                info.add_file(file_name.clone())?;
 
-            codec_util::write_index_header(
-                output.as_mut(),
-                CODEC_NAME,
-                VERSION_CURRENT,
-                &info.id(),
-                "",
-            )?;
-            write_segment_info(output.as_mut(), info)?;
-            codec_util::write_footer(output.as_mut())
-        })();
-        let closed = output.close();
-        body?;
-        closed
+                codec_util::write_index_header(
+                    output.as_mut(),
+                    CODEC_NAME,
+                    VERSION_CURRENT,
+                    &info.id(),
+                    "",
+                )?;
+                write_segment_info(output.as_mut(), info)?;
+                codec_util::write_footer(output.as_mut())
+            },
+            |output| output.close(),
+        )
     }
 }
 

@@ -27,7 +27,7 @@ const SENTINEL: i32 = i32::MIN;
 /// Equivalent to the private
 /// `UsageTrackingQueryCachingPolicy.isPointQuery(Query)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java walks the class hierarchy looking
+/// **Divergence from Lucene 10.6.1.** Java walks the class hierarchy looking
 /// for a class whose simple name starts with `Point` and ends with `Query`,
 /// because `IntPoint.newRangeQuery` and friends return *anonymous subclasses*
 /// of `PointRangeQuery`. Rust has no subclassing — the port's point queries
@@ -163,7 +163,7 @@ impl UsageTrackingQueryCachingPolicy {
     /// [`DocIdSetIterator`](crate::search::DocIdSetIterator) — a multi-term
     /// query, a point query or a term-in-set query — and 5 for the others.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java declares the method `protected`
+    /// **Divergence from Lucene 10.6.1.** Java declares the method `protected`
     /// so that a subclass can change the thresholds. Rust has no subclassing,
     /// so it is a public method of this type; a caller who needs different
     /// thresholds writes their own [`QueryCachingPolicy`].

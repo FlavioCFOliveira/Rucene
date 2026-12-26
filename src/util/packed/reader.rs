@@ -1,7 +1,7 @@
 //! The reader, mutable, writer and iterator abstractions of `PackedInts`.
 //!
 //! Ported from the nested types of
-//! `org.apache.lucene.util.packed.PackedInts` in Apache Lucene Core 10.5.0:
+//! `org.apache.lucene.util.packed.PackedInts` in Apache Lucene Core 10.6.1:
 //! `Reader`, `Mutable`, `NullReader`, `Writer` and `ReaderIterator`. Java
 //! nests them inside the `PackedInts` class; Rust has no nested types, so each
 //! one is a module-level item whose name carries the `PackedInts` prefix.

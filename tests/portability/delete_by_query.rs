@@ -1,9 +1,9 @@
-//! Delete-by-query portability tests against Apache Lucene Core 10.5.0.
+//! Delete-by-query portability tests against Apache Lucene Core 10.6.1.
 //!
 //! `IndexWriter.deleteDocuments(Query...)` buffers each query and
 //! `FrozenBufferedUpdates.applyQueryDeletes` resolves it against every segment
 //! the packet reaches. This suite runs the same scripted sequence of additions
-//! and delete-by-query calls through a real Apache Lucene Core 10.5.0
+//! and delete-by-query calls through a real Apache Lucene Core 10.6.1
 //! `IndexWriter` (`tests/fixtures/java-codec-harness`, class
 //! `DeleteByQueryFixture`) and through Rucene's, and compares what the two runs
 //! leave behind:

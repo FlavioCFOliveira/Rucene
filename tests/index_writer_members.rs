@@ -8,15 +8,15 @@
 //! about its merge queue, and `addEstimatedBytesToMerge(OneMerge)` about the
 //! segments a live index holds.
 //!
-//! What each one must do is taken from Apache Lucene Core 10.5.0:
+//! What each one must do is taken from Apache Lucene Core 10.6.1:
 //!
-//! * `IndexWriter.hasChangesInRam()` — `IndexWriter.java:4211-4214`
-//! * `IndexWriter.isDeleterClosed()` — `IndexWriter.java:5944-5946`
-//! * `IndexWriter.getDocsWriter()` — `IndexWriter.java:4439-4442`
-//! * `IndexWriter.addEstimatedBytesToMerge(OneMerge)` — `IndexWriter.java:4916-4930`
-//! * `IndexWriter.waitForMerges()` — `IndexWriter.java:2845-2869`
+//! * `IndexWriter.hasChangesInRam()` — `IndexWriter.java:4274-4277`
+//! * `IndexWriter.isDeleterClosed()` — `IndexWriter.java:6290-6292`
+//! * `IndexWriter.getDocsWriter()` — `IndexWriter.java:4502-4505`
+//! * `IndexWriter.addEstimatedBytesToMerge(OneMerge)` — `IndexWriter.java:5258-5272`
+//! * `IndexWriter.waitForMerges()` — `IndexWriter.java:2897-2921`
 //! * `IndexFileDeleter.ensureOpen()` / `isClosed()` — `IndexFileDeleter.java:382-403`
-//! * `SegmentInfos.createBackupSegmentInfos()` — `SegmentInfos.java:1123-1130`
+//! * `SegmentInfos.createBackupSegmentInfos()` — `SegmentInfos.java:1174-1181`
 
 use std::sync::Arc;
 
@@ -207,7 +207,7 @@ fn the_backup_segment_list_is_independent_of_the_live_one() {
 
 /// `IndexWriter.validate(SegmentCommitInfo)` asks whether the segment belongs
 /// to *this writer's directory* — `info.info.dir != directoryOrig`
-/// (`IndexWriter.java:6608-6612`) — and nothing else. In particular it does not
+/// (`IndexWriter.java:6954-6958`) — and nothing else. In particular it does not
 /// ask whether the segment is already part of the committed `SegmentInfos`,
 /// because the writer routinely asks the merge policy about a segment it is
 /// only *about to* add: `mergeMiddle` builds the merged `SegmentCommitInfo`,
@@ -284,7 +284,7 @@ fn a_segment_of_this_directory_validates_before_it_is_committed() {
 
 /// `LiveIndexWriterConfig`'s live settings take effect on an open writer:
 /// `setMaxBufferedDocs` on `writer.getConfig()` makes the next document past
-/// the limit flush a segment (`LiveIndexWriterConfig.java:218-230`, read by
+/// the limit flush a segment (`LiveIndexWriterConfig.java:225-237`, read by
 /// `FlushByRamOrCountsPolicy` on every update), as
 /// `LuceneTestCase.maybeChangeLiveIndexWriterConfig` relies on.
 #[test]

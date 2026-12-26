@@ -699,6 +699,10 @@ impl SegmentCacheable for MultiplicativeBoostValuesSource {
 }
 
 impl DoubleValuesSource for MultiplicativeBoostValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.queries.function.FunctionScoreQuery$MultiplicativeBoostValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,
@@ -815,6 +819,10 @@ impl SegmentCacheable for QueryBoostValuesSource {
 }
 
 impl DoubleValuesSource for QueryBoostValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.queries.function.FunctionScoreQuery$QueryBoostValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,

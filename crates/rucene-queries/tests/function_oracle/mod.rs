@@ -923,7 +923,7 @@ pub fn assert_parity(oracle: &crate::query_oracle::SearchOracle, min_values: usi
         "the dump has {values} values, too few to prove parity"
     );
     if let Err(diff) = crate::query_oracle::compare(&java, &rust) {
-        panic!("function parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("function parity with Lucene 10.6.1 fails:\n{diff}");
     }
     if values > 0 {
         let tampered = rust.replacen("\nval\t", "\nval\t-", 1);

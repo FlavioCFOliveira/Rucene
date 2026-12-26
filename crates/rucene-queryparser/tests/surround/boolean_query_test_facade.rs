@@ -102,7 +102,7 @@ impl SimpleCollectorImpl for TestCollector {
         ScoreMode::COMPLETE
     }
 
-    fn do_set_next_reader(&mut self, context: &LeafReaderContext) -> Result<()> {
+    fn do_set_next_reader(&mut self, context: &LeafReaderContext) -> CollectionResult<()> {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())

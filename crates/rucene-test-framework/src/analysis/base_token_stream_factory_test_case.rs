@@ -408,7 +408,7 @@ mod tests {
     /// `analysisFactory` rethrows a constructor exception that is an
     /// `instanceof IllegalArgumentException` (a `PatternSyntaxException`
     /// included) and wraps any other throwable, a thrown unchecked one too,
-    /// in an `InvocationTargetException` (`BaseTokenStreamFactoryTestCase.java:60-68`).
+    /// in an `InvocationTargetException` (`BaseTokenStreamFactoryTestCase.java:68-73`).
     /// The port rethrew only the `IllegalArgument` kind and let panics
     /// through unwrapped.
     #[test]

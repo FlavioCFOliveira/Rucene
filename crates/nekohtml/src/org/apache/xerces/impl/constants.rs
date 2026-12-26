@@ -35,7 +35,7 @@ pub const NS_DTD: &str = "http://www.w3.org/TR/REC-xml";
 /// Equivalent to `Constants.W3C_XML_SCHEMA10_NS_URI`.
 pub const W3C_XML_SCHEMA10_NS_URI: &str = "http://www.w3.org/XML/XMLSchema/v1.0";
 
-/// SAX feature prefix ("http://xml.org/sax/features/").
+/// SAX feature prefix (`http://xml.org/sax/features/`).
 pub const SAX_FEATURE_PREFIX: &str = "http://xml.org/sax/features/";
 
 /// Namespaces feature ("namespaces").
@@ -86,7 +86,7 @@ pub const XML_11_FEATURE: &str = "xml-1.1";
 /// Allow unparsed entity and notation declaration events to be sent after the end DTD event ("allow-dtd-events-after-endDTD")
 pub const ALLOW_DTD_EVENTS_AFTER_ENDDTD_FEATURE: &str = "allow-dtd-events-after-endDTD";
 
-/// SAX property prefix ("http://xml.org/sax/properties/").
+/// SAX property prefix (`http://xml.org/sax/properties/`).
 pub const SAX_PROPERTY_PREFIX: &str = "http://xml.org/sax/properties/";
 
 /// Declaration handler property ("declaration-handler").
@@ -104,7 +104,7 @@ pub const XML_STRING_PROPERTY: &str = "xml-string";
 /// Document XML version property ("document-xml-version").
 pub const DOCUMENT_XML_VERSION_PROPERTY: &str = "document-xml-version";
 
-/// JAXP property prefix ("http://java.sun.com/xml/jaxp/properties/").
+/// JAXP property prefix (`http://java.sun.com/xml/jaxp/properties/`).
 pub const JAXP_PROPERTY_PREFIX: &str = "http://java.sun.com/xml/jaxp/properties/";
 
 /// JAXP schemaSource property: when used internally may include DTD sources (DOM)
@@ -210,7 +210,7 @@ pub const DOM_SCHEMA_LOCATION: &str = "schema-location";
 /// Equivalent to `Constants.DOM_PSVI`.
 pub const DOM_PSVI: &str = "psvi";
 
-/// Xerces features prefix ("http://apache.org/xml/features/").
+/// Xerces features prefix (`http://apache.org/xml/features/`).
 pub const XERCES_FEATURE_PREFIX: &str = "http://apache.org/xml/features/";
 
 /// Schema validation feature ("validation/schema").
@@ -335,7 +335,7 @@ pub const USE_GRAMMAR_POOL_ONLY_FEATURE: &str = "internal/validation/schema/use-
 /// true - the parser settings have changed between 2 parses
 pub const PARSER_SETTINGS: &str = "internal/parser-settings";
 
-/// Xerces properties prefix ("http://apache.org/xml/properties/").
+/// Xerces properties prefix (`http://apache.org/xml/properties/`).
 pub const XERCES_PROPERTY_PREFIX: &str = "http://apache.org/xml/properties/";
 
 /// Current element node property ("dom/current-element-node").

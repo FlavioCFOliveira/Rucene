@@ -1,5 +1,5 @@
 //! Task #331 oracle parity: the store's `java.nio.file` layer against JDK 25
-//! and Lucene 10.5.0 (`tests/fixtures/nio_default.tsv` and
+//! and Lucene 10.6.1 (`tests/fixtures/nio_default.tsv` and
 //! `nio_store_trace.tsv`, written by `NioOracle.java` of the workspace's
 //! oracle harness).
 //!

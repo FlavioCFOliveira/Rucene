@@ -1,6 +1,6 @@
 //! Oracle parity of `org.apache.lucene.codecs.bitvectors` (rmp #337:
 //! `HnswBitVectorsFormat`, `FlatBitVectorsScorer`) against Apache Lucene
-//! 10.5.0.
+//! 10.6.1.
 //!
 //! The Java oracle (`PostingsFormatOracle bitvectors knn
 //! HnswBitVectorsFormat vem vex vemf vec`, in the workspace harness

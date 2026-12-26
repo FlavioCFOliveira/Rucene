@@ -76,7 +76,7 @@ fn test_same_vector_indexed_multiple_times() -> Result<()> {
 
 /// Port of `testLargeSegment`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java adds one `Document` holding one
+/// **Divergence from Lucene 10.6.1.** Java adds one `Document` holding one
 /// `KnnFloatVectorField` over `vector` and mutates `vector[0]` between
 /// `addDocument` calls; the field copies its vector here, so each call
 /// indexes a document built over the array's current value (same field,

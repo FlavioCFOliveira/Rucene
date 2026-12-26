@@ -2,8 +2,8 @@
 //! `IndexWriter.merge(OneMerge)` catches any `Throwable` — an assertion
 //! included — hands it to `handleMergeException`, finishes the merge in its
 //! `finally` and records the tragedy before rethrowing
-//! (`IndexWriter.java:4844-4891`); `ConcurrentMergeScheduler.MergeThread.run`
-//! catches it too (`ConcurrentMergeScheduler.java:756-765`). A panic is this
+//! (`IndexWriter.java:5187-5233`); `ConcurrentMergeScheduler.MergeThread.run`
+//! catches it too (`ConcurrentMergeScheduler.java:757-766`). A panic is this
 //! port's carrier of Java's unchecked throwables, so a panicking codec must
 //! end the same way: `forceMerge` fails promptly instead of waiting for a
 //! merge that never finished.
@@ -23,18 +23,18 @@
 //! The three `ConcurrentMergeScheduler` failures are Java's own (rmp #638),
 //! all observed against the jar, as the merge thread records the failure in
 //! `mergeExceptions` and wakes the waiters under the writer's lock but records
-//! the tragedy only after leaving it (`IndexWriter.java:4866-4891`):
+//! the tragedy only after leaving it (`IndexWriter.java:5208-5233`):
 //!
 //! * the tragedy is set when the wait loop checks: `IllegalStateException:
 //!   this writer hit an unrecoverable error; cannot complete forceMerge`
-//!   (`IndexWriter.java:2246-2249`) — almost every run;
+//!   (`IndexWriter.java:2298-2301`) — almost every run;
 //! * the wait loop runs between `addMergeException` and `onTragicEvent`:
 //!   `IOException: background merge hit exception: <segString>`
-//!   (`IndexWriter.java:2252-2261`);
+//!   (`IndexWriter.java:2304-2313`);
 //! * the merge thread fails before `ConcurrentMergeScheduler.merge` loops back
 //!   to `maybeStall`: `hasPendingMerges` throws `IllegalStateException: this
 //!   writer hit an unrecoverable error; cannot merge`
-//!   (`IndexWriter.java:2518-2523`, `ConcurrentMergeScheduler.java:567-573`).
+//!   (`IndexWriter.java:2570-2575`, `ConcurrentMergeScheduler.java:568-574`).
 //!
 //! In each case `forceMerge` may return before the merge thread closed the
 //! writer, so the test waits for the merge threads, as Lucene's own

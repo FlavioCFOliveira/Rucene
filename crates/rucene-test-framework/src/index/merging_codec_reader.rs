@@ -65,7 +65,7 @@ impl<T: Clone> PerThread<T> {
         let mut values = self
             .values
             .lock()
-            .map_err(|_| LuceneError::illegal_state("thread-local lock poisoned".to_string()))?;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(value) = values.get(&thread) {
             return Ok(value.clone());
         }
@@ -339,7 +339,7 @@ mod tests {
 
     /// `in.getFieldsReader().getMergeInstance()` on a `null` stored-fields
     /// reader throws the JDK's helpful `NullPointerException`
-    /// (`MergingCodecReader.java:36`).
+    /// (`MergingCodecReader.java:39`).
     #[test]
     fn null_fields_reader_throws_the_helpful_npe() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());

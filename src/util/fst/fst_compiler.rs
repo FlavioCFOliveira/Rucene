@@ -1,6 +1,6 @@
 //! Port of `org.apache.lucene.util.fst.FSTCompiler`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`FSTCompiler`] | `FSTCompiler<T>` |
 //! | [`Builder`] | `FSTCompiler.Builder<T>` |
@@ -351,7 +351,7 @@ impl<T: Clone + Default> UnCompiledNode<T> {
 ///
 /// Equivalent to `FSTCompiler.FixedLengthArcsBuffer`
 /// (`lucene/core/src/java/org/apache/lucene/util/fst/FSTCompiler.java:1164-1207`,
-/// tag `releases/lucene/10.5.0`). Java holds two fields, a `byte[]` and a
+/// tag `releases/lucene/10.6.1`). Java holds two fields, a `byte[]` and a
 /// `ByteArrayDataOutput` over it, and forwards every write to the output; this
 /// port forwards to the same ported [`ByteArrayDataOutput`], so the encoding —
 /// `write_v_int` above all — has one implementation and not two.
@@ -456,7 +456,7 @@ impl FixedLengthArcsBuffer {
     /// (`FSTCompiler.java:1203-1206`): Java returns the `byte[]` itself, which
     /// the caller both reads and writes —
     /// `writeNodeForDirectAddressingOrContinuous` copies arcs into it
-    /// (`FSTCompiler.java:1105-1130`). Rust separates the shared borrow from
+    /// (`FSTCompiler.java:727-788`). Rust separates the shared borrow from
     /// the unique one, so the one Java accessor becomes two.
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         &mut self.bytes
@@ -1064,7 +1064,7 @@ impl<'a, O: Outputs> FSTCompiler<'a, O> {
     /// Equivalent to the private
     /// `org.apache.lucene.util.fst.FSTCompiler#writeScratchBytes`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java takes `scratchBytes` from the
+    /// **Divergence from Lucene 10.6.1.** Java takes `scratchBytes` from the
     /// enclosing instance (`FSTCompiler.java:722-725`); here it is an explicit
     /// parameter, because every caller reads `bytes` out of another field of
     /// the same compiler and Rust cannot borrow one field mutably through
@@ -1090,7 +1090,7 @@ impl<'a, O: Outputs> FSTCompiler<'a, O> {
     /// Equivalent to the private
     /// `org.apache.lucene.util.fst.FSTCompiler#validOutput`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java writes
+    /// **Divergence from Lucene 10.6.1.** Java writes
     /// `output == NO_OUTPUT || !output.equals(NO_OUTPUT)`
     /// (`FSTCompiler.java:967-969`): the first disjunct is *reference* equality
     /// against the `Outputs` singleton, and the assertion exists to catch an

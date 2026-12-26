@@ -95,16 +95,16 @@ impl TriangleType {
     ///
     /// # Errors
     ///
-    /// Returns [`LuceneErrorKind::CorruptIndex`](crate::error::LuceneErrorKind::CorruptIndex) for an ordinal outside `[0, 2]`,
-    /// where Java throws `ArrayIndexOutOfBoundsException`.
+    /// Returns Java's `ArrayIndexOutOfBoundsException` for an ordinal outside
+    /// `[0, 2]`.
     pub fn from_ordinal(ordinal: i32) -> Result<Self> {
         match ordinal {
             0 => Ok(Self::Point),
             1 => Ok(Self::Line),
             2 => Ok(Self::Triangle),
-            other => Err(LuceneError::corrupt_index(
-                format!("invalid triangle type ordinal {other}"),
-                "shape doc values",
+            other => Err(LuceneError::unchecked(
+                "java.lang.ArrayIndexOutOfBoundsException",
+                format!("Index {other} out of bounds for length 3"),
             )),
         }
     }
@@ -264,6 +264,18 @@ const MINY_MINX_Y_MAXX_MAXY_X: i32 = 7;
 /// Equivalent to `org.apache.lucene.document.ShapeField`.
 pub struct ShapeField;
 
+/// The `ArrayIndexOutOfBoundsException` of a `BitUtil.VH_BE_INT` access at
+/// `offset` of an array of `length` bytes, whose view is `BYTES - 1` shorter.
+fn view_index_out_of_bounds(offset: usize, length: usize) -> LuceneError {
+    LuceneError::unchecked(
+        "java.lang.ArrayIndexOutOfBoundsException",
+        format!(
+            "Index {offset} out of bounds for length {}",
+            length as i64 - (BYTES as i64 - 1)
+        ),
+    )
+}
+
 impl ShapeField {
     /// Returns the one frozen type every shape's triangles are indexed with:
     /// seven dimensions, of which the first four are indexed as the bounding
@@ -295,6 +307,14 @@ impl ShapeField {
     /// rotated so the one with the smallest x comes first, then the bounding
     /// box and the remaining vertex are written, with a bit field recording
     /// which rotation was applied and which edges belong to the shape.
+    ///
+    /// # Errors
+    ///
+    /// Java's `IllegalArgumentException` when no rotation describes the
+    /// triangle, and the `ArrayIndexOutOfBoundsException` of the first integer
+    /// that does not fit when `bytes` is shorter than the seven it writes; the
+    /// integers before it are written. The length is only asserted, so a
+    /// longer array keeps its remaining bytes.
     #[allow(clippy::too_many_arguments)]
     pub fn encode_triangle(
         bytes: &mut [u8],
@@ -309,13 +329,6 @@ impl ShapeField {
         mut ca: bool,
     ) -> Result<()> {
         debug_assert!(bytes.len() == 7 * BYTES);
-        if bytes.len() != 7 * BYTES {
-            return Err(LuceneError::illegal_argument(format!(
-                "bytes must be {} long, got {}",
-                7 * BYTES,
-                bytes.len()
-            )));
-        }
 
         // Rotate so that vertex `a` holds the smallest x, breaking a tie on the
         // smallest y.
@@ -442,13 +455,16 @@ impl ShapeField {
         bits |= if bc { 1 << 4 } else { 0 };
         bits |= if ca { 1 << 5 } else { 0 };
 
-        NumericUtils::int_to_sortable_bytes(min_y, bytes, 0);
-        NumericUtils::int_to_sortable_bytes(min_x, bytes, BYTES);
-        NumericUtils::int_to_sortable_bytes(max_y, bytes, 2 * BYTES);
-        NumericUtils::int_to_sortable_bytes(max_x, bytes, 3 * BYTES);
-        NumericUtils::int_to_sortable_bytes(y, bytes, 4 * BYTES);
-        NumericUtils::int_to_sortable_bytes(x, bytes, 5 * BYTES);
-        NumericUtils::int_to_sortable_bytes(bits, bytes, 6 * BYTES);
+        for (i, value) in [min_y, min_x, max_y, max_x, y, x, bits]
+            .into_iter()
+            .enumerate()
+        {
+            let offset = i * BYTES;
+            if bytes.len() < offset + BYTES {
+                return Err(view_index_out_of_bounds(offset, bytes.len()));
+            }
+            NumericUtils::int_to_sortable_bytes(value, bytes, offset);
+        }
         Ok(())
     }
 
@@ -463,14 +479,7 @@ impl ShapeField {
         // <t.length - 3>`) when the bytes are too short; every later read
         // lies below it.
         if bytes.len() < 7 * BYTES {
-            return Err(LuceneError::unchecked(
-                "java.lang.ArrayIndexOutOfBoundsException",
-                format!(
-                    "Index {} out of bounds for length {}",
-                    6 * BYTES,
-                    bytes.len() as i64 - (BYTES as i64 - 1)
-                ),
-            ));
+            return Err(view_index_out_of_bounds(6 * BYTES, bytes.len()));
         }
         let min_y = NumericUtils::sortable_bytes_to_int(bytes, 0);
         let min_x = NumericUtils::sortable_bytes_to_int(bytes, BYTES);
@@ -1064,6 +1073,32 @@ mod decoded_triangle_and_set_triangle_value_tests {
         assert_eq!(other.hash_code(), -1_305_678_468, "the type is left out");
     }
 
+    /// `encodeTriangle` only asserts `bytes.length == 7 * BYTES`
+    /// (`ShapeField.java`): without assertions a longer array is written at
+    /// its start, and a shorter one fails at the first integer that does not
+    /// fit, with the ones before it written.
+    #[test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "bytes.len() == 7 * BYTES"))]
+    fn encode_triangle_only_asserts_the_length_of_its_array() {
+        let encode = |bytes: &mut [u8]| {
+            ShapeField::encode_triangle(bytes, 1, 2, true, 3, 4, false, 5, 2, true)
+        };
+        let mut exact = vec![0u8; 7 * BYTES];
+        encode(&mut exact).unwrap();
+        let mut long = vec![7u8; 7 * BYTES + 3];
+        encode(&mut long).unwrap();
+        assert_eq!(long[..7 * BYTES], exact);
+        assert_eq!(long[7 * BYTES..], [7, 7, 7]);
+        let mut short = vec![0u8; 10];
+        let error = encode(&mut short).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "java.lang.ArrayIndexOutOfBoundsException: Index 8 out of bounds for length 7"
+        );
+        assert_eq!(short[..8], exact[..8]);
+        assert_eq!(short[8..], [0, 0]);
+    }
+
     /// #594: `Triangle.setTriangleValue` encodes into the `7 * BYTES` value
     /// the constructor allocated; both constructors produce the bytes
     /// `ShapeField.encodeTriangle` writes.
@@ -1091,5 +1126,41 @@ mod decoded_triangle_and_set_triangle_value_tests {
             expected(5, 5, false, 20, 5, true, 5, 20, false)
         );
         assert_eq!(value.bytes.as_ptr(), address, "the same array");
+    }
+}
+
+#[cfg(test)]
+mod triangle_type_tests {
+    use super::TriangleType;
+
+    /// `TYPE.values()[ordinal]` (`ShapeDocValues.java:694`) of an ordinal that no
+    /// type has is the JVM's `ArrayIndexOutOfBoundsException`.
+    #[test]
+    fn an_unknown_ordinal_is_an_array_index_out_of_bounds() {
+        for ordinal in 0..3 {
+            assert_eq!(
+                TriangleType::from_ordinal(ordinal).unwrap().ordinal(),
+                ordinal
+            );
+        }
+        for ordinal in [3, -1] {
+            let error = TriangleType::from_ordinal(ordinal).unwrap_err();
+            assert!(
+                matches!(
+                    error.kind(),
+                    crate::error::LuceneErrorKind::Unchecked {
+                        class: "java.lang.ArrayIndexOutOfBoundsException",
+                        ..
+                    }
+                ),
+                "{error}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("Index {ordinal} out of bounds for length 3")),
+                "{error}"
+            );
+        }
     }
 }

@@ -1,6 +1,6 @@
 //! The ten nested Lucene types of Sprint 8's last port effort, driven through
 //! the public paths that reach them and compared with Apache Lucene Core
-//! 10.5.0.
+//! 10.6.1.
 //!
 //! | Test | Lucene type | Public path |
 //! | --- | --- | --- |
@@ -15,8 +15,8 @@
 //! # The oracle
 //!
 //! Each Lucene-backed test runs `NestedTypesFixture` from
-//! `tests/fixtures/java-codec-harness` on a real Lucene 10.5.0 (`java -cp
-//! lucene-core-10.5.0.jar NestedTypesFixture.java <dir> <case> [<variant>]`)
+//! `tests/fixtures/java-codec-harness` on a real Lucene 10.6.1 (`java -cp
+//! lucene-core-10.6.1.jar NestedTypesFixture.java <dir> <case> [<variant>]`)
 //! and compares what it prints, or the files it leaves, with what this port
 //! does with the same input. Files are compared **byte for byte**; a segment id
 //! is random, so Lucene's id is replaced by this port's wherever it occurs, and
@@ -447,7 +447,7 @@ fn binary_index_sort_descending_missing_last_matches_lucene() {
 /// private to it and limited to the documents added before it. The segment is
 /// then sorted on flush, so the limit is in the pre-sort doc space and every
 /// match is mapped back through the sort map before the comparison
-/// (`FrozenBufferedUpdates.java:397-409`, with `ReadersAndUpdates.sortMap` set
+/// (`FrozenBufferedUpdates.java:403-415`, with `ReadersAndUpdates.sortMap` set
 /// by `IndexWriter.publishFlushedSegment`).
 #[test]
 fn binary_index_sort_segment_private_delete_matches_lucene() {
@@ -1062,7 +1062,7 @@ fn rust_dv_update_multi_field() -> Arc<dyn Directory> {
 /// Five numeric fields and one binary field updated in one commit: each field
 /// is written as its own doc-values generation, in the iteration order of
 /// `ReadersAndUpdates.pendingDVUpdates`, a `java.util.HashMap`
-/// (`ReadersAndUpdates.java:78, 293, 456`). The field names are chosen so that
+/// (`ReadersAndUpdates.java:91, 328, 639`). The field names are chosen so that
 /// Java's order — price, rating, weight, label, stock, views — is neither the
 /// update order nor the sorted order, and no two share a bucket (so the order
 /// does not depend on the insertion order `Map.copyOf` randomises in
@@ -1569,7 +1569,7 @@ fn assert_sorted_full_flush(variant: &str) {
 /// belong to the same source document — and the merged segment holds exactly
 /// Lucene's documents, live and deleted, each at Lucene's doc id: the two
 /// segments are interleaved through `MultiSorter.sort`
-/// (`MergeState.java:212-240`), with an `OrdinalMap` across the segments for
+/// (`MergeState.java:214-240`), with an `OrdinalMap` across the segments for
 /// the string sort (rmp #229).
 fn assert_sorted_merge(variant: &str) {
     let java = run_java("sorted-merge", variant);
@@ -1692,15 +1692,15 @@ fn rust_merge_observer(variant: &str) -> Vec<String> {
         format!("numCompletedMerges={}", observer.num_completed_merges()),
         format!(
             "awaitTimeout={}",
-            observer.await_timeout(Duration::from_millis(10))
+            observer.await_timeout(Duration::from_millis(10)).unwrap()
         ),
         format!("awaitAsyncDone={}", observer.await_async().is_done()),
     ];
     if variant == "wait" {
-        lines.push(format!("await={}", observer.r#await()));
+        lines.push(format!("await={}", observer.r#await().unwrap()));
     }
     // After the wait, each merge renders the merged segment's name too
-    // (`OneMerge.segString`, `MergePolicy.java:357-359`).
+    // (`OneMerge.segString`, `MergePolicy.java:358-359`).
     lines.push(format!(
         "toString={}",
         observer.to_string().replace('\n', "|")

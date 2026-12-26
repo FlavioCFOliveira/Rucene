@@ -1,5 +1,5 @@
 //! `IndexWriter::force_merge` of indexed terms, points, per-field doc values
-//! and committed deletions, against Apache Lucene Core 10.5.0.
+//! and committed deletions, against Apache Lucene Core 10.6.1.
 //!
 //! Four merge-path defects kept a real index from surviving a merge, and these
 //! tests pin the repaired path:
@@ -25,7 +25,7 @@
 //! # The oracle
 //!
 //! Each test runs `MergedFieldsFixture` from `tests/fixtures/java-codec-harness`
-//! on a real Lucene 10.5.0 (`java -cp lucene-core-10.5.0.jar
+//! on a real Lucene 10.6.1 (`java -cp lucene-core-10.6.1.jar
 //! MergedFieldsFixture.java <dir> <case>`): the same documents, committed as the
 //! same segments, deleted the same way and force-merged into one segment. Every
 //! file of the two merged segments is then compared **byte for byte**, except
@@ -810,7 +810,7 @@ fn a_source_segment_without_points_takes_the_default_points_merge() {
 ///
 /// Field `n` holds 18000 values, more than one numeric block (16384), but
 /// per-block widths would not save the 10% Lucene requires
-/// (`Lucene90DocValuesConsumer.java:486-497`), so Lucene writes it as one
+/// (`Lucene90DocValuesConsumer.java:509-520`), so Lucene writes it as one
 /// block: the multi-block numeric encoding is not exercised here.
 #[test]
 fn merged_per_field_doc_values_are_lucenes_and_hold_every_value() {

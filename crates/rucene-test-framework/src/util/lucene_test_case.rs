@@ -629,6 +629,14 @@ impl QueryCachingPolicy for MaybeCachePolicy {
 pub static MAYBE_CACHE_POLICY: LazyLock<Arc<dyn QueryCachingPolicy>> =
     LazyLock::new(|| Arc::new(MaybeCachePolicy));
 
+/// See [`LuceneTestCase::set_merge_scheduler_hook`].
+type MergeSchedulerHook =
+    fn(Arc<dyn rucene::index::MergeScheduler>) -> Arc<dyn rucene::index::MergeScheduler>;
+
+/// The hook [`LuceneTestCase::set_merge_scheduler_hook`] installed.
+static MERGE_SCHEDULER_HOOK: std::sync::RwLock<Option<MergeSchedulerHook>> =
+    std::sync::RwLock::new(None);
+
 /// `classNameRule`: the rule that stores the class under test, which
 /// `getTestClass()` reads; installed by `LuceneTestCase`'s class rules.
 pub static CLASS_NAME_RULE: LazyLock<Arc<TestRuleStoreClassName>> =
@@ -1640,7 +1648,7 @@ impl LuceneTestCase {
 /// A `java.util.function.Consumer` that can throw any checked exception.
 ///
 /// Port of the functional interface `LuceneTestCase.ThrowingConsumer<T>`
-/// (`LuceneTestCase.java:2906-2910`): one method, `void accept(T t) throws
+/// (`LuceneTestCase.java:2917-2921`): one method, `void accept(T t) throws
 /// Exception`. As for Java's lambdas, every closure `FnMut(T) -> Result<(),
 /// Throwable>` is one; an `Err` is the exception `accept` throws. The error
 /// type is the crate's [`Throwable`], as the other `Throwing…` callbacks of
@@ -2496,7 +2504,7 @@ mod ensure_sane_iwc_tests {
     /// `new LogByteSizeMergePolicy()`, `new LogDocMergePolicy()` and
     /// `new TieredMergePolicy()` after `setNoCFSRatio(0.1)`: the policy held is
     /// `==` the one installed, `getUseCompoundFile()` is `true`, and
-    /// `toString()` is the string below (Lucene 10.5.0's
+    /// `toString()` is the string below (Lucene 10.6.1's
     /// `TieredMergePolicy.toString` has no closing `]`).
     #[test]
     fn mutates_the_installed_policy_as_lucene_does() {
@@ -2546,7 +2554,7 @@ mod vector_format_support_tests {
     /// `supportsVectorSearch(format)` answer as Java's for every KNN-vectors
     /// format on the oracle's class path (`vfmt` rows of `ltc_members.tsv`,
     /// recorded by reflection on `LuceneTestCase` under `lucene-core`,
-    /// `lucene-codecs` and `lucene-test-framework` 10.5.0).
+    /// `lucene-codecs` and `lucene-test-framework` 10.6.1).
     #[test]
     fn support_predicates_match_lucene() {
         reload_knn_vectors_format(crate::class_loader()).unwrap();
@@ -2909,7 +2917,8 @@ impl LuceneTestCase {
             }
             cms.set_force_merge_mb_per_sec(10.0 + 10.0 * Self::random().next_double())
                 .expect(INVARIANT);
-            c.set_merge_scheduler(Some(Arc::new(cms))).expect(INVARIANT);
+            c.set_merge_scheduler(Some(Self::hooked_merge_scheduler(cms)))
+                .expect(INVARIANT);
         } else {
             // Always use consistent settings, else CMS's dynamic (SSD or not)
             // defaults can change, hurting reproducibility:
@@ -2923,7 +2932,8 @@ impl LuceneTestCase {
             // with up to 3 pending merges before segment-producing threads are
             // stalled:
             cms.set_max_merges_and_threads(3, 1).expect(INVARIANT);
-            c.set_merge_scheduler(Some(Arc::new(cms))).expect(INVARIANT);
+            c.set_merge_scheduler(Some(Self::hooked_merge_scheduler(cms)))
+                .expect(INVARIANT);
         }
 
         if r.next_boolean() {
@@ -2986,6 +2996,34 @@ impl LuceneTestCase {
         c.set_max_doc_values_overlays(TestUtil::next_int(r, 0, 4))
             .expect(INVARIANT);
         c
+    }
+
+    /// Replaces each `ConcurrentMergeScheduler` that `newIndexWriterConfig`
+    /// makes with what `hook` returns for it; `None` removes the hook.
+    ///
+    /// **Divergence from Lucene 10.6.1.** Lucene has no such method. The
+    /// oracles that record Lucene's draws put a shadow
+    /// `ConcurrentMergeScheduler` before `lucene-core` on the class path, so
+    /// that no draw depends on the time a background merge takes; Rust has no
+    /// class path, and this hook is what a test does instead. No draw is made
+    /// or left out because of it.
+    pub fn set_merge_scheduler_hook(hook: Option<MergeSchedulerHook>) {
+        *MERGE_SCHEDULER_HOOK
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
+    }
+
+    /// `cms`, or what the installed hook makes of it.
+    fn hooked_merge_scheduler(
+        cms: rucene::index::merge_scheduler::ConcurrentMergeScheduler,
+    ) -> Arc<dyn rucene::index::MergeScheduler> {
+        let hook = *MERGE_SCHEDULER_HOOK
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match hook {
+            Some(hook) => hook(Arc::new(cms)),
+            None => Arc::new(cms),
+        }
     }
 
     /// `new TestConcurrentMergeScheduler()`: the package-private
@@ -3551,7 +3589,7 @@ impl LockFactoryArg {
 
     /// `lf instanceof FSLockFactory`.
     ///
-    /// **Divergence from Lucene 10.5.0.** A `dyn LockFactory` cannot be asked
+    /// **Divergence from Lucene 10.6.1.** A `dyn LockFactory` cannot be asked
     /// whether it implements [`rucene::store::FSLockFactory`]; the port
     /// recognises the two `FSLockFactory` subclasses Lucene ships,
     /// `NativeFSLockFactory` and `SimpleFSLockFactory`, by their type name.
@@ -4289,7 +4327,7 @@ impl LuceneTestCase {
     /// `getDataPath(name)` (protected): "Gets a resource from the test's
     /// classpath as `Path`."
     ///
-    /// **Divergence from Lucene 10.5.0.** Java resolves `name` with
+    /// **Divergence from Lucene 10.6.1.** Java resolves `name` with
     /// `getClass().getResource(name)`, relative to the test class's package
     /// on the classpath. Rust has no classpath: `class_resources` is the
     /// directory that stands for that package (a test passes the directory
@@ -4328,7 +4366,7 @@ impl LuceneTestCase {
 
     /// `runWithRestrictedPermissions(action, permissions...)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java first assumes
+    /// **Divergence from Lucene 10.6.1.** Java first assumes
     /// `System.getSecurityManager() != null` and runs the action in an
     /// `AccessControlContext` restricted to `permissions`. Rust has no
     /// security manager, so the assumption always fails, as it does in Java
@@ -4346,7 +4384,7 @@ impl LuceneTestCase {
     /// `supportsVectorEncoding(format, vectorEncoding)` (private):
     /// `HnswBitVectorsFormat` "only supports BYTE".
     ///
-    /// **Divergence from Lucene 10.5.0.** Java tests `format instanceof
+    /// **Divergence from Lucene 10.6.1.** Java tests `format instanceof
     /// HnswBitVectorsFormat`; a `dyn KnnVectorsFormat` has no class, so the
     /// port compares the SPI name that class (`final`) registers.
     fn supports_vector_encoding(
@@ -4363,7 +4401,7 @@ impl LuceneTestCase {
     /// `supportsVectorSearch(format)` (private): `format instanceof
     /// FlatVectorsFormat == false`.
     ///
-    /// **Divergence from Lucene 10.5.0.** A `dyn KnnVectorsFormat` has no
+    /// **Divergence from Lucene 10.6.1.** A `dyn KnnVectorsFormat` has no
     /// class hierarchy; the port recognises the `FlatVectorsFormat`
     /// subclasses of Lucene's core and codecs modules,
     /// `Lucene99FlatVectorsFormat` and `Lucene104ScalarQuantizedVectorsFormat`,

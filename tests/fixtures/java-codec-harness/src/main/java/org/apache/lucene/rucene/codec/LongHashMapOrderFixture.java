@@ -19,15 +19,19 @@ package org.apache.lucene.rucene.codec;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.StringJoiner;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
- * Reference tool for the iteration order of a {@code java.util.HashMap<Long, Integer>}: prints the
- * entry order after every operation of a deterministic script of puts, removes and {@code putAll}
+ * Reference tool for the iteration order of a {@code java.util.HashMap<Long, Integer>}, or of a
+ * {@code ConcurrentHashMap<Long, Integer>} with the argument {@code concurrent}: prints the entry
+ * order after every operation of a deterministic script of puts, removes and {@code putAll}
  * copies over colliding keys, so that bins treeify, split and untreeify.
  *
- * <p>{@code tests/java_long_hash_map_order.rs} replays the script on {@code JavaLongHashMap}.
+ * <p>{@code tests/java_long_hash_map_order.rs} replays the script on {@code JavaLongHashMap}
+ * and {@code JavaConcurrentLongHashMap}.
  *
- * <p>Command-line usage: {@code java LongHashMapOrderFixture.java}.
+ * <p>Command-line usage: {@code java LongHashMapOrderFixture.java [concurrent]}.
  */
 public final class LongHashMapOrderFixture {
 
@@ -43,6 +47,9 @@ public final class LongHashMapOrderFixture {
 
   /** Runs the script. */
   public static void main(String[] args) {
+    boolean concurrent = args.length == 1 && args[0].equals("concurrent");
+    Supplier<Map<Long, Integer>> newMap =
+        concurrent ? ConcurrentHashMap::new : HashMap::new;
     long[] universe = new long[3 * 40 + 8];
     int u = 0;
     for (long b : new long[] {0, 1, 5}) {
@@ -54,7 +61,7 @@ public final class LongHashMapOrderFixture {
       universe[u++] = (j << 32) | 3;
     }
 
-    HashMap<Long, Integer> map = new HashMap<>();
+    Map<Long, Integer> map = newMap.get();
     // Phase 1: fill the table to 64 slots, then put 12 keys into bucket 0.
     for (long k = 1; k < 48; k++) {
       map.put(k + 1000, (int) k);
@@ -78,8 +85,12 @@ public final class LongHashMapOrderFixture {
         map.remove(key);
         tag = "remove";
       } else {
-        HashMap<Long, Integer> copy = new HashMap<>();
-        copy.putAll(map);
+        Map<Long, Integer> copy = newMap.get();
+        if (concurrent) {
+          map.forEach(copy::put);
+        } else {
+          copy.putAll(map);
+        }
         map = copy;
         tag = "putAll";
       }

@@ -467,7 +467,7 @@ impl BytesRefHash {
     /// are the `textStarts` column of the postings array, which the
     /// `TermsHashPerField` charges as part of `bytesPerPosting()`.
     ///
-    /// **Divergence from Lucene 10.5.0 (pre-existing).** The unported
+    /// **Divergence from Lucene 10.6.1 (pre-existing).** The unported
     /// `PostingsBytesStartArray` hands out the postings array's `textStarts`;
     /// this table keeps the starts in a [`DirectBytesStartArray`] over the
     /// same counter, which, like Java's, charges the counter nothing for them
@@ -762,7 +762,7 @@ impl BytesRefHash {
     /// [`BASE_RAM_BYTES`](Self::BASE_RAM_BYTES) with `sizeOfObject` of
     /// `bytesStart`, `ids` and `pool`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java reaches the pool through a
+    /// **Divergence from Lucene 10.6.1.** Java reaches the pool through a
     /// `pool` field; this port keeps the pool outside the table — every other
     /// method that needs it takes it as an argument — so the pool is a
     /// parameter here too. That also means this cannot be the

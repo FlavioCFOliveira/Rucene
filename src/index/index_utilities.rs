@@ -40,7 +40,7 @@ pub trait QueryTimeout: Send + Sync + std::fmt::Debug {
 ///
 /// Equivalent to `org.apache.lucene.index.QueryTimeoutImpl`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java stores an absolute `System.nanoTime()`
+/// **Divergence from Lucene 10.6.1.** Java stores an absolute `System.nanoTime()`
 /// deadline in a mutable `Long` field that `reset()` sets to `null`. Rust has no
 /// process-wide monotonic epoch to compare against, so this port stores an
 /// `Instant` deadline behind a lock. The observable behaviour is the same:
@@ -251,9 +251,7 @@ pub const MAX_CONCURRENCY: usize = 256;
 /// Returns the default concurrency: roughly four entries per slot when indexing
 /// with one thread per core.
 fn default_concurrency() -> usize {
-    let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
+    let cores = crate::util::jvm::available_processors();
     (cores / 4).clamp(MIN_CONCURRENCY, MAX_CONCURRENCY)
 }
 
@@ -274,7 +272,7 @@ impl<T> ConcurrentApproximatePriorityQueue<T> {
     /// Creates a queue with the default concurrency.
     ///
     /// Equivalent to `ConcurrentApproximatePriorityQueue()`
-    /// (`ConcurrentApproximatePriorityQueue.java:47-49`), whose concurrency
+    /// (`ConcurrentApproximatePriorityQueue.java:48-49`), whose concurrency
     /// `getConcurrency()` keeps inside the accepted range.
     pub fn new() -> Self {
         Self::build(default_concurrency())
@@ -283,7 +281,7 @@ impl<T> ConcurrentApproximatePriorityQueue<T> {
     /// Creates a queue sharded `concurrency` ways.
     ///
     /// Equivalent to `ConcurrentApproximatePriorityQueue(int)`
-    /// (`ConcurrentApproximatePriorityQueue.java:51-70`).
+    /// (`ConcurrentApproximatePriorityQueue.java:52-70`).
     ///
     /// # Errors
     ///
@@ -324,7 +322,7 @@ impl<T> ConcurrentApproximatePriorityQueue<T> {
     /// affinity, as Java does with the thread's hash code.
     ///
     /// Equivalent to `Thread.currentThread().hashCode() & 0xFFFF`
-    /// (`ConcurrentApproximatePriorityQueue.java:76, 101`). Java's identity
+    /// (`ConcurrentApproximatePriorityQueue.java:77, 91`). Java's identity
     /// hash is computed once per thread and kept in the object header; the
     /// port's stand-in, the SipHash of the thread's [`ThreadId`](std::thread::ThreadId),
     /// is likewise computed once per thread and kept in a thread-local.
@@ -351,13 +349,28 @@ impl<T> ConcurrentApproximatePriorityQueue<T> {
             .unwrap_or_else(|_| compute())
     }
 
+    /// Locks the shard `index` unless another thread holds it.
+    ///
+    /// Equivalent to `locks[index].tryLock()`; a shard that a panic poisoned is
+    /// free, as Java's is once its holder's `finally` has run.
+    fn try_lock_queue(
+        &self,
+        index: usize,
+    ) -> Option<std::sync::MutexGuard<'_, ApproximatePriorityQueue<T>>> {
+        match self.queues[index].try_lock() {
+            Ok(queue) => Some(queue),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
     /// Adds `entry` with the given `weight`, preferring an uncontended shard.
     pub fn add(&self, entry: T, weight: i64) {
         let seed = self.seed();
         let n = self.queues.len();
         for i in 0..n {
             let index = (seed + i) % n;
-            if let Ok(mut queue) = self.queues[index].try_lock() {
+            if let Some(mut queue) = self.try_lock_queue(index) {
                 queue.add(entry, weight);
                 return;
             }
@@ -378,7 +391,7 @@ impl<T> ConcurrentApproximatePriorityQueue<T> {
         let n = self.queues.len();
         for i in 0..n {
             let index = (seed + i) % n;
-            if let Ok(mut queue) = self.queues[index].try_lock() {
+            if let Some(mut queue) = self.try_lock_queue(index) {
                 if let Some(entry) = queue.poll(&mut predicate) {
                     return Some(entry);
                 }
@@ -441,7 +454,7 @@ impl<T: PartialEq> ConcurrentApproximatePriorityQueue<T> {
 /// An entry that can be locked before being handed out by
 /// [`LockableConcurrentApproximatePriorityQueue`].
 ///
-/// **Divergence from Lucene 10.5.0.** Java bounds the queue's element type on
+/// **Divergence from Lucene 10.6.1.** Java bounds the queue's element type on
 /// `java.util.concurrent.locks.Lock` and calls `tryLock`/`unlock` on the entry
 /// itself. Rust's standard library has no object-safe lock trait to bound on, so
 /// the port declares the two operations it actually uses. The lock taken by
@@ -513,7 +526,7 @@ impl<T: TryLockable> LockableConcurrentApproximatePriorityQueue<T> {
     /// Adds `entry`, then releases its lock.
     ///
     /// Equivalent to `LockableConcurrentApproximatePriorityQueue.addAndUnlock`
-    /// (`LockableConcurrentApproximatePriorityQueue.java:69-73`): the entry is
+    /// (`LockableConcurrentApproximatePriorityQueue.java:65-69`): the entry is
     /// queued while still locked, so a concurrent `lock_and_poll` cannot take
     /// it before it is released, and the counter bump tells such a poller that
     /// retrying is worthwhile. Java keeps a reference to the entry after
@@ -545,7 +558,7 @@ impl std::fmt::Display for QueryTimeoutImpl {
     /// Port of `QueryTimeoutImpl.toString()`, which is
     /// `"timeoutAt: " + timeoutAt + " (System.nanoTime(): " + nanoTime() + ")"`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `timeoutAt` is a `Long` — a
+    /// **Divergence from Lucene 10.6.1.** Java's `timeoutAt` is a `Long` — a
     /// `System.nanoTime()` reading, or `null` when no timeout was set — and the
     /// second figure is a fresh `nanoTime()`. Rust's [`Instant`] is opaque and
     /// has no such absolute reading, so both numbers are expressed as
@@ -570,5 +583,24 @@ impl std::fmt::Display for QueryTimeoutImpl {
             }
             None => f.write_str("timeoutAt: null (System.nanoTime(): 0)"),
         }
+    }
+}
+
+#[cfg(test)]
+mod concurrent_queue_tests {
+    use super::*;
+
+    /// The first pass of `add` and `poll` takes the first shard, from the
+    /// thread's own on, that no other thread holds
+    /// (`ConcurrentApproximatePriorityQueue.java:73-125`).
+    #[test]
+    fn a_poisoned_shard_is_free() {
+        let queue = ConcurrentApproximatePriorityQueue::<i32>::with_concurrency(2).unwrap();
+        let own = queue.seed() % 2;
+        crate::util::poison(&queue.queues[own]);
+        queue.add(7, 1);
+        assert!(queue.queues[1 - own].lock().unwrap().is_empty());
+        queue.queues[1 - own].lock().unwrap().add(8, 1);
+        assert_eq!(queue.poll(|_| true), Some(7));
     }
 }

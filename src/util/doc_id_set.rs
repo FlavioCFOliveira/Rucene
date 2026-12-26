@@ -1,6 +1,6 @@
 //! `DocIdSet` implementations ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`BitDocIdSet`] | `BitDocIdSet` |
 //! | [`IntArrayDocIdSet`] | `IntArrayDocIdSet` |
@@ -46,7 +46,7 @@ fn base_ram_bytes_used() -> i64 {
 ///
 /// Port of `org.apache.lucene.util.BitDocIdSet`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java holds a bare reference to the bit
+/// **Divergence from Lucene 10.6.1.** Java holds a bare reference to the bit
 /// set and documents that it must not be modified afterwards; this port holds
 /// an [`Arc`], which enforces that by construction and lets
 /// [`DocIdSet::iterator`] hand out iterators without copying.
@@ -359,7 +359,7 @@ impl Bits for NotBits {
     }
 
     /// Forwards to the wrapped bits' `try_get`, so that an error they raise
-    /// (`ExitableDirectoryReader.java:359-387`, whose `get` throws through
+    /// (`ExitableDirectoryReader.java:370-398`, whose `get` throws through
     /// every wrapper that delegates to it) is not swallowed here.
     fn try_get(&self, index: usize) -> Result<bool> {
         self.inner.try_get(index).map(|bit| !bit)
@@ -479,7 +479,7 @@ impl Buffer {
 ///
 /// Port of `org.apache.lucene.util.DocIdSetBuilder`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `grow(int)` returns a `BulkAdder`
+/// **Divergence from Lucene 10.6.1.** Java's `grow(int)` returns a `BulkAdder`
 /// object, a sealed interface with one implementation per storage mode, so that
 /// the mode is resolved once per batch instead of once per document. Rust
 /// cannot hand out such an object without borrowing the builder for the whole
@@ -727,7 +727,7 @@ impl DocIdSetBuilder {
             .last_mut()
             .expect("INVARIANT: buffers is not empty here");
         // `ArrayUtil.growExact(buffer.array, buffer.array.length +
-        // additionalCapacity)` (`DocIdSetBuilder.java:275-278`, `ArrayUtil.java:319-323`):
+        // additionalCapacity)` (`DocIdSetBuilder.java:289-292`, `ArrayUtil.java:319-323`):
         // `new int[newLength]`, then `System.arraycopy` of the whole old
         // array.
         let old_len = buffer.array.len();
@@ -748,7 +748,7 @@ impl DocIdSetBuilder {
     /// Equivalent to `DocIdSetBuilder.upgradeToBitSet`.
     fn upgrade_to_bit_set(&mut self) {
         debug_assert!(self.bit_set.is_none());
-        // `new FixedBitSet(maxDoc)` (`DocIdSetBuilder.java:280-282`).
+        // `new FixedBitSet(maxDoc)` (`DocIdSetBuilder.java:294-296`).
         let mut bit_set =
             FixedBitSet::new_java(self.max_doc).unwrap_or_else(|error| panic!("{error}"));
         let mut counter: i64 = 0;

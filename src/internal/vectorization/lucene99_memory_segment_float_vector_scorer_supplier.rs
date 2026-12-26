@@ -30,7 +30,7 @@ use crate::util::Bits;
 /// mapped file, so an HNSW neighbour block is scored without copying anything
 /// to the heap.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * **One type instead of a sealed hierarchy**, matching on
 ///   [`VectorSimilarityFunction`] where Java has four subclasses.

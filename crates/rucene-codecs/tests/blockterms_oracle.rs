@@ -1,5 +1,5 @@
 //! Oracle parity of `org.apache.lucene.codecs.blockterms` (rmp #334)
-//! against Apache Lucene 10.5.0.
+//! against Apache Lucene 10.6.1.
 //!
 //! The package registers no service; Lucene's users of it are
 //! `lucene-test-framework`'s `LuceneFixedGap`, `LuceneVarGapFixedInterval`
@@ -291,13 +291,9 @@ fn seek_exact_with_a_foreign_term_state_is_rejected() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         te.seek_term_state(&target, &foreign)
     }));
-    if cfg!(debug_assertions) {
-        assert!(result.is_err(), "the assertion fails under -ea");
-    } else {
-        let err = result.expect("no assertion without -ea").unwrap_err();
-        assert!(
-            err.to_string().contains("java.lang.ClassCastException"),
-            "{err}"
-        );
+    let panic = result.expect_err("a foreign state is rejected");
+    if !cfg!(debug_assertions) {
+        let text = panic.downcast_ref::<String>().expect("a text");
+        assert!(text.starts_with("java.lang.ClassCastException"), "{text}");
     }
 }

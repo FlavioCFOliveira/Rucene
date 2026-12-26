@@ -6,7 +6,7 @@
 //!   `StandardTokenizerFactory` reached through the SPI lookup
 //!   (`TokenizerFactory.lookupClass("Standard")`).
 //! * `CollationTestBase`, which has no `lucene-core` subclass in Lucene
-//!   10.5.0: its four methods over a core analyzer (see
+//!   10.6.1: its four methods over a core analyzer (see
 //!   [`test_collation_binding`]).
 
 use rucene::util::atomic_ref_cell::AtomicRefCell;

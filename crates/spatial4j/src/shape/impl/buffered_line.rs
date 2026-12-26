@@ -115,10 +115,10 @@ impl BufferedLine {
         }
         let bounds = ctx.get_world_bounds();
         let bbox = ctx.make_rectangle(
-            bounds.get_min_x().max(min_x),
-            bounds.get_max_x().min(max_x),
-            bounds.get_min_y().max(min_y),
-            bounds.get_max_y().min(max_y),
+            java_math::max_f64(bounds.get_min_x(), min_x),
+            java_math::min_f64(bounds.get_max_x(), max_x),
+            java_math::max_f64(bounds.get_min_y(), min_y),
+            java_math::min_f64(bounds.get_max_y(), max_y),
         )?;
         Ok(Arc::new(BufferedLine {
             base: BaseShape::new(Some(SpatialContextRef::from(ctx))),
@@ -135,7 +135,7 @@ impl BufferedLine {
     pub fn expand_buf_for_longitude_skew(p_a: &dyn Point, p_b: &dyn Point, buf: f64) -> f64 {
         let abs_a = p_a.get_y().abs();
         let abs_b = p_b.get_y().abs();
-        let max_lat = abs_a.max(abs_b);
+        let max_lat = java_math::max_f64(abs_a, abs_b);
         let new_buf = DistanceUtils::calc_lon_degrees_at_lat(max_lat, buf);
         debug_assert!(new_buf >= buf);
         new_buf

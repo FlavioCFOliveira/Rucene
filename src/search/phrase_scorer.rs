@@ -90,7 +90,7 @@ impl PhraseScorer {
     /// Returns the matcher of this scorer.
     ///
     /// Equivalent to the package-private field `PhraseScorer.matcher`
-    /// (`PhraseScorer.java:25`), which Java tests read; public because Rust
+    /// (`PhraseScorer.java:29`), which Java tests read; public because Rust
     /// has no package-private visibility.
     pub fn matcher(&mut self) -> &mut dyn PhraseMatcher {
         with_matcher!(&mut self.matcher, m => &mut **m)

@@ -28,7 +28,7 @@
 //! (`OracleIndex::standard`: three segments, deleted documents, a field
 //! without positions).
 //!
-//! For each query Lucene 10.5.0 and Rucene must give the same `toString()`
+//! For each query Lucene 10.6.1 and Rucene must give the same `toString()`
 //! and class tree before and after rewrite, count, hits with bit-exact
 //! `float` scores and `explain` of every document; for each source the same
 //! intervals and matches (`intervals` records, see `interval_oracle`). Edge
@@ -95,7 +95,7 @@ fn assert_parity(oracle: &SearchOracle, min_intervals: usize) {
         "the dump has {intervals} intervals, too few to prove parity"
     );
     if let Err(diff) = compare(&java, &rust) {
-        panic!("interval parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("interval parity with Lucene 10.6.1 fails:\n{diff}");
     }
     // negative control: a changed interval must make the comparison fail
     let tampered = rust.replacen("\niv\t", "\niv\t-", 1);

@@ -504,7 +504,7 @@ mod tests {
     use super::*;
 
     /// `new IOException(message, cause).getCause()` is `cause`
-    /// (`IndexWriter.java:2259-2260` throws one for a failed background
+    /// (`IndexWriter.java:2311-2312` throws one for a failed background
     /// merge); an `IOException` without one has a `null` cause.
     #[test]
     fn an_io_exception_reports_the_cause_it_carries() {

@@ -1,11 +1,11 @@
 //! Regression tests for the commit generation of `IndexWriter`.
 //!
-//! Apache Lucene Core 10.5.0 names every commit point `segments_N`, with `N`
+//! Apache Lucene Core 10.6.1 names every commit point `segments_N`, with `N`
 //! strictly increasing: `SegmentInfos.getNextPendingGeneration()` returns
 //! `generation + 1` (or `1` when nothing has been committed yet),
 //! `SegmentInfos.write(Directory)` writes `pending_segments_N` under that name,
 //! and `SegmentInfos.finishCommit(Directory)` renames it to `segments_N`
-//! (`SegmentInfos.java:526-598`, `:950-982` in the 10.5.0 tree).
+//! (`SegmentInfos.java:271-277, 605-635`, `:1001-1033`).
 //!
 //! Rucene used to lose the generation between commits: `IndexWriter`'s snapshot
 //! helper built the `toSync` copy with `SegmentInfos::replace`, which is Java's
@@ -106,7 +106,7 @@ fn the_default_policy_keeps_only_the_newest_commit_but_still_advances() {
     ensure_codec();
     let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
     // `IndexWriterConfig::new()` installs `KeepOnlyLastCommitDeletionPolicy`,
-    // the same default as Lucene 10.5.0.
+    // the same default as Lucene 10.6.1.
     let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
 
     for generation in 1..=4i64 {
@@ -236,7 +236,7 @@ fn a_failed_rename_leaves_the_previous_commit_point_intact() {
     assert!(failed.is_err(), "the injected rename failure must surface");
 
     // Java only deletes the destination once the rename has *succeeded* and the
-    // directory sync then fails (`SegmentInfos.java:961-971`). A failing rename
+    // directory sync then fails (`SegmentInfos.java:1012-1022`). A failing rename
     // must therefore leave `segments_1` — the previous, still valid commit
     // point — exactly where it is.
     assert_eq!(

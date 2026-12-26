@@ -193,7 +193,7 @@ fn test_clear_document() -> Result<()> {
 /// Port of `testGetFieldsImmutable`: `Document.getFields()` returns an
 /// immutable list.
 ///
-/// **Divergence from Lucene 10.5.0.** Java checks immutability at run time:
+/// **Divergence from Lucene 10.6.1.** Java checks immutability at run time:
 /// `fields.add(…)` and `fields.clear()` throw `UnsupportedOperationException`.
 /// The port's `get_fields` returns a shared slice `&[Box<dyn IndexableField>]`,
 /// which has no `add` or `clear`: the two mutations do not compile, so the

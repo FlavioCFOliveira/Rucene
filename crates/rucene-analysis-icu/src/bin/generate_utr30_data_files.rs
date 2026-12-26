@@ -39,7 +39,7 @@
 //! and which are not part of the tool (user decision on rmp #641,
 //! 2026-11-23).
 //!
-//! **Divergence from Lucene 10.5.0.** The downloads go through the `ureq`
+//! **Divergence from Lucene 10.6.1.** The downloads go through the `ureq`
 //! HTTPS client in place of `java.net.URLConnection` (user decision on rmp
 //! #641, 2026-11-23). The request is the one `HttpURLConnection` sends for
 //! `GenerateUTR30DataFiles.openConnection`: method `GET`, `Cache-Control:

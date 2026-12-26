@@ -247,7 +247,7 @@ impl ByteVectorValues for MockByteVectorValues {
 
 /// The same `FloatVectorValues` object handed to a second owner.
 ///
-/// **Divergence from Lucene 10.5.0 (test plumbing).** Java passes the one
+/// **Divergence from Lucene 10.6.1 (test plumbing).** Java passes the one
 /// object to `getRandomVectorScorerSupplier` and keeps using it; Rust's
 /// supplier takes ownership of a box, so the box is this handle over the
 /// shared object, delegating every member.

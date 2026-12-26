@@ -649,13 +649,13 @@ fn consume_token<P: SimpleQueryParserOps + ?Sized>(
 }
 
 /// The `ClassCastException` of the cast `(BooleanQuery) state.top`
-/// (`SimpleQueryParser.java:481`), with JDK 25's message
+/// (`SimpleQueryParser.java:479`), with JDK 25's message
 /// ([`class_cast_message`](crate::jdk::class::class_cast_message)).
 ///
 /// Lucene never reaches it: `currentOperation` is never null at that point
-/// (`SimpleQueryParser.java:466-468`), so `previousOperation ==
+/// (`SimpleQueryParser.java:464-466`), so `previousOperation ==
 /// currentOperation` only after an earlier `addClause` made `state.top` a
-/// `BooleanQuery` (`SimpleQueryParser.java:474-482`).
+/// `BooleanQuery` (`SimpleQueryParser.java:472-480`).
 fn boolean_query_class_cast(top: &dyn Query) -> LuceneError {
     LuceneError::from(LuceneErrorKind::Unchecked {
         class: "java.lang.ClassCastException",

@@ -100,7 +100,7 @@ impl std::fmt::Debug for SingleTermsEnum {
 }
 
 impl std::fmt::Display for SingleTermsEnum {
-    /// `org.apache.lucene.index.SingleTermsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `org.apache.lucene.index.SingleTermsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)
@@ -358,7 +358,7 @@ pub trait PostingsFormat: Send + Sync + fmt::Debug {
     /// code makes on a `PostingsFormat` (`TestUtil.getPostingsFormat(Codec, String)` narrows
     /// to `PerFieldPostingsFormat`, `TestUtil.java:1396-1403`).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object exposes its concrete type only
     /// through `Any`, which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, answers `false` to every such test.

@@ -1,6 +1,6 @@
 //! Port of `org.apache.lucene.util.fst.Util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`Util`] | `Util` |
 //! | [`FSTPath`] | `Util.FSTPath<T>` |

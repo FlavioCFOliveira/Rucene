@@ -11,7 +11,7 @@
 //! `s_cos.c`, `k_sin.c`, `k_cos.c`, `e_rem_pio2.c`, `k_rem_pio2.c`,
 //! `e_asin.c`, `e_sqrt.c` and `s_scalbn.c` (and, for the later `impl`
 //! blocks, the files each function names, among them `e_exp.c`, `s_tanh.c`,
-//! `s_expm1.c` and `e_log.c`). Each of those files carries the
+//! `s_expm1.c`, `e_log.c`, `s_log1p.c` and `e_hypot.c`). Each of those files carries the
 //! following notice, which is preserved here as its terms require:
 //!
 //! ```text
@@ -1877,6 +1877,194 @@ impl StrictMath {
             z
         } else {
             -z
+        }
+    }
+}
+
+/// The fdlibm functions `LogOddsFusionScorer` and `ShapeDocValues` reach
+/// through `java.lang.Math`.
+impl StrictMath {
+    /// The natural logarithm of `1 + x`, from fdlibm `s_log1p.c`.
+    ///
+    /// Equivalent to `java.lang.StrictMath.log1p(double)`.
+    pub fn log1p(x: f64) -> f64 {
+        const LN2_HI: f64 = f64::from_bits(0x3fe62e42_fee00000); // 6.93147180369123816490e-01
+        const LN2_LO: f64 = f64::from_bits(0x3dea39ef_35793c76); // 1.90821492927058770002e-10
+        const TWO54: f64 = f64::from_bits(0x43500000_00000000); // 1.80143985094819840000e+16
+        const LP1: f64 = f64::from_bits(0x3FE55555_55555593); // 6.666666666666735130e-01
+        const LP2: f64 = f64::from_bits(0x3FD99999_9997FA04); // 3.999999999940941908e-01
+        const LP3: f64 = f64::from_bits(0x3FD24924_94229359); // 2.857142874366239149e-01
+        const LP4: f64 = f64::from_bits(0x3FCC71C5_1D8E78AF); // 2.222219843214978396e-01
+        const LP5: f64 = f64::from_bits(0x3FC74664_96CB03DE); // 1.818357216161805012e-01
+        const LP6: f64 = f64::from_bits(0x3FC39A09_D078C69F); // 1.531383769920937332e-01
+        const LP7: f64 = f64::from_bits(0x3FC2F112_DF3E5244); // 1.479819860511658591e-01
+        const ZERO: f64 = 0.0;
+
+        let hx = hi(x); // high word of x
+        let ax = hx & 0x7fff_ffff;
+
+        let mut k: i32 = 1;
+        let mut f = 0.0;
+        let mut hu: i32 = 1;
+        let mut c = 0.0;
+        if hx < 0x3FDA_827A {
+            // x < 0.41422
+            if ax >= 0x3ff0_0000 {
+                // x <= -1.0
+                return if x == -1.0 {
+                    -TWO54 / ZERO // log1p(-1)=-inf
+                } else {
+                    (x - x) / (x - x) // log1p(x<-1)=NaN
+                };
+            }
+            if ax < 0x3e20_0000 {
+                // |x| < 2**-29
+                return if TWO54 + x > ZERO && ax < 0x3c90_0000 {
+                    x // |x| < 2**-54
+                } else {
+                    x - x * x * 0.5
+                };
+            }
+            if hx > 0 || hx <= 0xbfd2_bec3_u32 as i32 {
+                // -0.2929<x<0.41422
+                k = 0;
+                f = x;
+                hu = 1;
+            }
+        }
+        if hx >= 0x7ff0_0000 {
+            return x + x;
+        }
+        if k != 0 {
+            let mut u;
+            if hx < 0x4340_0000 {
+                u = 1.0 + x;
+                hu = hi(u); // high word of u
+                k = (hu >> 20) - 1023;
+                // correction term
+                c = if k > 0 { 1.0 - (u - x) } else { x - (u - 1.0) };
+                c /= u;
+            } else {
+                u = x;
+                hu = hi(u); // high word of u
+                k = (hu >> 20) - 1023;
+                c = 0.0;
+            }
+            hu &= 0x000f_ffff;
+            if hu < 0x6a09e {
+                u = from_words(hu | 0x3ff0_0000, lo(u)); // normalize u
+            } else {
+                k += 1;
+                u = from_words(hu | 0x3fe0_0000, lo(u)); // normalize u/2
+                hu = (0x0010_0000 - hu) >> 2;
+            }
+            f = u - 1.0;
+        }
+        let dk = f64::from(k);
+        let hfsq = 0.5 * f * f;
+        if hu == 0 {
+            // |f| < 2**-20
+            if f == ZERO {
+                if k == 0 {
+                    return ZERO;
+                }
+                c += dk * LN2_LO;
+                return dk * LN2_HI + c;
+            }
+            let r = hfsq * (1.0 - 0.666_666_666_666_666_6 * f);
+            return if k == 0 {
+                f - r
+            } else {
+                dk * LN2_HI - ((r - (dk * LN2_LO + c)) - f)
+            };
+        }
+        let s = f / (2.0 + f);
+        let z = s * s;
+        let r = z * (LP1 + z * (LP2 + z * (LP3 + z * (LP4 + z * (LP5 + z * (LP6 + z * LP7))))));
+        if k == 0 {
+            f - (hfsq - s * (hfsq + r))
+        } else {
+            dk * LN2_HI - ((hfsq - (s * (hfsq + r) + (dk * LN2_LO + c))) - f)
+        }
+    }
+
+    /// `sqrt(x * x + y * y)` without intermediate overflow or underflow, from
+    /// fdlibm `e_hypot.c`.
+    ///
+    /// Equivalent to `java.lang.StrictMath.hypot(double, double)`.
+    pub fn hypot(x: f64, y: f64) -> f64 {
+        let mut ha = hi(x) & 0x7fff_ffff; // high word of  x
+        let mut hb = hi(y) & 0x7fff_ffff; // high word of  y
+        let (mut a, mut b) = (x, y);
+        if hb > ha {
+            std::mem::swap(&mut a, &mut b);
+            std::mem::swap(&mut ha, &mut hb);
+        }
+        a = from_words(ha, lo(a)); // a <- |a|
+        b = from_words(hb, lo(b)); // b <- |b|
+        if ha - hb > 0x3c0_0000 {
+            return a + b; // x/y > 2**60
+        }
+        let mut k: i32 = 0;
+        if ha > 0x5f30_0000 {
+            // a>2**500
+            if ha >= 0x7ff0_0000 {
+                // Inf or NaN
+                let mut w = a + b; // for sNaN
+                if ((ha & 0xfffff) as u32 | lo(a)) == 0 {
+                    w = a;
+                }
+                if ((hb ^ 0x7ff0_0000) as u32 | lo(b)) == 0 {
+                    w = b;
+                }
+                return w;
+            }
+            // scale a and b by 2**-600
+            ha -= 0x2580_0000;
+            hb -= 0x2580_0000;
+            k += 600;
+            a = from_words(ha, lo(a));
+            b = from_words(hb, lo(b));
+        }
+        if hb < 0x20b0_0000 {
+            // b < 2**-500
+            if hb <= 0x000f_ffff {
+                // subnormal b or 0
+                if (hb as u32 | lo(b)) == 0 {
+                    return a;
+                }
+                let t1 = from_words(0x7fd0_0000, 0); // t1=2^1022
+                b *= t1;
+                a *= t1;
+                k -= 1022;
+            } else {
+                // scale a and b by 2^600
+                ha += 0x2580_0000; // a *= 2^600
+                hb += 0x2580_0000; // b *= 2^600
+                k -= 600;
+                a = from_words(ha, lo(a));
+                b = from_words(hb, lo(b));
+            }
+        }
+        // medium size a and b
+        let mut w = a - b;
+        if w > b {
+            let t1 = from_words(ha, 0);
+            let t2 = a - t1;
+            w = (t1 * t1 - (b * (-b) - t2 * (a + t1))).sqrt();
+        } else {
+            a += a;
+            let y1 = from_words(hb, 0);
+            let y2 = b - y1;
+            let t1 = from_words(ha + 0x0010_0000, 0);
+            let t2 = a - t1;
+            w = (t1 * y1 - (w * (-w) - (t1 * y2 + t2 * b))).sqrt();
+        }
+        if k != 0 {
+            // t1 = 2^k
+            from_words(0x3ff0_0000 + (k << 20), 0) * w
+        } else {
+            w
         }
     }
 }

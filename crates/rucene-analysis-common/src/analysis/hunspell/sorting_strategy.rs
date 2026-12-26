@@ -218,12 +218,12 @@ fn sort_words_offline(
     temp_file_name_prefix: &str,
     output_name: &str,
 ) -> Result<String> {
-    let sorted = OfflineSorter::with_comparator(
+    let mut sorter = OfflineSorter::with_comparator(
         Arc::clone(temp_dir),
         temp_file_name_prefix,
         OfflineSorterComparator::Natural,
-    )
-    .and_then(|mut sorter| sorter.sort(output_name));
+    )?;
+    let sorted = IOUtils::try_block(|| sorter.sort(output_name));
     match sorted {
         Ok(sorted) => {
             temp_dir.delete_file(output_name)?;
@@ -231,7 +231,7 @@ fn sort_words_offline(
         }
         Err(e) => {
             IOUtils::delete_files_ignoring_exceptions_in(&**temp_dir, [output_name]);
-            Err(e)
+            Err(e.rethrow())
         }
     }
 }

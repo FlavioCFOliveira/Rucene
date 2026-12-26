@@ -44,7 +44,7 @@ pub trait Query: Debug + Send + Sync + 'static {
     /// [`same_class_as`](Self::same_class_as) and an implementation of
     /// [`query_eq`](Self::query_eq) can recover the concrete type.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java reaches the concrete type
+    /// **Divergence from Lucene 10.6.1.** Java reaches the concrete type
     /// through `getClass()` and a cast. Rust needs the escape hatch to be
     /// declared; every implementation writes `self`.
     fn as_any(&self) -> &dyn Any;
@@ -107,7 +107,7 @@ pub trait Query: Debug + Send + Sync + 'static {
     ///
     /// Equivalent to `Query.rewrite(IndexSearcher)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java returns `this` when the query
+    /// **Divergence from Lucene 10.6.1.** Java returns `this` when the query
     /// does not rewrite, and callers detect that by *reference identity*:
     /// `IndexSearcher.rewrite` loops `while (rewritten != query)`. A trait
     /// object cannot return itself by value, so this port returns `None` for
@@ -123,7 +123,7 @@ pub trait Query: Debug + Send + Sync + 'static {
     /// Whether this query is a
     /// [`MultiTermQuery`](crate::search::MultiTermQuery).
     ///
-    /// **Divergence from Lucene 10.5.0.** Java writes
+    /// **Divergence from Lucene 10.6.1.** Java writes
     /// `query instanceof MultiTermQuery` in
     /// [`UsageTrackingQueryCachingPolicy`](crate::search::UsageTrackingQueryCachingPolicy),
     /// which decides how often a query must be seen before it is cached. Rust
@@ -206,7 +206,7 @@ pub trait Query: Debug + Send + Sync + 'static {
     /// the anonymous subclasses Lucene's factories create, such as
     /// `org.apache.lucene.document.IntPoint$1`.
     ///
-    /// **Divergence from Lucene 10.5.0.** The default, which only a query that
+    /// **Divergence from Lucene 10.6.1.** The default, which only a query that
     /// has no Lucene class keeps (a test's local query, for one), answers the
     /// Rust type path: Java has no class name for a type it does not have.
     fn java_class_name(&self) -> &'static str {
@@ -245,7 +245,7 @@ pub fn query_to_string(query: &dyn Query) -> String {
 
 /// A hashable, comparable handle on a [`Query`].
 ///
-/// **Divergence from Lucene 10.5.0.** Java puts `Query` instances straight into
+/// **Divergence from Lucene 10.6.1.** Java puts `Query` instances straight into
 /// a `HashSet` or a `HashMap`, because `Query` declares `equals` and
 /// `hashCode`. Rust's `Hash` and `Eq` cannot be implemented for
 /// `Arc<dyn Query>` from this crate, so the standard collections need a

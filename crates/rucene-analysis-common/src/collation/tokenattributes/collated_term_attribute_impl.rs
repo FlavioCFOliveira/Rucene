@@ -36,7 +36,7 @@ use crate::jdk::collator::RuleBasedCollator;
 /// Equivalent to
 /// `org.apache.lucene.collation.tokenattributes.CollatedTermAttributeImpl`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java extends `CharTermAttributeImpl`;
+/// **Divergence from Lucene 10.6.1.** Java extends `CharTermAttributeImpl`;
 /// here the implementation is a field the inherited members delegate to (the
 /// shape of `MockUTF16TermAttributeImpl` in the test framework). Java's
 /// `getBytesRef()` points the inherited builder's `BytesRef` at the key's

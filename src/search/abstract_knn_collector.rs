@@ -12,7 +12,7 @@ use crate::search::knn::{KnnCollector, KnnSearchStrategy};
 /// `visitLimit`, `searchStrategy` and `k` — together with the five `final`
 /// methods that read them.
 ///
-/// **Divergence from Lucene 10.5.0.** Rust has no implementation inheritance,
+/// **Divergence from Lucene 10.6.1.** Rust has no implementation inheritance,
 /// so the base class splits in two: this struct, which an implementation
 /// embeds and forwards to, and the [`AbstractKnnCollector`] trait, which is the
 /// type callers name. Neither the state nor the behaviour changes.

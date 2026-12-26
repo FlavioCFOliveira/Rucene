@@ -1,31 +1,31 @@
 //! What triggers, keeps and orders merges in `IndexWriter`, compared with
-//! Apache Lucene Core 10.5.0.
+//! Apache Lucene Core 10.6.1.
 //!
 //! Every case runs the same steps as `WriterMergeTriggersFixture` from
-//! `tests/fixtures/java-codec-harness` (`java -cp lucene-core-10.5.0.jar
+//! `tests/fixtures/java-codec-harness` (`java -cp lucene-core-10.6.1.jar
 //! WriterMergeTriggersFixture.java <case>`) and compares what both print:
 //!
 //! * `retain`: `MergePolicy.keepFullyDeletedSegment` is handed the segment's
-//!   reader (`ReadersAndUpdates.java:897-899`), so a
+//!   reader (`ReadersAndUpdates.java:1213-1215`), so a
 //!   `SoftDeletesRetentionMergePolicy` keeps a fully soft-deleted segment its
 //!   retention query matches (`SoftDeletesRetentionMergePolicy.java:79-94`).
 //! * `commit-merge` and `commit-merge-nowait`: a commit asks for merges
 //!   through the `maybeMerge` flag, outside `commitLock`
-//!   (`IndexWriter.java:3891-3893, 4245-4248`); the second case disables the
+//!   (`IndexWriter.java:3954-3956, 4309-4311`); the second case disables the
 //!   merges prepared during the commit, so only that path merges.
 //! * `commit-pit`: a commit prepares point-in-time merges and waits for them
-//!   up to `maxFullFlushMergeWaitMillis` (`IndexWriter.java:3848-3889`).
+//!   up to `maxFullFlushMergeWaitMillis` (`IndexWriter.java:3911-3952`).
 //! * `blocks`: `MultiSorter` sorts a segment with document blocks by each
 //!   block's parent (`MultiSorter.java:47-66`); Rucene force-merges the index
 //!   Lucene wrote.
 //! * `force-merge`: a forced merge cascades over the segments
 //!   `segmentsToMerge` tracks, merged segments included
-//!   (`IndexWriter.java:2196-2280, 3580-3586`).
+//!   (`IndexWriter.java:2249-2332, 5140-5145`).
 //! * `log-packing` and `log-levels`: `LogMergePolicy.findMerges` packs a
 //!   merge below the minimum merge size only up to that size, and quantizes
-//!   levels in `float` (`LogMergePolicy.java:94-250`).
+//!   levels in `float` (`LogMergePolicy.java:494-697`).
 //! * `counts`: `flushCount` and `flushDeletesCount` move as Lucene's do
-//!   (`IndexWriter.java:3003-3009, 4342-4344`).
+//!   (`IndexWriter.java:3055-3061, 4490`).
 //! * `deletes-applied`: delete RAM crossing the buffer makes the documents
 //!   writer freeze the global deletes into a ticket and call
 //!   `onDeletesApplied`, whose event publishes the ticket and increments
@@ -33,11 +33,11 @@
 //! * `flush-publish`: a segment that `addDocument` flushes is published at
 //!   once by `afterSegmentsFlushed` (`IndexWriter.java:440-443`,
 //!   `DocumentsWriter.java:579`) and may trigger a merge
-//!   (`maybeProcessEvents`, `IndexWriter.java:5578-5583`).
+//!   (`maybeProcessEvents`, `IndexWriter.java:6474-6478`).
 //! * `flush-merge-names`: with a `SerialMergeScheduler`, a merge that a
 //!   flush triggers runs on the flushing thread, so flushes and merges take
 //!   their names from `IndexWriter.newSegmentName()`
-//!   (`IndexWriter.java:2129-2142`) in a fixed order; both commit points
+//!   (`IndexWriter.java:2181-2194`) in a fixed order; both commit points
 //!   carry the same segment names, document counts, `source` diagnostics and
 //!   deletion counts as Lucene's.
 
@@ -298,7 +298,7 @@ fn a_forced_merge_cascades_as_lucene_does() {
 
 /// The cascade under the default `ConcurrentMergeScheduler`, whose merge
 /// threads schedule the next round when they finish
-/// (`ConcurrentMergeScheduler.runOnMergeFinished`, `ConcurrentMergeScheduler.java:685-707`);
+/// (`ConcurrentMergeScheduler.runOnMergeFinished`, `ConcurrentMergeScheduler.java:686-708`);
 /// without that, `forceMerge` waits forever for a round nobody runs.
 #[test]
 fn a_forced_merge_cascades_under_the_concurrent_scheduler_as_lucene_does() {
@@ -624,7 +624,7 @@ fn a_log_merge_measures_segments_with_the_user_size_as_lucene_does() {
 }
 
 /// Each point-in-time merge on getReader keeps its own merged segment
-/// (`origInfo` is a field of each anonymous `OneMerge`, `IndexWriter.java:3944`).
+/// (`origInfo` is a field of each anonymous `OneMerge`, `IndexWriter.java:4007`).
 /// Several such merges run at once under the `ConcurrentMergeScheduler`; were
 /// they to share one slot, the reopened reader would list one merged segment
 /// several times and miss the others.
@@ -780,7 +780,7 @@ fn an_aborted_merge_stops_at_the_next_check_as_lucene_does() {
         .strip_prefix("merge-abort message=")
         .unwrap();
     // `IndexWriter.forceMerge` keeps the merge's exception as the cause
-    // (`IndexWriter.java:2259-2260`); this port appends it to the message,
+    // (`IndexWriter.java:2311-2312`); this port appends it to the message,
     // which therefore starts with Lucene's.
     assert!(
         message.starts_with(java_message),

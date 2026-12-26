@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of `AssertingSpans.java` of Lucene 10.5.0
+//! Port of `AssertingSpans.java` of Lucene 10.6.1
 //! `lucene/queries/src/test/org/apache/lucene/queries/spans/`: wraps a
 //! `Spans` with additional asserts.
 //!

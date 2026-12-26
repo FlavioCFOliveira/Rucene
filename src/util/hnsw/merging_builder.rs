@@ -30,7 +30,7 @@ use super::HnswGraph;
 ///   * for each remaining node of `gS`, provide entry points formed by the union of
 ///     the node's neighbours in `gS` and those neighbours' neighbours in `gL`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Java derives this class from `HnswGraphBuilder`; this port holds one instead,
 /// because Rust has no implementation inheritance.

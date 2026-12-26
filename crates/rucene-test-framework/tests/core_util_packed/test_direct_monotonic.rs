@@ -46,7 +46,7 @@ const IAE: &str = "java.lang.IllegalArgumentException";
 
 /// An output nothing is written to.
 ///
-/// **Divergence from Lucene 10.5.0.** Java passes `null` outputs to
+/// **Divergence from Lucene 10.6.1.** Java passes `null` outputs to
 /// `DirectMonotonicWriter.getInstance`, which validates its arguments before
 /// touching them; Rucene's writer takes the outputs as references, so the
 /// port passes in-memory outputs that are never written.
@@ -247,7 +247,7 @@ fn test_zero_values_small_blob_shift() -> Result<()> {
 
 /// `assertSame(meta, DirectMonotonicReader.loadMeta(…))`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java asserts that `loadMeta` returns
+/// **Divergence from Lucene 10.6.1.** Java asserts that `loadMeta` returns
 /// the singleton `Meta.SINGLE_ZERO_BLOCK` (object identity); Rucene's
 /// `DirectMonotonicMeta::load` returns a value, so the port asserts that both
 /// loads equal `DirectMonotonicMeta::single_zero_block()` (compared through

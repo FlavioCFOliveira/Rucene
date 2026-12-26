@@ -1,5 +1,5 @@
 //! Positional and compound queries, counting, paging and shard merging
-//! against Apache Lucene Core 10.5.0 (rmp task #407).
+//! against Apache Lucene Core 10.6.1 (rmp task #407).
 //!
 //! The scoring corpus of `similarity_scores.rs` is defined by the same integer
 //! formulas here and in `ScoringQueriesFixture.java`, and indexed with the

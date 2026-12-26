@@ -18,7 +18,7 @@
 //! The JFlex scanner behind [`UAX29URLEmailTokenizer`](super::uax29_url_email_tokenizer::UAX29URLEmailTokenizer),
 //! ported from `org.apache.lucene.analysis.email.UAX29URLEmailTokenizerImpl`.
 //!
-//! Lucene 10.5.0 generates the Java class with JFlex 1.8.2 from
+//! Lucene 10.6.1 generates the Java class with JFlex 1.8.2 from
 //! `UAX29URLEmailTokenizerImpl.jflex` (its top-level-domain macros come from
 //! `ASCIITLD.jflex`), with Lucene's skeleton that never grows the buffer.
 //! `tools/translate/jflex_java_to_rust.py` translates the generated parts:

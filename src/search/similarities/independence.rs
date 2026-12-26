@@ -21,7 +21,7 @@ pub trait Independence: fmt::Display + Debug + Send + Sync {
     /// Computes the distance from independence.
     ///
     /// Equivalent to `Independence.score(double, double)`
-    /// (`Independence.java:33`). `freq` is the actual term frequency and
+    /// (`Independence.java:38`). `freq` is the actual term frequency and
     /// `expected` the expected one.
     fn score(&self, freq: f64, expected: f64) -> f64;
 }

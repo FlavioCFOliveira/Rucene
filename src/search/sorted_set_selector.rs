@@ -87,7 +87,7 @@ impl SortedSetSelector {
     /// When the field is single-valued in practice — `sorted_set` is a
     /// singleton view — the underlying single-valued doc values are returned
     /// directly, whatever the selector, as Java's `DocValues.unwrapSingleton`
-    /// shortcut does (`SortedSetSelector.java:70-75`).
+    /// shortcut does (`SortedSetSelector.java:69-74`).
     ///
     /// # Errors
     ///
@@ -259,7 +259,7 @@ mod tests {
     /// Regression for rmp #667: `SortedSetSelector.wrap` returns
     /// `DocValues.unwrapSingleton(sortedSet)` for a field that is
     /// single-valued in practice, whatever the selector
-    /// (`SortedSetSelector.java:70-75`), with the same ordinals; a
+    /// (`SortedSetSelector.java:69-74`), with the same ordinals; a
     /// multi-valued field gets the selector's view.
     #[test]
     fn wrap_returns_the_unwrapped_singleton() {

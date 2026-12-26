@@ -1,12 +1,12 @@
 //! Command-line helpers ported from
 //! `org.apache.lucene.util.CommandLineUtil`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`CommandLineUtil`] | `CommandLineUtil` |
 //! | [`FSDirectoryKind`] | the `Class<? extends FSDirectory>` its methods pass around |
 //!
-//! **Divergence from Lucene 10.5.0.** Java resolves the directory
+//! **Divergence from Lucene 10.6.1.** Java resolves the directory
 //! implementation with `Class.forName` and instantiates it through a reflective
 //! constructor lookup, so that a command-line tool can name any `FSDirectory`
 //! on the classpath. Rust has no runtime class loading: the set of

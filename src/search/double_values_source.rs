@@ -35,7 +35,7 @@ use crate::util::NumericUtils;
 /// Equivalent to the `java.util.function.LongToDoubleFunction decoder` that
 /// `DoubleValuesSource.fromField(String, LongToDoubleFunction)` takes.
 ///
-/// **Divergence from Lucene 10.5.0.** Java compares two field sources with
+/// **Divergence from Lucene 10.6.1.** Java compares two field sources with
 /// `Objects.equals(decoder, that.decoder)`, that is by lambda identity. Rust
 /// closures have no identity that survives being boxed, so the four decoders
 /// Lucene's factories install are an enum, which compares by variant — the same
@@ -70,7 +70,7 @@ impl DoubleValueDecoder {
 /// `org.apache.lucene.search.DoubleValuesSource`, which implements
 /// [`SegmentCacheable`].
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `getValues` is an instance method
+/// **Divergence from Lucene 10.6.1.** Java's `getValues` is an instance method
 /// on `this`; the values it returns keep reading through the source. Rust
 /// cannot return a value borrowing `&self` and store it beside the source, so
 /// the receiver is `Arc<Self>` — the source is shared into the values it
@@ -111,7 +111,7 @@ pub trait DoubleValuesSource: SegmentCacheable + Debug + Send + Sync {
     /// Returns this source as [`Any`], so that a caller can recover its
     /// concrete type.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java compares sources with
+    /// **Divergence from Lucene 10.6.1.** Java compares sources with
     /// `getClass()` and a cast; Rust needs the escape hatch to be declared.
     /// Every implementation writes `self`.
     fn as_any(&self) -> &dyn Any;
@@ -128,6 +128,15 @@ pub trait DoubleValuesSource: SegmentCacheable + Debug + Send + Sync {
     /// of [`java_identity_hash_code_stand_in`](crate::util::java_collections::java_identity_hash_code_stand_in)
     /// wherever Java's value is an identity hash.
     fn source_hash(&self) -> i32;
+
+    /// The binary name of this source's class, `getClass().getName()`.
+    ///
+    /// Every source of this port returns the name of its Java class. The
+    /// default is the Rust type's own name, the class of a source that Java
+    /// does not have.
+    fn java_class_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
 
     /// Renders the source.
     ///
@@ -177,7 +186,7 @@ pub fn get_sort_field(source: Arc<dyn DoubleValuesSource>, reverse: bool) -> Res
 /// Equivalent to `DoubleValuesSource.getSortField(boolean, double)`, which
 /// builds the package-private `DoubleValuesSortField`.
 ///
-/// **Divergence from Lucene 10.5.0.** `DoubleValuesSortField` is a `SortField`
+/// **Divergence from Lucene 10.6.1.** `DoubleValuesSortField` is a `SortField`
 /// subclass that only overrides `needsScores`, `toString`, `setMissingValue`
 /// and `rewrite`. This port has no `SortField` subclassing, so the sort field
 /// is a plain [`SortFieldType::Custom`](crate::search::sort::SortFieldType::Custom) sort over the
@@ -294,6 +303,10 @@ impl SegmentCacheable for ScoresValuesSource {
 }
 
 impl DoubleValuesSource for ScoresValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.search.DoubleValuesSource$1"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         _ctx: &LeafReaderContext,
@@ -379,6 +392,10 @@ impl SegmentCacheable for ConstantValuesSource {
 }
 
 impl DoubleValuesSource for ConstantValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.search.DoubleValuesSource$ConstantValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         _ctx: &LeafReaderContext,
@@ -475,6 +492,10 @@ impl SegmentCacheable for FieldValuesSource {
 }
 
 impl DoubleValuesSource for FieldValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.search.DoubleValuesSource$FieldValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,
@@ -563,6 +584,10 @@ impl SegmentCacheable for QueryDoubleValuesSource {
 }
 
 impl DoubleValuesSource for QueryDoubleValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.search.DoubleValuesSource$QueryDoubleValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         _ctx: &LeafReaderContext,
@@ -684,6 +709,10 @@ impl SegmentCacheable for WeightDoubleValuesSource {
 }
 
 impl DoubleValuesSource for WeightDoubleValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.search.DoubleValuesSource$WeightDoubleValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,
@@ -861,7 +890,7 @@ impl LongValuesSource for SortableLongDoubleValuesSource {
 
     /// Equivalent to
     /// `SortableLongDoubleValuesSource.rewrite(IndexSearcher)`, which — as in
-    /// Lucene 10.5.0 — rewrites into a plain `toLongValuesSource()` rather than
+    /// Lucene 10.6.1 — rewrites into a plain `toLongValuesSource()` rather than
     /// into a sortable one.
     fn rewrite(self: Arc<Self>, searcher: &IndexSearcher) -> Result<Arc<dyn LongValuesSource>> {
         let rewritten = Arc::clone(&self.inner).rewrite(searcher)?;
@@ -902,7 +931,7 @@ pub struct DoubleValuesComparatorSource {
     producer: Arc<dyn DoubleValuesSource>,
     /// Java's mutable `double missingValue`, held as its bits, which
     /// `DoubleValuesSortField.setMissingValue` changes on the source the sort
-    /// field shares (`DoubleValuesSource.java:584-589`).
+    /// field shares (`DoubleValuesSource.java:586-589`).
     missing_value: std::sync::atomic::AtomicU64,
 }
 
@@ -1005,7 +1034,7 @@ impl FieldComparatorSource for DoubleValuesComparatorSource {
 
 /// Values reading the score a comparator publishes before each comparison.
 ///
-/// **Divergence from Lucene 10.5.0.** Java captures the `Scorable` in
+/// **Divergence from Lucene 10.6.1.** Java captures the `Scorable` in
 /// `DoubleValues.fromScorer(scorer)` at `setScorer` time and keeps reading
 /// through it. Rust's collector contract hands the scorable to each collection
 /// call rather than to the comparator, so the comparator publishes the score
@@ -1198,7 +1227,7 @@ impl DoubleValues for ScorerDoubleValues<'_> {
 /// [`ScoreCachingWrappingScorer`](crate::search::ScoreCachingWrappingScorer) so
 /// that the actual score is not computed several times.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's anonymous class captures the
+/// **Divergence from Lucene 10.6.1.** Java's anonymous class captures the
 /// `Scorable` reference and the two can be read through independently. Rust's
 /// exclusive borrow means the returned values hold the scorable for their
 /// lifetime; a caller that cannot give it up — the comparator of

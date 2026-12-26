@@ -153,6 +153,11 @@ impl KnnVectorsFormat for HnswBitVectorsFormat {
         NAME
     }
 
+    /// `toString()`: the format's [`Display`](std::fmt::Display).
+    fn to_java_string(&self) -> String {
+        self.to_string()
+    }
+
     fn fields_writer(&self, state: &OwnedSegmentWriteState) -> Result<Box<dyn KnnVectorsWriter>> {
         let flat_vector_writer = self.flat_vectors_format.fields_writer_flat(state)?;
         Ok(Box::new(FlatBitVectorsWriter {

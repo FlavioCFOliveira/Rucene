@@ -7,12 +7,16 @@
 //!   `FlushNotifications.onTragicEvent` (`DocumentsWriterPerThread.java:594-604`)
 //!   — that is `IndexWriter.this.onTragicEvent` (`IndexWriter.java:446-447`) —
 //!   and `doFlush`'s `maybeCloseOnTragicEvent` closes the writer
-//!   (`IndexWriter.java:4415-4421`). The following commit fails with
+//!   (`IndexWriter.java:4478-4484`). The following commit fails with
 //!   `AlreadyClosedException`.
+//! * `tragic-class` (same oracle): the same failing flush, refused with an
+//!   `EOFException`, a `NoSuchFileException` or an `IOException`: the info
+//!   stream names the tragedy by `getClass().getSimpleName()`
+//!   (`IndexWriter.java:6205`).
 //! * A tragedy hit by a point-in-time merge that runs on the committing thread
 //!   closes the writer through `rollbackInternal`, which takes `commitLock`
 //!   again on the thread that already holds it; Java's monitor is reentrant
-//!   (`IndexWriter.java:2545-2549, 3862`), so the commit fails instead of
+//!   (`IndexWriter.java:2598-2601, 3925`), so the commit fails instead of
 //!   hanging.
 //! * `auto-flush-failure` and `flush-next-buffer-failure` (same oracle): the
 //!   same tragedy reached through the flush `addDocument` triggers and through
@@ -20,10 +24,10 @@
 //! * `merge-index-failure` (same oracle): a merge whose fields index
 //!   (`.fdx` or `.tvx`) cannot be created. `SegmentMerger` closes the
 //!   stored-fields and term-vectors writers in try-with-resources
-//!   (`SegmentMerger.java:246-267`), so `FieldsIndexWriter.close()` deletes
+//!   (`SegmentMerger.java:248-269`), so `FieldsIndexWriter.close()` deletes
 //!   its temporary files (`FieldsIndexWriter.java:183-201`) and the directory
 //!   holds exactly the files Lucene leaves. `IndexWriter.handleMergeException`
-//!   rethrows the merge's own exception (`IndexWriter.java:4808-4835`), so
+//!   rethrows the merge's own exception (`IndexWriter.java:5150-5177`), so
 //!   `forceMerge` raises the `IOException` and message the directory threw.
 //! * `oversize-delete` (same oracle, over `commit`, `flush`, an NRT reader
 //!   and `addIndexes(Directory...)`, which flushes first, run with `-ea` when this test is a debug build and without it
@@ -32,16 +36,16 @@
 //!   `IllegalStateException` and the writer stays open; with them
 //!   `finishFullFlush`'s `assert setFlushingDeleteQueue(null)`
 //!   (`DocumentsWriter.java:645-651, 732`) is the writer's tragedy
-//!   (`IndexWriter.java:713-715, 3858-3860, 4412-4414`), the close's own
-//!   `pendingNumDocs` assertion (`IndexWriter.java:2545-2556`) is what the
+//!   (`IndexWriter.java:713-715, 3921-3923, 4475-4477`), the close's own
+//!   `pendingNumDocs` assertion (`IndexWriter.java:2598-2608`) is what the
 //!   call raises when documents were buffered, and every later call fails
 //!   with `AlreadyClosedException`.
 //! * `add-indexes-release-failure` (same oracle): `addIndexes(Directory...)`
 //!   succeeds but the source's write lock cannot be released; Java's
-//!   `IOUtils.close(locks)` throws that failure (`IndexWriter.java:3205-3211`)
+//!   `IOUtils.close(locks)` throws that failure (`IndexWriter.java:3257-3263`)
 //!   and the writer keeps the copied segment.
 //! * `deleteAll` aborts the running merges before it drops every segment
-//!   (`IndexWriter.java:2726-2785`), so a merge of the deleted segments cannot
+//!   (`IndexWriter.java:2778-2837`), so a merge of the deleted segments cannot
 //!   bring their documents back.
 
 #[path = "jvm_fixture/mod.rs"]
@@ -71,6 +75,7 @@ use rucene::index::merge_scheduler::{
 };
 use rucene::index::terms::Term;
 use rucene::index::{IndexOptions, SegmentInfos};
+use rucene::store::java_nio_file::JavaIoException;
 use rucene::store::{
     BufferedChecksumIndexInput, ByteBuffersDirectory, Directory, IOContext, IndexInput,
     IndexOutput, Lock,
@@ -202,6 +207,8 @@ fn exception<T>(result: &Result<T>) -> String {
 struct FailingDirectory {
     inner: Arc<dyn Directory>,
     armed: Arc<AtomicBool>,
+    /// `FailingDirectory.failure(String)`: the exception a refused file raises.
+    failure: fn(String) -> std::io::Error,
 }
 
 impl Directory for FailingDirectory {
@@ -219,9 +226,9 @@ impl Directory for FailingDirectory {
             && !name.starts_with("segments")
             && !name.starts_with("pending")
         {
-            return Err(LuceneError::from(LuceneErrorKind::Io(
-                std::io::Error::other(format!("disk full creating {name}")),
-            )));
+            return Err(LuceneError::from((self.failure)(format!(
+                "disk full creating {name}"
+            ))));
         }
         self.inner.create_output(name, context)
     }
@@ -232,8 +239,8 @@ impl Directory for FailingDirectory {
         context: &dyn IOContext,
     ) -> Result<Box<dyn IndexOutput>> {
         if self.armed.load(Ordering::SeqCst) {
-            return Err(LuceneError::from(LuceneErrorKind::Io(
-                std::io::Error::other("disk full (temp)"),
+            return Err(LuceneError::from((self.failure)(
+                "disk full (temp)".to_string(),
             )));
         }
         self.inner.create_temp_output(prefix, suffix, context)
@@ -279,6 +286,7 @@ fn a_failed_flush_is_a_writer_tragedy_as_lucene_does() {
     let dir: Arc<dyn Directory> = Arc::new(FailingDirectory {
         inner: Arc::clone(&ram),
         armed: Arc::clone(&armed),
+        failure: std::io::Error::other,
     });
     let config = IndexWriterConfig::new();
     config
@@ -307,6 +315,71 @@ fn a_failed_flush_is_a_writer_tragedy_as_lucene_does() {
     assert_eq!(lines.join("\n"), run_java("flush-failure").trim());
 }
 
+/// Makes an I/O error with the given message.
+type MakeError = fn(String) -> std::io::Error;
+
+/// `tragic-class`: `onTragicEvent` names the tragedy by its Java simple class
+/// name, which for an I/O error is the class the error carries.
+#[test]
+fn a_tragic_io_error_is_named_by_its_java_class_as_lucene_does() {
+    fn java_exception(class: &'static str, message: String) -> std::io::Error {
+        JavaIoException::new(class, Some(message)).into_io_error()
+    }
+    let failures: [(&str, MakeError); 5] = [
+        ("EOFException", |message| {
+            java_exception("java.io.EOFException", message)
+        }),
+        // The end of a file as the store reports it.
+        ("EOFException", |message| {
+            std::io::Error::new(std::io::ErrorKind::UnexpectedEof, message)
+        }),
+        ("NoSuchFileException", |message| {
+            java_exception("java.nio.file.NoSuchFileException", message)
+        }),
+        ("IOException", |message| {
+            java_exception("java.io.IOException", message)
+        }),
+        ("IOException", std::io::Error::other),
+    ];
+    ensure_codec();
+    for (class, failure) in failures {
+        let armed = Arc::new(AtomicBool::new(false));
+        let dir: Arc<dyn Directory> = Arc::new(FailingDirectory {
+            inner: Arc::new(ByteBuffersDirectory::new()),
+            armed: Arc::clone(&armed),
+            failure,
+        });
+        let config = IndexWriterConfig::new();
+        config
+            .set_merge_scheduler(Some(Arc::new(SerialMergeScheduler::new())))
+            .unwrap();
+        let log = Arc::new(TragicLog::default());
+        config
+            .set_info_stream(Arc::clone(&log) as Arc<dyn InfoStream>)
+            .unwrap();
+        let writer = IndexWriter::new(dir, config).unwrap();
+        writer.add_document(&id_doc(0)).unwrap();
+        armed.store(true, Ordering::SeqCst);
+        let flushed = writer.flush().expect_err("the directory refuses the flush");
+        let messages: Vec<String> = log
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|line| line.trim_start_matches("IW: ").to_string())
+            .collect();
+        assert_eq!(
+            format!(
+                "flush={}\ntragic-messages={}",
+                flushed.java_simple_name(),
+                messages.join(" | ")
+            ),
+            run_java(&format!("tragic-class {class}")).trim(),
+            "{class}"
+        );
+    }
+}
+
 /// The files of `dir` but `write.lock`, sorted and comma-separated.
 ///
 /// `WriterTragedyFixture.files(Directory)`.
@@ -333,6 +406,7 @@ fn a_failed_auto_flush_is_a_writer_tragedy_as_lucene_does() {
     let dir: Arc<dyn Directory> = Arc::new(FailingDirectory {
         inner: Arc::clone(&ram),
         armed: Arc::clone(&armed),
+        failure: std::io::Error::other,
     });
     let config = IndexWriterConfig::new();
     config
@@ -377,6 +451,7 @@ fn a_failed_flush_next_buffer_is_a_writer_tragedy_as_lucene_does() {
     let dir: Arc<dyn Directory> = Arc::new(FailingDirectory {
         inner: Arc::clone(&ram),
         armed: Arc::clone(&armed),
+        failure: std::io::Error::other,
     });
     let config = IndexWriterConfig::new();
     config
@@ -499,7 +574,7 @@ impl MergePolicy for CommitOnlyMergePolicy {
 /// A point-in-time merge that a commit runs on its own thread (serial merge
 /// scheduler) fails in the merged-segment warmer: the tragedy closes the
 /// writer through `rollbackInternal`, which takes `commitLock` again on the
-/// committing thread (`IndexWriter.java:2545-2549, 3862`). The commit returns
+/// committing thread (`IndexWriter.java:2598-2601, 3925`). The commit returns
 /// the error, the writer is closed, and nothing hangs.
 #[test]
 fn a_tragedy_inside_commit_reenters_the_commit_lock() {
@@ -571,7 +646,7 @@ impl Gate {
 ///
 /// `abortMerges` logs `now abort running merge` and marks each running merge
 /// aborted, then logs `now wait for N running merge/s to abort` before it
-/// waits (`IndexWriter.java:2806-2834`). Opening the merge's gate on the
+/// waits (`IndexWriter.java:2858-2886`). Opening the merge's gate on the
 /// second message lets it reach its next abort check only once it has been
 /// aborted, with no timing involved.
 struct AbortWatcher {
@@ -599,7 +674,7 @@ impl InfoStream for AbortWatcher {
 }
 
 /// `deleteAll` while a merge of the segments it deletes is running: Java
-/// aborts the merge (`IndexWriter.java:2733`) and waits for it to stop, so the
+/// aborts the merge (`IndexWriter.java:2785`) and waits for it to stop, so the
 /// commit that follows holds no document. The test asserts the abort itself —
 /// the `now abort running merge` message and the merge's aborted flag as the
 /// merge thread sees it — not only its consequence on the index.
@@ -859,7 +934,7 @@ fn tragedy(writer: &IndexWriter) -> String {
 
 /// `WriterTragedyFixture.oversizeDelete`'s `InfoStream`: keeps the
 /// `hit tragic <SimpleName> inside <location>` lines
-/// `IndexWriter.onTragicEvent` logs (`IndexWriter.java:5857-5860`).
+/// `IndexWriter.onTragicEvent` logs (`IndexWriter.java:6203-6206`).
 #[derive(Default)]
 struct TragicLog(Mutex<Vec<String>>);
 
@@ -1188,7 +1263,7 @@ impl Directory for GatedFailingDirectory {
 /// `"now abort running merge "` message also renders that merge with
 /// `OneMerge::seg_string()` — Java's `OneMerge.segString()` — before it is
 /// recorded. `abortMerges` logs that message while it holds the writer's lock
-/// (`IndexWriter.java:2788, 2806-2809`), and Java's `segString()` takes no
+/// (`IndexWriter.java:2840, 2858-2861`), and Java's `segString()` takes no
 /// lock (`MergePolicy.java:349-368`), so an info stream may call it there.
 #[derive(Default)]
 struct IwLog {
@@ -1254,7 +1329,7 @@ struct RollbackDuringMerge {
 impl RollbackDuringMerge {
     /// The checks both rollback tests share: the rollback succeeded and
     /// closed the writer, `abortMerges` logged the running merge as
-    /// `segString(merge.segments)` (`IndexWriter.java:2806-2809`), and the
+    /// `segString(merge.segments)` (`IndexWriter.java:2858-2861`), and the
     /// info stream rendered the merge's `OneMerge::seg_string()` while the
     /// rollback held the writer's lock.
     fn assert_rolled_back(&self) {
@@ -1280,7 +1355,7 @@ impl RollbackDuringMerge {
 /// waits, then lets the write fail.
 ///
 /// The rollback's `abortMerges` holds the writer's lock while it logs each
-/// running merge (`IndexWriter.java:2788, 2806-2809`), and the info stream
+/// running merge (`IndexWriter.java:2840, 2858-2861`), and the info stream
 /// renders that merge there with `OneMerge::seg_string()`: Java's
 /// `OneMerge.segString()` takes no lock (`MergePolicy.java:349-368`), this
 /// port's reads the merged segment through `OneMerge::info`'s mutex. A merge
@@ -1354,7 +1429,7 @@ fn rollback_during_a_failing_merge_write(
 }
 
 /// A rollback while a merge builds its compound file, which then fails: the
-/// merge sees it was aborted and gives up (`IndexWriter.java:5481-5491`), and
+/// merge sees it was aborted and gives up (`IndexWriter.java:5827-5837`), and
 /// the rollback completes. The compound file is built on a copy of the
 /// merged segment, so the merge holds no lock the rollback needs while the
 /// failure deletes the partial files under the writer's lock.
@@ -1368,7 +1443,7 @@ fn a_rollback_during_a_failing_compound_file_write_does_not_deadlock() {
 }
 
 /// A rollback while a merge writes its `.si`, which then fails: the merge
-/// deletes its files and fails (`IndexWriter.java:5541-5551`), and the
+/// deletes its files and fails (`IndexWriter.java:5887-5897`), and the
 /// rollback completes. The merged segment's files are read under the merge's
 /// slot, which is released before they are deleted under the writer's lock.
 #[test]
@@ -1383,7 +1458,7 @@ fn a_rollback_during_a_failing_segment_info_write_does_not_deadlock() {
 }
 
 /// `abortMerges` logs each pending merge as `segString(merge.segments)`, the
-/// writer's rendering of the merge's segments (`IndexWriter.java:2794-2797`),
+/// writer's rendering of the merge's segments (`IndexWriter.java:2846-2849`),
 /// not `OneMerge.segString()`: no `" [maxNumSegments=1]"`. A scheduler that
 /// runs nothing leaves the forced merge pending until the rollback aborts it.
 /// Measured against `lucene-core-10.5.0.jar` (`oracle6/Probe15.java`): `now
@@ -1421,9 +1496,9 @@ fn a_rollback_logs_each_pending_merge_as_the_writer_renders_its_segments() {
 }
 
 /// `abortMerges` aborts the pending merges with `IOUtils.applyToAll`
-/// (`IndexWriter.java:2792-2801`): a merge whose abort fails — here its
+/// (`IndexWriter.java:2844-2853`): a merge whose abort fails — here its
 /// `mergeFinished` hook, which `abortOneMerge` runs through
-/// `closeMergeReaders` (`IndexWriter.java:4911-4914, 5176-5209`) — does not
+/// `closeMergeReaders` (`IndexWriter.java:5253-5256, 5518-5551`) — does not
 /// stop the others from being logged, aborted and finished; the first failure
 /// is raised once all were tried, and `pendingMerges.clear()` is not reached.
 /// Measured against `lucene-core-10.5.0.jar` (`oracle7/Probe17.java`, case
@@ -1538,7 +1613,7 @@ fn a_rollback_aborts_every_pending_merge_and_raises_the_first_failure() {
 
 /// `handleMergeException` logs `segString(merge.segments)`, the writer's
 /// rendering of the merged segments, not `OneMerge.segString()`
-/// (`IndexWriter.java:4810-4813`): no `" into _2"`, no
+/// (`IndexWriter.java:5152-5155`): no `" into _2"`, no
 /// `" [maxNumSegments=1]"`.
 #[test]
 fn handle_merge_exception_logs_the_writers_rendering_of_the_merged_segments() {
@@ -1667,11 +1742,11 @@ fn merging_names(writer: &IndexWriter) -> String {
 
 /// `pit-rollback`. With commit merges on, `preparePointInTimeMerge` wraps each
 /// commit merge in a `OneMerge` whose `mergeFinished` does its own part and
-/// then calls the wrapped merge's (`IndexWriter.java:3947-4008`). The policy's
+/// then calls the wrapped merge's (`IndexWriter.java:4010-4071`). The policy's
 /// failing hook must therefore still fail `rollback()`, which aborts the two
 /// pending merges; and `getMergingSegments()` reports the merge whose abort
 /// failed on the closed writer, as Java's does without `ensureOpen`
-/// (`IndexWriter.java:2488-2490`).
+/// (`IndexWriter.java:2540-2542`).
 #[test]
 fn a_point_in_time_merge_calls_the_hook_of_the_merge_it_wraps() {
     ensure_codec();
@@ -1780,7 +1855,7 @@ fn merge_failure(in_middle: bool, hook_throws: bool) -> String {
 
 /// `merge-close-failure keep`: the scheduler's `wrapForMerge` fails before
 /// `mergeMiddle`'s `try`, so `merge`'s `finally` is what closes the merge
-/// readers (`IndexWriter.java:4866-4872`); the failure is the tragedy.
+/// readers (`IndexWriter.java:5208-5214`); the failure is the tragedy.
 #[test]
 fn a_merge_failing_before_its_readers_is_a_tragedy_as_lucene_does() {
     assert_eq!(
@@ -1792,10 +1867,10 @@ fn a_merge_failing_before_its_readers_is_a_tragedy_as_lucene_does() {
 /// `merge-close-failure throw`: closing the readers in `merge`'s `finally`
 /// fails too, and that failure replaces the merge's own and becomes the
 /// tragedy, as in Java. The failure leaves the `finally` before `mergeFinish`
-/// (`IndexWriter.java:4869-4872`), so the merge stays in `runningMerges`; the
-/// tragedy's rollback (`tragicEvent` at `IndexWriter.java:4890` →
-/// `rollbackInternal`, `:2550`) then waits in `abortMerges` for the running
-/// merges to finish (`:2816-2828`), on the very thread that would have to
+/// (`IndexWriter.java:5211-5214`), so the merge stays in `runningMerges`; the
+/// tragedy's rollback (`tragicEvent` at `IndexWriter.java:5232` →
+/// `rollbackInternal`, `:2602`) then waits in `abortMerges` for the running
+/// merges to finish (`:2868-2880`), on the very thread that would have to
 /// finish this one, so `forceMerge` never returns — Lucene's behaviour, which
 /// this port reproduces. The fixture reports `HUNG` after eight seconds.
 ///
@@ -1837,7 +1912,7 @@ fn a_failure_closing_the_merge_readers_hangs_the_merge_thread_as_lucene_does() {
         let _ = merged_tx.send(described(&merging.force_merge(1)));
     });
     // The tragedy's rollback waits for the running merge, logging each round
-    // of `abortMerges`' loop (`IndexWriter.java:2816-2828`); two rounds,
+    // of `abortMerges`' loop (`IndexWriter.java:2868-2880`); two rounds,
     // each at least the one-second `doWait`, show it is looping, not passing
     // through.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -1878,7 +1953,7 @@ fn a_failure_closing_the_merge_readers_hangs_the_merge_thread_as_lucene_does() {
 }
 
 /// `merge-middle-failure keep` and `throw`: a failure inside `mergeMiddle`'s
-/// `try` closes the readers in its `finally` (`IndexWriter.java:5588-5594`);
+/// `try` closes the readers in its `finally` (`IndexWriter.java:5934-5940`);
 /// a failure to close them replaces the merge's own failure and becomes the
 /// tragedy.
 #[test]
@@ -1916,17 +1991,17 @@ impl InfoStream for PrefixLog {
 }
 
 /// `register-failure`: `registerMerge` fails sizing a merge whose segment lost
-/// a file (`IndexWriter.java:5022`), and `updatePendingMerges` propagates the
-/// failure (`IndexWriter.java:2471-2477`). Lucene reports it as
+/// a file (`IndexWriter.java:5364`), and `updatePendingMerges` propagates the
+/// failure (`IndexWriter.java:2523-2529`). Lucene reports it as
 /// `NoSuchFileException: _0.fdt`; this port's `ByteBuffersDirectory` raises an
 /// `io::ErrorKind::NotFound` naming the same file.
 ///
 /// The sizing comes after the merge was added to `pendingMerges`, logged, and
 /// its segments added to `mergingSegments`, and before `registerDone`
-/// (`IndexWriter.java:4984-5025`): the merge is pending and its segments
+/// (`IndexWriter.java:5326-5367`): the merge is pending and its segments
 /// merging. `mergeFinish` only releases the segments of a registered merge
-/// (`IndexWriter.java:5164-5170`), so the rollback's `assert
-/// mergingSegments.isEmpty()` (`IndexWriter.java:2582-2583`) fails under
+/// (`IndexWriter.java:5506-5512`), so the rollback's `assert
+/// mergingSegments.isEmpty()` (`IndexWriter.java:2634-2635`) fails under
 /// `-ea`, and this port's `debug_assert!` panics in a debug build; without
 /// assertions both roll back cleanly. The oracle runs with `-ea` exactly when
 /// this test is a debug build. The assertion renders the merging segments in
@@ -2013,7 +2088,7 @@ fn a_failure_registering_a_merge_propagates_as_lucene_does() {
 /// `merging-after-rollback`: the merge of `_0` and `_1` whose abort fails
 /// keeps its segments merging, and `getMergingSegments()` reports both on the
 /// closed writer even though the rollback restored a commit holding `_0`
-/// only (`IndexWriter.java:2488-2490`).
+/// only (`IndexWriter.java:2540-2542`).
 #[test]
 fn merging_segments_survive_a_rollback_as_lucene_reports_them() {
     ensure_codec();
@@ -2244,7 +2319,7 @@ fn rollback_outcome(rx: &Mutex<Option<mpsc::Receiver<String>>>) -> String {
 /// creates its compound file, which then fails. The merge returns 0, and the
 /// `finally` of that step reports the failure and deletes the merged
 /// segment's non-compound files on the merge thread (`IndexWriter.java:
-/// 5480-5503`), before the rollback goes on.
+/// 5826-5849`), before the rollback goes on.
 #[test]
 fn a_merge_aborted_while_building_its_compound_file_deletes_its_files_as_lucene_does() {
     let out = watchdog(120, || {
@@ -2367,9 +2442,9 @@ impl InfoStream for CfsFailureLog {
 /// aborted it. Under the writer's lock, `mergeMiddle`'s `catch` hands the
 /// failure to `handleMergeException`, which logs it, sets it on the merge and
 /// rethrows it; the `finally` then reports it and deletes the merged
-/// segment's non-compound files (`IndexWriter.java:5481-5503`). `merge` hands
+/// segment's non-compound files (`IndexWriter.java:5827-5849`). `merge` hands
 /// it to `handleMergeException` again, logs `hit exception during merge` and
-/// records the tragedy (`IndexWriter.java:4850-4892`).
+/// records the tragedy (`IndexWriter.java:5192-5234`).
 #[test]
 fn a_compound_file_failure_is_handled_inside_merge_middle_as_lucene_does() {
     let out = watchdog(120, || {
@@ -2530,8 +2605,8 @@ fn warmer_rollback(drop_fails: bool) -> String {
 
 /// `warmer-rollback keep`: a merge aborted while its merged segment is warmed
 /// is skipped by `commitMerge`, which returns false (`IndexWriter.java:
-/// 4692-4708`), and `mergeMiddle` returns 0; its `finally` still closes the
-/// merge readers (`IndexWriter.java:5580-5594`), finishing the merge with
+/// 5034-5050`), and `mergeMiddle` returns 0; its `finally` still closes the
+/// merge readers (`IndexWriter.java:5926-5940`), finishing the merge with
 /// `success=false`.
 #[test]
 fn a_merge_aborted_after_warming_closes_its_readers_as_lucene_does() {
@@ -2540,7 +2615,7 @@ fn a_merge_aborted_after_warming_closes_its_readers_as_lucene_does() {
 }
 
 /// `warmer-rollback drop-fails`: the skipped merge's pooled reader is dropped
-/// by `readerPool.drop(merge.info)` (`IndexWriter.java:4705`), whose failure
+/// by `readerPool.drop(merge.info)` (`IndexWriter.java:5047`), whose failure
 /// to close the merged segment's input propagates out of `commitMerge` and
 /// becomes the merge's tragedy.
 #[test]
@@ -2631,7 +2706,7 @@ impl MergePolicy for HookedCommitPolicy {
 
 /// A commit merge's own `onMergeComplete` still runs when
 /// `preparePointInTimeMerge` wraps it: the wrapper does its part and then
-/// calls `toWrap.onMergeComplete()` (`IndexWriter.java:4011-4024`).
+/// calls `toWrap.onMergeComplete()` (`IndexWriter.java:4074-4087`).
 ///
 /// `onMergeComplete` is package-private, so the oracle is a probe compiled
 /// into `org.apache.lucene.index` (`PitHookProbe`), measured against
@@ -2680,7 +2755,7 @@ fn a_point_in_time_merge_calls_the_on_merge_complete_of_the_merge_it_wraps() {
 }
 
 // ---------------------------------------------------------------------------
-// The `catch` clauses around `termsHashPerField.add` (`IndexingChain.java:2001-2027`)
+// The `catch` clauses around `termsHashPerField.add` (`IndexingChain.java:2010-2036`)
 // ---------------------------------------------------------------------------
 
 /// `ChainCatch.Toks`: emits `terms`, each carrying the term frequency `freq`
@@ -2823,7 +2898,7 @@ fn chain_catch_case(bad: &Document) -> (String, String, bool, String, String) {
 }
 
 /// `catch (Throwable th) { onAbortingException(th); throw th; }`
-/// (`IndexingChain.java:2025-2027`): a failure of `termsHashPerField.add`
+/// (`IndexingChain.java:2034-2036`): a failure of `termsHashPerField.add`
 /// that is neither an over-long term nor a duplicate term aborts the segment,
 /// and the writer closes with that very exception as its tragedy. Measured
 /// against `lucene-core-10.5.0.jar` (`oracle/fix/ChainCatch.java`, cases A, B
@@ -2897,7 +2972,7 @@ fn a_failure_of_the_terms_hash_aborts_and_closes_the_writer_as_lucene_does() {
 
 /// `catch (TermsHashPerField.DuplicateTermException e) { throw new
 /// IllegalArgumentException("Document update skipped due to duplicate termdoc
-/// term", e); }` (`IndexingChain.java:2022-2024`): a term a term-doc
+/// term", e); }` (`IndexingChain.java:2031-2033`): a term a term-doc
 /// (`DOCS_AND_CUSTOM_FREQS`) token-stream field repeats in one document is a
 /// document-level failure; the cause carries the term
 /// `TermsHashPerField.add` appends (`TermsHashPerField.java:199-204`).
@@ -2972,7 +3047,7 @@ impl rucene::index::IndexableField for BinaryInvertedField {
 }
 
 /// `invertTerm` catches only `MaxBytesLengthExceededException`
-/// (`IndexingChain.java:2077-2096`), so the same duplicate term through a
+/// (`IndexingChain.java:2086-2105`), so the same duplicate term through a
 /// `BINARY` field leaves as the `DuplicateTermException` itself and stays a
 /// document-level failure. Measured against `lucene-core-10.5.0.jar`
 /// (`oracle/fix/ChainCatch.java`, case D2): `TermsHashPerField$DuplicateTermException:
@@ -3061,7 +3136,7 @@ fn a_term_frequency_on_the_packed_attribute_is_indexed_as_lucene_does() {
 }
 
 /// `startStoredFields` hands the throwable itself to `onAbortingException`
-/// (`IndexingChain.java:563-576`), so a stored-fields file that cannot be
+/// (`IndexingChain.java:569-576`), so a stored-fields file that cannot be
 /// created closes the writer with that very `IOException` as its tragedy.
 /// Measured against `lucene-core-10.5.0.jar` (`oracle/fix/StoredTragedy.java`,
 /// the same with and without `-ea`): `thrown=java.io.IOException: disk full
@@ -3073,6 +3148,7 @@ fn a_stored_fields_failure_is_the_tragedy_itself_as_in_lucene() {
     let dir: Arc<dyn Directory> = Arc::new(FailingDirectory {
         inner: Arc::new(ByteBuffersDirectory::new()),
         armed: Arc::clone(&armed),
+        failure: std::io::Error::other,
     });
     let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
     armed.store(true, Ordering::SeqCst);

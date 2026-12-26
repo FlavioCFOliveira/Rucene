@@ -66,6 +66,10 @@ impl VectorSimilarityValuesSource for FloatVectorSimilarityValuesSource {
 }
 
 impl DoubleValuesSource for FloatVectorSimilarityValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.search.FloatVectorSimilarityValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,

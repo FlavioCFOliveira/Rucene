@@ -30,6 +30,7 @@ use rucene::search::searcher_factory::{DefaultSearcherFactory, SearcherFactory};
 use rucene::search::searcher_manager::{get_searcher, ManagedSearcher};
 use rucene::search::IndexSearcher;
 use rucene::store::Directory;
+use rucene::util::IOUtils;
 
 use crate::taxonomy::directory::directory_taxonomy_reader::DirectoryTaxonomyReader;
 use crate::taxonomy::directory::directory_taxonomy_writer::DirectoryTaxonomyWriter;
@@ -122,11 +123,14 @@ impl RefreshSource<SearcherAndTaxonomy> for TaxonomyRefreshSource {
         let Some(new_reader) = new_reader else {
             return Ok(None);
         };
-        let tr = match reference.taxonomy_reader.open_if_changed() {
+        let opened = IOUtils::try_block(|| reference.taxonomy_reader.open_if_changed());
+        let tr = match opened {
             Ok(tr) => tr,
             Err(t1) => {
-                let _ = new_reader.close();
-                return Err(t1);
+                // `t2.addSuppressed(t2)` in Java, so what the close throws is
+                // lost.
+                let _ = IOUtils::try_block(|| new_reader.close());
+                return Err(t1.rethrow());
             }
         };
         let tr: Arc<DirectoryTaxonomyReader> = match tr {
@@ -137,10 +141,10 @@ impl RefreshSource<SearcherAndTaxonomy> for TaxonomyRefreshSource {
             Some(tr) => {
                 if let Some(taxo_writer) = &self.taxo_writer {
                     if taxo_writer.get_taxonomy_epoch() != self.taxo_epoch {
-                        let closed_reader = new_reader.close();
-                        let closed_taxo = tr.close();
-                        closed_reader?;
-                        closed_taxo?;
+                        IOUtils::close([
+                            IOUtils::closeable(|| new_reader.close()),
+                            IOUtils::closeable(|| tr.close()),
+                        ])?;
                         return Err(LuceneError::illegal_state(
                             "DirectoryTaxonomyWriter.replaceTaxonomy was called, which is not allowed when using SearcherTaxonomyManager",
                         ));

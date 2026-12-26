@@ -30,6 +30,7 @@ use rucene::store::{
     DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
 };
 use rucene::util::java_fmt::java_utf8_to_string;
+use rucene::util::IOUtils;
 
 use super::java_decimal_format::DecimalFormat;
 use super::util::{self, parse_int, parse_long, JavaScratch};
@@ -98,7 +99,7 @@ impl CompoundFormat for SimpleTextCompoundFormat {
         debug_assert!(scratch.starts_with(TABLEPOS));
         // `df.parse(stripPrefix(scratch, TABLEPOS)).longValue()`, its
         // `ParseException` the cause of the `CorruptIndexException`
-        // (`SimpleTextCompoundFormat.java:84-90`).
+        // (`SimpleTextCompoundFormat.java:69-75`).
         let table_pos = match df.parse(&strip_prefix(&scratch, TABLEPOS)?) {
             Ok(number) => number.long_value()?,
             Err(pe) => {
@@ -118,7 +119,7 @@ impl CompoundFormat for SimpleTextCompoundFormat {
         scratch.read_line(input.as_mut())?;
         debug_assert!(scratch.starts_with(TABLE));
         let num_entries = parse_int(&strip_prefix(&scratch, TABLE)?)?;
-        // `new String[numEntries]` (`SimpleTextCompoundFormat.java:97`).
+        // `new String[numEntries]` (`SimpleTextCompoundFormat.java:83`).
         if num_entries < 0 {
             return Err(util::negative_array_size(num_entries));
         }
@@ -172,58 +173,61 @@ impl CompoundFormat for SimpleTextCompoundFormat {
         // whether or not the body throws; a failure of the body wins, and the
         // failure of the close it triggers is suppressed.
         let mut output = dir.create_output(&data_file, context)?;
-        let written = (|| -> Result<()> {
-            let out: &mut dyn IndexOutput = output.as_mut();
-            for (i, name) in names.iter().enumerate() {
-                // write header for file
-                util::write_bytes(out, HEADER)?;
-                util::write_str(out, name)?;
+        IOUtils::try_with_resource(
+            output.as_mut(),
+            |out| {
+                for (i, name) in names.iter().enumerate() {
+                    // write header for file
+                    util::write_bytes(out, HEADER)?;
+                    util::write_str(out, name)?;
+                    util::write_newline(out)?;
+
+                    // write bytes for file
+                    start_offsets[i] = out.file_pointer();
+                    // `try (IndexInput in = dir.openInput(names[i], IOContext.READONCE))`
+                    // (`SimpleTextCompoundFormat.java:180-182`): closed on every exit.
+                    let mut input = dir.open_input(name, &*READONCE_IO_CONTEXT)?;
+                    let length = input.length();
+                    IOUtils::try_with_resource(
+                        input.as_mut(),
+                        |input| out.copy_bytes(input, length),
+                        |input| input.close(),
+                    )?;
+                    end_offsets[i] = out.file_pointer();
+                }
+
+                let toc_pos = out.file_pointer();
+
+                // write CFS table
+                util::write_bytes(out, TABLE)?;
+                util::write_str(out, &num_files.to_string())?;
                 util::write_newline(out)?;
 
-                // write bytes for file
-                start_offsets[i] = out.file_pointer();
-                // `try (IndexInput in = dir.openInput(names[i], IOContext.READONCE))`
-                // (`SimpleTextCompoundFormat.java:180-182`): closed on every exit.
-                let mut input = dir.open_input(name, &*READONCE_IO_CONTEXT)?;
-                let length = input.length();
-                let copied = out.copy_bytes(input.as_mut(), length);
-                rucene::store::close_after(input.as_mut(), copied)?;
-                end_offsets[i] = out.file_pointer();
-            }
+                for (i, name) in names.iter().enumerate() {
+                    util::write_bytes(out, TABLENAME)?;
+                    util::write_str(out, name)?;
+                    util::write_newline(out)?;
 
-            let toc_pos = out.file_pointer();
+                    util::write_bytes(out, TABLESTART)?;
+                    util::write_str(out, &start_offsets[i].to_string())?;
+                    util::write_newline(out)?;
 
-            // write CFS table
-            util::write_bytes(out, TABLE)?;
-            util::write_str(out, &num_files.to_string())?;
-            util::write_newline(out)?;
+                    util::write_bytes(out, TABLEEND)?;
+                    util::write_str(out, &end_offsets[i].to_string())?;
+                    util::write_newline(out)?;
+                }
 
-            for (i, name) in names.iter().enumerate() {
-                util::write_bytes(out, TABLENAME)?;
-                util::write_str(out, name)?;
-                util::write_newline(out)?;
-
-                util::write_bytes(out, TABLESTART)?;
-                util::write_str(out, &start_offsets[i].to_string())?;
-                util::write_newline(out)?;
-
-                util::write_bytes(out, TABLEEND)?;
-                util::write_str(out, &end_offsets[i].to_string())?;
-                util::write_newline(out)?;
-            }
-
-            // `new DecimalFormat(OFFSETPATTERN, ROOT).format(tocPos)`: zero-padded
-            // to the pattern's 19 digits.
-            util::write_bytes(out, TABLEPOS)?;
-            util::write_str(
-                out,
-                &format!("{toc_pos:0width$}", width = OFFSETPATTERN_LEN),
-            )?;
-            util::write_newline(out)
-        })();
-        let closed = output.close();
-        written?;
-        closed
+                // `new DecimalFormat(OFFSETPATTERN, ROOT).format(tocPos)`: zero-padded
+                // to the pattern's 19 digits.
+                util::write_bytes(out, TABLEPOS)?;
+                util::write_str(
+                    out,
+                    &format!("{toc_pos:0width$}", width = OFFSETPATTERN_LEN),
+                )?;
+                util::write_newline(out)
+            },
+            |out| out.close(),
+        )
     }
 }
 
@@ -357,7 +361,7 @@ mod tests {
     /// Regression (rmp #526): the trailer is parsed by `DecimalFormat`, which
     /// reads `…1E1` as 10 (the port read 1), and `new String[numEntries]`
     /// rejects a negative count with `NegativeArraySizeException`
-    /// (`SimpleTextCompoundFormat.java:84-99`).
+    /// (`SimpleTextCompoundFormat.java:69-83`).
     #[test]
     fn trailer_exponent_and_negative_entry_count_follow_java() {
         let dir = directory();
@@ -374,7 +378,7 @@ mod tests {
 
     /// Regression (rmp #526): an unparseable trailer is a
     /// `CorruptIndexException` whose cause is the `ParseException`
-    /// (`SimpleTextCompoundFormat.java:87-90`).
+    /// (`SimpleTextCompoundFormat.java:70-75`).
     #[test]
     fn unparseable_trailer_keeps_the_parse_exception_as_cause() {
         let dir = directory();

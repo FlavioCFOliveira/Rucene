@@ -176,7 +176,7 @@ impl IntervalIterator for BoxedIntervalIterator {
 /// A handle on an interval iterator that several holders reach, as Java's
 /// references do; see the module documentation.
 ///
-/// **This has no counterpart in Lucene 10.5.0.** Every call borrows the
+/// **This has no counterpart in Lucene 10.6.1.** Every call borrows the
 /// shared iterator for its duration only and forwards to it, `width` and the
 /// string rendering included, so a holder sees exactly the iterator Java's
 /// reference sees.

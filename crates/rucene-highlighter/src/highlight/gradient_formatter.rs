@@ -19,6 +19,7 @@
 //! `org.apache.lucene.search.highlight`.
 
 use rucene::error::{LuceneError, Result};
+use rucene::util::java_math;
 
 use crate::highlight::formatter::Formatter;
 use crate::highlight::token_group::TokenGroup;
@@ -177,7 +178,7 @@ impl GradientFormatter {
             return color_min;
         }
         let scale = (color_min - color_max).wrapping_abs() as f32;
-        let rel_score_percent = self.max_score.min(score) / self.max_score;
+        let rel_score_percent = java_math::min_f32(self.max_score, score) / self.max_score;
         let col_score = scale * rel_score_percent;
         color_min.min(color_max).wrapping_add(col_score as i32)
     }

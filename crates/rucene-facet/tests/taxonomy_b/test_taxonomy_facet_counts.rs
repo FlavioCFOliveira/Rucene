@@ -505,6 +505,11 @@ impl Similarity for OnlyFieldSimilarity {
         "org.apache.lucene.facet.taxonomy.TestTaxonomyFacetCounts$1"
     }
 
+    /// `new PerFieldSimilarityWrapper() { … }`.
+    fn as_per_field_similarity_wrapper(&self) -> Option<&dyn PerFieldSimilarityWrapper> {
+        Some(self)
+    }
+
     fn compute_norm(&self, state: &FieldInvertState) -> Result<i64> {
         per_field_compute_norm(self, state)
     }
@@ -1354,4 +1359,16 @@ fn get_all_facets(
             Arc::clone(config),
         )
     }
+}
+
+/// `sim instanceof PerFieldSimilarityWrapper` (`IDFValueSource.java:63-72`)
+/// holds for `OnlyFieldSimilarity`: the cast answers the similarity itself.
+#[test]
+fn only_field_similarity_is_a_per_field_similarity_wrapper() {
+    let sim = OnlyFieldSimilarity {
+        sim: ClassicSimilarity::new(),
+    };
+    let seen = Similarity::as_per_field_similarity_wrapper(&sim)
+        .expect("OnlyFieldSimilarity extends PerFieldSimilarityWrapper");
+    assert!(std::ptr::addr_eq(seen, &sim));
 }

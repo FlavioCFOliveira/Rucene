@@ -11,7 +11,7 @@
 //! * `testFinalSingleton` and `testMethodsOverridden` reflect on the class;
 //!   Rucene has no run-time reflection, so they compare declared lists.
 //!   **Expected to fail:** Java's `NoMergePolicy` has one private
-//!   constructor (`NoMergePolicy.java:31-33`); Rucene's has a public
+//!   constructor (`NoMergePolicy.java:32-33`); Rucene's has a public
 //!   `new()` and `Default`, so `testFinalSingleton` reports that divergence.
 
 use std::collections::HashMap;

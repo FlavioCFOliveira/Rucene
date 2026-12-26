@@ -184,7 +184,7 @@ fn new_bulk_scorer(range_min: i32, range_max_exclusive: i32) -> Result<RangeBulk
 /// `RangeRecordingCollector`: records `LeafCollector#collectRange` calls as
 /// `[min inclusive, max exclusive)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `competitiveIterator()` returns
+/// **Divergence from Lucene 10.6.1.** Java's `competitiveIterator()` returns
 /// the same iterator instance on every call; the port's trait returns an
 /// owned `Box`, so the collector hands its iterator over on the first call
 /// (the one `RangeBulkScorer.score` makes) and `None` afterwards.

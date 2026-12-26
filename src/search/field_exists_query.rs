@@ -253,7 +253,7 @@ impl ConstantScoreWeightImpl for FieldExistsWeight {
     /// Equivalent to the weight's `isCacheable(LeafReaderContext)`, which
     /// delegates to `DocValues.isCacheable(ctx, field)` for a doc-values field.
     ///
-    /// **Divergence from Lucene 10.5.0.** `crate::index::DocValues` does not
+    /// **Divergence from Lucene 10.6.1.** `crate::index::DocValues` does not
     /// expose that static, so its body — "not cacheable once the field's doc
     /// values have been updated", that is once its doc-values generation is no
     /// longer `-1` — is inlined here.

@@ -17,7 +17,7 @@
 
 //! `AssertingScorer`'s views read the wrapped scorer live, as Java's anonymous
 //! `FilterDocIdSetIterator` and `TwoPhaseIterator` do
-//! (`AssertingScorer.java:171-322` of Lucene 10.6.1), `LuceneTestCase`'s
+//! (`AssertingScorer.java:155-285` of Lucene 10.6.1), `LuceneTestCase`'s
 //! executor replaces a worker whose task throws, as JDK 25's
 //! `ThreadPoolExecutor`, and the default time zone is the platform's outside a
 //! class environment, as `TimeZone.getDefault()`.

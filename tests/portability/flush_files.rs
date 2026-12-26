@@ -1,4 +1,4 @@
-//! Flush-path portability tests against Apache Lucene Core 10.5.0.
+//! Flush-path portability tests against Apache Lucene Core 10.6.1.
 //!
 //! These tests cover the step that turns the raw files an indexing chain wrote
 //! into a segment a reader can open: `IndexingChain.flush`'s final
@@ -15,7 +15,7 @@
 //! Three things are proven, for four scripted shapes:
 //!
 //! 1. **Rucene writes the files Lucene writes.** The same sequence of
-//!    operations is run by a real Apache Lucene Core 10.5.0 [`IndexWriter`]
+//!    operations is run by a real Apache Lucene Core 10.6.1 [`IndexWriter`]
 //!    (`tests/fixtures/java-codec-harness`, class `FlushFilesFixture`) and by
 //!    Rucene's, and the two directory listings are compared name for name, as
 //!    are the per-segment file lists, `maxDoc`, `delCount` and the
@@ -189,7 +189,7 @@ struct SegmentReport {
     use_compound_file: bool,
     /// The keys of the `.si` diagnostics, sorted: rmp #314 checks that Rucene
     /// records the keys `IndexWriter.setDiagnostics` records
-    /// (`IndexWriter.java:5135-5149`).
+    /// (`IndexWriter.java:5478-5491`).
     diagnostics: Vec<String>,
     files: Vec<String>,
 }
@@ -604,13 +604,14 @@ fn file_listings_side_by_side() {
 }
 
 /// A compound segment Lucene wrote is read through `Lucene90CompoundReader`,
-/// which opens the `.cfs` once and serves every sub-file as
-/// `handle.slice(name, offset, length, context)`
-/// (`Lucene90CompoundReader.java:58-101, 152-171`): through `FSDirectory.open`
-/// that handle is a memory-mapped input, so each sub-file is a mapped slice of
-/// it, not a copy; the entries' lengths are the slices' lengths, each slice
+/// which opens the `.cfs` and serves each sub-file as a slice
+/// `(name, offset, length, context)` of a copy of it, opening a further copy
+/// when no existing one suits the context
+/// (`Lucene90CompoundReader.java:70-113, 172-216`): through `FSDirectory.open`
+/// the data file is a memory-mapped input, so each sub-file is a mapped slice of
+/// it, not a copy of its bytes; the entries' lengths are the slices' lengths, each slice
 /// carries its own valid codec footer, and `checkIntegrity` checksums the whole
-/// data file (`Lucene90CompoundReader.java:248-251`).
+/// data file (`Lucene90CompoundReader.java:254-257`).
 #[test]
 fn a_lucene_compound_file_is_read_through_slices_of_its_handle() {
     require_maven();

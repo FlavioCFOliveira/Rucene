@@ -13,7 +13,7 @@
 //! * `bkd_writer_spills_and_writes_what_lucene_writes` drives `BKDWriter`
 //!   directly against `BkdSpillFixture` from
 //!   `tests/fixtures/java-codec-harness`
-//!   (`java -cp lucene-core-10.5.0.jar BkdSpillFixture.java <dir>`): the same
+//!   (`java -cp lucene-core-10.6.1.jar BkdSpillFixture.java <dir>`): the same
 //!   points, the same heap budgets, the same temporary files created and
 //!   deleted in the same order, and the same `.kdd`, `.kdi` and `.kdm` bytes.
 //! * `a_points_merge_spills_to_and_cleans_the_segment_directory` force-merges
@@ -335,7 +335,7 @@ fn bkd_writer_spills_and_writes_what_lucene_writes() {
 
 /// `Lucene90PointsFormat` with an explicit heap budget, as Java's
 /// `new Lucene90PointsWriter(writeState, maxPointsInLeafNode, maxMBSortInHeap)`
-/// (`Lucene90PointsWriter.java:107-111`) allows.
+/// (`Lucene90PointsWriter.java:110-112`) allows.
 #[derive(Debug)]
 struct BudgetPointsFormat {
     max_mb_sort_in_heap: f64,

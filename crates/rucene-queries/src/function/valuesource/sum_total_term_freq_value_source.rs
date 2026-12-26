@@ -78,7 +78,7 @@ impl LongDocValues for ConstLongDocValues {
 /// `createWeight` stored, as the constant values Java stored.
 ///
 /// When `createWeight` was not called, Java's map answers `null` and
-/// `getValues` returns it (`TotalTermFreqValueSource.java:62-65`,
+/// `getValues` returns it (`TotalTermFreqValueSource.java:58-62`,
 /// `SumTotalTermFreqValueSource.java:53-57`); the caller fails only when it
 /// uses that reference. That `null` is [`NullFunctionValues`] here.
 ///

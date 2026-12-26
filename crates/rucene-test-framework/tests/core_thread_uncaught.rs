@@ -4,15 +4,26 @@
 //! `RunnerThreadGroup` records and turns into a failure,
 //! `ThreadLeakControl.processUncaught`).
 //!
-//! Java oracle (`lucene-core-10.5.0.jar`, a `FilterCodec` whose stored-fields
-//! writer throws `IllegalStateException("boom")` when opened in a `MERGE`
-//! context, under `ConcurrentMergeScheduler`): `forceMerge(1)` throws
-//! `IllegalStateException: this writer hit an unrecoverable error; cannot
-//! complete forceMerge`, and the merge thread `Lucene Merge Thread #0` dies
+//! Java oracle (a `FilterCodec` whose stored-fields writer throws
+//! `IllegalStateException("boom")` when opened in a `MERGE` context, under
+//! `ConcurrentMergeScheduler`): the merge thread `Lucene Merge Thread #0` dies
 //! with `org.apache.lucene.index.MergePolicy$MergeException:
 //! java.lang.IllegalStateException: boom`, caused by the thrown exception.
-//! The suite below expects the first and must fail with the second as an
-//! uncaught exception (`Captured an uncaught exception in thread: ...`).
+//! What `forceMerge(1)` throws depends on the timing of the two threads, as
+//! `IndexWriter.merge` finishes the merge under the writer's lock and sets the
+//! tragedy after it (`IndexWriter.java:5208-5232`). In 2,000 runs of
+//! `lucene-core-10.6.1.jar` (`tests/fixtures/sprint25-oracle/ForceMergeFailureOracle.java`),
+//! each caused by the thrown exception:
+//!
+//! * 1,804 times `IllegalStateException: this writer hit an unrecoverable
+//!   error; cannot complete forceMerge`;
+//! * 145 times `IOException: background merge hit exception: ...`, and always
+//!   when the tragedy is set 200 ms later;
+//! * 51 times `IllegalStateException: this writer hit an unrecoverable error;
+//!   cannot merge`.
+//!
+//! The suite below expects one of the three and must fail with the uncaught
+//! exception alone (`Captured an uncaught exception in thread: ...`).
 //! Every wait is bounded, so a regression fails instead of hanging.
 
 use std::sync::{mpsc, Arc, Mutex};
@@ -25,7 +36,6 @@ use randomizedtesting::junit::{Failure, JUnitCore, Request, RunListener};
 use rucene::codecs::stored_fields::{StoredFieldsFormat, StoredFieldsReader, StoredFieldsWriter};
 use rucene::codecs::{Codec, FilterCodec, Lucene104Codec};
 use rucene::document::{Document, StoredField};
-use rucene::error::LuceneErrorKind;
 use rucene::index::field_infos::FieldInfos;
 use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
@@ -76,8 +86,8 @@ impl StoredFieldsFormat for ThrowingOnMerge {
 }
 
 /// The test: two one-document segments, then `forceMerge(1)` under
-/// `ConcurrentMergeScheduler`, which must fail with Java's
-/// `IllegalStateException` within a minute.
+/// `ConcurrentMergeScheduler`, which must fail within a minute with
+/// one of the exceptions Lucene throws there.
 fn test_merge_thread_throws() {
     let codec: Arc<dyn Codec> = Arc::new(
         FilterCodec::new("Lucene104", Arc::new(Lucene104Codec::new()))
@@ -113,15 +123,26 @@ fn test_merge_thread_throws() {
     // The merge thread rethrows after it finished the merge; wait for it to
     // end so that its uncaught exception is captured during the test.
     writer.close().ok();
-    match outcome {
-        Err(ref __lerr) if let LuceneErrorKind::IllegalState { message, .. } = &__lerr.kind => {
-            assert_eq!(
-                message,
-                "this writer hit an unrecoverable error; cannot complete forceMerge"
-            )
-        }
-        other => panic!("expected IllegalStateException, got {other:?}"),
-    }
+    let error = outcome.expect_err("forceMerge must fail");
+    let outcome = (error.java_simple_name(), error.to_string());
+    let is_one_of_lucenes = match outcome.0 {
+        "IllegalStateException" => [
+            ": this writer hit an unrecoverable error; cannot complete forceMerge",
+            ": this writer hit an unrecoverable error; cannot merge",
+        ]
+        .iter()
+        .any(|message| outcome.1.ends_with(message)),
+        "IOException" => outcome.1.ends_with(
+            ": background merge hit exception: _0(10.6.1):c1 _1(10.6.1):c1 into _2 \
+             [maxNumSegments=1]",
+        ),
+        _ => false,
+    };
+    assert!(is_one_of_lucenes, "{outcome:?}");
+    assert!(
+        format!("{error:?}").contains("boom"),
+        "the cause is lost: {error:?}"
+    );
 }
 
 fn class() -> Arc<Class> {

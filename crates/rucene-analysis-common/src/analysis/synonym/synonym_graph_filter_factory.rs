@@ -212,8 +212,14 @@ impl SynonymFactoryBase {
         }
         .to_string();
         // TODO: expose dedup as a parameter?
-        let loaded = self.load_synonyms(loader, &format_class, true, Arc::clone(&analyzer));
-        analyzer.close();
+        let loaded = rucene::util::IOUtils::try_with_resource(
+            &mut (),
+            |()| self.load_synonyms(loader, &format_class, true, Arc::clone(&analyzer)),
+            |()| {
+                analyzer.close();
+                Ok(())
+            },
+        );
         match loaded {
             Ok(map) => {
                 self.map = Some(Arc::new(map));

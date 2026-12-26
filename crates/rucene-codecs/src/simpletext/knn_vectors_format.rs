@@ -56,6 +56,14 @@ impl KnnVectorsFormat for SimpleTextKnnVectorsFormat {
         "SimpleTextKnnVectorsFormat"
     }
 
+    /// `Object.toString()`: the class declares no `toString()`.
+    fn to_java_string(&self) -> String {
+        rucene::index::index_reader::java_object_to_string(
+            "org.apache.lucene.codecs.simpletext.SimpleTextKnnVectorsFormat",
+            self,
+        )
+    }
+
     fn fields_writer(&self, state: &OwnedSegmentWriteState) -> Result<Box<dyn KnnVectorsWriter>> {
         Ok(Box::new(BufferingKnnVectorsWriter::new(
             SimpleTextKnnVectorsWriter::new(state)?,

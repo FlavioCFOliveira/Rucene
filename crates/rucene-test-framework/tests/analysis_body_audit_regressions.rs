@@ -1,5 +1,5 @@
 //! Regression tests of the body-level audit of the test-framework analysis
-//! port (rmp #518): each locks in Lucene 10.5.0's behaviour of a
+//! port (rmp #518): each locks in Lucene 10.6.1's behaviour of a
 //! `BaseTokenStreamTestCase` method that the port had diverged from.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -163,7 +163,7 @@ fn one_token_analyzer() -> FnAnalyzer<impl Fn() -> Result<TokenStreamComponents>
 /// `checkResetException`: an unchecked exception (not an `Error`) thrown by
 /// `incrementToken()` without `reset()` is caught by `catch (Exception
 /// unexpected)`, so the method fails with `"got wrong exception when reset()
-/// not called: " + unexpected` (`BaseTokenStreamTestCase.java:863-866`), after
+/// not called: " + unexpected` (`BaseTokenStreamTestCase.java:920-922`), after
 /// the `finally` consumed the stream correctly. The port let the panic
 /// through unchanged.
 #[test]
@@ -180,7 +180,7 @@ fn check_reset_exception_reports_an_unchecked_exception_as_wrong() {
 /// `toString(Analyzer, String)` over a stream without
 /// `PositionIncrementAttribute` throws Java's helpful
 /// `NullPointerException` naming the local `posIncAtt`
-/// (`BaseTokenStreamTestCase.java:1675`), and the try-with-resources closes
+/// (`BaseTokenStreamTestCase.java:1677`), and the try-with-resources closes
 /// the stream. The port threw the exception with a `null` message.
 #[test]
 fn to_string_without_position_increments_throws_the_helpful_npe() {
@@ -231,7 +231,7 @@ fn boost_mismatch_renders_the_floats_as_doubles() {
 
 /// `toDotFile` opens the writer (`Files.newBufferedWriter`, which creates
 /// the file) before it asks the analyzer for a stream
-/// (`BaseTokenStreamTestCase.java:1508-1509`), so an analyzer failure leaves
+/// (`BaseTokenStreamTestCase.java:1510-1511`), so an analyzer failure leaves
 /// an empty file behind. The port wrote the file only after the analysis.
 #[test]
 fn to_dot_file_creates_the_file_before_the_analysis() {
@@ -302,7 +302,7 @@ fn base_token_stream_test_case_graph_strings() {
 /// `assertVocabulary(Analyzer, InputStream)` splits each line with
 /// `split("\t")`, which drops trailing empty strings, so `abc\t` has one
 /// field and `words[1]` throws `ArrayIndexOutOfBoundsException: Index 1 out
-/// of bounds for length 1` (`VocabularyAssert.java:58-59`). The port kept the
+/// of bounds for length 1` (`VocabularyAssert.java:55-56`). The port kept the
 /// empty field and checked `abc` against the empty term.
 #[test]
 fn vocabulary_tsv_line_with_trailing_tab_throws_array_index_out_of_bounds() {

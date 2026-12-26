@@ -12,7 +12,7 @@ use crate::index::SegmentReader;
 ///
 /// Equivalent to `org.apache.lucene.internal.tests.SegmentReaderAccess`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Java returns the core readers as a bare `Object`, because the test framework
 /// only ever compares them by identity. The Rust counterpart of an untyped

@@ -16,7 +16,7 @@
  */
 
 //! The Java-oracle portability tests of `lucene/facet` (rmp #630): Lucene
-//! 10.5.0 (`tests/fixtures/sprint17-oracle/FacetOracle.java`) and Rucene
+//! 10.6.1 (`tests/fixtures/sprint17-oracle/FacetOracle.java`) and Rucene
 //! index one seeded corpus and print the same dumps.
 //!
 //! * `taxonomy`: `FastTaxonomyFacetCounts` (default and custom index fields,

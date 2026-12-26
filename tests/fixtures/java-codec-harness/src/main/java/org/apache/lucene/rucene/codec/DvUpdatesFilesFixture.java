@@ -36,16 +36,16 @@ import org.apache.lucene.index.Term;
 import org.apache.lucene.store.FSDirectory;
 
 /**
- * Apache Lucene Core 10.5.0 oracle for the order in which {@code segments_N} lists a segment's
+ * Apache Lucene Core 10.6.1 oracle for the order in which {@code segments_N} lists a segment's
  * doc-values update files (round 2 of the codecs effort).
  *
- * <p>Usage: {@code java -cp lucene-core-10.5.0.jar DvUpdatesFilesFixture.java <index-dir>}.
+ * <p>Usage: {@code java -cp lucene-core-10.6.1.jar DvUpdatesFilesFixture.java <index-dir>}.
  *
  * <p>Ten documents carry {@code id} (field 0) and {@code f0}..{@code f19} (fields 1..20). After the
  * first commit, {@link #UPDATED} fields are updated; field numbers 2 and 18, and 4 and 20, share a
  * bucket of the 16-slot {@code HashMap<Integer, Set<String>>} that {@code SegmentCommitInfo} keeps
  * them in, so the order {@code SegmentInfos.write} writes them in depends on Java's chain order
- * (SegmentInfos.java:696-702). The fixture prints the commit's ids and the map's iteration order.
+ * (SegmentInfos.java:733-753). The fixture prints the commit's ids and the map's iteration order.
  */
 public final class DvUpdatesFilesFixture {
 

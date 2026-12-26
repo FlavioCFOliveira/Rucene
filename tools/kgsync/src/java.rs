@@ -816,3 +816,35 @@ fn leak(x: &str) -> &'static str {
         _ => "TestMethod",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each project of `references.json` is named after the version its
+    /// `clone` command checks out, or the version of its `root` when it has
+    /// no `clone`.
+    #[test]
+    fn project_names_state_the_versions_of_their_roots() {
+        let cfg: Value = serde_json::from_str(include_str!("../references.json")).unwrap();
+        let projects = cfg["projects"].as_array().unwrap();
+        assert!(!projects.is_empty());
+        for p in projects {
+            let name = st(p, "project");
+            let version = name.rsplit(' ').next().unwrap();
+            let source = match p["clone"].as_array() {
+                Some(argv) => argv
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                None => st(p, "root"),
+            };
+            // ICU's tags write the version with a hyphen: `release-77-1`.
+            assert!(
+                source.contains(version) || source.contains(&version.replace('.', "-")),
+                "{name}: {source}"
+            );
+        }
+    }
+}

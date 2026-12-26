@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 
-//! The core error `toString` hook (rmp #503): the Lucene 10.5.0 exception
+//! The core error `toString` hook (rmp #503): the Lucene 10.6.1 exception
 //! classes of the ported modules that override `toString()` are
 //! `QueryNodeException` (`QueryNodeException.java:76-79`) and, inheriting
 //! it, `QueryNodeParseException` and the flexible `ParseException`. The
 //! `Display` of the error each is thrown as must equal the JVM's
-//! `toString()` of the same exception, computed by Lucene 10.5.0 on the
+//! `toString()` of the same exception, computed by Lucene 10.6.1 on the
 //! local JDK 25 in a work directory of its own under `TMPDIR`.
 
 use query_oracle::jvm_fixture;

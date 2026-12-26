@@ -1,5 +1,5 @@
 //! Port of the `lucene/core/src/test/org/apache/lucene/internal/vectorization/`
-//! test classes of Lucene 10.5.0, each run as a suite by the ported runner:
+//! test classes of Lucene 10.6.1, each run as a suite by the ported runner:
 //! `BaseVectorizationTestCase`, `TestVectorizationProvider`,
 //! `TestPostingDecodingUtil`, `TestVectorUtilSupport` and `TestVectorScorer`.
 
@@ -121,7 +121,7 @@ fn vectorization_provider_class() -> Arc<Class> {
 
 /// `TestPostingDecodingUtil.testDuelSplitInts()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java builds both utilities over one
+/// **Divergence from Lucene 10.6.1.** Java builds both utilities over one
 /// `slice` and seeks that shared slice between the two calls. Rucene's
 /// `PostingDecodingUtil` owns its input, so each utility gets its own slice
 /// of the same range, and the seeks and file pointers are taken on the input

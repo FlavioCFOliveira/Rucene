@@ -167,10 +167,11 @@ fn compile(src_dir: &Path, dest_dir: &Path) -> Result<()> {
         }
         {
             let mut os = FileOutputStream::create(&output_file)?;
-            let compiled = RuleBasedBreakIterator::compile_rules(&rules, &mut os);
-            let closed = os.close();
-            compiled?;
-            closed?;
+            rucene::util::IOUtils::try_with_resource(
+                &mut os,
+                |os| RuleBasedBreakIterator::compile_rules(&rules, os),
+                |os| os.close().map_err(LuceneError::from),
+            )?;
         }
         eprintln!("{} bytes.", std::fs::metadata(&output_file)?.len());
     }

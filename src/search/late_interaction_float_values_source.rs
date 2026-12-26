@@ -165,6 +165,10 @@ impl SegmentCacheable for LateInteractionFloatValuesSource {
 }
 
 impl DoubleValuesSource for LateInteractionFloatValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.search.LateInteractionFloatValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,

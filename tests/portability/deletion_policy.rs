@@ -1,5 +1,5 @@
 //! Deletion-policy and commit-point portability tests against Apache Lucene
-//! Core 10.5.0.
+//! Core 10.6.1.
 //!
 //! These tests drive the Java reference harness in
 //! `tests/fixtures/java-codec-harness` (class `DeletionPolicyFixture`), which
@@ -401,15 +401,15 @@ fn rucene_commit_sequence(commits: usize) -> (Vec<i64>, Vec<i64>) {
 }
 
 /// The `segments_N` sequence Rucene's `IndexWriter` produces must be the one
-/// Lucene 10.5.0 produces for the same operations.
+/// Lucene 10.6.1 produces for the same operations.
 ///
 /// Lucene names each commit point from
 /// `SegmentInfos.getNextPendingGeneration()`, which is `generation + 1`, so five
 /// commits over a fresh directory yield `segments_1` through `segments_5`, and a
 /// `close()` with nothing left to commit adds none — `IndexWriter.startCommit`
 /// returns early when `pendingCommitChangeCount == lastCommitChangeCount`
-/// (`IndexWriter.java:5714-5724`). Both halves are read off a live Lucene
-/// 10.5.0 run rather than assumed.
+/// (`IndexWriter.java:6060-6070`). Both halves are read off a live Lucene
+/// 10.6.1 run rather than assumed.
 #[test]
 fn commit_generations_match_lucene() {
     let out = scratch_dir("commit-generations");
@@ -422,7 +422,7 @@ fn commit_generations_match_lucene() {
 
     assert_eq!(
         rucene_created, java_created,
-        "Rucene must name each commit point exactly as Lucene 10.5.0 does"
+        "Rucene must name each commit point exactly as Lucene 10.6.1 does"
     );
     assert_eq!(
         rucene_surviving, java_surviving,
@@ -787,7 +787,7 @@ fn list_commits_matches_lucene_on_a_java_written_index() {
          than it looks"
     );
 
-    // The index was written by Lucene 10.5.0 with its default codec.
+    // The index was written by Lucene 10.6.1 with its default codec.
     let _ = register_codec("Lucene104", Lucene104Codec::new());
 
     let index_dir = out.join("index");
@@ -819,7 +819,7 @@ fn list_commits_matches_lucene_on_a_java_written_index() {
 
 /// rmp #212: `ReaderCommit.toString()` prints its files in the iteration
 /// order of the `java.util.HashSet` that `SegmentInfos.files(true)` builds
-/// (`SegmentInfos.java:932-947`, `StandardDirectoryReader.java:593, 601-604`).
+/// (`SegmentInfos.java:983-998`, `StandardDirectoryReader.java:593, 601-604`).
 /// The port held a `HashSet` and sorted the names for display; it now holds
 /// the same Java-ordered set and prints it as it is.
 #[test]
@@ -1106,7 +1106,7 @@ fn persist_close_failure_recovers_as_lucene_does() {
     let out = scratch_dir("persist-close-failure");
     let stdout = run_java_fixture(&out, "persist-close-failure");
 
-    // --- What Lucene 10.5.0 does, measured. ----------------------------------
+    // --- What Lucene 10.6.1 does, measured. ----------------------------------
     assert_eq!(field(&stdout, "first_snapshot_error"), "IOException");
     assert_eq!(field(&stdout, "count_after_failure"), "0");
     assert_eq!(field(&stdout, "last_save_file_after_failure"), "null");

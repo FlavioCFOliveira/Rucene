@@ -30,7 +30,7 @@ pub trait SkipDataWriter {
     ///
     /// Equivalent to the protected, overridable
     /// `MultiLevelSkipListWriter.writeLevelLength`, whose default encoding is a
-    /// variable-length long (`MultiLevelSkipListWriter.java:183-185`).
+    /// variable-length long (`MultiLevelSkipListWriter.java:190-192`).
     fn write_level_length(
         &mut self,
         level_length: i64,
@@ -43,7 +43,7 @@ pub trait SkipDataWriter {
     ///
     /// Equivalent to the protected, overridable
     /// `MultiLevelSkipListWriter.writeChildPointer`, whose default encoding is
-    /// a variable-length long (`MultiLevelSkipListWriter.java:194-196`).
+    /// a variable-length long (`MultiLevelSkipListWriter.java:200-202`).
     fn write_child_pointer(
         &mut self,
         child_pointer: i64,
@@ -550,7 +550,7 @@ impl<R: SkipDataReader> MultiLevelSkipListReader<R> {
             .skip_data_reader
             .read_skip_data(level, stream.as_mut(), &self.skip_doc)?;
         // Java's `skipDoc[level] += readSkipData(...)` is `int` arithmetic,
-        // which wraps (`MultiLevelSkipListReader.java:196`).
+        // which wraps (`MultiLevelSkipListReader.java:154`).
         self.skip_doc[level as usize] = self.skip_doc[level as usize].wrapping_add(delta);
 
         if level != 0 {

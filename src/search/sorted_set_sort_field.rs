@@ -117,7 +117,7 @@ impl SortedSetSortField {
             // reader, getField()), selector)` (`SortedSetSortField.java:
             // 199-201`). A single-valued sorted field is promoted, a field the
             // reader knows with another type is refused, and an absent one
-            // reads as empty values (`DocValues.java:317-329`).
+            // reads as empty values (`DocValues.java:325-337`).
             std::sync::Arc::new(move |reader: &dyn crate::index::LeafReader| {
                 let values = crate::index::DocValues::get_sorted_set(reader, &field)?;
                 Ok(Some(

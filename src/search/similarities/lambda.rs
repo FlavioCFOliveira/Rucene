@@ -26,7 +26,7 @@ pub trait Lambda: fmt::Display + Debug + Send + Sync {
 
     /// Computes the lambda parameter.
     ///
-    /// Equivalent to `Lambda.lambda(BasicStats)` (`Lambda.java:30`). The
+    /// Equivalent to `Lambda.lambda(BasicStats)` (`Lambda.java:33`). The
     /// result is a `float`, and [`IBSimilarity`](super::IBSimilarity) widens it
     /// to a `double` at the call site.
     fn lambda(&self, stats: &BasicStats) -> f32;

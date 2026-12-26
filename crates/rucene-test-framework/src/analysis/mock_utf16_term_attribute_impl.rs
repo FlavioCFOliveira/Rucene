@@ -34,7 +34,7 @@ use rucene::util::BytesRef;
 ///
 /// Equivalent to `org.apache.lucene.tests.analysis.MockUTF16TermAttributeImpl`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java extends `CharTermAttributeImpl`;
+/// **Divergence from Lucene 10.6.1.** Java extends `CharTermAttributeImpl`;
 /// here the implementation is a field the inherited members delegate to.
 #[derive(Clone, Debug, Default)]
 pub struct MockUTF16TermAttributeImpl {

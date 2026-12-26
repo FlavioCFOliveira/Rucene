@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test classes of Lucene 10.5.0 `lucene/memory/src/test`
+//! Port of the test classes of Lucene 10.6.1 `lucene/memory/src/test`
 //! (rmp #629), each run as a suite by the ported runner:
 //! `org.apache.lucene.index.memory.TestSlicedIntBlockPool`,
 //! `TestMemoryIndex` and `TestMemoryIndexAgainstDirectory`.

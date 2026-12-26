@@ -55,7 +55,7 @@ import org.apache.lucene.util.InfoStream;
 
 /**
  * Reference tool for what triggers, keeps and orders merges in a real Apache
- * Lucene Core 10.5.0 {@link IndexWriter}. Each case prints what {@code
+ * Lucene Core 10.6.1 {@link IndexWriter}. Each case prints what {@code
  * tests/index_writer_merge_triggers.rs} compares Rucene against:
  *
  * <ul>

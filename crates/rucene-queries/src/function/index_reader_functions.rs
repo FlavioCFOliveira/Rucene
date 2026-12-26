@@ -341,6 +341,10 @@ impl SegmentCacheable for TermFreqDoubleValuesSource {
 }
 
 impl DoubleValuesSource for TermFreqDoubleValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.queries.function.IndexReaderFunctions$TermFreqDoubleValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,
@@ -548,6 +552,10 @@ impl SegmentCacheable for IndexReaderDoubleValuesSource {
 }
 
 impl DoubleValuesSource for IndexReaderDoubleValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.queries.function.IndexReaderFunctions$IndexReaderDoubleValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         _ctx: &LeafReaderContext,
@@ -636,6 +644,10 @@ impl SegmentCacheable for NoCacheConstantDoubleValuesSource {
 }
 
 impl DoubleValuesSource for NoCacheConstantDoubleValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.queries.function.IndexReaderFunctions$NoCacheConstantDoubleValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         _ctx: &LeafReaderContext,

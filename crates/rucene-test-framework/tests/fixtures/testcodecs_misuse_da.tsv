@@ -1,0 +1,35 @@
+# misuse	class	message (null for none)
+te.docFreq unpositioned	none	-
+te.term unpositioned	none	-
+te.ord unpositioned	java.lang.UnsupportedOperationException	null
+te.postings unpositioned	none	-
+te.totalTermFreq unpositioned	none	-
+te.next after end	none	-
+te.impacts without freqs	none	-
+pe.freq before nextDoc	none	-
+pe.advance backwards	none	-
+pe.nextDoc after end	none	-
+pe.advance after end	none	-
+pe.nextPosition beyond freq	none	-
+pe.nextPosition before nextDoc	none	-
+pe.getPayload before nextPosition	none	-
+pe.startOffset before nextPosition	none	-
+pe.freq after end	none	-
+pe.freq after reuse	none	-
+terms consumed in another thread	java.lang.AssertionError	Terms are only supposed to be consumed in the thread in which they have been acquired.
+dv.numeric longValue unpositioned	none	-
+dv.numeric advance backwards	none	-
+dv.numeric advanceExact beyond maxDoc	none	-
+dv.binary binaryValue unpositioned	java.lang.ArrayIndexOutOfBoundsException	Index -1 out of bounds for length 1
+dv.sorted lookupOrd out of range	java.lang.IndexOutOfBoundsException	null
+dv.sorted ordValue unpositioned	none	-
+dv.sortedset nextOrd unpositioned	none	-
+dv.sortednumeric nextValue unpositioned	none	-
+livedocs get beyond length	none	-
+livedocs as LiveDocs get beyond length	none	-
+sfw.finishDocument before startDocument	none	-
+sfw.startDocument twice	none	-
+sfw.finish with a wrong count	java.lang.RuntimeException	Wrote 0 docs, finish called with numDocs=1
+tvw.finishDocument before startDocument	none	-
+tvw.finishDocument with fields left	none	-
+tvw.finish with a wrong count	java.lang.RuntimeException	Wrote 0 docs, finish called with numDocs=3

@@ -1,4 +1,4 @@
-//! Parity of `org.apache.lucene.tests.store` (rmp #343) with Lucene 10.5.0:
+//! Parity of `org.apache.lucene.tests.store` (rmp #343) with Lucene 10.6.1:
 //! `MockDirectoryWrapper` and its streams, `SerialIOCountingDirectory`,
 //! `CorruptingIndexOutput`, `RawDirectoryWrapper` and the slow open/closers,
 //! against `mdw_steps.tsv` (`MockDirectoryWrapperOracle`, see the oracle

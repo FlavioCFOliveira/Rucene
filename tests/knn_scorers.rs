@@ -1,7 +1,7 @@
-//! The kNN scorers the vector readers hand out, against Lucene 10.5.0.
+//! The kNN scorers the vector readers hand out, against Lucene 10.6.1.
 //!
 //! * **rmp #221 — exact search.** `AbstractKnnVectorQuery.exactSearch`
-//!   (`AbstractKnnVectorQuery.java:222-226`) scores a segment through
+//!   (`AbstractKnnVectorQuery.java:278-282`) scores a segment through
 //!   `FloatVectorValues.scorer` / `ByteVectorValues.scorer` and
 //!   `VectorScorer.bulk`. It runs when a filter accepts at most `perLeafTopK`
 //!   documents of a segment. The searches below use such filters on dense and
@@ -20,7 +20,7 @@
 //!   `Lucene99ScalarQuantizedVectorScorer` and `ScalarQuantizedVectorScorer`
 //!   score `LegacyQuantizedByteVectorValues` through their `FlatVectorsScorer`
 //!   methods (`Lucene99ScalarQuantizedVectorScorer.java:50-80`,
-//!   `ScalarQuantizedVectorScorer.java:61-102`). Lucene 10.5.0's core reaches
+//!   `ScalarQuantizedVectorScorer.java:62-102`). Lucene 10.6.1's core reaches
 //!   that branch only from the 9.9 format's reader, which lives in
 //!   `backward-codecs`; the production entry point it calls is
 //!   `FlatVectorScorerUtil.getLucene99ScalarQuantizedVectorsScorer()`. The
@@ -28,8 +28,8 @@
 //!   values — unpacked, and four-bit packed behind a slice — and compare every
 //!   score and every `ordToDoc` with Lucene's (`KnnScorerFixture legacy`).
 //!
-//! The oracle is run from source on the Lucene 10.5.0 jar (`java -cp
-//! lucene-core-10.5.0.jar KnnScorerFixture.java <case>`).
+//! The oracle is run from source on the Lucene 10.6.1 jar (`java -cp
+//! lucene-core-10.6.1.jar KnnScorerFixture.java <case>`).
 
 #[path = "jvm_fixture/mod.rs"]
 mod jvm_fixture;
@@ -482,7 +482,7 @@ fn exact_knn_searches_and_scorers_match_lucene() {
     let rust = rucene_exact();
     assert_eq!(
         rust, java,
-        "Rucene (left) and Lucene 10.5.0 (right) disagree"
+        "Rucene (left) and Lucene 10.6.1 (right) disagree"
     );
 }
 
@@ -548,7 +548,7 @@ fn a_field_with_no_vector_in_the_segment_has_no_scorer_as_in_lucene() {
     assert!(java.contains("noscorer 0 e"), "{java}");
     assert_eq!(
         out, java,
-        "Rucene (left) and Lucene 10.5.0 (right) disagree"
+        "Rucene (left) and Lucene 10.6.1 (right) disagree"
     );
 }
 
@@ -641,7 +641,7 @@ fn quantized_format_searches_and_scorers_match_lucene() {
     }
     assert_eq!(
         out, java,
-        "Rucene (left) and Lucene 10.5.0 (right) disagree"
+        "Rucene (left) and Lucene 10.6.1 (right) disagree"
     );
 }
 
@@ -1189,7 +1189,7 @@ fn the_lucene99_quantized_read_path_scores_as_lucene() {
     rust.push_str(&rucene_legacy_scores("hnsw", &hnsw));
     assert_eq!(
         rust, java,
-        "Rucene (left) and Lucene 10.5.0 (right) disagree"
+        "Rucene (left) and Lucene 10.6.1 (right) disagree"
     );
 }
 
@@ -1288,7 +1288,7 @@ fn the_memory_segment_quantized_path_reads_the_mapped_nodes() {
     }
     assert_eq!(
         rust, java,
-        "Rucene (left) and Lucene 10.5.0 (right) disagree"
+        "Rucene (left) and Lucene 10.6.1 (right) disagree"
     );
 }
 

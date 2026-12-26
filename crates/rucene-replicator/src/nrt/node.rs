@@ -11,6 +11,7 @@ use rucene::store::{Directory, IndexInput, DEFAULT_IO_CONTEXT};
 use rucene::util::java_fmt::format_fixed;
 use rucene::util::nano_time;
 use rucene::util::print_stream::PrintStream;
+use rucene::util::IOUtils;
 
 use super::file_meta_data::{FileMetaData, FileMetaDataMap};
 use super::monitor::{Monitor, MonitorGuard};
@@ -261,41 +262,36 @@ pub trait Node: Send + Sync + 'static {
         // Pull from the filesystem
         let result = (|| {
             let mut input = core.dir.open_input(file_name, &*DEFAULT_IO_CONTEXT)?;
-            let body = (|| {
-                let meta_data = match read_meta_data(&mut *input) {
-                    Ok(meta_data) => meta_data,
-                    Err(cie) if is_eof_or_corrupt_index(&cie) => {
-                        // File exists but is busted: we must copy it.  This
-                        // happens when node had crashed, corrupting an
-                        // un-fsync'd file.  On init we try to delete such
-                        // unreferenced files, but virus checker can block
-                        // that, leaving this bad file.
-                        if verbose_files() {
-                            self.message(&format!(
-                                "file {file_name}: will copy [existing file is corrupt]"
-                            ));
+            IOUtils::try_with_resource(
+                &mut *input,
+                |input| {
+                    let meta_data = match read_meta_data(input) {
+                        Ok(meta_data) => meta_data,
+                        Err(cie) if is_eof_or_corrupt_index(&cie) => {
+                            // File exists but is busted: we must copy it.  This
+                            // happens when node had crashed, corrupting an
+                            // un-fsync'd file.  On init we try to delete such
+                            // unreferenced files, but virus checker can block
+                            // that, leaving this bad file.
+                            if verbose_files() {
+                                self.message(&format!(
+                                    "file {file_name}: will copy [existing file is corrupt]"
+                                ));
+                            }
+                            return Ok(None);
                         }
-                        return Ok(None);
+                        Err(e) => return Err(e),
+                    };
+                    if verbose_files() {
+                        self.message(&format!(
+                            "file {file_name} has length={}",
+                            bytes_to_string(meta_data.length())
+                        ));
                     }
-                    Err(e) => return Err(e),
-                };
-                if verbose_files() {
-                    self.message(&format!(
-                        "file {file_name} has length={}",
-                        bytes_to_string(meta_data.length())
-                    ));
-                }
-                Ok(Some(Arc::new(meta_data)))
-            })();
-            // The end of the `try` with `in` as its resource.
-            match (body, input.close()) {
-                (Err(mut e), Err(suppressed)) => {
-                    e.add_suppressed(suppressed);
-                    Err(e)
-                }
-                (Ok(_), Err(e)) => Err(e),
-                (body, Ok(())) => body,
-            }
+                    Ok(Some(Arc::new(meta_data)))
+                },
+                |input| input.close(),
+            )
         })();
         match result {
             Err(e) if is_missing_file(&e) => {

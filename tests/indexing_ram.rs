@@ -1,10 +1,10 @@
 //! The RAM the writer charges while indexing, and where that RAM cuts
-//! segments, compared with Apache Lucene Core 10.5.0.
+//! segments, compared with Apache Lucene Core 10.6.1.
 //!
 //! `FlushByRamOrCountsPolicy.onChange` (`FlushByRamOrCountsPolicy.java:43-55`)
 //! compares the per-thread writers' RAM with the RAM buffer, and
 //! `IndexWriter` writes buffered doc-values updates once the reader pool's
-//! RAM exceeds it (`IndexWriter.java:1886-1895`), so these estimates decide
+//! RAM exceeds it (`IndexWriter.java:1887-1896`), so these estimates decide
 //! segment names and doc-values generations.
 //!
 //! * `trace` (Java oracle `IndexingRamFixture trace <kind> <docs>`): one kind
@@ -14,12 +14,12 @@
 //!   after every document (`DocumentsWriterFlushControl.java:205-213`), so the
 //!   figure is the per-thread writer's `ramBytesUsed()`
 //!   (`DocumentsWriterPerThread.java:722-728`): the postings' int and byte
-//!   blocks and postings arrays (`TermsHashPerField.java`, `IndexingChain.java:2112-2135`),
+//!   blocks and postings arrays (`TermsHashPerField.java`, `IndexingChain.java:2123-2143`),
 //!   the stored fields and term vectors, and each doc-values writer.
 //! * `dv-updates` (same oracle): `DocValuesFieldUpdates.ramBytesUsed()` of the
 //!   numeric, min/max numeric and binary subclasses after each update and
-//!   after `finish()` (`DocValuesFieldUpdates.java:416-423`,
-//!   `NumericDocValuesFieldUpdates.java:129-134`,
+//!   after `finish()` (`DocValuesFieldUpdates.java:426-433`,
+//!   `NumericDocValuesFieldUpdates.java:138-143`,
 //!   `BinaryDocValuesFieldUpdates.java:135-143`).
 //! * `flushing` (same oracle): `IndexWriter.ramBytesUsed()` and
 //!   `getFlushingBytes()` read while each per-thread writer flushes; the
@@ -31,7 +31,7 @@
 //!   every segment's size, deletions and generations. Some points of such a
 //!   grid have no single Lucene answer: `writeSomeDocValuesUpdates` writes the
 //!   readers of equal RAM in the order of a map keyed by identity hash codes
-//!   (`ReaderPool.java:47, 280-306`), and with `RAM 0.35 MB, 2000 ops, seed 9`
+//!   (`ReaderPool.java:47, 284-310`), and with `RAM 0.35 MB, 2000 ops, seed 9`
 //!   or `0.3 MB, 2500, 17` the oracle's own doc-values generations change with
 //!   `PERTURB`, which only shifts those hash codes. The test asserts that every
 //!   point it uses is unchanged by `PERTURB` before comparing.

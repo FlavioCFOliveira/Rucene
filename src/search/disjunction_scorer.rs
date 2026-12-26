@@ -63,7 +63,7 @@ pub trait DisjunctionScorerImpl {
 /// reads and writes the outer scorer's state, which Rust cannot express, so the
 /// state lives here once and this type is both.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's concrete disjunction scorers
+/// **Divergence from Lucene 10.6.1.** Java's concrete disjunction scorers
 /// *extend* this class. Rust has no implementation inheritance, so
 /// [`DisjunctionSumScorer`](crate::search::DisjunctionSumScorer),
 /// [`DisjunctionMaxScorer`](crate::search::DisjunctionMaxScorer) and
@@ -371,7 +371,7 @@ impl DisjunctionScorer {
     ///
     /// Equivalent to the `final DisjunctionScorer.getChildren()`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java walks its linked list and hands
+    /// **Divergence from Lucene 10.6.1.** Java walks its linked list and hands
     /// out a reference per node. Rust cannot produce several exclusive borrows
     /// by repeated indexing, so the clauses are taken from one `iter_mut` pass
     /// and then put back into the traversal order Java's list has. The set of

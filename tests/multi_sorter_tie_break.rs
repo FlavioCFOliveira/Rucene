@@ -4,7 +4,7 @@
 //! `PriorityQueue<LeafAndDocID>` of `MultiSorter.sort` prefers the lower reader
 //! index, then the lower document id (`MultiSorter.java:87-104`).
 //! `MultiSorterTieFixture` (`tests/fixtures/java-codec-harness`, run with
-//! `java -cp lucene-core-10.5.0.jar MultiSorterTieFixture.java`) sorts three
+//! `java -cp lucene-core-10.6.1.jar MultiSorterTieFixture.java`) sorts three
 //! readers whose keys tie across readers — `[1, 2]`, `[1, 2]` and `[2]` — and
 //! prints every document's merged number; Rucene must produce the same.
 

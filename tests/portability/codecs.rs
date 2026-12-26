@@ -1,4 +1,4 @@
-//! Codec-level portability tests against Apache Lucene Core 10.5.0.
+//! Codec-level portability tests against Apache Lucene Core 10.6.1.
 //!
 //! This module drives the Java reference harness in
 //! `tests/fixtures/java-codec-harness` to produce deterministic indexes with

@@ -1,6 +1,6 @@
 //! The term-vectors half of the per-segment indexing pipeline.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`TermVectorsConsumer`] | `org.apache.lucene.index.TermVectorsConsumer` |
 //! | [`TermVectorsConsumerPerField`] | `org.apache.lucene.index.TermVectorsConsumerPerField` |
@@ -67,7 +67,7 @@
 //! 1. `has_vectors` starts `false`. The indexing chain calls
 //!    [`set_has_vectors`](TermVectorsConsumer::set_has_vectors) the first time
 //!    it registers a field whose `FieldInfo` stores term vectors
-//!    (`IndexingChain.java:1843-1845`). It is never cleared: from that document
+//!    (`IndexingChain.java:1852-1854`). It is never cleared: from that document
 //!    on, *every* document of the segment gets a frame, empty or not.
 //! 2. `last_doc_id` starts at `0` and is reset to `0` when the writer is
 //!    created (`TermVectorsConsumer.java:107`).
@@ -266,7 +266,7 @@ impl TermVectorsConsumerPerField {
     /// which `TermsHashPerField` calls every time it replaces the postings
     /// array, so that the field's own typed view of it stays current.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's whole body is
+    /// **Divergence from Lucene 10.6.1.** Java's whole body is
     /// `termVectorsPostingsArray = (TermVectorsPostingsArray) postingsArray;` —
     /// a downcast cached in a field, because `TermsHashPerField` declares the
     /// array as the abstract `ParallelPostingsArray` and a per-field writer must
@@ -582,7 +582,7 @@ impl TermVectorsConsumerPerField {
         let num_postings = self.base.num_terms();
         debug_assert!(num_postings >= 0);
         // `termsHashPerField.sortTerms(); final int[] termIDs =
-        // getSortedTermIDs();` (`TermVectorsConsumerPerField.java:98-100`),
+        // getSortedTermIDs();` (`TermVectorsConsumerPerField.java:96-97`),
         // of which the first `numPostings` are read.
         self.base.sort_terms(term_pool);
         let term_ids = self.base.get_sorted_term_ids()[..num_postings as usize].to_vec();
@@ -1072,10 +1072,15 @@ impl TermVectorsConsumer {
             return Ok(());
         };
         debug_assert!(max_doc > 0);
-        let filled = Self::fill(writer.as_mut(), &mut self.last_doc_id, max_doc);
-        let finished = filled.and_then(|()| writer.finish(max_doc));
-        crate::util::IOUtils::close([Some(|| writer.close())])?;
-        finished
+        let last_doc_id = &mut self.last_doc_id;
+        crate::util::IOUtils::try_finally(
+            &mut writer,
+            |writer| {
+                Self::fill(writer.as_mut(), last_doc_id, max_doc)?;
+                writer.finish(max_doc)
+            },
+            |writer| writer.close(),
+        )
     }
 
     /// Discards the segment's term vectors.

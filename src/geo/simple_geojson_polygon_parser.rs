@@ -6,7 +6,7 @@
 //! holds exactly one polygon geometry. It is deliberately minimal: it does not
 //! implement JSON, only as much of it as a GeoJSON polygon needs.
 //!
-//! # Divergences from Lucene 10.5.0
+//! # Divergences from Lucene 10.6.1
 //!
 //! * **The JSON value model is an enum.** Java parses into `Object` and
 //!   recovers the type with `instanceof` (`String`, `Double`, `Boolean`,
@@ -22,7 +22,7 @@
 //!   faithful `u16` buffer would make every string operation in the parser
 //!   surrogate-aware for no gain in what the parser accepts.
 //! * **An invalid polygon becomes a [`ParseException`].** **Divergence from
-//!   Lucene 10.5.0.** Java's `parsePolygon` calls the `Polygon` constructor,
+//!   Lucene 10.6.1.** Java's `parsePolygon` calls the `Polygon` constructor,
 //!   which throws the *unchecked* `IllegalArgumentException`, and a bad
 //!   `\uXXXX` escape reaches `Integer.parseInt(..., 16)`, which throws the
 //!   unchecked `NumberFormatException`; both escape `fromGeoJSON` past its
@@ -557,7 +557,7 @@ impl ParserState {
                             )))
                         }
                     };
-                    // Faithful to Lucene 10.5.0: `StringBuilder.append(int)`
+                    // Faithful to Lucene 10.6.1: `StringBuilder.append(int)`
                     // appends the decimal digits of the code point, not the
                     // character it denotes, and the parser never advances past
                     // the four hex digits. Both are reproduced deliberately —

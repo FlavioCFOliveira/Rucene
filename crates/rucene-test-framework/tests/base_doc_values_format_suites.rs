@@ -49,9 +49,13 @@ use rucene::index::directory_reader;
 use rucene::index::field_infos::FieldInfo;
 use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
+use rucene::index::merge_policy::{MergeTrigger, OneMerge};
+use rucene::index::merge_scheduler::{MergeScheduler, MergeSource};
 use rucene::index::Term;
 use rucene::search::term_query::TermQuery;
-use rucene::util::BytesRef;
+use rucene::search::Executor;
+use rucene::store::Directory;
+use rucene::util::{BytesRef, InfoStream, SameThreadExecutorService};
 use rucene_test_framework::analysis::MockAnalyzer;
 use rucene_test_framework::codecs::asserting::asserting_codec::{
     AssertingCodec, DocValuesFormatForField,
@@ -672,6 +676,90 @@ fn draws_class() -> Arc<Class> {
         .build()
 }
 
+/// A `ConcurrentMergeScheduler` whose merges run one after the other on the
+/// calling thread, as the oracle's shadow of that class runs them with
+/// `rucene.oracle.serialMerges`.
+struct SerialConcurrentMergeScheduler {
+    /// The scheduler `newIndexWriterConfig` made, which this one is an
+    /// instance of for every `instanceof` test.
+    inner: Arc<dyn MergeScheduler>,
+    /// The monitor of Java's `synchronized merge`.
+    merging: Mutex<()>,
+}
+
+impl std::fmt::Display for SerialConcurrentMergeScheduler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.inner.fmt(f)
+    }
+}
+
+impl MergeScheduler for SerialConcurrentMergeScheduler {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        self.inner.as_any()
+    }
+
+    fn merge(&self, merge_source: Arc<dyn MergeSource>, _trigger: MergeTrigger) -> Result<()> {
+        let _merging = self.merging.lock().unwrap_or_else(PoisonError::into_inner);
+        while let Some(merge) = merge_source.get_next_merge()? {
+            merge_source.merge(merge)?;
+        }
+        Ok(())
+    }
+
+    // `wrapForMerge` is the base class's: a merge on the calling thread is
+    // not throttled.
+
+    fn same_thread_executor(&self) -> &Arc<SameThreadExecutorService> {
+        self.inner.same_thread_executor()
+    }
+
+    fn get_intra_merge_executor(&self, merge: &OneMerge) -> Result<Option<Arc<dyn Executor>>> {
+        self.inner.get_intra_merge_executor(merge)
+    }
+
+    fn close(&self) -> Result<()> {
+        self.inner.close()
+    }
+
+    fn initialize(
+        &self,
+        info_stream: Arc<dyn InfoStream>,
+        directory: &Arc<dyn Directory>,
+    ) -> Result<()> {
+        self.inner.initialize(info_stream, directory)
+    }
+
+    fn set_info_stream(&self, info_stream: Arc<dyn InfoStream>) {
+        self.inner.set_info_stream(info_stream);
+    }
+
+    fn get_info_stream(&self) -> Option<Arc<dyn InfoStream>> {
+        self.inner.get_info_stream()
+    }
+}
+
+/// While it lives, the `ConcurrentMergeScheduler`s of
+/// `newIndexWriterConfig` are [`SerialConcurrentMergeScheduler`]s.
+struct SerialMerges;
+
+impl SerialMerges {
+    fn install() -> Self {
+        LuceneTestCase::set_merge_scheduler_hook(Some(|inner| {
+            Arc::new(SerialConcurrentMergeScheduler {
+                inner,
+                merging: Mutex::new(()),
+            })
+        }));
+        SerialMerges
+    }
+}
+
+impl Drop for SerialMerges {
+    fn drop(&mut self) {
+        LuceneTestCase::set_merge_scheduler_hook(None);
+    }
+}
+
 /// One suite of this binary at a time: the runner's state is process-wide.
 static SUITES: Mutex<()> = Mutex::new(());
 
@@ -682,63 +770,20 @@ static SUITES: Mutex<()> = Mutex::new(());
 /// order, hence the merged doc order `testSortedSetVariableLengthSingleValuedVsStoredFields`
 /// draws over on DEADBEEF).
 ///
-/// Some `next` rows are not reproducible in Lucene itself: a background
-/// `ConcurrentMergeScheduler` merge that is not a full-flush merge
+/// Both engines run each `ConcurrentMergeScheduler` merge on the thread that
+/// calls it: Java with the oracle's shadow scheduler
+/// (`BaseFormatSuitesOracle.SERIAL_MERGES_PROPERTY`), Rucene with
+/// [`SerialMerges`]. A background merge that is not a full-flush merge
 /// (`MergePolicy.findFullFlushMerges`, `MergePolicy.java:704-728`) races
 /// `getReader()`, so the segments a test reads, and the draws it makes per
-/// segment (`BaseDocValuesFormatTestCase.java:747-764`), depend on merge
-/// timing. With a merge delay injected into Lucene's `doMerge`, DEADBEEF
-/// `testNumericDocValuesWithSkipperMedium` gave 7242329759049798016 at 0 ms,
-/// -8802557714720680377 from 25 to 260 ms, -3674688692525577827 at 270 and
-/// 280 ms and -5076162335378912847 from 290 to 500 ms; Rucene, with a delay
-/// in its `doMerge`, gave the first at 0 ms, the second at 50 and 100 ms and
-/// the third at 300 ms. The fixture therefore records, per row, the other
-/// values Lucene gives under the oracle's merge delays (`alt` rows,
-/// `BaseFormatSuitesOracle.MERGE_DELAYS_MS` and `FINE_DELAY_STEP_MS`), and a
-/// row passes only if its value is the baseline or one of them
-/// ([`suite_draws::accept_alternatives`]).
-///
-/// One row is still left out: the `next` row of
-/// `testNumericDocValuesWithSkipperMedium` on C0FFEE. Its layout space is
-/// too large for any recorded set: 22 Java runs (2 per delay of 0, 10, 25,
-/// 50, 75, 100, 150, 200, 300, 500 and 1000 ms) gave 18 distinct values, and
-/// the two runs at one delay never agreed. The test still runs,
-/// and its failure rows are still compared.
+/// segment (`BaseDocValuesFormatTestCase.java:747-764`), depend on the time
+/// the merge takes, in Lucene too; with serial merges every run of Lucene
+/// gives the same rows. The suites below run with background merges.
 #[test]
 fn test_doc_values_suite_draws_match_lucene() {
     let _one = SUITES.lock().unwrap_or_else(|e| e.into_inner());
-    suite_draws::assert_draws_match_excluding(
-        "base_doc_values_draws.tsv",
-        draws_class,
-        &DRAWS,
-        &[("C0FFEE", "testNumericDocValuesWithSkipperMedium")],
-    );
-}
-
-/// The `alt` rows of a fixture admit exactly the values they record: a
-/// recorded alternative is accepted as the baseline row, any other value
-/// (a value of another row, or of another seed) is still compared exactly.
-#[test]
-fn test_draw_alternatives_admit_only_recorded_values() {
-    let mut java: Vec<String> = [
-        "S\tm\tnext\t1",
-        "S\tm\talt\t2",
-        "S\tm\talt\t3",
-        "S\tn\tnext\t5",
-        "T\tm\tnext\t7",
-    ]
-    .iter()
-    .map(|r| r.to_string())
-    .collect();
-    let alternatives = suite_draws::Alternatives::take(&mut java);
-    assert_eq!(java, ["S\tm\tnext\t1", "S\tn\tnext\t5", "T\tm\tnext\t7"]);
-    let mut rust: Vec<String> = ["S\tm\tnext\t3", "S\tn\tnext\t2", "T\tm\tnext\t2"]
-        .iter()
-        .map(|r| r.to_string())
-        .collect();
-    let accepted = suite_draws::accept_alternatives(&java, &mut rust, &alternatives);
-    assert_eq!(accepted, ["S\tm\tnext\t3"]);
-    assert_eq!(rust, ["S\tm\tnext\t1", "S\tn\tnext\t2", "T\tm\tnext\t2"]);
+    let _serial = SerialMerges::install();
+    suite_draws::assert_draws_match("base_doc_values_draws.tsv", draws_class, &DRAWS);
 }
 
 #[test]

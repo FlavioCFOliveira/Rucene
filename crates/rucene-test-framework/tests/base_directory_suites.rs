@@ -1543,7 +1543,7 @@ const DIRECTORY_METHODS: [&str; 15] = [
 
 /// The methods `impl Directory for FilterDirectory` (`src/store.rs`)
 /// implements explicitly, as Java's `FilterDirectory` overrides them
-/// (`FilterDirectory.java:59-123`).
+/// (`FilterDirectory.java:59-135`).
 const FILTER_DIRECTORY_OVERRIDES: [&str; 16] = [
     "list_all",
     "delete_file",

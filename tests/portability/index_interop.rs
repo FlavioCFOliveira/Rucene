@@ -42,6 +42,7 @@ mod index_ops;
 #[path = "../jvm_fixture/mod.rs"]
 mod jvm_fixture;
 
+use index_ops::{ScriptedTokenStream, Tok};
 use jvm_fixture::{LuceneVersion, LUCENE_10_5_0, LUCENE_10_6_1};
 use rucene::util::atomic_ref_cell::AtomicRefCell;
 use std::fmt::Write as _;
@@ -49,11 +50,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use rucene::analysis::tokenattributes::{
-    CharTermAttribute, OffsetAttribute, PackedTokenAttributeImpl, PayloadAttribute,
-    PayloadAttributeImpl, PositionIncrementAttribute,
-};
-use rucene::analysis::{default_token_attribute_factory, TokenStream};
+use rucene::analysis::TokenStream;
 use rucene::codecs::{register_codec, Lucene104Codec};
 use rucene::document::{
     BinaryDocValuesField, BinaryPoint, Document, DoubleDocValuesField, DoublePoint, Field,
@@ -82,7 +79,7 @@ use rucene::search::{
     NO_MORE_DOCS,
 };
 use rucene::store::{Directory, FSDirectory};
-use rucene::util::{AttributeSource, ByteArrayPrintStream, BytesRef, PrintStream, Version};
+use rucene::util::{ByteArrayPrintStream, BytesRef, PrintStream, Version};
 use rucene_test_framework::util::TestUtil;
 
 // ---------------------------------------------------------------------------
@@ -101,14 +98,6 @@ fn body(i: i32) -> String {
         .map(|j| format!("w{}", (i * 31 + j * 17) % 50))
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-#[derive(Clone, Debug)]
-struct Tok {
-    term: String,
-    start: i32,
-    end: i32,
-    payload: Option<Vec<u8>>,
 }
 
 fn tv_tokens(i: i32) -> Vec<Tok> {
@@ -755,96 +744,6 @@ fn query_report(path: &Path) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Scripted token stream: IndexInteropFixture.ScriptedTokenStream
-// ---------------------------------------------------------------------------
-
-struct ScriptedTokenStream {
-    tokens: Vec<Tok>,
-    upto: usize,
-    final_offset: i32,
-    attributes: AttributeSource,
-}
-
-impl ScriptedTokenStream {
-    fn new(tokens: Vec<Tok>) -> Self {
-        let mut attributes = AttributeSource::new_with_factory(default_token_attribute_factory());
-        attributes
-            .add_attribute::<PackedTokenAttributeImpl>()
-            .expect("packed token attribute");
-        // As in `portability/term_vectors.rs`: the default factory does not
-        // build a payload attribute, so the stream installs the instance.
-        attributes.add_attribute_impl_instance(Box::new(PayloadAttributeImpl::new()));
-        Self {
-            tokens,
-            upto: 0,
-            final_offset: 0,
-            attributes,
-        }
-    }
-}
-
-impl std::fmt::Debug for ScriptedTokenStream {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ScriptedTokenStream")
-            .field("tokens", &self.tokens.len())
-            .finish()
-    }
-}
-
-impl TokenStream for ScriptedTokenStream {
-    fn increment_token(&mut self) -> rucene::error::Result<bool> {
-        if self.upto == self.tokens.len() {
-            return Ok(false);
-        }
-        self.attributes.clear_attributes();
-        let token = self.tokens[self.upto].clone();
-        self.upto += 1;
-        {
-            let mut packed = self
-                .attributes
-                .get_attribute_mut::<PackedTokenAttributeImpl>()
-                .expect("packed attribute");
-            packed.append_string(Some(&token.term));
-            packed.set_position_increment(1);
-            packed.set_offset(token.start, token.end);
-        }
-        {
-            let mut payload = self
-                .attributes
-                .get_attribute_mut::<PayloadAttributeImpl>()
-                .expect("payload attribute");
-            payload.set_payload(token.payload.clone().map(BytesRef::new));
-        }
-        self.final_offset = token.end;
-        Ok(true)
-    }
-
-    fn reset(&mut self) -> rucene::error::Result<()> {
-        self.upto = 0;
-        self.final_offset = 0;
-        Ok(())
-    }
-
-    fn end(&mut self) -> rucene::error::Result<()> {
-        self.attributes.end_attributes();
-        let mut packed = self
-            .attributes
-            .get_attribute_mut::<PackedTokenAttributeImpl>()
-            .expect("packed attribute");
-        packed.set_offset(self.final_offset, self.final_offset);
-        Ok(())
-    }
-
-    fn attribute_source(&self) -> &AttributeSource {
-        &self.attributes
-    }
-
-    fn attribute_source_mut(&mut self) -> &mut AttributeSource {
-        &mut self.attributes
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Rucene CheckIndex
 // ---------------------------------------------------------------------------
 
@@ -1407,7 +1306,7 @@ fn rucene_and_lucene_accept_each_others_indexes() {
 
     // Positive control: a flipped byte in the Lucene index fails Rucene's
     // CheckIndex, which verifies every file's checksum at `Level::MAX_VALUE`
-    // (`CheckIndex.java:4412, 4418`).
+    // (`CheckIndex.java:4475, 4481`).
     let (flipped, segment) = corrupt_copy(&l, &corrupt_l);
     let check = rucene_check(&corrupt_l);
     writeln!(
@@ -1471,7 +1370,7 @@ fn rucene_reads_an_index_of_lucene_10_5_0() {
 }
 
 /// `IndexWriter.forceMergeDeletes()` under `TieredMergePolicy` selects the
-/// merges Lucene selects (`TieredMergePolicy.java:964-1018`). Only the five
+/// merges Lucene selects (`TieredMergePolicy.java:966-1020`). Only the five
 /// segments with deletions are eligible; `findForcedDeletesMerges` bounds each
 /// merge by the live documents of the whole index divided by
 /// `targetSearchConcurrency` (`getMaxAllowedDocs(infos.totalMaxDoc(),
@@ -1765,6 +1664,100 @@ fn matrix_vectors_are_the_same_in_rucene_and_lucene_10_6_1() {
             "knn qb ",
         ],
     );
+}
+
+/// The text of document `i`: `km` opens nearly every document, so the blocks
+/// of its positions, offsets and payload lengths hold zeros and a few patched
+/// values; the other terms are of every density.
+fn postings_tokens(i: i32) -> Vec<String> {
+    let mut tokens = Vec::new();
+    if i % 61 == 0 {
+        tokens.push(format!("n{}", i % 9));
+    }
+    if i % 1009 == 0 {
+        tokens.extend((0..53).map(|k| format!("f{k}")));
+    }
+    tokens.push("km".to_string());
+    tokens.push(format!("a{}", (i * 7 + i / 13) % 40));
+    if i % 3 != 0 {
+        tokens.push("of".to_string());
+    }
+    tokens.push(format!("r{}", (i * i % 97) % 6));
+    if i % 17 == 0 {
+        tokens.extend(["km", "of", "km"].map(String::from));
+    }
+    if (4000..4600).contains(&i) {
+        tokens.push("run".to_string());
+    }
+    tokens
+}
+
+/// Document `i` with [`postings_tokens`] in a field with positions, one with
+/// offsets and one with payloads.
+fn postings_doc(i: i32) -> String {
+    let tokens = postings_tokens(i);
+    let payloads: Vec<String> = tokens
+        .iter()
+        .enumerate()
+        .map(|(k, token)| match (token.as_str(), i % 83) {
+            ("km", 0) => format!("{token}|first{i}"),
+            ("km", _) => token.clone(),
+            _ if (i + k as i32) % 4 == 0 => token.clone(),
+            _ => format!("{token}|{}", "p".repeat((i as usize * 5 + k) % 11 + 1)),
+        })
+        .collect();
+    let text = tokens.join("_");
+    format!(
+        "doc d{i} g{} x:X:{text} xo:XO:{text} xp:XP:{}\n",
+        i % 7,
+        payloads.join("_")
+    )
+}
+
+/// Eleven flushed segments, one of the policy's merges with deletions in every
+/// source, and a forced merge of what is left.
+fn postings_ops(settings: &str) -> String {
+    let mut ops = settings.to_string();
+    for segment in 0..11 {
+        for i in segment * 950..(segment + 1) * 950 {
+            ops.push_str(&postings_doc(i));
+        }
+        writeln!(ops, "del id:d{}\ncommit", segment * 950 + 5).unwrap();
+    }
+    ops.push_str("del grp:g3\ncommit\n");
+    for i in 10450..10600 {
+        ops.push_str(&postings_doc(i));
+    }
+    ops.push_str("commit\nmerge 1\ncommit\n");
+    ops
+}
+
+/// The merged postings, with positions, offsets and payloads, are Lucene's
+/// byte for byte when the documents and the merges are the same: one indexing
+/// thread, a `SerialMergeScheduler` and the same merge policy. The merged
+/// segments are longer than the 8,192 documents of a level 1 skip entry.
+#[test]
+fn merged_postings_are_the_same_in_rucene_and_lucene_10_6_1() {
+    let outcomes = index_ops::check(&[
+        index_ops::Case::new("log merges", postings_ops("merges\n")),
+        index_ops::Case::new("tiered merges", postings_ops("cfs\ntiered\n")),
+    ]);
+    for outcome in &outcomes {
+        let merged = |forced: bool| {
+            outcome.report.iter().any(|line| {
+                line.starts_with("si ")
+                    && line.contains("source=merge")
+                    && line.contains("mergeMaxNumSegments=-1") != forced
+            })
+        };
+        assert!(merged(false), "the policy merged: {:?}", outcome.report);
+        assert!(merged(true), "forceMerge merged: {:?}", outcome.report);
+        assert!(!outcome.report.iter().any(|l| l.starts_with("error ")));
+        assert!(outcome.dump[1].starts_with("docs="), "{}", outcome.dump[1]);
+        let docs: i32 = outcome.dump[1].rsplit('/').next().unwrap().parse().unwrap();
+        assert!(docs > 8192, "{docs} documents in the merged segment");
+        assert_covers(&outcome.dump, &["term 0 x ", "term 0 xo ", "term 0 xp "]);
+    }
 }
 
 /// Row 3, live: Rucene and Lucene 10.6.1 read a matrix index of Lucene 10.5.0

@@ -15,7 +15,7 @@ use crate::error::Result;
 /// ported separately as [`crate::util::LongValues`]. Lucene really does declare
 /// both.
 ///
-/// **Divergence from Lucene 10.5.0.** As for
+/// **Divergence from Lucene 10.6.1.** As for
 /// [`DoubleValues`](crate::search::DoubleValues), `longValue()` takes
 /// `&mut self` because every non-trivial implementation reads through an
 /// iterator it owns and advances.

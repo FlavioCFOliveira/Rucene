@@ -14,6 +14,7 @@ use crate::util::hnsw::scorer::{
     java_math_max, RandomVectorScorer, RandomVectorScorerSupplier, UpdateableRandomVectorScorer,
 };
 use crate::util::hnsw::{HasKnnVectorValues, HnswGraph};
+use crate::util::quantization::quantized_byte_vector_values::LegacyKnnVectorValues;
 use crate::util::quantization::LegacyQuantizedByteVectorValues;
 use crate::util::Bits;
 
@@ -189,53 +190,6 @@ impl ByteVectorValues for SharedByteVectorValues {
     }
 }
 
-/// Legacy scalar-quantized vectors seen as the [`KnnVectorValues`] they are
-/// in Java, where `LegacyQuantizedByteVectorValues` extends
-/// `QuantizedByteVectorValues extends ByteVectorValues extends KnnVectorValues`.
-///
-/// Every `KnnVectorValues` method forwards to the legacy values; the encoding
-/// is `BYTE`, as `ByteVectorValues.getEncoding()` returns.
-struct LegacyKnnVectorValues {
-    inner: Arc<dyn LegacyQuantizedByteVectorValues>,
-}
-
-impl KnnVectorValues for LegacyKnnVectorValues {
-    fn dimension(&self) -> i32 {
-        self.inner.dimension()
-    }
-
-    fn size(&self) -> i32 {
-        self.inner.size()
-    }
-
-    fn ord_to_doc(&self, ord: i32) -> i32 {
-        self.inner.ord_to_doc(ord)
-    }
-
-    fn get_accept_ords<'a>(&self, accept_docs: Option<&'a dyn Bits>) -> Option<Box<dyn Bits + 'a>> {
-        self.inner.get_accept_ords(accept_docs)
-    }
-
-    fn prefetch(&self, ords_to_prefetch: Option<&[i32]>, num_ords: i32) -> Result<()> {
-        self.inner.prefetch(ords_to_prefetch, num_ords)
-    }
-
-    /// `LegacyQuantizedByteVectorValues.copy()`.
-    fn copy(&self) -> Result<Box<dyn KnnVectorValues>> {
-        Ok(Box::new(LegacyKnnVectorValues {
-            inner: Arc::from(self.inner.copy_legacy()?),
-        }))
-    }
-
-    fn vector_byte_length(&self) -> i32 {
-        self.inner.vector_byte_length()
-    }
-
-    fn encoding(&self) -> VectorEncoding {
-        VectorEncoding::BYTE
-    }
-}
-
 /// The shared handle on one field's vectors that the prefetching wrappers keep.
 ///
 /// Java holds a `KnnVectorValues`, the common supertype of both encodings and
@@ -266,9 +220,9 @@ impl SharedVectorValues {
     /// Returns a handle for the prefetching wrapper and the values to hand
     /// the wrapped scorer, for legacy scalar-quantized vectors.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java hands the one
+    /// **Divergence from Lucene 10.6.1.** Java hands the one
     /// `LegacyQuantizedByteVectorValues` object to the delegate and to the
-    /// wrapper (`PrefetchableFlatVectorScorer.java:53-59,61-67`), whose
+    /// wrapper (`PrefetchableFlatVectorScorer.java:53-59,62-67`), whose
     /// `values()` and `prefetch` then reach that object. The legacy trait
     /// lends its data out — `vector_value(&mut self)` returns `&[u8]` and
     /// `get_slice()` returns `&dyn IndexInput` — so one object cannot be held
@@ -280,7 +234,7 @@ impl SharedVectorValues {
     /// [`copy_legacy`](LegacyQuantizedByteVectorValues::copy_legacy), the
     /// port's `copy()`, over the same stored vectors. `values()` and
     /// `prefetch` answer from that view: only the object identity differs, and
-    /// `prefetch` is a hint that no quantized class in Lucene 10.5.0 overrides
+    /// `prefetch` is a hint that no quantized class in Lucene 10.6.1 overrides
     /// (`KnnVectorValues.java:58`).
     ///
     /// # Errors
@@ -289,9 +243,7 @@ impl SharedVectorValues {
     fn from_legacy(
         values: Box<dyn LegacyQuantizedByteVectorValues>,
     ) -> Result<(Self, Box<dyn LegacyQuantizedByteVectorValues>)> {
-        let shared = Arc::new(LegacyKnnVectorValues {
-            inner: Arc::from(values.copy_legacy()?),
-        });
+        let shared = Arc::new(LegacyKnnVectorValues::new(values.copy_legacy()?));
         Ok((Self(shared), values))
     }
 
@@ -351,7 +303,7 @@ impl std::fmt::Debug for SharedVectorValues {
 /// which wraps another scorer and issues the prefetch before each batch so the
 /// data is warm by the time the comparison runs.
 ///
-/// **Divergence from Lucene 10.5.0.** Java reads the vector values back off the
+/// **Divergence from Lucene 10.6.1.** Java reads the vector values back off the
 /// scorer it wraps: `getRandomVectorScorer` casts the delegate to
 /// `RandomVectorScorer.AbstractRandomVectorScorer`
 /// (`PrefetchableFlatVectorScorer.java:63-79`) and the wrapper then calls
@@ -457,7 +409,7 @@ impl FlatVectorsScorer for PrefetchableFlatVectorScorer {
 
     /// Equivalent to `getRandomVectorScorer(…, float[])` called with a
     /// `LegacyQuantizedByteVectorValues`
-    /// (`PrefetchableFlatVectorScorer.java:61-67`): the delegate's scorer is
+    /// (`PrefetchableFlatVectorScorer.java:62-67`): the delegate's scorer is
     /// wrapped in a [`PrefetchableRandomVectorScorer`].
     fn get_random_vector_scorer_legacy_quantized(
         &self,

@@ -15,14 +15,14 @@ use crate::error::Result;
 /// guarded operations are exactly the ones Lucene guards: `deleteFile`,
 /// `createOutput`, `copyFrom`, `rename`, `syncMetaData` and `sync`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Java extends `FilterDirectory` and keeps a bare `Lock` reference owned by
 /// the caller (`IndexWriter`'s write lock). Rust has no inheritance and no bare
 /// references across owners, so this type *contains* a [`FilterDirectory`] and
 /// holds the write lock behind an [`Arc`], which is the closest safe model of
 /// the shared, caller-owned lock: `IndexWriter` holds a clone of the same
-/// `Arc` and closes it (`IndexWriter.java:958-963, 2645`). Only
+/// `Arc` and closes it (`IndexWriter.java:958-963, 2697`). Only
 /// [`Lock::ensure_valid`] is ever called on it here, exactly as in Java; the
 /// wrapper never releases the lock.
 pub struct LockValidatingDirectoryWrapper {

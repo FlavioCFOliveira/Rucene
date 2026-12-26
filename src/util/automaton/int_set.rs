@@ -103,7 +103,7 @@ impl Hash for FrozenIntSet {
     }
 }
 
-/// The `IntSet.equals`/`hashCode` contract (`IntSet.java:40-53`), shared by
+/// The `IntSet.equals`/`hashCode` contract (`IntSet.java:41-53`), shared by
 /// every int set so that a [`FrozenIntSet`] map key can be looked up with a
 /// live [`StateSet`] without freezing it first, as Java's
 /// `newstate.get(statesSet)` does in `Operations.determinize`

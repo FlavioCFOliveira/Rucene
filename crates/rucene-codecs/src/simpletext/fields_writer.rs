@@ -27,6 +27,7 @@ use rucene::index::{
 };
 use rucene::search::NO_MORE_DOCS;
 use rucene::store::IndexOutput;
+use rucene::util::{IOUtils, Thrown};
 
 use super::postings_format::get_postings_file_name;
 use super::skip_writer::{SimpleTextSkipWriter, BLOCK_SIZE};
@@ -318,17 +319,17 @@ impl FieldsConsumer for SimpleTextFieldsWriter<'_> {
     /// Port of `SimpleTextFieldsWriter.close`.
     fn close(&mut self) -> Result<()> {
         if self.out.is_some() {
-            let result = (|| {
+            let result = IOUtils::try_block(|| {
                 self.write_bytes(END)?;
                 self.newline()?;
                 util::write_checksum(self.out()?)
-            })();
+            });
             // `try { … } finally { out.close(); out = null; }`
-            // (`SimpleTextFieldsWriter.java:226-236`): a failure to close
+            // (`SimpleTextFieldsWriter.java:241-251`): a failure to close
             // replaces the body's.
             let mut out = self.out.take().expect("INVARIANT: checked above");
             out.close()?;
-            result?;
+            result.map_err(Thrown::rethrow)?;
         }
         Ok(())
     }
@@ -346,7 +347,7 @@ mod tests {
     use std::sync::Arc;
 
     /// Regression (rmp #526): `close()` is `try { write END + checksum }
-    /// finally { out.close(); }` (`SimpleTextFieldsWriter.java:226-236`), so
+    /// finally { out.close(); }` (`SimpleTextFieldsWriter.java:241-251`), so
     /// a failing `close` replaces the failure of the body; the port kept the
     /// body's.
     #[test]

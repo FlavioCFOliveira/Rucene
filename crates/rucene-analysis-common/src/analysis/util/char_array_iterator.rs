@@ -53,7 +53,7 @@ pub static HAS_BUGGY_BREAKITERATORS: LazyLock<bool> = LazyLock::new(|| {
 /// and [`new_word_instance`](Self::new_word_instance). The text is UTF-16
 /// units, as Java's `char[]` is.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps a reference to the caller's
+/// **Divergence from Lucene 10.6.1.** Java keeps a reference to the caller's
 /// array, so a later write into that array shows through the iterator; Rust
 /// does not let the iterator alias a buffer its owner keeps writing. This
 /// iterator therefore shares an array nobody writes

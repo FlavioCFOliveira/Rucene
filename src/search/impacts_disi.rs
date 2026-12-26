@@ -16,7 +16,7 @@ use crate::search::max_score_cache::MaxScoreCache;
 /// [`set_min_competitive_score`](Self::set_min_competitive_score) to give this
 /// iterator the ability to skip low-scoring documents.
 ///
-/// **Divergence from Lucene 10.5.0.** Java takes the iterator and a
+/// **Divergence from Lucene 10.6.1.** Java takes the iterator and a
 /// [`MaxScoreCache`] built from the *same* `ImpactsEnum`, holding it twice.
 /// Rust forbids that aliasing, so this type owns the source once and hands it to
 /// the cache on every call, as a `&mut dyn ImpactsSource`; that coercion
@@ -87,7 +87,7 @@ impl<I: DocIdSetIterator + ImpactsSource> ImpactsDISI<I> {
     /// Returns the wrapped impacts enum and the cache of maximum scores at the
     /// same time.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `TermScorer` holds its own
+    /// **Divergence from Lucene 10.6.1.** Java's `TermScorer` holds its own
     /// reference to the very `MaxScoreCache` it handed to `ImpactsDISI`, and
     /// answers `advanceShallow` and `getMaxScore` through it. This port had to
     /// move the cache inside `ImpactsDISI`, because the cache and the iterator

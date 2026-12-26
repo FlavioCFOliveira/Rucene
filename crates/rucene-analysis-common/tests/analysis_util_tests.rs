@@ -16,7 +16,7 @@
  */
 
 //! Port of the `org.apache.lucene.analysis.util` test classes of Lucene
-//! 10.5.0 `lucene/analysis/common/src/test` that rmp task #448 lists, each
+//! 10.6.1 `lucene/analysis/common/src/test` that rmp task #448 lists, each
 //! run as a suite by the ported runner: `TestCSVUtil`,
 //! `TestCharArrayIterator`, `TestElisionFilterFactory`,
 //! `TestFilesystemResourceLoader`, `TestRollingCharBuffer` and

@@ -21,14 +21,14 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use rucene::codecs::codec_util::{check_footer, check_footer_with_prior, check_index_header};
+use rucene::codecs::codec_util::{check_footer, check_footer_with_thrown, check_index_header};
 use rucene::codecs::SegmentReadState;
 use rucene::error::{LuceneError, Result};
 use rucene::index::index_file_names::segment_file_name;
 use rucene::index::FieldInfo;
 use rucene::store::{ChecksumIndexInput, IndexInput};
 use rucene::util::fst::{BytesRefFSTEnum, PositiveIntOutputs, FST};
-use rucene::util::BytesRef;
+use rucene::util::{BytesRef, IOUtils};
 
 use super::fixed_gap_terms_index_reader::field_info_by_number;
 use super::terms_index_reader_base::{FieldIndexEnum, TermsIndexReaderBase};
@@ -63,32 +63,30 @@ impl VariableGapTermsIndexReader {
             TERMS_INDEX_EXTENSION,
         );
         let mut meta_in = state.directory.open_checksum_input(&meta_file_name)?;
-        // The second resource of the try-with-resources: when it cannot be
-        // opened, the first one is closed (`VariableGapTermsIndexReader.java:57-58`).
-        let mut index_in = match state.directory.open_checksum_input(&index_file_name) {
-            Ok(index_in) => index_in,
-            Err(error) => {
-                // A failure closing `metaIn` is suppressed into `error` in
-                // Java; dropped here, as `rucene::store::close_after` does.
-                let _ = meta_in.close();
-                return Err(error);
-            }
-        };
-        let read = Self::read(state, meta_in.as_mut(), index_in.as_mut());
-        let result = match read {
-            Ok(fields) => check_footer(meta_in.as_mut())
-                .and_then(|_| check_footer(index_in.as_mut()))
-                .map(|_| Self { fields }),
-            // `checkFooter(metaIn, priorE)` rethrows `priorE`, so the index
-            // input's footer is never checked.
-            Err(prior) => Err(check_footer_with_prior(meta_in.as_mut(), prior)),
-        };
-        // try-with-resources closes `indexIn`, then `metaIn`.
-        let closed = index_in.close().and(meta_in.close());
-        match result {
-            Ok(reader) => closed.map(|_| reader),
-            Err(e) => Err(e),
-        }
+        // The two resources of one try-with-resources
+        // (`VariableGapTermsIndexReader.java:57-58`): `indexIn` is closed
+        // first, and `metaIn` also when `indexIn` cannot be opened.
+        IOUtils::try_with_resource(
+            meta_in.as_mut(),
+            |meta_in| {
+                let mut index_in = state.directory.open_checksum_input(&index_file_name)?;
+                IOUtils::try_with_resource(
+                    index_in.as_mut(),
+                    |index_in| match IOUtils::try_block(|| Self::read(state, meta_in, index_in)) {
+                        Ok(fields) => {
+                            check_footer(meta_in)?;
+                            check_footer(index_in)?;
+                            Ok(Self { fields })
+                        }
+                        // `checkFooter(metaIn, priorE)` rethrows `priorE`, so
+                        // the index input's footer is never checked.
+                        Err(prior) => Err(check_footer_with_thrown(meta_in, prior).rethrow()),
+                    },
+                    |index_in| index_in.close(),
+                )
+            },
+            |meta_in| meta_in.close(),
+        )
     }
 
     fn read(

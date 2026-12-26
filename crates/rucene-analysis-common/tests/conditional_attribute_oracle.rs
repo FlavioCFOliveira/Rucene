@@ -21,7 +21,7 @@
 //! `super(input, inputFactory)` built the `OneTimeWrapper` and the wrapped
 //! chain over the input's attributes. Over a tokenizer that has no
 //! `CharTermAttribute` (offsets only), each scenario of
-//! `ConditionalAttributeOracle.java` (Lucene 10.5.0) and its Rust
+//! `ConditionalAttributeOracle.java` (Lucene 10.6.1) and its Rust
 //! counterpart here print every token's term, offsets and position
 //! increment, the end state and the attribute interfaces the stream holds,
 //! and the two dumps must be equal.

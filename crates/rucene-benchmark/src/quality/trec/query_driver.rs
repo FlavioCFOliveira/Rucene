@@ -29,6 +29,7 @@ use rucene::index::index_reader::IndexReader;
 use rucene::search::index_searcher::IndexSearcher;
 use rucene::store::{Directory, FSDirectory};
 use rucene::util::java_collections::JavaHashSet;
+use rucene::util::IOUtils;
 
 use crate::jdk::{self, PrintWriter};
 use crate::quality::judge::Judge;
@@ -82,62 +83,63 @@ impl QueryDriver {
 
         // --- Use try-with-resources for FSDirectory and IndexReader ---
         let dir: Arc<dyn Directory> = Arc::new(FSDirectory::open(PathBuf::from(&args[3]))?);
-        let reader: Arc<dyn IndexReader> = match directory_reader::open(Arc::clone(&dir)) {
-            Ok(r) => r,
-            Err(e) => {
-                let _ = dir.close();
-                return Err(e);
-            }
-        };
-        let body = (|| -> Result<()> {
-            let searcher = Arc::new(IndexSearcher::new(Arc::clone(&reader))?);
+        IOUtils::try_with_resource(
+            &mut (),
+            |()| {
+                let reader: Arc<dyn IndexReader> = directory_reader::open(Arc::clone(&dir))?;
+                IOUtils::try_with_resource(
+                    &mut (),
+                    |()| {
+                        let searcher = Arc::new(IndexSearcher::new(Arc::clone(&reader))?);
 
-            let max_results = 1000;
-            let doc_name_field = "docname";
+                        let max_results = 1000;
+                        let doc_name_field = "docname";
 
-            let logger = PrintWriter::with_auto_flush(Box::new(std::io::stdout()));
+                        let logger = PrintWriter::with_auto_flush(Box::new(std::io::stdout()));
 
-            // use trec utilities to read trec topics into quality queries
-            let q_reader = TrecTopicsReader::new();
-            let qqs = q_reader.read_queries(jdk::new_buffered_reader_utf8(&topics_file)?)?;
+                        // use trec utilities to read trec topics into quality queries
+                        let q_reader = TrecTopicsReader::new();
+                        let qqs =
+                            q_reader.read_queries(jdk::new_buffered_reader_utf8(&topics_file)?)?;
 
-            // prepare judge, with trec utilities that read from a QRels file
-            let judge = TrecJudge::new(jdk::new_buffered_reader_utf8(&qrels_file)?)?;
+                        // prepare judge, with trec utilities that read from a QRels file
+                        let judge = TrecJudge::new(jdk::new_buffered_reader_utf8(&qrels_file)?)?;
 
-            // validate topics & judgments match each other
-            judge.validate_data(&qqs, Some(&logger));
+                        // validate topics & judgments match each other
+                        judge.validate_data(&qqs, Some(&logger));
 
-            let mut field_set: JavaHashSet = JavaHashSet::new();
-            if field_spec.contains('T') {
-                field_set.insert("title".to_string());
-            }
-            if field_spec.contains('D') {
-                field_set.insert("description".to_string());
-            }
-            if field_spec.contains('N') {
-                field_set.insert("narrative".to_string());
-            }
+                        let mut field_set: JavaHashSet = JavaHashSet::new();
+                        if field_spec.contains('T') {
+                            field_set.insert("title".to_string());
+                        }
+                        if field_spec.contains('D') {
+                            field_set.insert("description".to_string());
+                        }
+                        if field_spec.contains('N') {
+                            field_set.insert("narrative".to_string());
+                        }
 
-            // set the parsing of quality queries into Lucene queries.
-            let qq_parser = Arc::new(SimpleQQParser::new(
-                field_set.iter().cloned().collect(),
-                "body",
-            ));
+                        // set the parsing of quality queries into Lucene queries.
+                        let qq_parser = Arc::new(SimpleQQParser::new(
+                            field_set.iter().cloned().collect(),
+                            "body",
+                        ));
 
-            // run the benchmark
-            let mut qrun = QualityBenchmark::new(qqs, qq_parser, searcher, doc_name_field);
-            qrun.set_max_results(max_results);
-            let stats = qrun.execute(Some(&judge), Some(&submit_log), Some(&logger))?;
+                        // run the benchmark
+                        let mut qrun =
+                            QualityBenchmark::new(qqs, qq_parser, searcher, doc_name_field);
+                        qrun.set_max_results(max_results);
+                        let stats = qrun.execute(Some(&judge), Some(&submit_log), Some(&logger))?;
 
-            // print an avarage sum of the results
-            let stats: Vec<QualityStats> = stats.into_iter().flatten().collect();
-            let avg = QualityStats::average(&stats)?;
-            avg.log(Some("SUMMARY"), 2, &logger, Some("  "))
-        })();
-        let closed_reader = reader.close();
-        let closed_dir = dir.close();
-        body?;
-        closed_reader?;
-        closed_dir
+                        // print an avarage sum of the results
+                        let stats: Vec<QualityStats> = stats.into_iter().flatten().collect();
+                        let avg = QualityStats::average(&stats)?;
+                        avg.log(Some("SUMMARY"), 2, &logger, Some("  "))
+                    },
+                    |()| reader.close(),
+                )
+            },
+            |()| dir.close(),
+        )
     }
 }

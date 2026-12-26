@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use randomizedtesting::jdk::reflect::{Constructor, Method};
-use randomizedtesting::junit::Assert;
+use randomizedtesting::junit::{Assert, Before};
 use rucene::error::Result;
 use rucene::index::directory_reader::{self, DirectoryReader};
 use rucene::index::IndexReader;
@@ -210,6 +210,14 @@ impl ThreadedIndexingAndSearchingTestCase for NrtThreads {
 pub(crate) fn nrt_threads_members(
     builder: randomizedtesting::jdk::reflect::ClassBuilder,
 ) -> randomizedtesting::jdk::reflect::ClassBuilder {
+    nrt_threads_members_with_set_up(builder, nrt_threads_set_up)
+}
+
+/// [`nrt_threads_members`] with `set_up` as the body of `setUp()`.
+pub(crate) fn nrt_threads_members_with_set_up(
+    builder: randomizedtesting::jdk::reflect::ClassBuilder,
+    set_up: fn(&NrtThreads),
+) -> randomizedtesting::jdk::reflect::ClassBuilder {
     builder
         .annotate(suppress_codecs())
         .constructor(Constructor::no_args(|| ThreadedInstance {
@@ -218,7 +226,8 @@ pub(crate) fn nrt_threads_members(
         .method(
             Method::new("setUp")
                 .throws(&["java.lang.Exception"])
-                .body(|inst: &mut ThreadedInstance<NrtThreads>| nrt_threads_set_up(&inst.case)),
+                .annotate(Before)
+                .body(move |inst: &mut ThreadedInstance<NrtThreads>| set_up(&inst.case)),
         )
         .method(
             Method::new("testNRTThreads")

@@ -32,7 +32,7 @@
 //! five entry types, and inside each of them:
 //!
 //! * **`NUMERIC`** picks its encoding four ways in `writeValues`
-//!   (`Lucene90DocValuesConsumer.java:437-500`): a documents-with-field offset
+//!   (`Lucene90DocValuesConsumer.java:466-523`): a documents-with-field offset
 //!   of `-2` for a field nobody has, `-1` for a field everybody has and an
 //!   `IndexedDISI` otherwise; then `bitsPerValue == 0` for a constant field
 //!   whose single value lives in the metadata and whose data region is empty,
@@ -40,7 +40,7 @@
 //!   otherwise GCD-divided bit packing.
 //! * **`BINARY`** stores fixed-length values with no address table at all when
 //!   `minLength == maxLength`, and a `DirectMonotonic` address table otherwise
-//!   (`Lucene90DocValuesProducer.java:355-377`). The empty value has to survive
+//!   (`Lucene90DocValuesProducer.java:417-438`). The empty value has to survive
 //!   both, without being confused with an absent one.
 //! * **`SORTED`** is a `NUMERIC` run of ordinals followed by a term dictionary.
 //! * **`SORTED_NUMERIC`** and **`SORTED_SET`** each have two layouts, chosen by
@@ -119,7 +119,7 @@
 //!
 //! * **`doBlocks`.** `writeValues` switches to a per-block bit width when that
 //!   saves over 10% of the packed bits, which cannot happen below 16384 values
-//!   in one field (`Lucene90DocValuesConsumer.java:486-497`). Rucene's codec
+//!   in one field (`Lucene90DocValuesConsumer.java:509-520`). Rucene's codec
 //!   does not implement that branch yet, so no fixture can produce it and no
 //!   sweep can corrupt it.
 //! * **A skip index.** No fixture sets `DocValuesSkipIndexType`, so `.dvs`
@@ -1821,7 +1821,7 @@ fn a_field_the_metadata_never_mentions_is_never_answered_with_another_fields_val
         .expect("doc values producer");
     let field = infos.field_info_by_number(orphan).expect("field info");
     // `numerics.get(field.number)` is `null` and `getNumeric(entry)`
-    // dereferences it (`Lucene90DocValuesProducer.java:671-674, 783-784`):
+    // dereferences it (`Lucene90DocValuesProducer.java:763-766, 875-876`):
     // Java's `NullPointerException`, never a value.
     let error = producer
         .get_numeric(field)
@@ -1861,7 +1861,7 @@ fn advancing_past_the_segment_exhausts_the_iterator() {
                     // `DocValuesIterator` leaves `longValue()` undefined unless
                     // the iterator is positioned, and its constant-valued dense
                     // fields answer with their constant even after exhaustion
-                    // (`Lucene90DocValuesProducer.java:789-793`). This port
+                    // (`Lucene90DocValuesProducer.java:881-885`). This port
                     // reproduces that rather than adding a check Lucene has
                     // not, so the assertion is that the call returns at all.
                     let _ = values.long_value();

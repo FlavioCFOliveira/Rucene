@@ -457,7 +457,7 @@ impl Scorable for AssertingScorer<'_> {
         }
         // `Float.compare(score, 0f) >= 0`: -0f compares below 0f.
         java_assert!(
-            score.total_cmp(&0.0f32) != std::cmp::Ordering::Less,
+            rucene::util::java_float_compare(score, 0.0) != std::cmp::Ordering::Less,
             "{}",
             float_to_string(score)
         );

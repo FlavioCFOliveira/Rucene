@@ -1,6 +1,6 @@
 //! Port of `lucene/core/src/test/org/apache/lucene/search/TestFilterWeight.java`.
 //!
-//! **Divergence from Lucene 10.5.0.** Java reflects on `Weight` and
+//! **Divergence from Lucene 10.6.1.** Java reflects on `Weight` and
 //! `FilterWeight` (`getDeclaredMethods`, modifiers, return types). Rucene has
 //! no run-time reflection, so both method sets are declared lists: the
 //! non-final, non-static methods `Weight.java` declares, and the `Weight`

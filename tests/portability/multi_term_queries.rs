@@ -1,5 +1,5 @@
 //! Multi-term queries and their rewrite methods against Apache Lucene Core
-//! 10.5.0 (rmp task #405).
+//! 10.6.1 (rmp task #405).
 //!
 //! The scoring corpus of `similarity_scores.rs` is defined by the same integer
 //! formulas here and in `MultiTermQueryFixture.java`, and indexed with the

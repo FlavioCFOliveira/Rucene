@@ -496,7 +496,7 @@ fn test_collapse_sub_conjunctions(wrap_with_scorer: bool) -> Result<()> {
 /// A sub-iterator the test also keeps a handle on, as Java keeps the
 /// `iterators` array while the conjunction holds the same objects.
 ///
-/// **Divergence from Lucene 10.5.0.** A boxed iterator given to the
+/// **Divergence from Lucene 10.6.1.** A boxed iterator given to the
 /// conjunction is moved into it; the test advances it from outside through
 /// this shared view. Every sub-iterator has the same cost here, so
 /// `ConjunctionUtils` puts none of them on its bit-set path either way.

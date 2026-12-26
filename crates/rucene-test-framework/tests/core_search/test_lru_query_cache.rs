@@ -2128,7 +2128,7 @@ impl Weight for WeightWrapper {
 
 /// The anonymous `ScorerSupplier` of `WeightWrapper.scorerSupplier`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `bulkScorer()` calls
+/// **Divergence from Lucene 10.6.1.** Java's `bulkScorer()` calls
 /// `in.bulkScorer(context)` on the captured context; the port's supplier
 /// outlives the borrowed context, so the wrapped weight's supplier that
 /// `in.bulkScorer(context)` would build is built when this supplier is, and

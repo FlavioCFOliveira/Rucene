@@ -7,7 +7,7 @@ use std::any::Any;
 use std::fmt::Debug;
 use std::sync::Arc;
 
-use crate::error::Result;
+use crate::error::{LuceneErrorKind, Result};
 use crate::index::TermStates;
 use crate::index::{IndexReaderContext, Term};
 use crate::search::boolean_clause::Occur;
@@ -18,6 +18,7 @@ use crate::search::index_searcher::{IndexSearcher, TooManyClauses};
 use crate::search::query::Query;
 use crate::search::query_visitor::QueryVisitor;
 use crate::search::term_query::TermQuery;
+use crate::store::java_nio_file::throw_unchecked;
 
 /// Defines how the queries for the individual terms of a
 /// [`BlendedTermQuery`] are merged.
@@ -348,6 +349,13 @@ impl BlendedTermQuery {
 }
 
 impl Query for BlendedTermQuery {
+    /// Equivalent to `BlendedTermQuery.toString(String)`
+    /// (`BlendedTermQuery.java:254-268`).
+    ///
+    /// # Panics
+    ///
+    /// With the `IllegalArgumentException` of the [`BoostQuery`] constructor,
+    /// when a boost is negative or not finite: the builder takes any boost.
     fn to_query_string(&self, field: &str) -> String {
         let mut builder = String::from("Blended(");
         for i in 0..self.terms.len() {
@@ -358,9 +366,12 @@ impl Query for BlendedTermQuery {
             let term_query: Arc<dyn Query> = if self.boosts[i] != 1.0 {
                 match BoostQuery::new(term_query, self.boosts[i]) {
                     Ok(boosted) => Arc::new(boosted),
-                    // A boost that `BoostQuery` rejects cannot have been stored
-                    // by the builder in the first place; print the bare term.
-                    Err(_) => Arc::new(TermQuery::new(self.terms[i].clone())),
+                    Err(error) => match &error.kind {
+                        LuceneErrorKind::IllegalArgument { message, .. } => {
+                            throw_unchecked("java.lang.IllegalArgumentException", Some(message))
+                        }
+                        _ => unreachable!("BoostQuery only refuses its boost: {error}"),
+                    },
                 }
             } else {
                 term_query

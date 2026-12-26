@@ -1,9 +1,9 @@
 //! `search --exact-total`: the total-hits line with and without the flag.
 //!
-//! As in Lucene 10.5.0, `IndexSearcher.search(query, n, sort, doDocScores)`
+//! As in Lucene 10.6.1, `IndexSearcher.search(query, n, sort, doDocScores)`
 //! counts hits exactly only up to `TOTAL_HITS_THRESHOLD` = 1 000
 //! (`IndexSearcher.java:106`); past it the collector reports a lower bound
-//! (`TopFieldCollector.java:79-85`). `--exact-total` replaces the total with
+//! (`TopFieldCollector.java:83-89`). `--exact-total` replaces the total with
 //! `IndexSearcher.count(query)`.
 
 mod common;

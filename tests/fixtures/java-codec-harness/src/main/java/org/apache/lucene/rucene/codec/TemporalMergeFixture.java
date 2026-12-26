@@ -42,14 +42,14 @@ import org.apache.lucene.store.FSDirectory;
 import org.apache.lucene.util.InfoStream;
 
 /**
- * Reference tool for {@code TemporalMergePolicy}: writes, with a real Apache Lucene Core 10.5.0
+ * Reference tool for {@code TemporalMergePolicy}: writes, with a real Apache Lucene Core 10.6.1
  * {@link IndexWriter} and no merging, a fixed set of segments whose {@code ts} {@link LongPoint}
  * values are seconds, milliseconds or microseconds of dates in 2000 and 2001, some in compound
  * files and some not, some with deletions; then asks several configurations of the policy for
  * merges and prints them. The policy reads every segment's date range from its files through the
  * codec ({@code TemporalMergePolicy.java:592-700}).
  *
- * <p>Usage: {@code java -cp lucene-core-10.5.0.jar TemporalMergeFixture.java <index-dir>}.
+ * <p>Usage: {@code java -cp lucene-core-10.6.1.jar TemporalMergeFixture.java <index-dir>}.
  *
  * <p>Each output line is {@code <case> <spec>}, where {@code <spec>} is {@code null} or the merges
  * separated by {@code |}, each the comma-separated segment names. Forced merges group the

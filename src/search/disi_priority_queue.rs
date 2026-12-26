@@ -464,7 +464,7 @@ impl DisiPriorityQueueN {
     /// Equivalent to the private `DisiPriorityQueueN.prepend(DisiWrapper,
     /// DisiWrapper)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java threads the top list through the
+    /// **Divergence from Lucene 10.6.1.** Java threads the top list through the
     /// `next` field of `DisiWrapper` and prepends by pointing `w1.next` at the
     /// current head (`DisiPriorityQueueN.java` lines 86-90). This port collects
     /// the list into a `Vec` that [`top_list`](Self::top_list) reverses on the

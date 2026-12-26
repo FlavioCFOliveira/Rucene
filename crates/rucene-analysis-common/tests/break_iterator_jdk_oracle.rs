@@ -448,7 +448,7 @@ fn multilingual_sentences(r: &JdkRandom, n: usize) -> Vec<Vec<u16>> {
         .collect()
 }
 
-/// Lucene 10.5.0's Thai test texts (`TestThaiAnalyzer`,
+/// Lucene 10.6.1's Thai test texts (`TestThaiAnalyzer`,
 /// `TestThaiTokenizerFactory`).
 const LUCENE_THAI_TEXTS: &[&str] = &[
     "การที่ได้ต้องแสดงว่างานดี",

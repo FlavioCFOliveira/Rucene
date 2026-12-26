@@ -47,7 +47,7 @@ pub trait LeafFieldComparator {
     /// (`TestTermOrdValComparatorAdaptiveSkipping` casts to
     /// `TermOrdValComparator.TermOrdValLeafComparator`).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object exposes its concrete type only
     /// through [`Any`](std::any::Any), which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, answers `false` to every such test.
@@ -131,7 +131,7 @@ pub trait LeafFieldComparator {
     /// Equivalent to `LeafFieldComparator.competitiveIterator()`, which returns
     /// `null` by default.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java hands out the very object the
+    /// **Divergence from Lucene 10.6.1.** Java hands out the very object the
     /// comparator keeps updating during collection. Rust cannot give out that
     /// alias, so the comparators that provide one return a shared handle onto
     /// the same state; see

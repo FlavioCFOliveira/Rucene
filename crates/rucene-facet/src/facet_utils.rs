@@ -81,7 +81,7 @@ impl DocIdSetIterator for LiveDocsDisi<'_> {
 ///
 /// As `ConjunctionDISI`, the cheaper iterator (by `cost()`, the first on a
 /// tie: `List.sort` is stable) leads and the other is advanced to it
-/// (`ConjunctionDISI.java:128-160`).
+/// (`ConjunctionDISI.java:129-161`).
 pub(crate) struct Intersect2<'a> {
     lead1: &'a mut dyn DocIdSetIterator,
     lead2: &'a mut dyn DocIdSetIterator,

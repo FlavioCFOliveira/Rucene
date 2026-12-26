@@ -16,7 +16,7 @@ pub const MAX_DOC_ID_UP_TO: i32 = i32::MAX;
 
 /// The value an update writes, or its absence.
 ///
-/// **Divergence from Lucene 10.5.0.** Java models the two value kinds as the
+/// **Divergence from Lucene 10.6.1.** Java models the two value kinds as the
 /// subclasses `NumericDocValuesUpdate` and `BinaryDocValuesUpdate`, each with a
 /// typed field plus a `hasValue` flag. Rust expresses the same three states —
 /// a numeric value, a binary value, no value — as one enum, which makes the

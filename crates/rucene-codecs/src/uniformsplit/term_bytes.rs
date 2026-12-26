@@ -151,7 +151,7 @@ impl Accountable for TermBytes {
 }
 
 /// Port of `org.apache.lucene.codecs.uniformsplit.TestTermBytes` (Lucene's
-/// `lucene/codecs` tests, 10.5.0), on Lucene's own vocabularies.
+/// `lucene/codecs` tests, 10.6.1), on Lucene's own vocabularies.
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;

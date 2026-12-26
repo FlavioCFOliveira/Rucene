@@ -52,7 +52,7 @@
 //!   `EXCLUDED_CLASSES` and skips `Thread` references; the port's
 //!   `RamObject` names only the object's own class, so the check is on that
 //!   name, and no `RamObject` is a `Thread`. The class is unused in Lucene
-//!   10.5.0 (it served the removed `testRamBytesUsed`).
+//!   10.6.1 (it served the removed `testRamBytesUsed`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -1149,7 +1149,7 @@ fn handle_fake_io_exception(e: LuceneError, exception_stream: &mut String) {
 ///
 /// Java's `expectThrows` catches every `Throwable` the runnable throws,
 /// the `AssertionError` of a Java `assert` included
-/// (`LuceneTestCase._expectThrows`, `LuceneTestCase.java:3080-3096`); the port's `assert`s panic, so a panic
+/// (`LuceneTestCase._expectThrows`, `LuceneTestCase.java:3091-3107`); the port's `assert`s panic, so a panic
 /// of the runnable is caught too and checked the same way (an instance of
 /// `expected_type` is returned as an unchecked error of its class).
 pub fn expect_throws_lucene<T>(

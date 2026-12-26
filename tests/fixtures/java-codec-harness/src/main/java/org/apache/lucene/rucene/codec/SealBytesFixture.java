@@ -453,7 +453,7 @@ public final class SealBytesFixture {
     SegmentInfo si = segmentInfo(dir, false);
     si.setFiles(files);
     // `IndexWriter.createCompoundFile` is package private, so this reproduces
-    // its body (`IndexWriter.java:5979-6009`): the clean-tracking-dir check, the
+    // its body (`IndexWriter.java:6325-6355`): the clean-tracking-dir check, the
     // one call that writes the files, and the `setFiles` that replaces the
     // segment's files with the `.cfs`/`.cfe` pair. Only the error path, which
     // deletes what the failed write created, is left out — nothing here fails.

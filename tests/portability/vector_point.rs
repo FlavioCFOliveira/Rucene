@@ -1,5 +1,5 @@
 //! Portability tests for the vector and point value abstractions against
-//! Apache Lucene Core 10.5.0.
+//! Apache Lucene Core 10.6.1.
 //!
 //! Three Java fixtures under `tests/fixtures/java-codec-harness` produce the
 //! reference behaviour, and every test here re-computes the same thing with
@@ -907,7 +907,7 @@ fn multi_leaf_aggregates_match_java() {
 /// Runs a multi-leaf BKD case through the production cursor path
 /// (`PointValues::intersect`, whose default builds a `BKDPointTree`) and
 /// compares the full `intersect` call trace, the accepted documents and both
-/// estimators against Lucene 10.5.0.
+/// estimators against Lucene 10.6.1.
 ///
 /// The queries emitted by the fixture cover `CELL_INSIDE_QUERY`,
 /// `CELL_OUTSIDE_QUERY` and `CELL_CROSSES_QUERY` at the root, so every branch

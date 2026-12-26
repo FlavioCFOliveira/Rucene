@@ -70,7 +70,7 @@ pub trait QueryVisitor {
     /// whose default returns `this` unless `occur` is
     /// [`Occur::MUST_NOT`], in which case it returns the empty visitor.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java returns a bare reference, which
+    /// **Divergence from Lucene 10.6.1.** Java returns a bare reference, which
     /// is either the same object or a shared immutable singleton. Rust cannot
     /// return "either a borrow of self or a static", so the result is boxed;
     /// the identity of the visitor — and therefore the state it accumulates —
@@ -157,7 +157,7 @@ impl QueryVisitor for EmptyQueryVisitor {
 ///
 /// Equivalent to the visitor returned by
 /// `QueryVisitor.termCollector(Set<Term>)`, which adds every consumed term to
-/// the caller's `Set` (`QueryVisitor.java:79-86`). As in Java the set is the
+/// the caller's `Set` (`QueryVisitor.java:92-99`). As in Java the set is the
 /// caller's choice: any collection that can be extended with terms. Lucene's
 /// callers pass a `java.util.HashSet`, whose iteration order
 /// [`JavaObjectHashSet`](crate::util::java_collections::JavaObjectHashSet)

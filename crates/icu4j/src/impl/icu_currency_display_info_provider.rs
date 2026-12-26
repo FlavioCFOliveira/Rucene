@@ -59,7 +59,7 @@ impl CurrencyDisplayInfoProvider for ICUCurrencyDisplayInfoProvider {
         let cached = self
             .currency_display_info_cache
             .lock()
-            .expect("cache lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let instance = match cached {
             Some(i) if i.locale == locale && i.fallback == with_fallback => i,
@@ -82,8 +82,10 @@ impl CurrencyDisplayInfoProvider for ICUCurrencyDisplayInfoProvider {
                     }
                 };
                 let instance = Arc::new(ICUCurrencyDisplayInfo::new(locale, rb, with_fallback));
-                *self.currency_display_info_cache.lock().expect("cache lock") =
-                    Some(instance.clone());
+                *self
+                    .currency_display_info_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(instance.clone());
                 instance
             }
         };
@@ -175,7 +177,7 @@ impl ICUCurrencyDisplayInfo {
         let cached = self
             .formatting_data_cache
             .lock()
-            .expect("cache lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         match cached {
             Some(r) if r.iso_code == iso_code => Ok(r),
@@ -187,7 +189,10 @@ impl ICUCurrencyDisplayInfo {
                     &mut sink,
                 )?;
                 let result = Arc::new(sink.formatting_data.take().expect("set above"));
-                *self.formatting_data_cache.lock().expect("cache lock") = Some(result.clone());
+                *self
+                    .formatting_data_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result.clone());
                 Ok(result)
             }
         }
@@ -197,7 +202,7 @@ impl ICUCurrencyDisplayInfo {
         let cached = self
             .variant_symbol_cache
             .lock()
-            .expect("cache lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         match cached {
             Some(r) if r.iso_code == iso_code && r.variant == variant => Ok(r),
@@ -213,14 +218,21 @@ impl ICUCurrencyDisplayInfo {
                     &mut sink,
                 )?;
                 let result = Arc::new(sink.variant_symbol.take().expect("set above"));
-                *self.variant_symbol_cache.lock().expect("cache lock") = Some(result.clone());
+                *self
+                    .variant_symbol_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result.clone());
                 Ok(result)
             }
         }
     }
 
     fn fetch_plurals_data(&self, iso_code: &str) -> Result<Arc<Vec<Option<String>>>> {
-        let cached = self.plurals_data_cache.lock().expect("cache lock").clone();
+        let cached = self
+            .plurals_data_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         match cached {
             Some(r) if r[0].as_deref() == Some(iso_code) => Ok(r),
             _ => {
@@ -233,7 +245,10 @@ impl ICUCurrencyDisplayInfo {
                     &mut sink,
                 )?;
                 let result = Arc::new(sink.plurals_data.take().expect("set above"));
-                *self.plurals_data_cache.lock().expect("cache lock") = Some(result.clone());
+                *self
+                    .plurals_data_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result.clone());
                 Ok(result)
             }
         }
@@ -243,7 +258,11 @@ impl ICUCurrencyDisplayInfo {
     fn fetch_parsing_data(
         &self,
     ) -> Result<Arc<(Arc<JavaHashMap<String>>, Arc<JavaHashMap<String>>)>> {
-        let cached = self.parsing_data_cache.lock().expect("cache lock").clone();
+        let cached = self
+            .parsing_data_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         match cached {
             Some(r) => Ok(r),
             None => {
@@ -255,14 +274,21 @@ impl ICUCurrencyDisplayInfo {
                     Arc::new(pd.symbol_to_iso_code),
                     Arc::new(pd.name_to_iso_code),
                 ));
-                *self.parsing_data_cache.lock().expect("cache lock") = Some(result.clone());
+                *self
+                    .parsing_data_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result.clone());
                 Ok(result)
             }
         }
     }
 
     fn fetch_unit_patterns(&self) -> Result<Arc<JavaHashMap<String>>> {
-        let cached = self.unit_patterns_cache.lock().expect("cache lock").clone();
+        let cached = self
+            .unit_patterns_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         match cached {
             Some(r) => Ok(r),
             None => {
@@ -271,14 +297,21 @@ impl ICUCurrencyDisplayInfo {
                 self.rb
                     .get_all_items_with_fallback("CurrencyUnitPatterns", &mut sink)?;
                 let result = Arc::new(sink.unit_patterns.take().expect("set above"));
-                *self.unit_patterns_cache.lock().expect("cache lock") = Some(result.clone());
+                *self
+                    .unit_patterns_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result.clone());
                 Ok(result)
             }
         }
     }
 
     fn fetch_spacing_info(&self) -> Result<Arc<CurrencySpacingInfo>> {
-        let cached = self.spacing_info_cache.lock().expect("cache lock").clone();
+        let cached = self
+            .spacing_info_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         match cached {
             Some(r) => Ok(r),
             None => {
@@ -287,7 +320,10 @@ impl ICUCurrencyDisplayInfo {
                 self.rb
                     .get_all_items_with_fallback("currencySpacing", &mut sink)?;
                 let result = Arc::new(sink.spacing_info.take().expect("set above"));
-                *self.spacing_info_cache.lock().expect("cache lock") = Some(result.clone());
+                *self
+                    .spacing_info_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result.clone());
                 Ok(result)
             }
         }

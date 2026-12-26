@@ -139,7 +139,7 @@ pub(crate) struct WriterState {
 /// all categories.
 ///
 /// Equivalent to `org.apache.lucene.facet.taxonomy.directory.DirectoryTaxonomyWriter`.
-/// Its `synchronized` methods hold [`state`](Self::state); the `volatile`
+/// Its `synchronized` methods hold `state`; the `volatile`
 /// and atomic fields read outside it are atomics.
 pub struct DirectoryTaxonomyWriter {
     dir: Arc<dyn Directory>,
@@ -418,33 +418,34 @@ impl DirectoryTaxonomyWriter {
             .as_ref()
             .expect("INVARIANT: initialized above");
         let reader = reader_manager.acquire()?;
-        let result = (|| -> Result<()> {
-            let cat_term = BytesRef::from_char_sequence(&FacetsConfig::path_to_string_len(
-                &category_path.components,
-                category_path.length,
-            )?);
-            let reader: Arc<dyn IndexReader> = Arc::clone(&reader) as Arc<dyn IndexReader>;
-            for ctx in reader.leaves()? {
-                let Some(terms) = ctx.leaf_reader().terms(Consts::FULL)? else {
-                    continue;
-                };
-                let mut terms_enum = terms.iterator()?;
-                if terms_enum.seek_exact(&cat_term)? {
-                    // TODO: we could use this to obtain the docID
-                    let mut docs = terms_enum
-                        .postings(None, 0 /* freqs not required */)?
-                        .ok_or_else(LuceneError::null_pointer)?;
-                    // if the term was found, we know it has exactly one
-                    // document.
-                    doc = docs.next_doc()? + ctx.doc_base();
-                    break;
+        rucene::util::IOUtils::try_finally(
+            &mut (),
+            |()| {
+                let cat_term = BytesRef::from_char_sequence(&FacetsConfig::path_to_string_len(
+                    &category_path.components,
+                    category_path.length,
+                )?);
+                let reader: Arc<dyn IndexReader> = Arc::clone(&reader) as Arc<dyn IndexReader>;
+                for ctx in reader.leaves()? {
+                    let Some(terms) = ctx.leaf_reader().terms(Consts::FULL)? else {
+                        continue;
+                    };
+                    let mut terms_enum = terms.iterator()?;
+                    if terms_enum.seek_exact(&cat_term)? {
+                        // TODO: we could use this to obtain the docID
+                        let mut docs = terms_enum
+                            .postings(None, 0 /* freqs not required */)?
+                            .ok_or_else(LuceneError::null_pointer)?;
+                        // if the term was found, we know it has exactly one
+                        // document.
+                        doc = docs.next_doc()? + ctx.doc_base();
+                        break;
+                    }
                 }
-            }
-            Ok(())
-        })();
-        let released = reader_manager.release(reader);
-        result?;
-        released?;
+                Ok(())
+            },
+            |()| reader_manager.release(Arc::clone(&reader)),
+        )?;
         if doc > 0 {
             self.add_to_cache(state, category_path, doc)?;
         }
@@ -653,44 +654,49 @@ impl DirectoryTaxonomyWriter {
             .as_ref()
             .expect("INVARIANT: initialized above");
         let reader = reader_manager.acquire()?;
-        let result = (|| -> Result<()> {
-            let reader: Arc<dyn IndexReader> = Arc::clone(&reader) as Arc<dyn IndexReader>;
-            for ctx in reader.leaves()? {
-                let Some(terms) = ctx.leaf_reader().terms(Consts::FULL)? else {
-                    continue;
-                };
-                let mut terms_enum = terms.iterator()?;
-                // TODO: share per-segment TermsEnum here!
-                loop {
-                    let Some(t) = terms_enum.next()?.cloned() else {
-                        break;
+        rucene::util::IOUtils::try_finally(
+            &mut (),
+            |()| {
+                let reader: Arc<dyn IndexReader> = Arc::clone(&reader) as Arc<dyn IndexReader>;
+                for ctx in reader.leaves()? {
+                    let Some(terms) = ctx.leaf_reader().terms(Consts::FULL)? else {
+                        continue;
                     };
-                    if !self.cache.is_full()? {
-                        let cp =
-                            FacetLabel::new(FacetsConfig::string_to_path(&t.utf8_to_string()?))?;
-                        let mut postings_enum = terms_enum
-                            .postings(None, POSTINGS_ENUM_NONE)?
-                            .ok_or_else(LuceneError::null_pointer)?;
-                        let res = self
-                            .cache
-                            .put(&cp, postings_enum.next_doc()? + ctx.doc_base())?;
-                        debug_assert!(!res, "entries should not have been evicted from the cache");
-                    } else {
-                        // the cache is full and the next put() will evict
-                        // entries from it, therefore abort the iteration.
-                        aborted = true;
+                    let mut terms_enum = terms.iterator()?;
+                    // TODO: share per-segment TermsEnum here!
+                    loop {
+                        let Some(t) = terms_enum.next()?.cloned() else {
+                            break;
+                        };
+                        if !self.cache.is_full()? {
+                            let cp = FacetLabel::new(FacetsConfig::string_to_path(
+                                &t.utf8_to_string()?,
+                            ))?;
+                            let mut postings_enum = terms_enum
+                                .postings(None, POSTINGS_ENUM_NONE)?
+                                .ok_or_else(LuceneError::null_pointer)?;
+                            let res = self
+                                .cache
+                                .put(&cp, postings_enum.next_doc()? + ctx.doc_base())?;
+                            debug_assert!(
+                                !res,
+                                "entries should not have been evicted from the cache"
+                            );
+                        } else {
+                            // the cache is full and the next put() will evict
+                            // entries from it, therefore abort the iteration.
+                            aborted = true;
+                            break;
+                        }
+                    }
+                    if aborted {
                         break;
                     }
                 }
-                if aborted {
-                    break;
-                }
-            }
-            Ok(())
-        })();
-        let released = reader_manager.release(reader);
-        result?;
-        released?;
+                Ok(())
+            },
+            |()| reader_manager.release(Arc::clone(&reader)),
+        )?;
 
         state.cache_is_complete = !aborted;
         if state.cache_is_complete {
@@ -718,10 +724,11 @@ impl DirectoryTaxonomyWriter {
         // according to Java Concurrency, this might perform better on some
         // JVMs, since the object initialization doesn't happen on the
         // volatile member.
-        let arrays = TaxonomyIndexArrays::new(&(Arc::clone(&reader) as Arc<dyn IndexReader>));
-        let released = reader_manager.release(reader);
-        let arrays = Arc::new(arrays?);
-        released?;
+        let arrays = Arc::new(rucene::util::IOUtils::try_finally(
+            &mut (),
+            |()| TaxonomyIndexArrays::new(&(Arc::clone(&reader) as Arc<dyn IndexReader>)),
+            |()| reader_manager.release(Arc::clone(&reader)),
+        )?);
         state.taxo_arrays = Some(Arc::clone(&arrays));
         Ok(arrays)
     }
@@ -737,37 +744,38 @@ impl DirectoryTaxonomyWriter {
     ) -> Result<()> {
         self.ensure_open()?;
         let r = directory_reader::open(taxo_dir)?;
-        let result = (|| -> Result<()> {
-            let size = r.num_docs();
-            map.set_size(size)?;
-            let mut base = 0;
-            let reader: Arc<dyn IndexReader> = Arc::clone(&r) as Arc<dyn IndexReader>;
-            for ctx in reader.leaves()? {
-                let ar = ctx.leaf_reader();
-                let terms = ar
-                    .terms(Consts::FULL)?
-                    .ok_or_else(LuceneError::null_pointer)?;
-                // TODO: share per-segment TermsEnum here!
-                let mut te = terms.iterator()?;
-                loop {
-                    let Some(term) = te.next()?.cloned() else {
-                        break;
-                    };
-                    let cp =
-                        FacetLabel::new(FacetsConfig::string_to_path(&term.utf8_to_string()?))?;
-                    let ordinal = self.add_category(&cp)?;
-                    let mut docs = te
-                        .postings(None, POSTINGS_ENUM_NONE)?
+        rucene::util::IOUtils::try_with_resource(
+            &mut (),
+            |()| {
+                let size = r.num_docs();
+                map.set_size(size)?;
+                let mut base = 0;
+                let reader: Arc<dyn IndexReader> = Arc::clone(&r) as Arc<dyn IndexReader>;
+                for ctx in reader.leaves()? {
+                    let ar = ctx.leaf_reader();
+                    let terms = ar
+                        .terms(Consts::FULL)?
                         .ok_or_else(LuceneError::null_pointer)?;
-                    map.add_mapping(docs.next_doc()? + base, ordinal)?;
+                    // TODO: share per-segment TermsEnum here!
+                    let mut te = terms.iterator()?;
+                    loop {
+                        let Some(term) = te.next()?.cloned() else {
+                            break;
+                        };
+                        let cp =
+                            FacetLabel::new(FacetsConfig::string_to_path(&term.utf8_to_string()?))?;
+                        let ordinal = self.add_category(&cp)?;
+                        let mut docs = te
+                            .postings(None, POSTINGS_ENUM_NONE)?
+                            .ok_or_else(LuceneError::null_pointer)?;
+                        map.add_mapping(docs.next_doc()? + base, ordinal)?;
+                    }
+                    base += ar.max_doc(); // no deletions, so we're ok
                 }
-                base += ar.max_doc(); // no deletions, so we're ok
-            }
-            map.add_done()
-        })();
-        let closed = r.close();
-        result?;
-        closed
+                map.add_done()
+            },
+            |()| r.close(),
+        )
     }
 
     /// Replaces the current taxonomy with the given one.

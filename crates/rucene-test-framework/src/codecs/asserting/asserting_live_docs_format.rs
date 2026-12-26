@@ -35,14 +35,8 @@ use crate::util::TestUtil;
 /// Port of `AssertingLiveDocsFormat`, over
 /// `TestUtil.getDefaultCodec().liveDocsFormat()`.
 ///
-/// Java returns an `AssertingLiveDocs` when the bits it read are
-/// `LiveDocs` (`instanceof`) and an `AssertingBits` otherwise. A
-/// `Box<dyn Bits>` cannot be narrowed in this port without consuming it, so
-/// the bits come back as an `AssertingBits` whose
-/// [`Bits::into_live_docs`] — the port's narrowing of `Bits` to `LiveDocs` —
-/// answers an `AssertingLiveDocs` exactly when the bits it wraps are
-/// `LiveDocs`: a caller sees Java's two classes where Java's `instanceof`
-/// would.
+/// The bits come back as an `AssertingLiveDocs` when those read are
+/// `LiveDocs` ([`Bits::as_live_docs`]) and as an `AssertingBits` otherwise.
 pub struct AssertingLiveDocsFormat {
     r#in: CodecFormat<LiveDocsKind>,
 }
@@ -100,6 +94,12 @@ impl LiveDocsFormat for AssertingLiveDocsFormat {
     ) -> Result<Box<dyn Bits>> {
         let raw = self.r#in.get().read_live_docs(dir, info, context)?;
         Self::check(&*raw, info.info.max_doc()?, info.get_del_count())?;
+        if raw.as_live_docs().is_some() {
+            let live_docs = raw
+                .into_live_docs()
+                .expect("INVARIANT: as_live_docs and into_live_docs agree");
+            return Ok(Box::new(AssertingLiveDocs { r#in: live_docs }));
+        }
         Ok(Box::new(AssertingBits::new(raw)?))
     }
 
@@ -179,12 +179,6 @@ impl Bits for AssertingBits {
         self.r#in.apply_mask(bit_set, offset)
     }
 
-    fn into_live_docs(self: Box<Self>) -> Option<Box<dyn LiveDocs>> {
-        self.r#in
-            .into_live_docs()
-            .map(|live_docs| Box::new(AssertingLiveDocs { r#in: live_docs }) as Box<dyn LiveDocs>)
-    }
-
     /// `AssertingBits.toString()`, see the [`Display`](std::fmt::Display) impl.
     fn bits_to_string(&self) -> String {
         self.to_string()
@@ -228,6 +222,10 @@ impl Bits for AssertingLiveDocs {
     }
 
     fn into_live_docs(self: Box<Self>) -> Option<Box<dyn LiveDocs>> {
+        Some(self)
+    }
+
+    fn as_live_docs(&self) -> Option<&dyn LiveDocs> {
         Some(self)
     }
 
