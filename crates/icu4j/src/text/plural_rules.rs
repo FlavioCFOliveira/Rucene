@@ -634,13 +634,13 @@ impl FixedDecimal {
         if self.exponent == 0 {
             self.integer_value
         } else {
-            (10f64.powi(self.exponent) * self.integer_value as f64) as i64
+            (10f64.powf(f64::from(self.exponent)) * self.integer_value as f64) as i64
         }
     }
 
     /// Equivalent to `floatValue()` (deprecated).
     pub fn float_value(&self) -> f32 {
-        (self.source * 10f64.powi(self.exponent)) as f32
+        (self.source * 10f64.powf(f64::from(self.exponent))) as f32
     }
 
     /// Equivalent to `doubleValue()` (deprecated).
@@ -649,7 +649,7 @@ impl FixedDecimal {
             -self.source
         } else {
             self.source
-        }) * 10f64.powi(self.exponent)
+        }) * 10f64.powf(f64::from(self.exponent))
     }
 
     /// Equivalent to `writeObject(ObjectOutputStream)`.
@@ -694,7 +694,7 @@ impl IFixedDecimal for FixedDecimal {
                 if self.exponent == 0 {
                     self.source
                 } else {
-                    self.source * 10f64.powi(self.exponent)
+                    self.source * 10f64.powf(f64::from(self.exponent))
                 }
             }
             Operand::I => self.int_value() as f64,
@@ -2842,5 +2842,27 @@ impl PluralRules {
     #[allow(dead_code)]
     fn valid_keyword(token: &str) -> bool {
         Self::is_valid_keyword(token)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FixedDecimal;
+
+    /// `FixedDecimal.doubleValue()` scales by `Math.pow(10, exponent)`. The bits
+    /// come from ICU4J 77.1; repeated multiplication gives other ones.
+    #[test]
+    fn double_value_scales_by_a_power_and_not_by_repeated_multiplication() {
+        for (exponent, bits) in [
+            (-30, 0x39b4_484b_feeb_c2a0_u64),
+            (-28, 0x3a1f_b0f6_be50_6019),
+            (-25, 0x3abe_f2d0_f5da_7dd9),
+            (1, 0x4024_0000_0000_0000),
+            (33, 0x46c8_a6e3_2246_c99c),
+            (45, 0x4946_6bb7_f043_5c9e),
+        ] {
+            let value = FixedDecimal::new_with_exponent(1.0, 0, 0, exponent).double_value();
+            assert_eq!(value.to_bits(), bits, "1e{exponent}");
+        }
     }
 }

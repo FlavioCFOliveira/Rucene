@@ -519,6 +519,11 @@ Defects of the port itself, which Lucene does not have:
   `DisjunctionMaxQuery` over integer values, and the item counts that
   `rucene-benchmark` prints (`tests/java_float_order.rs`,
   `crates/rucene-benchmark/tests/benchmark_oracle.rs`). #889.
+* **Powers of ten in ICU plural rules:** `FixedDecimal` of `icu4j` multiplied
+  repeatedly where ICU4J calls `Math.pow(10, exponent)`, which could change the
+  last digit for exponents such as -25 or 33. It now computes the power. #890.
+* **Rounding in `OptimizedScalarQuantizer`:** a value beyond the range of a `long`
+  now becomes the nearest `long`, as `Math.round` returns. #890.
 * **A closed `FSDirectory`** rejected `delete_file` and `get_pending_deletions`;
   Lucene checks that the directory is open in neither
   (`tests/core_contracts.rs`). #850.

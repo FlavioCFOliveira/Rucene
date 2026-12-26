@@ -23,6 +23,35 @@
 //!   `Math.log` (`LogMergePolicy`) follow
 //!   the same decision: fdlibm `StrictMath`, equal to `java.lang.Math` under
 //!   `-XX:-UseLibmIntrinsic`.
+//!
+//! # Which functions a caller uses
+//!
+//! * **A Java line that calls `StrictMath`** uses fdlibm, whose results Java
+//!   specifies bit for bit: [`StrictMath`] for the tables of `SloppyMath`, and
+//!   the `strict_math` of `randomizedtesting` for `java.util.Random`.
+//! * **A Java line that calls `Math`** uses this module in the callers settled by
+//!   rmp #628, whose oracles compare with Java under `-XX:-UseLibmIntrinsic`:
+//!   the geometry crates (`rucene-spatial3d`, `rucene-spatial-extras`,
+//!   `s2-geometry`, `spatial4j`), `TieredMergePolicy`, `LogMergePolicy`,
+//!   `InitializedHnswGraphBuilder`, the powers of `StableTflSimilarity` and the
+//!   LSTM break engine of `icu4j`.
+//! * **Every other Java line that calls `Math`** uses the methods of `f64`,
+//!   which call the C library of the platform: the other similarities,
+//!   `FeatureField`, the log-odds queries, `PointValues`, `MathUtil`,
+//!   `SloppyMath::cos` of large angles and the core geometry (user decision,
+//!   rmp #890). For `log`, `exp`, `pow` and `cos` they agree more often than
+//!   fdlibm with the intrinsics of a default x86_64 HotSpot (JDK 25.0.5 and
+//!   glibc, 20,000 inputs each: `ln` differs for 2 and fdlibm for 729, `powf`
+//!   for 26 and fdlibm for 1905), and `log`, `exp` and `pow` are faster. Their
+//!   last bit is not specified and can differ between platforms.
+//!
+//!   HotSpot has no intrinsic for `acos`, `hypot` and `log1p`: `Math` calls
+//!   `StrictMath`. There the methods of `f64` agree less with Java, which
+//!   concerns `Rectangle::axis_lat`, the tessellator, `ShapeDocValues` and
+//!   `softplus`.
+//!
+//! `Math.pow` is never `f64::powi`, which multiplies repeatedly, unless both are
+//! exact.
 
 use super::strict_math::StrictMath;
 

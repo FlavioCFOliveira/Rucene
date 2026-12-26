@@ -580,8 +580,8 @@ fn estimate_point_count_bounded(
 ///
 /// `Math.pow` is specified to be within 1 ulp of the exact result rather than
 /// correctly rounded, so its low bit is not fixed even across JVMs; Rust's
-/// `f64::powf` has the same latitude. The result is truncated to an integer,
-/// which absorbs the difference in every realistic input.
+/// `f64::powf` has the same latitude. The result is truncated to an integer, so
+/// that bit can change it by one when the exact value is close to an integer.
 pub fn estimate_doc_count(estimated_point_count: i64, doc_count: i32, point_count: i64) -> i64 {
     let size = point_count as f64;
     if estimated_point_count as f64 >= size {

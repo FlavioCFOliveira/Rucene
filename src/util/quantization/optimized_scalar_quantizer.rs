@@ -71,17 +71,15 @@ pub struct OptimizedScalarQuantizer {
 ///   accumulator and writes a NaN interval into the `.vemq`.
 ///
 /// The value is `floor(x + 0.5)` computed without the intermediate addition, so
-/// it does not inherit that addition's double rounding.
+/// it does not inherit that addition's double rounding. A result outside the
+/// range of `long` is the nearest `long`, as in Java.
 fn java_math_round_f64(x: f64) -> f64 {
     if x.is_nan() {
         return 0.0;
     }
     let floor = x.floor();
-    if x - floor >= 0.5 {
-        floor + 1.0
-    } else {
-        floor
-    }
+    let rounded = if x - floor >= 0.5 { floor + 1.0 } else { floor };
+    rounded.clamp(i64::MIN as f64, i64::MAX as f64)
 }
 
 /// `java.lang.Math.round(float)`, as a `f32`. See [`java_math_round_f64`] for
@@ -602,7 +600,24 @@ impl OptimizedScalarQuantizer {
 
 #[cfg(test)]
 mod tests {
-    use super::OptimizedScalarQuantizer;
+    use super::{java_math_round_f64, OptimizedScalarQuantizer};
+
+    /// `Math.round(double)` returns `Long.MIN_VALUE` or `Long.MAX_VALUE` for a
+    /// value outside the range of `long`.
+    #[test]
+    fn round_saturates_as_java_does() {
+        for (x, want) in [
+            (f64::INFINITY, i64::MAX),
+            (1e19, i64::MAX),
+            (f64::NEG_INFINITY, i64::MIN),
+            (-1e19, i64::MIN),
+            (f64::NAN, 0),
+            (-2.5, -2),
+            (2.5, 3),
+        ] {
+            assert_eq!(java_math_round_f64(x), want as f64, "{x}");
+        }
+    }
 
     /// `packAsBinary` (`OptimizedScalarQuantizer.java:410-422`) writes only
     /// the bytes that cover `vector` and leaves the rest of `packed` as it
