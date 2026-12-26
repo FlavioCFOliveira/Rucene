@@ -2,15 +2,15 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![MSRV: 1.100](https://img.shields.io/badge/rustc-1.100%2B-orange.svg)](Cargo.toml)
-[![Release: v0.3.0](https://img.shields.io/badge/release-v0.3.0-green.svg)](https://github.com/FlavioCFOliveira/Rucene/releases/tag/v0.3.0)
+[![Release: v0.4.0](https://img.shields.io/badge/release-v0.4.0-green.svg)](https://github.com/FlavioCFOliveira/Rucene/releases/tag/v0.4.0)
 
 Rucene is a Rust port of **Apache Lucene Core 10.6.1**, the full-text search
 library. It reproduces Lucene's modules, behaviour and contracts in Rust, and
 reads and writes index files in Lucene 10.6.1's formats. It also reads the
 indexes Lucene 10.5.0 writes (see [Index compatibility](#index-compatibility)).
 
-This describes the unreleased sources. The last release, 0.3.0, ports Lucene
-10.5.0; the differences are under *Unreleased* in [`CHANGELOG.md`](CHANGELOG.md#unreleased).
+Release 0.4.0 is the first that ports Lucene 10.6.1; release 0.3.0 ports Lucene
+10.5.0. The differences are in [`CHANGELOG.md`](CHANGELOG.md#040---2026-12-26).
 
 ## Goals
 
@@ -26,10 +26,10 @@ the documentation of the item concerned.
 
 ## Status
 
-* **Version 0.3.0** is the last release. The public API still changes between
-  minor releases: 0.2.0, 0.3.0 and the unreleased changes all contain breaking
-  changes, listed with their migration in [`CHANGELOG.md`](CHANGELOG.md).
-* **Lucene 10.6.1** is the reference version of the unreleased sources (see
+* **Version 0.4.0** is the last release. The public API still changes between
+  minor releases: 0.2.0, 0.3.0 and 0.4.0 all contain breaking changes,
+  listed with their migration in [`CHANGELOG.md`](CHANGELOG.md).
+* **Lucene 10.6.1** is the reference version (see
   [What changes with Lucene 10.6.1](#what-changes-with-lucene-1061)).
 * **Not on crates.io.** The crate name `rucene` is taken there by another
   project; use the Git repository (see [Installation](#installation)).
@@ -47,10 +47,10 @@ Add the crate as a Git dependency, pinned to a release tag:
 
 ```toml
 [dependencies]
-rucene = { git = "https://github.com/FlavioCFOliveira/Rucene", tag = "v0.3.0" }
+rucene = { git = "https://github.com/FlavioCFOliveira/Rucene", tag = "v0.4.0" }
 ```
 
-This tag ports Lucene 10.5.0; no tag ports Lucene 10.6.1 yet.
+This tag ports Lucene 10.6.1. The tags up to `v0.3.0` port Lucene 10.5.0.
 
 Rucene requires Rust 1.100 or later. The default features are `std` and
 `mmap` (see [Features](#features)).
@@ -112,8 +112,8 @@ are in the workspace: `crates/rucene-cli-example` and `crates/rucene-cli-base`.
 
 ## What changes with Lucene 10.6.1
 
-The unreleased sources move from Lucene 10.5.0 to 10.6.1. The changes a user of
-the crates sees first are:
+Release 0.4.0 moves from Lucene 10.5.0 to 10.6.1. The changes a user of the
+crates sees first are:
 
 * **Index format.** `segments_N` is written in version 11 and doc values in
   version 3, with a new file, `.dvp`. Indexes of Lucene 10.5.0 are read; Lucene
@@ -131,7 +131,8 @@ the crates sees first are:
 * **Removed:** `NumericFieldStats`, as in Lucene.
 
 The complete list, with the migration of each breaking change, is in
-[`CHANGELOG.md`](CHANGELOG.md#unreleased).
+[`CHANGELOG.md`](CHANGELOG.md#040---2026-12-26), with a summary in the
+[release notes](docs/releases/0.4.0.md).
 
 ## Index compatibility
 
@@ -159,16 +160,18 @@ with a comparable total, one run per engine and host.
 
 | Rucene | Lucene | Host | Total time | Geometric mean | Slowest algorithm |
 |---|---|---|---:|---:|---|
-| `e7abe366` (unreleased) | 10.6.1 | Intel Core i5-9500T | 0.634 | 0.627 | `spatial` 1.03 |
-| `e7abe366` (unreleased) | 10.6.1 | Intel Core i5-10310U | 0.631 | 0.609 | `collation` 0.93 |
-| `f22e657a` (release 0.3.0) | 10.5.0 | AMD Ryzen 9 5900HX | 0.733 | 0.705 | `collation` 0.97 |
+| `e7abe366` (before 0.4.0) | 10.6.1 | Intel Core i5-9500T | 0.634 | 0.627 | `spatial` 1.03 |
+| `e7abe366` (before 0.4.0) | 10.6.1 | Intel Core i5-10310U | 0.631 | 0.609 | `collation` 0.93 |
+| `f22e657a` (release 0.3.0) | 10.5.0 | AMD Ryzen 9 5900HX | 0.733 | 0.704 | `collation` 0.97 |
 
 `spatial` varies from run to run in both engines with the merges that the
 flushes of its four threads start: over 16 runs of Rucene and 9 of Lucene on the
 i5-9500T, Rucene takes 0.98 of the time of Lucene on average.
 
-Method, per-algorithm figures and caveats of release 0.3.0:
-[release notes 0.3.0](docs/releases/0.3.0.md#performance-compared-with-lucene).
+Release 0.4.0 contains later corrections (sprints 24 and 25), after which the 28
+algorithms were not run again. Method, per-algorithm figures and caveats:
+[release notes 0.4.0](docs/releases/0.4.0.md#performance-compared-with-lucene) and
+[0.3.0](docs/releases/0.3.0.md#performance-compared-with-lucene).
 
 ## Crate library (Rust)
 
